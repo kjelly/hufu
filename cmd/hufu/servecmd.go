@@ -150,7 +150,7 @@ func (c webCLI) results(ctx context.Context, args []string) (json.RawMessage, er
 		return json.RawMessage("[]"), nil
 	}
 	if stdout.truncated || !json.Valid(stdout.buffer.Bytes()) {
-		return nil, errors.New("Hufu returned an oversized or invalid JSON response")
+		return nil, errors.New("received an oversized or invalid JSON response from hufu")
 	}
 	return stdout.buffer.Bytes(), nil
 }
@@ -171,7 +171,7 @@ func (c webCLI) run(ctx context.Context, job webui.Job, update func(webui.Update
 		return webui.RunResult{InvocationID: output.InvocationID, Outcome: output.Outcome, Result: result}, nil
 	}
 	if err == nil {
-		err = errors.New("Hufu exited without a valid run outcome")
+		err = errors.New("hufu exited without a valid run outcome")
 	}
 	return webui.RunResult{}, webCommandError(err, stderr.last)
 }
