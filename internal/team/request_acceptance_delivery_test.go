@@ -1,6 +1,7 @@
 package team
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -42,6 +43,206 @@ func assessedRequestReview(sourceID string, assessment RequestDeliveryAssessment
 		"delivery": assessment, "evidence": []any{map[string]any{"source_id": sourceID, "quote_index": 0}},
 	}}})
 	return raw
+}
+
+func TestRequestAcceptanceRepairsOnlyInapplicableObservedSource(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, policy, status, source, reply                     string
+		wantCalls                                               int
+		invalidProof, omitProof, responseProof, gap, veto, pass bool
+	}{
+		{name: "relevant observation", reply: `{"source":"primary"}`, wantCalls: 2, pass: true},
+		{name: "secondary allowed", reply: `{"source":"secondary"}`, wantCalls: 2, pass: true},
+		{name: "normalize source", reply: `{"source":" PRIMARY "}`, wantCalls: 2, pass: true},
+		{name: "primary required", policy: "primary", reply: `{"source":"secondary"}`, wantCalls: 2},
+		{name: "still inapplicable", reply: `{"source":"not_applicable"}`, wantCalls: 2},
+		{name: "attempt to replace evidence", reply: `{"source":"primary","evidence":[]}`, wantCalls: 2},
+		{name: "oversized repair", reply: strings.Repeat(" ", maxRunInputValueBytes) + `{"source":"primary"}`, wantCalls: 2},
+		{name: "missing evidence", omitProof: true, wantCalls: 1},
+		{name: "invalid evidence", invalidProof: true, wantCalls: 1},
+		{name: "response evidence", responseProof: true, wantCalls: 1},
+		{name: "blocking gap", gap: true, wantCalls: 1},
+		{name: "negative verdict", status: "missing", wantCalls: 1},
+		{name: "blocked verdict", status: "blocked", wantCalls: 1},
+		{name: "unknown source", source: "unknown", wantCalls: 1},
+		{name: "independent veto", reply: `{"source":"primary"}`, wantCalls: 2, veto: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const quote = "The public profile shows a contact button and no biography."
+			const response = "The public profile is contact-only. Its owner is unknown."
+			c := requestAcceptanceFixture(t)
+			policy := cmp.Or(tc.policy, "any")
+			snapshot := freezeDeliveryFixture(t, c, "Investigate the public profile", RequestDelivery{
+				Target: "Public profile", Extent: "relevant_parts", Source: policy, AllowedSubstitutes: []RequestDeliverySubstitute{},
+			})
+			item := completedRequestEvidence(t, c, quote, false)
+			sources, err := c.requestAcceptanceSources(t.Context(), snapshot)
+			if err != nil || len(sources) == 0 {
+				t.Fatalf("sources=%#v error=%v", sources, err)
+			}
+			source := cmp.Or(tc.source, "not_applicable")
+			gaps := []string{}
+			if tc.gap {
+				gaps = append(gaps, "Requested material is missing.")
+			}
+			proofs := []map[string]any{}
+			sourceID, quoteIndex := sources[0].ID, 0
+			if tc.invalidProof {
+				quoteIndex = 999
+			}
+			if tc.responseProof {
+				sourceID = requestAcceptanceFinalResponseSource
+			}
+			if !tc.omitProof {
+				proofs = append(proofs, map[string]any{"source_id": sourceID, "quote_index": quoteIndex})
+			}
+			initial, err := json.Marshal(map[string]any{"request_covered": true, "checks": []any{map[string]any{
+				"id": "requirement-1", "status": cmp.Or(tc.status, "satisfied"), "reason": "The selected observation supports the finding.",
+				"delivery": RequestDeliveryAssessment{Match: "requested", Extent: "relevant_parts", Source: source, Gaps: gaps, Limitations: []string{"Owner unknown."}},
+				"evidence": proofs,
+			}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			reviewCalls, evidenceCalls := 0, 0
+			var reviewPrompt string
+			c.SetRequestAcceptanceModel(requestAcceptanceModelFunc(func(_ context.Context, operation, prompt string) ([]byte, error) {
+				switch operation {
+				case "review":
+					reviewCalls++
+					if reviewCalls == 1 {
+						reviewPrompt = prompt
+						return initial, nil
+					}
+					if !strings.Contains(prompt, quote) {
+						t.Fatal("source repair omitted the bound observation")
+					}
+					return []byte(tc.reply), nil
+				case "evidence":
+					evidenceCalls++
+					if tc.veto {
+						return []byte(`{"checks":[{"id":"requirement-1","adequate":false,"form":"indirect","reason":"Indirect material."}]}`), nil
+					}
+					return []byte(`{"checks":[{"id":"requirement-1","adequate":true,"form":"direct","reason":"The observation shows the requested profile."}]}`), nil
+				default:
+					t.Fatalf("unexpected acceptance operation %q", operation)
+					return nil, nil
+				}
+			}))
+			var acceptance *AcceptanceResult
+			if tc.pass {
+				tool := &finishTool{coordinator: c}
+				output, err := tool.Run(t.Context(), fantasy.ToolCall{Input: `{"response":"` + response + `"}`})
+				result := c.LastRunResult()
+				if err != nil || output.IsError || result == nil || result.Outcome != RunOutcomeCompleted || !result.GoalSatisfied {
+					t.Fatalf("finish failed: output=%#v result=%#v error=%v", output, result, err)
+				}
+				acceptance = result.Acceptance
+			} else {
+				acceptance, err = c.runAcceptance(t.Context(), response)
+			}
+			if reviewCalls != tc.wantCalls || (err == nil && acceptance.IsPassed()) != tc.pass {
+				t.Fatalf("review calls=%d, want %d; acceptance=%#v error=%v", reviewCalls, tc.wantCalls, acceptance, err)
+			}
+			wantSources := `"satisfied_sources":["primary","secondary"]`
+			if policy == "primary" {
+				wantSources = `"satisfied_sources":["primary"]`
+			}
+			if !strings.Contains(reviewPrompt, wantSources) {
+				t.Fatal("review omitted contract-specific source rules")
+			}
+			check := acceptance.RequestAcceptance.Checks[0]
+			if tc.status != "" && check.Status != tc.status {
+				t.Fatalf("negative verdict changed to %q", check.Status)
+			}
+			if !tc.pass && !tc.veto {
+				if evidenceCalls != 0 || check.Delivery.Source != source {
+					t.Fatalf("rejected correction changed the source or reached material review: %#v; calls=%d", check, evidenceCalls)
+				}
+				return
+			}
+			if evidenceCalls != 1 || len(check.Evidence) != 1 || check.Evidence[0].Quote != quote ||
+				len(check.Delivery.Limitations) != 1 || check.Delivery.Limitations[0] != "Owner unknown." {
+				t.Fatalf("repair changed the bound evidence or limitations: %#v; evidence calls=%d", check, evidenceCalls)
+			}
+			if !tc.pass {
+				return
+			}
+			store, err := OpenFileArtifactStoreReadOnly(c.session.Workspace, c.session.Workspace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			events, err := c.EventJournal().ReadEvents(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := ReduceToSessionData(events).RunResult
+			if result == nil || result.Outcome != RunOutcomeCompleted || result.RunInputs.SnapshotHash != snapshot.SnapshotHash {
+				t.Fatalf("replay lost the completed acceptance or input snapshot: %#v", result)
+			}
+			if err := ValidateRequestAcceptanceBinding(t.Context(), result, []*TodoItem{item}, store); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestRequestAcceptanceOptionalSourceCorrectionPreservesRequiredDelivery(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, reply string
+		pass        bool
+	}{
+		{"unknown source", `{"source":"unknown"}`, true},
+		{"insufficient provenance", `{"source":"secondary"}`, true},
+		{"invalid protocol", `{"source":"unspecified"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const request = "Explain the finding and optionally inspect the original report."
+			const answer = "The finding is explained."
+			c := requestAcceptanceFixture(t)
+			extraction := []byte(`{"requirements":[{"statement":"Explain the finding","source_quote":"Explain the finding","required":true,"verification":"response","delivery":{"target":"explanation","extent":"not_applicable","source":"any","allowed_substitutes":[]}},{"statement":"Inspect the original report","source_quote":"optionally inspect the original report","required":false,"verification":"observed","delivery":{"target":"original report","extent":"relevant_parts","source":"primary","allowed_substitutes":[]}}]}`)
+			c.SetRequestAcceptanceModel(requestAcceptanceModelFunc(func(_ context.Context, operation, _ string) ([]byte, error) {
+				if operation == "contract" {
+					return faithfulRequestContract(), nil
+				}
+				return extraction, nil
+			}))
+			ctx, end := c.beginInvocationExecutionRun(t.Context())
+			t.Cleanup(end)
+			if err := c.checkRunAdmission(); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.resolveRunInputsForInvocation(ctx, request); err != nil {
+				t.Fatal(err)
+			}
+			completedRequestEvidence(t, c, "Some text describing the original report.", false)
+			sources, err := c.requestAcceptanceSources(ctx, c.RunInputSnapshot())
+			if err != nil || len(sources) == 0 {
+				t.Fatalf("no bound observation: %v", err)
+			}
+			calls := 0
+			c.SetRequestAcceptanceModel(requestAcceptanceModelFunc(func(_ context.Context, operation, _ string) ([]byte, error) {
+				if operation != "review" {
+					t.Fatalf("unexpected review operation %s", operation)
+				}
+				calls++
+				if calls == 1 {
+					return []byte(`{"request_covered":true,"checks":[{"id":"requirement-1","status":"satisfied","reason":"Explanation delivered.","delivery":{"match":"requested","extent":"not_applicable","source":"not_applicable","gaps":[]},"evidence":[{"source_id":"candidate-response","quote_index":0}]},{"id":"requirement-2","status":"satisfied","reason":"The original was inspected.","delivery":{"match":"requested","extent":"relevant_parts","source":"not_applicable","gaps":[]},"evidence":[{"source_id":"` + sources[0].ID + `","quote_index":0}]}]}`), nil
+				}
+				return []byte(tc.reply), nil
+			}))
+			acceptance, err := c.runAcceptance(ctx, answer)
+			if calls != 2 || (err == nil && acceptance.IsPassed()) != tc.pass {
+				t.Fatalf("calls=%d acceptance=%#v error=%v", calls, acceptance, err)
+			}
+			checks := acceptance.RequestAcceptance.Checks
+			if checks[0].Status != "satisfied" || checks[1].Status != "missing" {
+				t.Fatalf("original required result and optional shortfall were not preserved: %+v", checks)
+			}
+		})
+	}
 }
 
 func TestRequestAcceptanceDeliveryRejectsKnownGapsWithoutProofRepair(t *testing.T) {
