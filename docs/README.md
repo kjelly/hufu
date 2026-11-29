@@ -85,6 +85,7 @@ to re-create an abstraction that already exists in the runtime.
 
 ### Guides and references
 
+- [Personal Web console](guides/personal-web.md) — submit tasks and browse saved team results from a browser.
 - [Provider API protocol](reference/api-protocol.md) — explicit Chat/Responses
   selection, content/option limits, context accounting and resume diagnostics.
 

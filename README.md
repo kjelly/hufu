@@ -448,6 +448,8 @@ Legacy `decision.default-profile`, `decision.request-contract`, and
 
 ### 3. Run a Task
 
+For browser access from a phone, tablet, or another computer, see the [personal Web console](docs/guides/personal-web.md).
+
 ```bash
 # Explicit team (suitable for scripts)
 go run ./cmd/hufu run --team my-team -- "Refactor the auth module"
