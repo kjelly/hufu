@@ -41,6 +41,42 @@ type RequestDeliveryAssessment struct {
 	Limitations     []string `json:"limitations,omitempty"`
 }
 
+type requestDeliverySourceRule struct {
+	Match            string   `json:"match"`
+	SubstituteIndex  *int     `json:"substitute_index,omitempty"`
+	Extent           string   `json:"extent"`
+	SatisfiedSources []string `json:"satisfied_sources"`
+}
+
+func requestDeliverySourceRules(requirement RequestRequirement) []requestDeliverySourceRule {
+	delivery := requirement.Delivery
+	if delivery == nil {
+		return nil
+	}
+	var rules []requestDeliverySourceRule
+	if sources := requestSatisfiedDeliverySources(delivery.Extent, delivery.Source); len(sources) != 0 {
+		rules = append(rules, requestDeliverySourceRule{Match: "requested", Extent: delivery.Extent, SatisfiedSources: sources})
+	}
+	for i, substitute := range delivery.AllowedSubstitutes {
+		if sources := requestSatisfiedDeliverySources(substitute.Extent, substitute.Source); len(sources) != 0 {
+			rules = append(rules, requestDeliverySourceRule{
+				Match: "allowed_substitute", SubstituteIndex: new(i), Extent: substitute.Extent, SatisfiedSources: sources,
+			})
+		}
+	}
+	return rules
+}
+
+func requestSatisfiedDeliverySources(extent, source string) []string {
+	if source == "primary" {
+		return []string{"primary"}
+	}
+	if extent != "not_applicable" {
+		return []string{"primary", "secondary"}
+	}
+	return nil
+}
+
 func requestDeliverySchema() RunInputSchema {
 	text := func(limit int) RunInputSchema {
 		return RunInputSchema{Type: "string", MinLength: new(1), MaxLength: new(limit)}
@@ -171,10 +207,10 @@ func validateSatisfiedRequestDelivery(requirement RequestRequirement, assessment
 		(extent == "relevant_parts" && assessment.Extent != "full" && assessment.Extent != "relevant_parts") {
 		return fmt.Errorf("%w: request requirement %s extent %s does not meet %s", errRequestDeliveryUnmet, requirement.ID, assessment.Extent, extent)
 	}
-	if source == "primary" && assessment.Source != "primary" {
-		return fmt.Errorf("%w: request requirement %s primary source not established", errRequestDeliveryUnmet, requirement.ID)
-	}
-	if extent != "not_applicable" && assessment.Source != "primary" && assessment.Source != "secondary" {
+	if allowed := requestSatisfiedDeliverySources(extent, source); len(allowed) != 0 && !slices.Contains(allowed, assessment.Source) {
+		if source == "primary" {
+			return fmt.Errorf("%w: request requirement %s primary source not established", errRequestDeliveryUnmet, requirement.ID)
+		}
 		return fmt.Errorf("%w: request requirement %s material source is unknown", errRequestDeliveryUnmet, requirement.ID)
 	}
 	return nil
