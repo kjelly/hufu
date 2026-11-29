@@ -38,6 +38,9 @@ type Server struct {
 }
 
 func New(ctx context.Context, path, password string, commands Commands, acknowledge bool) (*Server, error) {
+	if err := checkOtherProjects(path); err != nil {
+		return nil, err
+	}
 	store, err := openJobs(ctx, path, commands.Run, acknowledge)
 	if err != nil {
 		return nil, err

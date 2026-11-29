@@ -45,4 +45,7 @@ retention policy.
 If the server was terminated abruptly during a task, it displays the previous
 submission as interrupted and pauses new submissions. Check that the previous
 Hufu process has stopped and inspect its [saved state and recovery options](operator-journeys.md#c-recover-after-interruption).
-Then restart with `hufu serve --acknowledge-interrupted` to re-enable submissions.
+Then restart from the interrupted task's project with
+`hufu serve --acknowledge-interrupted` to re-enable submissions. Starting from
+another project that shares the state root is blocked until that recovery check
+is complete.

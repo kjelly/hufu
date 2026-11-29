@@ -163,3 +163,29 @@ func readJobs(t *testing.T, server http.Handler) []Job {
 	}
 	return jobs
 }
+
+func TestInterruptedJobBlocksOtherProjects(t *testing.T) {
+	dir := t.TempDir()
+	firstPath := filepath.Join(dir, strings.Repeat("a", 64)+".json")
+	secondPath := filepath.Join(dir, strings.Repeat("b", 64)+".json")
+	stored, err := openJobs(t.Context(), firstPath, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stored.save([]Job{{ID: firstJob, State: "running"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(t.Context(), secondPath, testPassword, Commands{}, true); err == nil || !strings.Contains(err.Error(), "another project") {
+		t.Fatalf("starting in another project must reject an unacknowledged run, got %v", err)
+	}
+	recovered, err := New(t.Context(), firstPath, testPassword, Commands{}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if items := readJobs(t, recovered); len(items) != 1 || items[0].State != "interrupted" {
+		t.Fatalf("acknowledged jobs = %+v", items)
+	}
+	if _, err := New(t.Context(), secondPath, testPassword, Commands{}, false); err != nil {
+		t.Fatalf("starting another project after acknowledgment: %v", err)
+	}
+}

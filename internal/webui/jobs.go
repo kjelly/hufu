@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"sync"
 	"time"
@@ -15,7 +17,10 @@ import (
 
 const maxJobs = 50
 
-var errBusy = errors.New("a Web task is already running")
+var (
+	errBusy        = errors.New("a Web task is already running")
+	projectJournal = regexp.MustCompile(`^[a-f0-9]{64}\.json$`)
+)
 
 type Job struct {
 	ID           string    `json:"id"`
@@ -52,18 +57,51 @@ type jobs struct {
 	saveErr error
 }
 
+// checkOtherProjects must run while the server holds the state root's serve lock.
+func checkOtherProjects(current string) error {
+	dir := filepath.Dir(current)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == filepath.Base(current) || !projectJournal.MatchString(name) {
+			continue
+		}
+		items, err := readJobsFile(filepath.Join(dir, name))
+		if err != nil {
+			return fmt.Errorf("check Web task recovery in %s: %w", name, err)
+		}
+		if len(items) > 0 && items[0].State == "running" {
+			return fmt.Errorf("another project may still have an active Web task (%s); check that its Hufu process has stopped, then acknowledge the interruption from that project", name)
+		}
+	}
+	return nil
+}
+
+func readJobsFile(path string) ([]Job, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	items := []Job{}
+	if err := json.Unmarshal(data, &items); err != nil {
+		return nil, fmt.Errorf("decode Web task history: %w", err)
+	}
+	return items, nil
+}
+
 func openJobs(ctx context.Context, path string, runner Runner, acknowledge bool) (*jobs, error) {
 	store := &jobs{ctx: ctx, path: path, runner: runner, items: []Job{}}
-	data, err := os.ReadFile(path)
+	items, err := readJobsFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return store, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	if err = json.Unmarshal(data, &store.items); err != nil {
-		return nil, fmt.Errorf("decode Web task history: %w", err)
-	}
+	store.items = items
 	if len(store.items) > 0 && store.items[0].State == "running" {
 		if !acknowledge {
 			store.saveErr = errors.New("previous Web task may still be running; see the hufu serve recovery instructions")
