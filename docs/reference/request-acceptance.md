@@ -129,10 +129,20 @@ Publication on a primary website does not make commentary the requested item.
 The runtime checks these dimensions independently of the model's success
 label. A `satisfied` verdict with unmet extent/source obligations, unknown or
 unmatched material, unauthorized substitution or declared gaps is downgraded to
-`missing`. These semantic shortfalls cannot be upgraded by protocol repair.
-Useful provisional analysis is preserved, while an unmet required acquisition
-still prevents a completed outcome. An absent or malformed assessment cannot
-silently fall back to the older provenance-only gate.
+`missing`. An unmet required acquisition prevents completion. An optional
+shortfall stays visible in the result, which retains useful provisional
+analysis. An absent or malformed assessment fails validation.
+
+The review receives the allowed provenance values for constrained targets in
+`evidence_rules.satisfied_delivery_sources`. A single otherwise valid
+`satisfied` observed-material check that uses `source: not_applicable` can
+request one correction to that field using its already-bound quotations.
+A well-formed correction that still cannot establish an allowed source leaves
+the check `missing`. The independent material review can veto an accepted
+correction. Explicit negative verdicts and actual delivery shortfalls remain
+ineligible for protocol repair. When source correction times out or is
+cancelled, the review is unavailable and retains its original judgment for
+the existing final-acceptance retry eligibility checks.
 
 Only unmet obligations of the specific frozen requirement belong in `gaps`.
 Source redactions outside the requested passages, unavailable auxiliary
@@ -234,7 +244,8 @@ The feature requires an available sidecar model. A normal successful invocation
 adds one extraction, one contract audit and one completion review call.
 Version 3 adds one independent material review when an observed material
 requirement has a positive primary verdict; response-only and action-only
-requirements do not add this call. Protocol repair can add one primary review.
+requirements do not add this call. Protocol repair and source-only correction
+share the budget of one additional primary review per evaluation.
 An invalid initial extraction or semantically rejected candidate can add one
 shared extraction-revision call; a distinct revised candidate adds a contract
 audit. No worker or external action is replayed by this revision.
