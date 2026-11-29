@@ -77,6 +77,10 @@ func requestSatisfiedDeliverySources(extent, source string) []string {
 	return nil
 }
 
+func validRequestDeliverySource(source string) bool {
+	return slices.Contains([]string{"primary", "secondary", "unknown", "not_applicable"}, source)
+}
+
 func requestDeliverySchema() RunInputSchema {
 	text := func(limit int) RunInputSchema {
 		return RunInputSchema{Type: "string", MinLength: new(1), MaxLength: new(limit)}
@@ -142,7 +146,7 @@ func validateRequestDeliveryAssessment(requirement RequestRequirement, check Req
 	if !slices.Contains([]string{"full", "relevant_parts", "partial", "unknown", "not_applicable"}, assessment.Extent) {
 		return fmt.Errorf("request requirement %s delivery.extent must be full, relevant_parts, partial, unknown or not_applicable", requirement.ID)
 	}
-	if !slices.Contains([]string{"primary", "secondary", "unknown", "not_applicable"}, assessment.Source) {
+	if !validRequestDeliverySource(assessment.Source) {
 		return fmt.Errorf("request requirement %s delivery.source must be primary, secondary, unknown or not_applicable; any is a contract policy, not observed provenance", requirement.ID)
 	}
 	if assessment.Gaps == nil || len(assessment.Gaps) > 8 {

@@ -54,9 +54,11 @@ func TestRequestAcceptanceRepairsOnlyInapplicableObservedSource(t *testing.T) {
 	}{
 		{name: "relevant observation", reply: `{"source":"primary"}`, wantCalls: 2, pass: true},
 		{name: "secondary allowed", reply: `{"source":"secondary"}`, wantCalls: 2, pass: true},
+		{name: "normalize source", reply: `{"source":" PRIMARY "}`, wantCalls: 2, pass: true},
 		{name: "primary required", policy: "primary", reply: `{"source":"secondary"}`, wantCalls: 2},
 		{name: "still inapplicable", reply: `{"source":"not_applicable"}`, wantCalls: 2},
 		{name: "attempt to replace evidence", reply: `{"source":"primary","evidence":[]}`, wantCalls: 2},
+		{name: "oversized repair", reply: strings.Repeat(" ", maxRunInputValueBytes) + `{"source":"primary"}`, wantCalls: 2},
 		{name: "missing evidence", omitProof: true, wantCalls: 1},
 		{name: "invalid evidence", invalidProof: true, wantCalls: 1},
 		{name: "response evidence", responseProof: true, wantCalls: 1},
@@ -181,6 +183,63 @@ func TestRequestAcceptanceRepairsOnlyInapplicableObservedSource(t *testing.T) {
 			}
 			if err := ValidateRequestAcceptanceBinding(t.Context(), result, []*TodoItem{item}, store); err != nil {
 				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestRequestAcceptanceOptionalSourceCorrectionPreservesRequiredDelivery(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, reply string
+		pass        bool
+	}{
+		{"unknown source", `{"source":"unknown"}`, true},
+		{"insufficient provenance", `{"source":"secondary"}`, true},
+		{"invalid protocol", `{"source":"unspecified"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const request = "Explain the finding and optionally inspect the original report."
+			const answer = "The finding is explained."
+			c := requestAcceptanceFixture(t)
+			extraction := []byte(`{"requirements":[{"statement":"Explain the finding","source_quote":"Explain the finding","required":true,"verification":"response","delivery":{"target":"explanation","extent":"not_applicable","source":"any","allowed_substitutes":[]}},{"statement":"Inspect the original report","source_quote":"optionally inspect the original report","required":false,"verification":"observed","delivery":{"target":"original report","extent":"relevant_parts","source":"primary","allowed_substitutes":[]}}]}`)
+			c.SetRequestAcceptanceModel(requestAcceptanceModelFunc(func(_ context.Context, operation, _ string) ([]byte, error) {
+				if operation == "contract" {
+					return faithfulRequestContract(), nil
+				}
+				return extraction, nil
+			}))
+			ctx, end := c.beginInvocationExecutionRun(t.Context())
+			t.Cleanup(end)
+			if err := c.checkRunAdmission(); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.resolveRunInputsForInvocation(ctx, request); err != nil {
+				t.Fatal(err)
+			}
+			completedRequestEvidence(t, c, "Some text describing the original report.", false)
+			sources, err := c.requestAcceptanceSources(ctx, c.RunInputSnapshot())
+			if err != nil || len(sources) == 0 {
+				t.Fatalf("no bound observation: %v", err)
+			}
+			calls := 0
+			c.SetRequestAcceptanceModel(requestAcceptanceModelFunc(func(_ context.Context, operation, _ string) ([]byte, error) {
+				if operation != "review" {
+					t.Fatalf("unexpected review operation %s", operation)
+				}
+				calls++
+				if calls == 1 {
+					return []byte(`{"request_covered":true,"checks":[{"id":"requirement-1","status":"satisfied","reason":"Explanation delivered.","delivery":{"match":"requested","extent":"not_applicable","source":"not_applicable","gaps":[]},"evidence":[{"source_id":"candidate-response","quote_index":0}]},{"id":"requirement-2","status":"satisfied","reason":"The original was inspected.","delivery":{"match":"requested","extent":"relevant_parts","source":"not_applicable","gaps":[]},"evidence":[{"source_id":"` + sources[0].ID + `","quote_index":0}]}]}`), nil
+				}
+				return []byte(tc.reply), nil
+			}))
+			acceptance, err := c.runAcceptance(ctx, answer)
+			if calls != 2 || (err == nil && acceptance.IsPassed()) != tc.pass {
+				t.Fatalf("calls=%d acceptance=%#v error=%v", calls, acceptance, err)
+			}
+			checks := acceptance.RequestAcceptance.Checks
+			if checks[0].Status != "satisfied" || checks[1].Status != "missing" {
+				t.Fatalf("original required result and optional shortfall were not preserved: %+v", checks)
 			}
 		})
 	}
