@@ -447,6 +447,7 @@ Legacy `decision.default-profile`, `decision.request-contract`, and
 `hufu team migrate --dry-run --canonical-authoring <team-directory>`.
 
 ### 3. Run a Task
+For browser access from a phone, tablet, or another computer, see the [personal Web console](docs/guides/personal-web.md).
 
 ```bash
 # Explicit team (suitable for scripts)
