@@ -138,7 +138,7 @@ jobs:
           TEST_SHARD_INDEX: ${{ matrix.shard-index }}
           TEST_SHARD_COUNT: ${{ matrix.shard-count }}
         # Discovery preserves all four existing package groups. The integration
-        # job below runs every whole-test short guard without -short.
+        # matrix below runs every whole-test short guard without -short.
         run: |
           set -o pipefail
           mkdir -p work/ci-tests
@@ -186,16 +186,22 @@ jobs:
           retention-days: 14
 
   integration:
-    name: integration (race, process/PTY, persistence, architecture)
+    name: integration-${{ matrix.shard-index }} (race, process/PTY, persistence, architecture)
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard-index: [0, 1, 2]
+    # Large persistence and review fixtures each run under the same package
+    # deadline while the matrix distributes their cumulative cost.
     env:
       GOMAXPROCS: "2"
       GOTOOLCHAIN: local
-      # The 100k-row SQLite fixture can take about 19m with the race detector;
-      # leave room for the remaining integration tests in the same package.
       PACKAGE_TIMEOUT: 30m
-      GOCACHE: ${{ github.workspace }}/.cache/go-race-integration
+      TEST_SHARD_INDEX: ${{ matrix.shard-index }}
+      TEST_SHARD_COUNT: "3"
+      GOCACHE: ${{ github.workspace }}/.cache/go-race-integration-${{ matrix.shard-index }}
     steps:
       - name: Checkout
         uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
@@ -212,10 +218,11 @@ jobs:
           set -o pipefail
           mkdir -p work/ci-tests
           go run ./scripts/testlayers -list > work/ci-tests/inventory.json
+          go run ./scripts/testlayers -shard-index "$TEST_SHARD_INDEX" -shard-count "$TEST_SHARD_COUNT" -list > work/ci-tests/shard-inventory.json
           du -sk "$(go env GOCACHE)" > work/ci-tests/cache-before.txt
           /usr/bin/time -f 'wall_seconds=%e\nuser_seconds=%U\nsystem_seconds=%S' \
             -o work/ci-tests/time.txt \
-            go run ./scripts/testlayers -layer integration -- -race -json -timeout "$PACKAGE_TIMEOUT" \
+            go run ./scripts/testlayers -layer integration -shard-index "$TEST_SHARD_INDEX" -shard-count "$TEST_SHARD_COUNT" -- -race -json -timeout "$PACKAGE_TIMEOUT" \
             | tee work/ci-tests/tests.jsonl
 
       - name: Record timing and cache cost
@@ -249,7 +256,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: integration
+          name: integration-${{ matrix.shard-index }}
           path: work/ci-tests/
           retention-days: 14
 

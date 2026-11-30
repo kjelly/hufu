@@ -17,8 +17,8 @@ promise that every short test is a pure unit test.
 | Entry | Local command | Required CI coverage |
 | --- | --- | --- |
 | Short, including pure unit tests | `mise run test-short` | Four race package groups: cli, team (three shards), improver, other |
-| Reviewed process/PTY, persistence, architecture/generator cases | `mise run test-integration` | Separate `integration` job, with race and no short flag |
-| Complete offline regression | `mise exec -- go run ./scripts/testlayers -layer full` | Unchanged `cgo-free` job executes all tests with `CGO_ENABLED=0` and no short flag |
+| Reviewed process/PTY, persistence, architecture/generator cases | `mise run test-integration` | Three `integration` shards with race and no short flag |
+| Complete offline regression | `mise exec -- go run ./scripts/testlayers -layer full` | `cgo-free` executes all tests with `CGO_ENABLED=0`, a 30-minute package deadline, and no short flag |
 | Active test inventory | `mise run test-inventory` | Every short/integration invocation validates the same discovered sources |
 | Codex App Server integration | Partially active | Hermetic JSON-RPC transport tests run with a fake server; backend integration and live tests remain paused while the backend is temporarily unsupported |
 
@@ -72,6 +72,12 @@ CI now uses three team partitions, with zero-based indices 0, 1 and 2. Each keep
 the 30-minute package and 40-minute job limits. Other package groups use one
 partition. Every matrix partition must pass for the existing `ci-success` gate.
 No test or integration guard was removed, and no timeout was increased.
+
+The full race integration job reached its package deadline after the cross-batch
+review case had passed in [run 46377871173](https://github.com/kjelly/hufu/actions/runs/46377871173).
+Integration now uses the same three-index partitioning across its declared
+tests. Each shard retains the 30-minute package and 40-minute job limits and
+publishes its own inventory and timing evidence.
 
 `-shard-index` and `-shard-count` also work locally. The runner assigns each
 package/test-name pair using FNV-1a 64-bit modulo the shard count. Assignment is
@@ -131,8 +137,8 @@ the common case, and unbounded database concurrency.
 Both offline runners use `-p 2`, `-count=1`, and a default 20-minute package
 timeout. The team and improver short CI groups override this to 30 minutes, with
 40-minute job limits including setup, compilation and evidence upload. The cli
-and other groups retain 20-minute package deadlines with 30-minute job limits; integration retains
-20-minute package deadlines with a 40-minute job limit across its packages.
+and other groups retain 20-minute package deadlines with 30-minute job limits.
+Integration shards use 30-minute package deadlines and 40-minute job limits.
 Additional Go test flags follow `--` (the final `-timeout` value wins), for example:
 
 ```bash
@@ -141,10 +147,10 @@ mise exec -- go run ./scripts/testlayers -layer short -scope team -- -race -time
 mise exec -- go run ./scripts/testlayers -list > work/test-inventory.json
 ```
 
-The four short package scopes preserve the existing partition: `cmd/hufu`,
-`internal/team`, `internal/improver`, and all other packages. This change adds
-no top-level test shards. `ci-success` requires both all four short groups and
-the integration job, as well as lint, vet, build, docs, cgo-free and eval-core.
+The four short package scopes cover `cmd/hufu`, `internal/team`,
+`internal/improver`, and all other packages. `ci-success` requires every short
+and integration partition, as well as lint, vet, build, docs, cgo-free, eval-core
+and contracts.
 Race is preserved across both layers. CGO-free still executes the original
 full release acceptance suite; compile-only checks do not replace it.
 
@@ -225,9 +231,9 @@ workflow wall time and reports the current aggregate job only through the
 observation time; its later cleanup is not yet measurable. The tooling unit
 tests run in the required other short group.
 
-Each race short group and integration job uploads raw test JSONL, command wall
+Each race short group and integration shard uploads raw test JSONL, command wall
 and child user/system seconds, and Go build-cache size before/after testing.
-Artifacts last 14 days. The additional integration runner restores its own Go
+Artifacts last 14 days. Each integration runner restores its own Go
 cache and compiles/links its selected test packages, even when those packages
 also run in short. Cache size is a storage observation, not a cache-hit ratio,
 transfer duration, or CPU saving. setup-go logs supply cache restore/save timing.
