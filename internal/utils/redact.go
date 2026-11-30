@@ -425,13 +425,15 @@ func isLearnableSecret(value string) bool {
 			return false
 		}
 	}
-	// A filesystem path or URL names a location, not a credential; redacting
-	// one would destroy exactly the evidence a failed run is read for.
-	if strings.HasPrefix(value, "/") || strings.HasPrefix(value, "./") || strings.HasPrefix(value, "../") || strings.HasPrefix(value, "~/") ||
-		strings.Contains(value, "://") || fileReferenceRe.MatchString(value) {
+	// Prose can put a sentence-ending period immediately after a source
+	// identifier or file reference. Classify its source shape without the
+	// period, but keep the original bytes if the value qualifies as a secret.
+	source := strings.TrimSuffix(value, ".")
+	if strings.HasPrefix(source, "/") || strings.HasPrefix(source, "./") || strings.HasPrefix(source, "../") || strings.HasPrefix(source, "~/") ||
+		strings.Contains(source, "://") || fileReferenceRe.MatchString(source) {
 		return false
 	}
-	return !looksLikeSourceText(value)
+	return !looksLikeSourceText(source)
 }
 
 var (

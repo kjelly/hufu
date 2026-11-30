@@ -122,6 +122,9 @@ func TestLearnSecretValueRejectsNonCredentials(t *testing.T) {
 		{"source path with line", "internal/team/runtime.go:42"},
 		{"english word", "requires"},
 		{"identifier", "requestTokens"},
+		{"sentence-final identifier", "defaultMaxReviewInputTokens."},
+		{"sentence-final selector", "cfg.ProviderAPIKey."},
+		{"sentence-final file reference", "docs/reference/action-providers.md."},
 		{"environment variable identifier", "SERVICE_API_KEY"},
 		{"snake case identifier", "provider_api_key"},
 		{"credential failure policy", "fail-closed"},
@@ -147,10 +150,11 @@ func TestLearnedSecretsDoNotRewriteEnvironmentVariableReferences(t *testing.T) {
 	resetLearnedSecrets(t)
 	for _, source := range []string{
 		"api_key: SERVICE_API_KEY", "credential=provider_api_key", "api_key: `SERVICE_API_KEY`",
+		"api_key: defaultMaxReviewInputTokens.", "api_key: cfg.ProviderAPIKey.",
 	} {
 		RedactSecrets(source)
 	}
-	const later = "SERVICE_API_KEY, `SERVICE_API_KEY`, and provider_api_key are documented configuration identifiers"
+	const later = "SERVICE_API_KEY, `SERVICE_API_KEY`, provider_api_key, defaultMaxReviewInputTokens, and cfg.ProviderAPIKey are documented configuration identifiers"
 	if got := RedactSecrets(later); got != later {
 		t.Fatalf("source identifiers changed after learning: %q", got)
 	}
@@ -166,6 +170,10 @@ func TestLearnedSecretsDoNotRewriteEnvironmentVariableReferences(t *testing.T) {
 	RedactSecrets("api_key: `MarkdownCredential123!`")
 	if got := RedactSecrets("value was MarkdownCredential123!"); strings.Contains(got, "MarkdownCredential123!") {
 		t.Fatalf("markdown-quoted credential escaped redaction: %q", got)
+	}
+	RedactSecrets("api_key: SyntheticCredential42.")
+	if got := RedactSecrets("echo SyntheticCredential42 end"); got != "echo [REDACTED] end" {
+		t.Error("a credential ending in a period lost its near-prefix protection")
 	}
 }
 
