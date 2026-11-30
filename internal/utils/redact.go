@@ -461,12 +461,12 @@ func isSourceAfterProseLabel(prefix, value string) bool {
 		unquoteSecretValue(value) != value && !strings.HasPrefix(value, "`") {
 		return false
 	}
-	trimPunctuation := func(r rune) bool {
-		return unicode.In(r, unicode.Terminal_Punctuation, unicode.Pe, unicode.Pf) || r == '…'
-	}
-	outer := strings.TrimRightFunc(value, trimPunctuation)
-	stem := strings.TrimRightFunc(credentialCandidateValue(outer), trimPunctuation)
-	return stem != value && !isLearnableSecret(stem)
+	// Prose can nest code spans, punctuation and presentation symbols at
+	// either edge. Classify the exposed source shape and leave value intact.
+	stem := strings.TrimFunc(value, func(r rune) bool {
+		return unicode.IsPunct(r) || unicode.IsSymbol(r)
+	})
+	return stem != value && learnableSecretValue(stem) == ""
 }
 
 // looksLikeSourceText reports a value whose shape says it is a word or a

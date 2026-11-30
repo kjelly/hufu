@@ -68,10 +68,18 @@ func TestSecretRedactionScopeMasksMatchingJSONScalars(t *testing.T) {
 }
 
 func TestSecretRedactionScopePreservesPunctuatedSourceIdentifiers(t *testing.T) {
-	const diagnostic = `{"source":"stableCredentialDiscoveryCounter"}`
+	const diagnostic = `{"source":"stableCredentialDiscoveryCounter, (stableCredentialDiscoveryCounter), “stableCredentialDiscoveryCounter” and **stableCredentialDiscoveryCounter** are documented spellings"}`
 	const identifier = "stableCredentialDiscoveryCounter"
 	for _, suffix := range []string{"", ".", "...", "…", ";", ":", ")", "。", "!", "?"} {
-		for _, token := range []string{identifier + suffix, "`" + identifier + "`" + suffix, "`" + identifier + suffix + "`."} {
+		for _, token := range []string{
+			identifier + suffix,
+			"`" + identifier + "`" + suffix,
+			"`" + identifier + suffix + "`.",
+			"(" + identifier + ")" + suffix,
+			"“" + identifier + "”" + suffix,
+			"**" + identifier + "**" + suffix,
+			"“(`" + identifier + suffix + "`)”" + suffix,
+		} {
 			var scope SecretRedactionScope
 			scope.DiscoverText("api_key: " + token)
 			got, err := scope.RedactJSONCompact([]byte(diagnostic))

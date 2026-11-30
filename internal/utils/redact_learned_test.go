@@ -83,6 +83,8 @@ func TestLearnedSecretRedactsNearCompleteIdentifierEcho(t *testing.T) {
 		{`password: "SiriusHarborFixture;)".`, "SiriusHarborFixture;)"},
 		{`password: \"VenusHarborFixture?\"`, "VenusHarborFixture?"},
 		{`{"password":"RigelHarborFixture。"}`, "RigelHarborFixture。"},
+		{"password=^NadirHarborFixture?", "^NadirHarborFixture?"},
+		{`password: "(CanopusHarborFixture)"`, "(CanopusHarborFixture)"},
 	} {
 		RedactSecrets(tc.keyed)
 		credential := []rune(tc.credential)
@@ -175,9 +177,17 @@ func TestLearnedSecretsDoNotRewriteEnvironmentVariableReferences(t *testing.T) {
 	}
 	const identifier = "sourceCredentialDiscoveryValue"
 	for _, suffix := range []string{"", ".", "...", "…", ";", ":", ")", "。", "!", "?"} {
-		for _, token := range []string{identifier + suffix, "`" + identifier + "`" + suffix, "`" + identifier + suffix + "`."} {
+		for _, token := range []string{
+			identifier + suffix,
+			"`" + identifier + "`" + suffix,
+			"`" + identifier + suffix + "`.",
+			"(" + identifier + ")" + suffix,
+			"“" + identifier + "”" + suffix,
+			"**" + identifier + "**" + suffix,
+			"“(`" + identifier + suffix + "`)”" + suffix,
+		} {
 			RedactSecrets("api_key: " + token)
-			const laterIdentifier = "sourceCredentialDiscoveryValue is a public identifier"
+			const laterIdentifier = "sourceCredentialDiscoveryValue, (sourceCredentialDiscoveryValue), “sourceCredentialDiscoveryValue” and **sourceCredentialDiscoveryValue** are public spellings"
 			if got := RedactSecrets(laterIdentifier); got != laterIdentifier {
 				t.Errorf("source token %q changed a later diagnostic", token)
 			}

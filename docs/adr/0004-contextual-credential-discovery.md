@@ -40,11 +40,11 @@ punctuation combinations able to publish a public identifier as a match.
 
 ## Decision outcome
 
-Use the shared text scanner for weak colon labels. Treat Markdown backticks
-as presentation in that context. Strip supported outer delimiters, normalize
-the code span, and strip supported inner delimiters before classifying the
-candidate with the shared learner predicate. Values that pass still reach
-the learner with their original bytes. Assignments, structured values, and
+Use the shared text scanner for weak colon labels. Treat punctuation and
+presentation symbols as framing at either edge of the token. Strip those
+edges together, including nested Markdown and paired Unicode delimiters,
+before classifying the exposed source shape with the shared learner predicate.
+Values that pass still reach the learner with their original bytes. Assignments, structured values, and
 explicit single- or double-quoted literals retain their literal boundaries.
 
 ### Consequences
@@ -57,8 +57,8 @@ explicit single- or double-quoted literals retain their literal boundaries.
 
 ### Confirmation
 
-Cross plain and Markdown source identifiers with sentence and closing
-delimiters inside and outside the code span. Verify the same result in the
+Cross plain, Markdown and paired-wrapper source identifiers with sentence
+and closing delimiters, including nested and Unicode forms. Verify the same result in the
 process-wide learner, scoped JSON and accepted payload, event and journal
 projections. Verify truncated echoes of punctuation-ending credentials from
 assignments, literal quotes and JSON. Require focused race tests, the complete

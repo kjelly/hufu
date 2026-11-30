@@ -14,7 +14,7 @@ import (
 func TestAcceptedPayloadHashSurvivesLaterSourceIdentifierDiscovery(t *testing.T) {
 	t.Parallel()
 	compiled, ref := compiledReviewContract(t, true)
-	payload, err := validateStructuredResultPayload(compiled, ref, []byte(`{"verdict":"approve","findings":[{"summary":"DOCUMENT_API_KEY and defaultMaxReviewInputTokens are documented source identifiers"}]}`))
+	payload, err := validateStructuredResultPayload(compiled, ref, []byte(`{"verdict":"approve","findings":[{"summary":"DOCUMENT_API_KEY, defaultMaxReviewInputTokens, (defaultMaxReviewInputTokens), “defaultMaxReviewInputTokens” and **defaultMaxReviewInputTokens** are documented source spellings"}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,7 +33,15 @@ func TestAcceptedPayloadHashSurvivesLaterSourceIdentifierDiscovery(t *testing.T)
 	utils.RedactSecrets("api_key: `DOCUMENT_API_KEY`")
 	const identifier = "defaultMaxReviewInputTokens"
 	for _, suffix := range []string{"", ".", "...", "…", ";", ":", ")", "。", "!", "?"} {
-		for _, token := range []string{identifier + suffix, "`" + identifier + "`" + suffix, "`" + identifier + suffix + "`."} {
+		for _, token := range []string{
+			identifier + suffix,
+			"`" + identifier + "`" + suffix,
+			"`" + identifier + suffix + "`.",
+			"(" + identifier + ")" + suffix,
+			"“" + identifier + "”" + suffix,
+			"**" + identifier + "**" + suffix,
+			"“(`" + identifier + suffix + "`)”" + suffix,
+		} {
 			utils.RedactSecrets("api_key: " + token)
 		}
 	}
