@@ -28,3 +28,32 @@ func TestWebProgressReadsSplitJSONL(t *testing.T) {
 		t.Fatalf("updates = %+v, want %+v", updates, want)
 	}
 }
+
+func TestServeListenAddress(t *testing.T) {
+	command := newServeCommand()
+	defaultHost := command.Flags().Lookup("host").DefValue
+	for _, tc := range []struct {
+		name, host, network, address string
+		port                         int
+	}{
+		{name: "default", host: defaultHost, port: 8484, network: "tcp4", address: "127.0.0.1:8484"},
+		{name: "all IPv4 interfaces", host: "0.0.0.0", port: 9000, network: "tcp4", address: "0.0.0.0:9000"},
+		{name: "IPv6", host: "::1", port: 9000, network: "tcp6", address: "[::1]:9000"},
+		{name: "empty address", host: "", port: 9000},
+		{name: "address already has port", host: "127.0.0.1:9000", port: 9000},
+		{name: "invalid port", host: "127.0.0.1", port: 65536},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			network, address, err := webListenAddress(tc.host, tc.port)
+			if tc.address == "" {
+				if err == nil {
+					t.Fatal("expected an invalid listen address to be rejected")
+				}
+				return
+			}
+			if err != nil || network != tc.network || address != tc.address {
+				t.Fatalf("listen address = (%q, %q, %v), want (%q, %q, nil)", network, address, err, tc.network, tc.address)
+			}
+		})
+	}
+}

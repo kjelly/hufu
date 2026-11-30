@@ -10,11 +10,13 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -31,31 +33,34 @@ import (
 const webPasswordEnv = "HUFU_WEB_PASSWORD"
 
 func newServeCommand() *cobra.Command {
+	var host string
 	var port int
 	var acknowledge bool
 	command := &cobra.Command{
-		Use: "serve", Short: "Serve the current project's personal Web console on localhost",
+		Use: "serve", Short: "Serve the current project's personal Web console",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
-			return serveWeb(ctx, cmd.ErrOrStderr(), port, acknowledge)
+			return serveWeb(ctx, cmd.ErrOrStderr(), host, port, acknowledge)
 		},
 	}
-	command.Flags().IntVar(&port, "port", 8484, "Local HTTP port for the Web console")
+	command.Flags().StringVar(&host, "host", "127.0.0.1", "IPv4 or IPv6 address to listen on")
+	command.Flags().IntVar(&port, "port", 8484, "HTTP port for the Web console")
 	command.Flags().BoolVar(&acknowledge, "acknowledge-interrupted", false, "Enable new Web tasks after confirming a previous interrupted run has stopped")
 	return command
 }
 
-func serveWeb(ctx context.Context, diagnostics io.Writer, port int, acknowledge bool) error {
+func serveWeb(ctx context.Context, diagnostics io.Writer, host string, port int, acknowledge bool) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	password := os.Getenv(webPasswordEnv)
 	if len(password) < 16 {
 		return fmt.Errorf("%s must contain at least 16 characters", webPasswordEnv)
 	}
-	if port < 1 || port > 65535 {
-		return errors.New("port must be between 1 and 65535")
+	network, address, err := webListenAddress(host, port)
+	if err != nil {
+		return err
 	}
 	project, err := workspace.DiscoverSubjectRoot(".")
 	if err != nil {
@@ -84,7 +89,7 @@ func serveWeb(ctx context.Context, diagnostics io.Writer, port int, acknowledge 
 	if err != nil {
 		return err
 	}
-	listener, err := new(net.ListenConfig).Listen(ctx, "tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	listener, err := new(net.ListenConfig).Listen(ctx, network, address)
 	if err != nil {
 		return err
 	}
@@ -102,6 +107,22 @@ func serveWeb(ctx context.Context, diagnostics io.Writer, port int, acknowledge 
 		return nil
 	}
 	return err
+}
+
+func webListenAddress(host string, port int) (network, address string, err error) {
+	if port < 1 || port > 65535 {
+		return "", "", errors.New("port must be between 1 and 65535")
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		return "", "", fmt.Errorf("--host must be an IPv4 or IPv6 address: %w", err)
+	}
+	ip = ip.Unmap()
+	network = "tcp6"
+	if ip.Is4() {
+		network = "tcp4"
+	}
+	return network, net.JoinHostPort(ip.String(), strconv.Itoa(port)), nil
 }
 
 type webCLI struct {

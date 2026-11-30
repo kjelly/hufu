@@ -16,9 +16,23 @@ shell or service environment, then run:
 hufu serve
 ```
 
-Open `http://127.0.0.1:8484` on the host and sign in as `hufu` with that password.
-For a phone, tablet, or another computer, put the loopback listener behind a
-private HTTPS proxy, such as Tailscale Serve on the host:
+The default listener is `127.0.0.1:8484`. Open `http://127.0.0.1:8484` on the
+host and sign in as `hufu` with that password.
+
+Use `--host` to choose an IPv4 or IPv6 address and `--port` to choose the port.
+To listen on every IPv4 interface on port 9000, run
+
+```sh
+hufu serve --host 0.0.0.0 --port 9000
+```
+
+Connect using the host's reachable IP or DNS name. For IPv6, pass an address
+without brackets, such as `--host ::1`. The listener uses HTTP with Basic
+Authentication, so restrict network access and use an HTTPS proxy when
+credentials traverse the network.
+
+For access over a private HTTPS connection, you can keep the default loopback
+listener and use Tailscale Serve on the host
 
 ```sh
 tailscale serve --bg http://127.0.0.1:8484
