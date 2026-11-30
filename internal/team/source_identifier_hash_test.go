@@ -31,7 +31,7 @@ func TestAcceptedPayloadHashSurvivesLaterSourceIdentifierDiscovery(t *testing.T)
 	// public environment variable. It must not become a process-wide secret.
 	utils.RedactSecrets("api_key: DOCUMENT_API_KEY")
 	utils.RedactSecrets("api_key: `DOCUMENT_API_KEY`")
-	for _, suffix := range []string{".", "...", ";", ":", ")", "。", "!"} {
+	for _, suffix := range []string{".", "...", ";", ":", ")", "。", "!", "?"} {
 		utils.RedactSecrets("api_key: defaultMaxReviewInputTokens" + suffix)
 	}
 	utils.RedactSecrets("Missing credential: fail-closed before any network call")

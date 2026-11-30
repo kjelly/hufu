@@ -74,8 +74,16 @@ func TestLearnedSecretRedactsProgressiveEcho(t *testing.T) {
 
 func TestLearnedSecretRedactsNearCompleteIdentifierEcho(t *testing.T) {
 	resetLearnedSecrets(t)
-	for _, credential := range []string{"QuasarHarborFixture1!", "PlutoHarborFixture!"} {
-		RedactSecrets("password=" + credential)
+	for _, tc := range []struct{ keyed, credential string }{
+		{"password=QuasarHarborFixture1!", "QuasarHarborFixture1!"},
+		{"password=PlutoHarborFixture!", "PlutoHarborFixture!"},
+		{"password=SaturnHarborFixture?", "SaturnHarborFixture?"},
+		{"password=MercuryHarborFixture.", "MercuryHarborFixture."},
+		{`password: "JupiterHarborFixture?"`, "JupiterHarborFixture?"},
+		{`password: "SiriusHarborFixture;)"`, "SiriusHarborFixture;)"},
+	} {
+		RedactSecrets(tc.keyed)
+		credential := tc.credential
 		for _, echo := range []string{credential, credential[:len(credential)-1], credential[:len(credential)-2]} {
 			if got := RedactSecrets("echo " + echo + " end"); got != "echo [REDACTED] end" {
 				t.Error("the previously learned credential echo was not fully redacted")
@@ -123,14 +131,6 @@ func TestLearnSecretValueRejectsNonCredentials(t *testing.T) {
 		{"source path with line", "internal/team/runtime.go:42"},
 		{"english word", "requires"},
 		{"identifier", "requestTokens"},
-		{"sentence-final identifier", "defaultMaxReviewInputTokens."},
-		{"semicolon after an identifier", "defaultMaxReviewInputTokens;"},
-		{"colon after an identifier", "defaultMaxReviewInputTokens:"},
-		{"closing punctuation on identifier", "defaultMaxReviewInputTokens)"},
-		{"ellipsis after an identifier", "defaultMaxReviewInputTokens..."},
-		{"unicode terminal punctuation", "defaultMaxReviewInputTokens。"},
-		{"sentence-final selector", "cfg.ProviderAPIKey."},
-		{"sentence-final file reference", "docs/reference/action-providers.md."},
 		{"environment variable identifier", "SERVICE_API_KEY"},
 		{"snake case identifier", "provider_api_key"},
 		{"credential failure policy", "fail-closed"},

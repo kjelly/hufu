@@ -426,14 +426,13 @@ func isLearnableSecret(value string) bool {
 			return false
 		}
 	}
-	// A source token can end with sentence or closing punctuation. Use only
-	// its source shape for classification and retain the actual value bytes.
-	source := strings.TrimRightFunc(value, sourceTextTerminator)
-	if strings.HasPrefix(source, "/") || strings.HasPrefix(source, "./") || strings.HasPrefix(source, "../") || strings.HasPrefix(source, "~/") ||
-		strings.Contains(source, "://") || fileReferenceRe.MatchString(source) {
+	// A filesystem path or URL names a location, not a credential; redacting
+	// one would destroy exactly the evidence a failed run is read for.
+	if strings.HasPrefix(value, "/") || strings.HasPrefix(value, "./") || strings.HasPrefix(value, "../") || strings.HasPrefix(value, "~/") ||
+		strings.Contains(value, "://") || fileReferenceRe.MatchString(value) {
 		return false
 	}
-	return !looksLikeSourceText(source)
+	return !looksLikeSourceText(value)
 }
 
 var (
@@ -451,18 +450,16 @@ var (
 	selectorChainRe = regexp.MustCompile(`^[A-Za-z_]+(?:\.[A-Za-z_]+)+$`)
 )
 
-func sourceTextTerminator(r rune) bool {
-	// An exclamation mark is also a common password suffix. An unquoted
-	// colon label has a separate prose check during text discovery.
-	return r != '!' && unicode.Is(unicode.Terminal_Punctuation, r) ||
-		unicode.In(r, unicode.Pe, unicode.Pf) || r == '…'
-}
-
+// isSourceAfterProseLabel recognizes a source token followed by delimiters in
+// an unquoted colon label. An explicit assignment or quoted value has its own
+// value boundary, so punctuation in that value stays part of the credential.
 func isSourceAfterProseLabel(prefix, value string) bool {
 	if !strings.HasSuffix(strings.TrimSpace(prefix), ":") || unquoteSecretValue(value) != value {
 		return false
 	}
-	stem := strings.TrimRightFunc(value, func(r rune) bool { return r == '!' || sourceTextTerminator(r) })
+	stem := strings.TrimRightFunc(value, func(r rune) bool {
+		return unicode.In(r, unicode.Terminal_Punctuation, unicode.Pe, unicode.Pf) || r == '…'
+	})
 	return stem != value && !isLearnableSecret(stem)
 }
 

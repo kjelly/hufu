@@ -69,7 +69,7 @@ func TestSecretRedactionScopeMasksMatchingJSONScalars(t *testing.T) {
 
 func TestSecretRedactionScopePreservesPunctuatedSourceIdentifiers(t *testing.T) {
 	const identifier = "stableCredentialDiscoveryCounter"
-	for _, suffix := range []string{".", "...", ";", ":", ")", "。", "!"} {
+	for _, suffix := range []string{".", "...", ";", ":", ")", "。", "!", "?"} {
 		var scope SecretRedactionScope
 		scope.DiscoverText("api_key: " + identifier + suffix)
 		const diagnostic = `{"source":"stableCredentialDiscoveryCounter"}`
@@ -77,5 +77,11 @@ func TestSecretRedactionScopePreservesPunctuatedSourceIdentifiers(t *testing.T) 
 		if err != nil || string(got) != diagnostic {
 			t.Errorf("source suffix %q changed a later diagnostic: %v", suffix, err)
 		}
+	}
+
+	var scope SecretRedactionScope
+	scope.DiscoverText(`password: "ScopedHarborFixture?"`)
+	if got := scope.RedactText("echo ScopedHarborFixture end"); got != "echo [REDACTED] end" {
+		t.Error("scoped credential discovery lost the quoted value's near-prefix mask")
 	}
 }
