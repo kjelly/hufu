@@ -18,6 +18,40 @@ import (
 	"github.com/spf13/cobra"
 )
 
+func TestInspectTaskToolLoopText(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name string
+		loop *team.ToolLoopEvidence
+		want []string
+	}{
+		{name: "legacy"},
+		{name: "sanitized", loop: &team.ToolLoopEvidence{
+			ToolName: "\x1b]0;hidden-title\x07view", TriggerCallID: "trigger\x1b[2J",
+			Reason: "repeated_failure", Count: 2, Threshold: 2, ArgumentsFingerprint: "fingerprint",
+			Results: []team.ToolLoopResult{{CallID: "before\x1b[31m"}},
+		}, want: []string{"Tool loop: repeated_failure tool=view", "count=2 threshold=2", "trigger=trigger results=before", "arguments_fingerprint=fingerprint"}},
+		{name: "protocol", loop: &team.ToolLoopEvidence{Reason: "repeated_protocol_rejection", ProtocolFailureFingerprint: "rejection"},
+			want: []string{"Tool loop: repeated_protocol_rejection", "protocol_failure_fingerprint=rejection"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var output bytes.Buffer
+			if err := renderInspectTaskText(&output, "main", inspectpkg.TaskData{Attempts: []inspectpkg.AttemptData{{Attempt: 1, ToolLoop: tt.loop}}}); err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range tt.want {
+				if !strings.Contains(output.String(), want) {
+					t.Fatalf("output missing %q: %q", want, output.String())
+				}
+			}
+			if strings.Contains(output.String(), "Tool loop:") != (tt.loop != nil) ||
+				strings.ContainsAny(output.String(), "\x1b\x07") || strings.Contains(output.String(), "hidden-title") {
+				t.Fatalf("unexpected terminal output: %q", output.String())
+			}
+		})
+	}
+}
+
 func TestInspectCommandRunJSON(t *testing.T) {
 	workspace, runID, _ := buildInspectCommandFixture(t)
 	command := newInspectCommand()

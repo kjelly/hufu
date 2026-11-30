@@ -7,15 +7,18 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"charm.land/fantasy"
+
+	"github.com/kjelly/hufu/internal/utils"
 )
 
 func TestResultCollectionPreservesWorkAfterToolLoop(t *testing.T) {
-	for _, scenario := range []string{"collected", "successful_loop", "repair", "invalid", "cancelled"} {
+	for _, scenario := range []string{"collected", "successful_loop", "redacted_gateway", "repair", "invalid", "cancelled"} {
 		t.Run(scenario, func(t *testing.T) {
 			var collections atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -49,20 +52,36 @@ func TestResultCollectionPreservesWorkAfterToolLoop(t *testing.T) {
 			testTaskCache(c).entries = make(map[string][]cachedTaskEntry)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			worker := scriptWorker(scriptedTurn{stream: func(_ context.Context, call fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
+			const credentialTarget = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+			gateway := newDynamicToolGateway(c, nil, nil)
+			worker := scriptWorker(scriptedTurn{stream: func(ctx context.Context, call fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
 				limit := 3
 				if scenario == "successful_loop" {
 					limit = 4
 				}
-				for i := range limit {
+				for i := range limit + 1 {
 					id := fmt.Sprintf("call-%d", i)
-					if err := call.OnToolCall(fantasy.ToolCallContent{ToolCallID: id, ToolName: "use_dynamic_tool", Input: `{"action":"call","target":"browser_snapshot","arguments":{}}`}); err != nil {
+					input := `{"action":"call","target":"browser_snapshot","arguments":{}}`
+					if i == 0 {
+						input = `{"action":"call","target":"browser_snapshot","arguments":{"different":true}}`
+					}
+					if scenario == "redacted_gateway" {
+						input = fmt.Sprintf(`{"action":"call","target":%q,"arguments":{"different":%t}}`, credentialTarget, i == 0)
+					}
+					if err := call.OnToolCall(fantasy.ToolCallContent{ToolCallID: id, ToolName: "use_dynamic_tool", Input: input}); err != nil {
 						if scenario == "cancelled" {
 							cancel()
 						}
 						return textAgentResult("retained observation"), err
 					}
 					var result fantasy.ToolResultOutputContent = fantasy.ToolResultOutputContentError{Error: errors.New("source not readable")}
+					if scenario == "redacted_gateway" {
+						response, err := gateway.Run(ctx, fantasy.ToolCall{ID: id, Name: dynamicToolGatewayName, Input: input})
+						if err != nil || !response.IsError {
+							t.Fatalf("unauthorized gateway response=%#v err=%v", response, err)
+						}
+						result = fantasy.ToolResultOutputContentError{Error: errors.New(response.Content)}
+					}
 					if scenario == "successful_loop" {
 						result = fantasy.ToolResultOutputContentText{Text: `{"status":"source_unavailable","citable":false,"exhausted":true}`}
 					}
@@ -93,6 +112,46 @@ func TestResultCollectionPreservesWorkAfterToolLoop(t *testing.T) {
 			if err != nil || work.StopReason != workStopToolLoop || work.Receipt.ExitCode == nil || *work.Receipt.ExitCode != 1 {
 				t.Fatalf("original work receipt was rewritten: work=%+v err=%v", work, err)
 			}
+			loop := item.ExecutionReceipt.ToolLoop
+			wantReason, wantThreshold := "repeated_failure", 2
+			if scenario == "successful_loop" {
+				wantReason, wantThreshold = "repeated_success", 3
+			}
+			if loop == nil || loop.Reason != wantReason || loop.Threshold != wantThreshold ||
+				loop.Count != wantThreshold || loop.ToolName != "use_dynamic_tool" ||
+				loop.TriggerCallID != fmt.Sprintf("call-%d", wantThreshold+1) ||
+				loop.ArgumentsFingerprint == "" || len(loop.Results) != wantThreshold {
+				t.Fatalf("wrong loop evidence: %+v", loop)
+			}
+			for i, result := range loop.Results {
+				if result.CallID != fmt.Sprintf("call-%d", i+1) || result.FinishedAt.IsZero() {
+					t.Fatalf("wrong counted result: %+v", result)
+				}
+			}
+			if !reflect.DeepEqual(work.Receipt.ToolLoop, loop) {
+				t.Fatal("sealed work lost the loop decision")
+			}
+			if scenario == "redacted_gateway" {
+				wantTarget := utils.RedactSecrets(credentialTarget)
+				if wantTarget == credentialTarget {
+					t.Fatal("fixture target did not match credential redaction")
+				}
+				input := fmt.Sprintf(`{"action":"call","target":%q,"arguments":{"different":false}}`, credentialTarget)
+				rawHash := hashContentKey(toolCallInputFingerprint(input))
+				if loop.ArgumentsFingerprint == rawHash || loop.ArgumentsFingerprint != toolLoopArgumentsFingerprint(toolCallInputFingerprint(input)) {
+					t.Fatal("loop fingerprint was not derived from redacted arguments")
+				}
+				for _, outcome := range work.Receipt.ToolLoop.Results {
+					if outcome.LogicalTool != wantTarget || outcome.ReasonCode != "dynamic_target_not_authorized" {
+						t.Fatalf("sealed loop lost denied target metadata: %#v", outcome)
+					}
+				}
+				for _, invocation := range work.Receipt.ToolInvocations {
+					if invocation.LogicalTool != wantTarget {
+						t.Fatal("sealed invocation exposed its original credential-like target")
+					}
+				}
+			}
 			if scenario == "invalid" {
 				if runErr == nil || item.Status != TaskBlocked || cp.TurnsUsed != resultCollectionDefaultTurns {
 					t.Fatalf("invalid collection did not retain bounded repair: %v %+v", runErr, cp)
@@ -121,7 +180,8 @@ func TestResultCollectionPreservesWorkAfterToolLoop(t *testing.T) {
 				t.Fatal(err)
 			}
 			replayed := todoItemByID(ReduceToTodoList(events), item.ID)
-			if replayed == nil || replayed.ExecutionReceipt.WorkStopReason != workStopToolLoop || replayed.TypedResult.Status != TaskResultStatusCompletedWithGaps {
+			if replayed == nil || replayed.ExecutionReceipt.WorkStopReason != workStopToolLoop || replayed.TypedResult.Status != TaskResultStatusCompletedWithGaps ||
+				!reflect.DeepEqual(replayed.ExecutionReceipt.ToolLoop, loop) {
 				t.Fatal("replay lost the stopped work or accepted gaps")
 			}
 		})

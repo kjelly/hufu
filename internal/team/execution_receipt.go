@@ -3,9 +3,11 @@ package team
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -160,6 +162,45 @@ type ToolExecutionDisposition struct {
 	Attempt     int               `json:"attempt"`
 }
 
+// ToolLoopEvidence records the runtime comparison that stopped a tool call.
+type ToolLoopEvidence struct {
+	ToolName                   string           `json:"tool_name"`
+	ArgumentsFingerprint       string           `json:"arguments_fingerprint,omitempty"`
+	ProtocolFailureFingerprint string           `json:"protocol_failure_fingerprint,omitempty"`
+	TriggerCallID              string           `json:"trigger_call_id"`
+	Reason                     string           `json:"reason"`
+	Count                      int              `json:"count"`
+	Threshold                  int              `json:"threshold"`
+	Results                    []ToolLoopResult `json:"results"`
+	ResultsOmitted             int              `json:"results_omitted,omitzero"`
+}
+
+type ToolLoopResult struct {
+	CallID           string    `json:"call_id"`
+	FinishedAt       time.Time `json:"finished_at"`
+	LogicalTool      string    `json:"logical_tool,omitempty"`
+	DescriptorSHA256 string    `json:"descriptor_sha256,omitempty"`
+	ReasonCode       string    `json:"reason_code,omitempty"`
+}
+
+// Clone returns a detached copy of the recorded outcome list.
+func (evidence *ToolLoopEvidence) Clone() *ToolLoopEvidence {
+	if evidence == nil {
+		return nil
+	}
+	cloned := *evidence
+	cloned.Results = slices.Clone(evidence.Results)
+	return &cloned
+}
+
+func (receipt *ExecutionReceipt) setToolLoopEvidence(err error) {
+	loop, ok := errors.AsType[*toolLoopError](err)
+	if !ok || loop.evidence == nil {
+		return
+	}
+	receipt.ToolLoop = loop.evidence.Clone()
+}
+
 type ToolInvocationReceipt struct {
 	GatewayTool      string `json:"gateway_tool,omitempty"`
 	LogicalTool      string `json:"logical_tool"`
@@ -173,6 +214,7 @@ type ToolInvocationReceipt struct {
 
 // ExecutionReceipt represents the execution provenance and metadata for a single task run attempt.
 type ExecutionReceipt struct {
+	ToolLoop *ToolLoopEvidence `json:"tool_loop,omitempty"`
 	// WorkStopReason distinguishes stopped work from normal return. Collection
 	// keeps the original work receipt (including its exit code) in its sealed
 	// work artifact; ExitCode here records the final attempt after collection.

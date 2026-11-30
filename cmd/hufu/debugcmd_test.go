@@ -273,6 +273,7 @@ func TestDebugCmd_RunIDContents(t *testing.T) {
 	writeEventJournal(t, workspaceDir,
 		team.RunEvent{RunID: "run-42", Type: "run_started", Payload: []byte(`{"team":"dev"}`)},
 		team.RunEvent{RunID: "run-42", TaskID: "task-7", Type: "task_started", Payload: []byte(`{"id":"task-7","attempt":1}`)},
+		team.RunEvent{RunID: "run-42", TaskID: "task-7", Type: "task_blocked", Payload: []byte(`{"execution_receipt":{"tool_loop":{"trigger_call_id":"loop-trigger","reason":"repeated_success","threshold":3}}}`)},
 	)
 	if err := os.WriteFile(filepath.Join(workspaceDir, "logs", "task-output", "task-7-run-42-attempt-1.jsonl"), []byte(`transcript attempt 1`), 0644); err != nil {
 		t.Fatal(err)
@@ -343,6 +344,12 @@ func TestDebugCmd_RunIDContents(t *testing.T) {
 			t.Fatalf("tar read error: %v", err)
 		}
 		foundFiles[hdr.Name] = true
+		if hdr.Name == "logs/event_store.jsonl" {
+			events, err := io.ReadAll(tr)
+			if err != nil || !strings.Contains(string(events), `"trigger_call_id":"loop-trigger"`) {
+				t.Fatalf("debug export lost the loop decision: %v", err)
+			}
+		}
 		if hdr.Name == "logs/artifacts/data/artifact-7" {
 			artifactData, err = io.ReadAll(tr)
 			if err != nil {

@@ -425,14 +425,24 @@ func (c *Coordinator) ExecuteSubAgent(ctx context.Context, name string, task str
 	timing.reset()
 	ctx = c.bindDependencyViewCall(ctx, &manifest)
 	ctx = withInvocationMetadata(ctx, invocationMetadataFromRequest(request, manifest))
+	invocations := newDynamicInvocationAccumulator(c.stepBudget(agentDef, agent.DefaultMaxSteps))
+	dispositions := &attemptToolDispositions{}
+	executedCalls := &executedToolCallRecorder{}
+	runID, attempt := coordinatorRuntimeRunID(c), c.taskAttempt(todoID)
+	sideEffect, _, _ := resolveTaskRecovery(agentDef, canonical.Task)
+	ctx = context.WithValue(ctx, tools.ToolExecutionDispositionReporterKey, newToolDispositionReporter(dispositions, sideEffect, runID, todoID, attempt))
+	ctx = withExecutedToolCallRecorder(ctx, executedCalls)
 	startedAt := time.Now().UTC()
-	_, steps, transcriptRef, err := c.runInlineWorkerTranscript(ctx, ag, agentDef.Name, prompt, timing)
+	_, steps, transcriptRef, err := c.runInlineWorkerTranscript(ctx, ag, agentDef.Name, prompt, timing, invocations)
 	defer func() {
-		receipt := &ExecutionReceipt{RunID: coordinatorRuntimeRunID(c), TaskID: todoID, Attempt: c.taskAttempt(todoID), OccurrenceAttempt: c.taskAttempt(todoID),
+		receipt := &ExecutionReceipt{RunID: runID, TaskID: todoID, Attempt: attempt, OccurrenceAttempt: attempt,
 			ExecutionTarget: receiptExecutionTarget(canonical.Task.ResolvedExecutionTarget), Model: subAgModelID, ProducerID: agentDef.Name,
 			RunInputSnapshotID: canonical.Task.RunInputSnapshotID, RunInputSnapshotHash: canonical.Task.RunInputSnapshotHash,
 			StartedAt: startedAt, FinishedAt: time.Now().UTC(), ModelExecutionID: manifest.ModelExecutionID,
 			ContextManifest: cloneContextInjectionManifest(&manifest), Usage: receiptUsage(usageFromSteps(steps)), ExitCode: new(0)}
+		receipt.ToolDispositions = dispositions.snapshot()
+		receipt.ToolSequence = toolSequenceRecord(executedCalls.snapshot())
+		receipt.ToolInvocations, receipt.ToolInvocationsTruncated = invocations.snapshot()
 		returnErr = errors.Join(returnErr, c.persistInlineWorkerReceipt(receipt, transcriptRef, steps, returnErr))
 	}()
 	if err != nil {
