@@ -675,9 +675,15 @@ func RedactJSON(data []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	return json.MarshalIndent(RedactDecodedJSON(value), "", "  ")
+}
+
+// RedactDecodedJSON applies the process redaction policy to a JSON value
+// decoded with UseNumber. It mutates object and array values in place and
+// returns the redacted value, which may replace a top-level scalar.
+func RedactDecodedJSON(value any) any {
 	discoverJSONSecrets(value, "", learnSecretValue)
-	value = redactJSONValue(value, "", nil)
-	return json.MarshalIndent(value, "", "  ")
+	return redactJSONValue(value, "", nil)
 }
 
 // RedactJSONCompact is RedactJSON re-marshaled compactly. It is intended for
@@ -695,10 +701,9 @@ func redactJSONCompact(data []byte, scope *SecretRedactionScope) ([]byte, error)
 		return nil, err
 	}
 	if scope == nil {
-		discoverJSONSecrets(value, "", learnSecretValue)
+		return json.Marshal(RedactDecodedJSON(value))
 	}
-	value = redactJSONValue(value, "", scope)
-	return json.Marshal(value)
+	return json.Marshal(redactJSONValue(value, "", scope))
 }
 
 func decodeRedactionJSON(data []byte) (any, error) {
