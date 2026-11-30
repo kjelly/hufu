@@ -43,7 +43,8 @@ class PackageBudgetTests(unittest.TestCase):
             self.assertIn('if: always()\n        env:\n          GO_CACHE_HIT:', job)
             self.assertIn('scripts/test-package-budget.py --timeout "$PACKAGE_TIMEOUT"', job)
             self.assertIn('path: work/ci-tests/', job)
-        self.assertIn('CGO_ENABLED=0 go test ./... ./.agent-teams/hufu-dev/diagnostic-pilot/...', workflow)
+        cgo_free = workflow.split('\n  cgo-free:\n', 1)[1].split('\n  eval-core:\n', 1)[0]
+        self.assertIn('CGO_ENABLED=0 go test -timeout 30m ./... ./.agent-teams/hufu-dev/diagnostic-pilot/...', cgo_free)
         self.assertIn('needs: [lint, vet, test, integration, build, cgo-free, docs, eval-core, contracts]', workflow)
 
     def test_package_elapsed_not_sum_of_test_or_command_elapsed(self):
