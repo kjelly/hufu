@@ -182,7 +182,15 @@ The sealed work retains its unsuccessful receipt and complete transcript. The
 current receipt records `work_stop_reason: tool_loop`; after a valid collection,
 its exit code describes the collected attempt, without rewriting the sealed
 work. Invalid collection preserves its checkpoint for bounded result-only
-recovery after restart. `inspect task` and worker status expose the work stop.
+recovery after restart. `inspect task` and `status --workers --verbose` display
+loop evidence for the affected attempt. Their JSON views include `tool_loop`
+with the stop reason, triggering call ID, threshold, count, and up to three
+recent counted outcomes. `results_omitted` counts earlier outcomes left out
+of the record. Repeated tool arguments are compared exactly after
+canonicalization. The displayed fingerprint uses redacted arguments and a
+process-local key that is never stored. Fingerprints from different processes
+can differ for identical arguments. Repeated deterministic `submit_result` rejections are grouped by
+failure category and report a protocol failure fingerprint instead.
 When a bounded `return_result` argument envelope is rejected, its complete
 SDK-delivered arguments are redacted and retained in the immutable response
 blob, alongside a runtime-owned `response_issue` with the JSON Pointer,

@@ -53,25 +53,21 @@ type DynamicToolInvocationEvent struct {
 	OriginalBytes    int
 }
 
-type DynamicToolInvocationReporter func(DynamicToolInvocationEvent)
-
 type dynamicToolInvocationReporterKey struct{}
 type dynamicToolInvocationDiagnostics func(DynamicToolInvocationEvent, string, string)
 
 type dynamicToolInvocationSink struct {
-	reporter    DynamicToolInvocationReporter
+	accumulator *dynamicInvocationAccumulator
 	diagnostics dynamicToolInvocationDiagnostics
 }
 
-func withDynamicToolInvocationSink(ctx context.Context, reporter DynamicToolInvocationReporter, diagnostics dynamicToolInvocationDiagnostics) context.Context {
-	return context.WithValue(ctx, dynamicToolInvocationReporterKey{}, dynamicToolInvocationSink{reporter: reporter, diagnostics: diagnostics})
+func withDynamicToolInvocationSink(ctx context.Context, accumulator *dynamicInvocationAccumulator, diagnostics dynamicToolInvocationDiagnostics) context.Context {
+	return context.WithValue(ctx, dynamicToolInvocationReporterKey{}, dynamicToolInvocationSink{accumulator: accumulator, diagnostics: diagnostics})
 }
 
 func reportDynamicToolInvocation(ctx context.Context, event DynamicToolInvocationEvent, input, result string) {
 	if sink, ok := ctx.Value(dynamicToolInvocationReporterKey{}).(dynamicToolInvocationSink); ok {
-		if sink.reporter != nil {
-			sink.reporter(event)
-		}
+		sink.accumulator.record(event)
 		if sink.diagnostics != nil {
 			sink.diagnostics(event, input, result)
 		}
@@ -403,7 +399,7 @@ func (g *dynamicToolGateway) executeResult(ctx context.Context, target DynamicTo
 
 func dynamicInvocation(target DynamicToolTarget, callID, phase, reason string) DynamicToolInvocationEvent {
 	return DynamicToolInvocationEvent{
-		Phase: phase, GatewayTool: dynamicToolGatewayName, LogicalTool: target.Name,
+		Phase: phase, GatewayTool: dynamicToolGatewayName, LogicalTool: utils.RedactSecrets(target.Name),
 		ToolCallID: callID, DescriptorSHA256: target.DescriptorSHA256, ReasonCode: reason,
 	}
 }
@@ -428,10 +424,18 @@ func boundDynamicToolOutput(content string) (string, bool, int) {
 	return string(prefix) + marker, true, originalBytes
 }
 
+type dynamicInvocationSample struct {
+	callID  string
+	receipt ToolInvocationReceipt
+}
+
 type dynamicInvocationAccumulator struct {
-	mu        sync.Mutex
-	limit     int
-	receipts  []ToolInvocationReceipt
+	mu       sync.Mutex
+	limit    int
+	receipts []dynamicInvocationSample
+	// The durable snapshot keeps the first entries. Later calls are cached
+	// separately so a loop can still bind its just-completed outcomes.
+	recent    []dynamicInvocationSample
 	truncated int
 }
 
@@ -454,17 +458,23 @@ func (a *dynamicInvocationAccumulator) record(event DynamicToolInvocationEvent) 
 		outcome = "error"
 	}
 	receipt := ToolInvocationReceipt{
-		GatewayTool: event.GatewayTool, LogicalTool: event.LogicalTool, ToolCallID: event.ToolCallID,
-		DescriptorSHA256: event.DescriptorSHA256, Outcome: outcome, ReasonCode: event.ReasonCode,
+		GatewayTool: utils.RedactSecrets(event.GatewayTool), LogicalTool: utils.RedactSecrets(event.LogicalTool), ToolCallID: utils.RedactSecrets(event.ToolCallID),
+		DescriptorSHA256: utils.RedactSecrets(event.DescriptorSHA256), Outcome: outcome, ReasonCode: utils.RedactSecrets(event.ReasonCode),
 		Truncated: event.Truncated, OriginalBytes: event.OriginalBytes,
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if len(a.receipts) >= a.limit {
-		a.truncated++
+	sample := dynamicInvocationSample{callID: event.ToolCallID, receipt: receipt}
+	if len(a.receipts) < a.limit {
+		a.receipts = append(a.receipts, sample)
 		return
 	}
-	a.receipts = append(a.receipts, receipt)
+	a.truncated++
+	if len(a.recent) == maxToolSequenceEntries {
+		copy(a.recent, a.recent[1:])
+		a.recent = a.recent[:len(a.recent)-1]
+	}
+	a.recent = append(a.recent, sample)
 }
 
 func (a *dynamicInvocationAccumulator) snapshot() ([]ToolInvocationReceipt, int) {
@@ -473,7 +483,27 @@ func (a *dynamicInvocationAccumulator) snapshot() ([]ToolInvocationReceipt, int)
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return slices.Clone(a.receipts), a.truncated
+	var receipts []ToolInvocationReceipt
+	for _, sample := range a.receipts {
+		receipts = append(receipts, sample.receipt)
+	}
+	return receipts, a.truncated
+}
+
+func (a *dynamicInvocationAccumulator) latest(callID string) ToolInvocationReceipt {
+	if a == nil {
+		return ToolInvocationReceipt{}
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, entries := range [][]dynamicInvocationSample{a.recent, a.receipts} {
+		for _, sample := range slices.Backward(entries) {
+			if sample.callID == callID {
+				return sample.receipt
+			}
+		}
+	}
+	return ToolInvocationReceipt{}
 }
 
 func dynamicInvocationDiagnosticsReporter(c *Coordinator, transcript *taskTranscript, evidence *toolCallEvidence, agentName, todoID string) dynamicToolInvocationDiagnostics {
@@ -483,7 +513,7 @@ func dynamicInvocationDiagnosticsReporter(c *Coordinator, transcript *taskTransc
 			if transcript != nil {
 				// Evidence binding needs complete arguments, including targets
 				// that extend beyond the operator/retry preview.
-				_ = transcript.RecordToolCall(event.ToolCallID, event.LogicalTool, input)
+				_ = transcript.RecordToolCall(utils.RedactSecrets(event.ToolCallID), event.LogicalTool, input)
 			}
 			audit.LogToolCall(agentName, event.LogicalTool, boundedInput, event.ToolCallID)
 			c.report(c.newEvent("tool_call").withAgent(agentName).withTodoID(todoID).withTool(event.LogicalTool, boundedInput))
@@ -506,7 +536,7 @@ func dynamicInvocationDiagnosticsReporter(c *Coordinator, transcript *taskTransc
 				// errors also reach this reporter, so bound redacted evidence
 				// independently of the operator/retry preview.
 				transcriptResult, _, _ := boundDynamicToolOutput(utils.RedactSecrets(result))
-				_ = transcript.RecordToolResult(event.ToolCallID, event.LogicalTool, transcriptResult, isError)
+				_ = transcript.RecordToolResult(utils.RedactSecrets(event.ToolCallID), event.LogicalTool, transcriptResult, isError)
 			}
 			audit.LogToolResult(agentName, event.LogicalTool, boundedResult, isError, event.ToolCallID)
 			c.report(c.newEvent("tool_result").withAgent(agentName).withTodoID(todoID).withToolResult(event.LogicalTool, boundedResult))

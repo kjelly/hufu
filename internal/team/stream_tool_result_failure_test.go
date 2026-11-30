@@ -329,6 +329,14 @@ func TestFantasySubmitResultLoopRepairsWithoutWorkerReplay(t *testing.T) {
 	if got.ExecutionReceipt.StepBudget.Used != maxRepeatedSubmitResultFailures {
 		t.Fatalf("receipt lost executed steps: %#v", got.ExecutionReceipt.StepBudget)
 	}
+	loop := got.ExecutionReceipt.ToolLoop
+	if loop == nil || loop.Reason != "repeated_protocol_rejection" || loop.Threshold != maxRepeatedSubmitResultFailures ||
+		loop.Count != maxRepeatedSubmitResultFailures || len(loop.Results) != maxRepeatedSubmitResultFailures ||
+		loop.ProtocolFailureFingerprint == "" || loop.ArgumentsFingerprint != "" ||
+		loop.TriggerCallID != loop.Results[len(loop.Results)-1].CallID {
+		t.Fatalf("protocol repair did not retain the rejection decision: %#v", loop)
+	}
+
 	if len(prompts) != 1 || !strings.Contains(prompts[0], "Runtime validation error") || !strings.Contains(prompts[0], "/value: got number, want string") {
 		t.Fatalf("repair lost schema failure evidence: %q", prompts)
 	}

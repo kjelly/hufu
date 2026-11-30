@@ -64,6 +64,7 @@ type toolLoopError struct {
 	toolName         string
 	rejectedAttempts int
 	successfulCalls  int
+	evidence         *ToolLoopEvidence
 	class            TaskFailureClass
 }
 
@@ -84,7 +85,7 @@ func (e *toolLoopError) FailureClassOverride() TaskFailureClass {
 	return e.class
 }
 
-func newToolLoopError(agentName, toolName string, rejectedAttempts int) error {
+func newToolLoopError(agentName, toolName string, rejectedAttempts int) *toolLoopError {
 	class := FailureExecution
 	if toolName == submitResultToolName {
 		class = FailureProtocol
@@ -97,7 +98,7 @@ func newToolLoopError(agentName, toolName string, rejectedAttempts int) error {
 	}
 }
 
-func newSuccessfulToolLoopError(agentName, toolName string, successfulCalls int) error {
+func newSuccessfulToolLoopError(agentName, toolName string, successfulCalls int) *toolLoopError {
 	return &toolLoopError{
 		agentName:       agentName,
 		toolName:        toolName,

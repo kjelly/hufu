@@ -47,6 +47,49 @@ func TestCompareCanonicalProjectionMatchesCurrentTaskEvent(t *testing.T) {
 	}
 }
 
+func TestCompareCanonicalProjectionChecksToolLoopEvidence(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name     string
+		evidence bool
+		mutate   func(*ExecutionReceipt)
+	}{
+		{name: "legacy"},
+		{name: "matching", evidence: true},
+		{name: "changed outcome", evidence: true, mutate: func(r *ExecutionReceipt) { r.ToolLoop.Results[0].CallID = "different" }},
+		{name: "missing evidence", evidence: true, mutate: func(r *ExecutionReceipt) { r.ToolLoop = nil }},
+		{name: "changed stop reason", evidence: true, mutate: func(r *ExecutionReceipt) { r.WorkStopReason = "" }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			receipt := &ExecutionReceipt{TaskID: "task-1", Attempt: 1, ExitCode: new(0)}
+			item := &TodoItem{ID: "task-1", Agent: "worker", Desc: "read report", Status: TaskDone, ExecutionReceipt: receipt}
+			if tt.evidence {
+				receipt.WorkStopReason = workStopToolLoop
+				receipt.ToolLoop = &ToolLoopEvidence{
+					ToolName: "view", TriggerCallID: "trigger", Reason: "repeated_failure", Count: 2, Threshold: 2,
+					Results: []ToolLoopResult{{CallID: "first"}, {CallID: "second"}},
+				}
+			}
+			payload, err := taskTransitionPayloadJSON(item)
+			if err != nil {
+				t.Fatal(err)
+			}
+			events := []RunEvent{
+				{SchemaVersion: eventStoreSchemaVersion, Type: string(EventTaskStarted), TaskID: item.ID, Payload: []byte(`{"id":"task-1","desc":"read report"}`)},
+				{SchemaVersion: eventStoreSchemaVersion, Type: string(EventTaskCompleted), TaskID: item.ID, Payload: payload},
+			}
+			live := NewSession()
+			live.Tasks = []*TodoItem{item}
+			if tt.mutate != nil {
+				tt.mutate(receipt)
+			}
+			if err := CompareCanonicalProjection(live, events); (err != nil) != (tt.mutate != nil) {
+				t.Fatalf("projection comparison error = %v", err)
+			}
+		})
+	}
+}
+
 func TestCompareCanonicalProjectionReportsMismatch(t *testing.T) {
 	t.Parallel()
 	live := NewSession()

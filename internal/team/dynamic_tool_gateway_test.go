@@ -210,7 +210,7 @@ func TestDynamicToolGatewayInvocationReceiptAndUTF8Truncation(t *testing.T) {
 	var events []StatusEvent
 	c.SetStatusReporter(func(event StatusEvent) { events = append(events, event) })
 	ctx := gatewayTestContext(t, c, dynamicToolGatewayName, target.Name)
-	ctx = withDynamicToolInvocationSink(ctx, accumulator.record, dynamicInvocationDiagnosticsReporter(c, transcript, evidence, "worker", todoID))
+	ctx = withDynamicToolInvocationSink(ctx, accumulator, dynamicInvocationDiagnosticsReporter(c, transcript, evidence, "worker", todoID))
 	valid := `{"action":"call","target":"github__get_issue","arguments":{"owner":"kjelly","issue_number":1,"labels":[],"metadata":{"open":true}}}`
 	response, err := gateway.Run(ctx, fantasy.ToolCall{ID: "logical-call", Input: valid})
 	if err != nil || response.IsError || len(response.Content) > maxDynamicGatewayOutputBytes || !strings.Contains(response.Content, "truncated by hufu") {
@@ -474,5 +474,26 @@ func TestDynamicGatewayKeepsProviderDigestStableAndLogicalDigestDistinct(t *test
 	}
 	if oneProvider != twoProvider || oneLogical == twoLogical {
 		t.Fatalf("provider digests %q/%q logical digests %q/%q", oneProvider, twoProvider, oneLogical, twoLogical)
+	}
+}
+
+func TestDynamicInvocationLookupIncludesOmittedRawIDs(t *testing.T) {
+	t.Parallel()
+	accumulator := newDynamicInvocationAccumulator(1)
+	ctx := withDynamicToolInvocationSink(t.Context(), accumulator, nil)
+	const oldID = "old"
+	const rawID = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	for _, id := range []string{oldID, rawID} {
+		reportDynamicToolInvocation(ctx, DynamicToolInvocationEvent{
+			Phase: "finished", GatewayTool: dynamicToolGatewayName, LogicalTool: "source",
+			ToolCallID: id, DescriptorSHA256: "descriptor", ReasonCode: "reason",
+		}, "", "")
+	}
+	results, omitted := accumulator.snapshot()
+	result := toolLoopResult(ctx, rawID, dynamicToolGatewayName)
+	if omitted != 1 || len(results) != 1 || results[0].ToolCallID != oldID || result.CallID == rawID ||
+		result.CallID == "" || result.LogicalTool != "source" || result.DescriptorSHA256 != "descriptor" ||
+		result.ReasonCode != "reason" {
+		t.Fatalf("unexpected bounded invocation or correlation: omitted=%d results=%#v loop=%#v", omitted, results, result)
 	}
 }

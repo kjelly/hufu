@@ -1,6 +1,7 @@
 package inspect
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -185,7 +186,13 @@ type replayTaskProjection struct {
 	ExecutionTarget   string
 	ExecutionTopology []string
 	RecoveryState     string
-	Receipts          []string
+	Receipts          []replayReceiptProjection
+}
+
+type replayReceiptProjection struct {
+	Identity       string
+	WorkStopReason string
+	ToolLoop       *team.ToolLoopEvidence
 }
 
 func compareTaskProjections(expected, actual []*team.TodoItem) []string {
@@ -224,7 +231,7 @@ func replayTasksByID(items []*team.TodoItem) (map[string]replayTaskProjection, [
 		for _, target := range item.ExecutionTopology {
 			topology = append(topology, target.String())
 		}
-		receipts := make([]string, 0, len(item.ExecutionReceipts))
+		receipts := make([]replayReceiptProjection, 0, len(item.ExecutionReceipts))
 		for _, receipt := range item.ExecutionReceipts {
 			exitCode := "unavailable"
 			if receipt.ExitCode != nil {
@@ -234,9 +241,15 @@ func replayTasksByID(items []*team.TodoItem) (map[string]replayTaskProjection, [
 			if receipt.VerifyResult != nil {
 				verification = fmt.Sprintf("%d:%s", receipt.VerifyResult.ExitCode, safeOpaqueRef(receipt.VerifyResult.Fingerprint))
 			}
-			receipts = append(receipts, fmt.Sprintf("%d:%s:%s:%s:%s:%s", receipt.Attempt, safeOpaqueRef(receipt.ModelExecutionID), safeOpaqueRef(receipt.ProducerID), boundedCode(receipt.Backend), exitCode, verification))
+			receipts = append(receipts, replayReceiptProjection{
+				Identity:       fmt.Sprintf("%d:%s:%s:%s:%s:%s", receipt.Attempt, safeOpaqueRef(receipt.ModelExecutionID), safeOpaqueRef(receipt.ProducerID), boundedCode(receipt.Backend), exitCode, verification),
+				WorkStopReason: receipt.WorkStopReason,
+				ToolLoop:       receipt.ToolLoop,
+			})
 		}
-		slices.Sort(receipts)
+		slices.SortStableFunc(receipts, func(a, b replayReceiptProjection) int {
+			return cmp.Compare(a.Identity, b.Identity)
+		})
 		candidateHash := ""
 		if item.ResultCandidate != nil {
 			candidateHash = item.ResultCandidate.SHA256
