@@ -1484,6 +1484,19 @@ retryLoop:
 			receipt.RepairProvenance = &RepairProvenance{FailureReason: receipt.WorkSubmissionFailure, Error: repairValidationError(steps)}
 		}
 		receipt.ToolInvocations, receipt.ToolInvocationsTruncated = dynamicInvocations.snapshot()
+		if loop, ok := errors.AsType[*toolLoopError](err); ok && loop.evidence != nil {
+			receipt.ToolLoop = loop.evidence
+			for i, result := range receipt.ToolLoop.Results {
+				for _, invocation := range receipt.ToolInvocations {
+					if result.CallID == invocation.ToolCallID {
+						receipt.ToolLoop.Results[i].LogicalTool = invocation.LogicalTool
+						receipt.ToolLoop.Results[i].DescriptorSHA256 = invocation.DescriptorSHA256
+						receipt.ToolLoop.Results[i].ReasonCode = invocation.ReasonCode
+						break
+					}
+				}
+			}
+		}
 		if c.toolSequenceObservable(attemptTarget) {
 			receipt.ToolSequence = toolSequenceRecord(executedCalls.snapshot())
 		}
@@ -4294,11 +4307,28 @@ type lastToolCallEntry struct {
 	toolName             string
 	inputFingerprint     string
 	consecutiveSuccesses int
+	results              []ToolLoopResult
+}
+
+func (e *lastToolCallEntry) evidence(call fantasy.ToolCallContent, reason string, count, threshold int) *ToolLoopEvidence {
+	return &ToolLoopEvidence{
+		ToolName: utils.RedactSecrets(e.toolName), ArgumentsFingerprint: hashContentKey(e.inputFingerprint),
+		TriggerCallID: utils.RedactSecrets(call.ToolCallID), Reason: reason, Count: count, Threshold: threshold,
+		Results: slices.Clone(e.results),
+	}
+}
+
+func (e *lastToolCallEntry) recordResult(callID string) {
+	if len(e.results) == maxRepeatedSuccessfulToolCalls {
+		e.results = e.results[1:]
+	}
+	e.results = append(e.results, ToolLoopResult{CallID: utils.RedactSecrets(callID), FinishedAt: time.Now().UTC()})
 }
 
 const (
 	maxRepeatedSubmitResultFailures = 3
 	maxRepeatedSuccessfulToolCalls  = 3
+	maxRepeatedFailedToolCalls      = 2
 )
 
 func toolCallInputFingerprint(input string) string {
@@ -5165,13 +5195,17 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 			pendingToolStarted[tc.ToolCallID] = time.Now().UTC()
 			inputFingerprint := toolCallInputFingerprint(tc.Input)
 			if lastToolCall != nil && lastToolCall.toolName == tc.ToolName && lastToolCall.inputFingerprint == inputFingerprint {
-				if consecutiveErrCount >= 2 {
+				if consecutiveErrCount >= maxRepeatedFailedToolCalls {
+					loop := newToolLoopError(agentName, tc.ToolName, consecutiveErrCount)
+					loop.evidence = lastToolCall.evidence(tc, "repeated_failure", consecutiveErrCount, maxRepeatedFailedToolCalls)
 					loopDetectMu.Unlock()
-					return newToolLoopError(agentName, tc.ToolName, consecutiveErrCount)
+					return loop
 				}
 				if lastToolCall.consecutiveSuccesses >= maxRepeatedSuccessfulToolCalls {
+					loop := newSuccessfulToolLoopError(agentName, tc.ToolName, lastToolCall.consecutiveSuccesses)
+					loop.evidence = lastToolCall.evidence(tc, "repeated_success", lastToolCall.consecutiveSuccesses, maxRepeatedSuccessfulToolCalls)
 					loopDetectMu.Unlock()
-					return newSuccessfulToolLoopError(agentName, tc.ToolName, lastToolCall.consecutiveSuccesses)
+					return loop
 				}
 			} else {
 				lastToolCall = &lastToolCallEntry{
@@ -5244,12 +5278,19 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 			delete(pendingToolStarted, tr.ToolCallID)
 			if tracked && lastToolCall != nil && lastToolCall.toolName == tr.ToolName && lastToolCall.inputFingerprint == toolCallInputFingerprint(callInput) {
 				if isErrResult {
+					if lastToolCall.consecutiveSuccesses > 0 {
+						lastToolCall.results = lastToolCall.results[:0]
+					}
 					consecutiveErrCount++
 					lastToolCall.consecutiveSuccesses = 0
 				} else {
+					if consecutiveErrCount > 0 {
+						lastToolCall.results = lastToolCall.results[:0]
+					}
 					consecutiveErrCount = 0
 					lastToolCall.consecutiveSuccesses++
 				}
+				lastToolCall.recordResult(tr.ToolCallID)
 			}
 			submissionFailure := submissionFailureMetadata(tr.ClientMetadata)
 			if tr.ToolName == submitResultToolName && tracked && submissionFailure != ignoredSiblingSubmission && submissionFailure != submissionNeedsArtifactRead {

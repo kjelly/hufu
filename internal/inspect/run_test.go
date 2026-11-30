@@ -102,6 +102,7 @@ func TestProjectTaskUsesAttemptAnchoredTargetsAndBothTranscriptRefs(t *testing.T
 		RunID: "run-1", TaskID: "task-1", Attempt: 1, Backend: "ollama",
 		ModelExecutionID: "execution-fast", ProducerID: "worker", ExitCode: &exitCode,
 		TranscriptRef: "task-transcript", ProviderTranscriptRef: "provider-transcript",
+		ToolLoop: &team.ToolLoopEvidence{TriggerCallID: "trigger-call", Reason: "repeated_success"},
 	}
 	second := team.ExecutionReceipt{
 		RunID: "run-1", TaskID: "task-1", Attempt: 2, Backend: "ollama",
@@ -123,6 +124,9 @@ func TestProjectTaskUsesAttemptAnchoredTargetsAndBothTranscriptRefs(t *testing.T
 	data := projectTaskWithEvents(item, query, events)
 	if len(data.Attempts) != 2 || data.Attempts[0].ExecutionTarget != "ollama/fast" || data.Attempts[1].ExecutionTarget != "ollama/strong" {
 		t.Fatalf("attempt targets = %#v", data.Attempts)
+	}
+	if loop := data.Attempts[0].ToolLoop; loop == nil || loop.TriggerCallID != "trigger-call" || data.Attempts[1].ToolLoop != nil {
+		t.Fatalf("loop evidence attached to wrong attempt: %#v", data.Attempts)
 	}
 	for _, ref := range []string{"task-transcript", "provider-transcript"} {
 		if !slices.Contains(data.ArtifactRefs, ref) {

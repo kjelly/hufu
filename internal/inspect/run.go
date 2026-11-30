@@ -132,6 +132,8 @@ type AttemptData struct {
 	VerificationStatus string `json:"verification_status"`
 	VerificationRef    string `json:"verification_ref,omitempty"`
 	Winning            bool   `json:"winning,omitzero"`
+
+	ToolLoop *team.ToolLoopEvidence `json:"tool_loop,omitempty"`
 	// Recovery compares the attempt with the previous attempt of the same
 	// task occurrence; it is nil when no observation was recorded.
 	Recovery *AttemptRecoveryData `json:"recovery,omitempty"`
@@ -556,6 +558,7 @@ func projectTaskWithEvents(item *team.TodoItem, query InspectQuery, events []Ind
 		}
 		attempt := AttemptData{
 			WorkStopReason:     receipt.WorkStopReason,
+			ToolLoop:           receipt.ToolLoop,
 			Recovery:           recovery[attemptReceiptKey(receipt.RunID, receipt.TaskID, receipt.Attempt, receipt.ModelExecutionID)],
 			Attempt:            receipt.Attempt,
 			ModelExecutionID:   receipt.ModelExecutionID,
