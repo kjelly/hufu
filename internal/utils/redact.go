@@ -340,14 +340,17 @@ func learnedSecretMatch(value string) credentialMatch {
 // learnableSecretValue filters candidates for value-based redaction.
 // A false positive can rewrite unrelated diagnostics.
 func learnableSecretValue(raw string) string {
-	// Model prose quotes code with Markdown backticks, so `install.go` or
-	// `1048576` arrives with a backtick stuck to one end. No credential
-	// starts or ends with one, and leaving it on hides the value's shape.
-	value := strings.Trim(unquoteSecretValue(raw), "`")
+	value := credentialCandidateValue(raw)
 	if !isLearnableSecret(value) {
 		return ""
 	}
 	return value
+}
+
+func credentialCandidateValue(raw string) string {
+	// Model prose quotes code with Markdown backticks, so a source token can
+	// arrive with a backtick on one or both ends.
+	return strings.Trim(unquoteSecretValue(raw), "`")
 }
 
 func learnSecretValue(raw string) {
@@ -450,16 +453,19 @@ var (
 	selectorChainRe = regexp.MustCompile(`^[A-Za-z_]+(?:\.[A-Za-z_]+)+$`)
 )
 
-// isSourceAfterProseLabel recognizes a source token followed by delimiters in
-// an unquoted colon label. An explicit assignment or quoted value has its own
-// value boundary, so punctuation in that value stays part of the credential.
+// isSourceAfterProseLabel recognizes a source token after a weak colon label.
+// Markdown code spans are presentation syntax here. Literal quotes and
+// assignments already establish a value boundary for their punctuation.
 func isSourceAfterProseLabel(prefix, value string) bool {
-	if !strings.HasSuffix(strings.TrimSpace(prefix), ":") || unquoteSecretValue(value) != value {
+	if !strings.HasSuffix(strings.TrimSpace(prefix), ":") ||
+		unquoteSecretValue(value) != value && !strings.HasPrefix(value, "`") {
 		return false
 	}
-	stem := strings.TrimRightFunc(value, func(r rune) bool {
+	trimPunctuation := func(r rune) bool {
 		return unicode.In(r, unicode.Terminal_Punctuation, unicode.Pe, unicode.Pf) || r == '…'
-	})
+	}
+	outer := strings.TrimRightFunc(value, trimPunctuation)
+	stem := strings.TrimRightFunc(credentialCandidateValue(outer), trimPunctuation)
 	return stem != value && !isLearnableSecret(stem)
 }
 

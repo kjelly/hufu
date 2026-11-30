@@ -80,11 +80,13 @@ func TestLearnedSecretRedactsNearCompleteIdentifierEcho(t *testing.T) {
 		{"password=SaturnHarborFixture?", "SaturnHarborFixture?"},
 		{"password=MercuryHarborFixture.", "MercuryHarborFixture."},
 		{`password: "JupiterHarborFixture?"`, "JupiterHarborFixture?"},
-		{`password: "SiriusHarborFixture;)"`, "SiriusHarborFixture;)"},
+		{`password: "SiriusHarborFixture;)".`, "SiriusHarborFixture;)"},
+		{`password: \"VenusHarborFixture?\"`, "VenusHarborFixture?"},
+		{`{"password":"RigelHarborFixture。"}`, "RigelHarborFixture。"},
 	} {
 		RedactSecrets(tc.keyed)
-		credential := tc.credential
-		for _, echo := range []string{credential, credential[:len(credential)-1], credential[:len(credential)-2]} {
+		credential := []rune(tc.credential)
+		for _, echo := range []string{tc.credential, string(credential[:len(credential)-1]), string(credential[:len(credential)-2])} {
 			if got := RedactSecrets("echo " + echo + " end"); got != "echo [REDACTED] end" {
 				t.Error("the previously learned credential echo was not fully redacted")
 			}
@@ -170,6 +172,16 @@ func TestLearnedSecretsDoNotRewriteEnvironmentVariableReferences(t *testing.T) {
 	// concerns only process-wide bare-value learning from source text.
 	if got := RedactSecrets("api_key: SERVICE_API_KEY"); strings.Contains(got, "SERVICE_API_KEY") {
 		t.Fatalf("keyed credential value escaped redaction: %q", got)
+	}
+	const identifier = "sourceCredentialDiscoveryValue"
+	for _, suffix := range []string{"", ".", "...", "…", ";", ":", ")", "。", "!", "?"} {
+		for _, token := range []string{identifier + suffix, "`" + identifier + "`" + suffix, "`" + identifier + suffix + "`."} {
+			RedactSecrets("api_key: " + token)
+			const laterIdentifier = "sourceCredentialDiscoveryValue is a public identifier"
+			if got := RedactSecrets(laterIdentifier); got != laterIdentifier {
+				t.Errorf("source token %q changed a later diagnostic", token)
+			}
+		}
 	}
 	RedactSecrets("api_key: ActualCredential123!")
 	if got := RedactSecrets("value was ActualCredential123!"); strings.Contains(got, "ActualCredential123!") {

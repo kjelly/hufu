@@ -68,17 +68,18 @@ func TestSecretRedactionScopeMasksMatchingJSONScalars(t *testing.T) {
 }
 
 func TestSecretRedactionScopePreservesPunctuatedSourceIdentifiers(t *testing.T) {
+	const diagnostic = `{"source":"stableCredentialDiscoveryCounter"}`
 	const identifier = "stableCredentialDiscoveryCounter"
-	for _, suffix := range []string{".", "...", ";", ":", ")", "。", "!", "?"} {
-		var scope SecretRedactionScope
-		scope.DiscoverText("api_key: " + identifier + suffix)
-		const diagnostic = `{"source":"stableCredentialDiscoveryCounter"}`
-		got, err := scope.RedactJSONCompact([]byte(diagnostic))
-		if err != nil || string(got) != diagnostic {
-			t.Errorf("source suffix %q changed a later diagnostic: %v", suffix, err)
+	for _, suffix := range []string{"", ".", "...", "…", ";", ":", ")", "。", "!", "?"} {
+		for _, token := range []string{identifier + suffix, "`" + identifier + "`" + suffix, "`" + identifier + suffix + "`."} {
+			var scope SecretRedactionScope
+			scope.DiscoverText("api_key: " + token)
+			got, err := scope.RedactJSONCompact([]byte(diagnostic))
+			if err != nil || string(got) != diagnostic {
+				t.Errorf("source token %q changed a later diagnostic: %v", token, err)
+			}
 		}
 	}
-
 	var scope SecretRedactionScope
 	scope.DiscoverText(`password: "ScopedHarborFixture?"`)
 	if got := scope.RedactText("echo ScopedHarborFixture end"); got != "echo [REDACTED] end" {
