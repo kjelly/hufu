@@ -27,7 +27,7 @@
           "minLength": 1,
           "maxLength": 8192,
           "description": "Exact WorksetBinding.bindings.key / ItemKey: unit- followed by four digits or supplemental supplement-0000 through supplement-0007; never the Workset ID.",
-          "pattern": "^(unit-[0-9]{4}|supplement-000[0-7])$"
+          "pattern": "^(unit-[01][0-9]{3}|supplement-000[0-7])$"
         },
         "supplement_origin_task_id": {"type": "string", "minLength": 1, "maxLength": 8192},
         "supplement_origin_gap_index": {"type": "string", "pattern": "^([0-9]|[12][0-9]|3[01])$"},

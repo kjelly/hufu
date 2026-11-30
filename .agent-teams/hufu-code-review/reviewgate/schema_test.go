@@ -173,7 +173,7 @@ func TestReviewSchemasPreserveBoundedSupplementIdentities(t *testing.T) {
 	}{
 		{"review-v1.json", false}, {"documentation-review-v1.json", false}, {"critique-v1.json", false},
 		{"critique-v2.json", false}, {"report-v1.json", false}, {"report-v2.json", false},
-		{"review-v2.json", true}, {"documentation-review-v2.json", true}, {"critique-v3.json", true},
+		{"review-v2.json", true}, {"documentation-review-v2.json", true}, {"critique-v3.json", true}, {"supplement-review-v2.json", true},
 	} {
 		t.Run(tc.filename, func(t *testing.T) {
 			_, document := contractSchema(t, tc.filename)
@@ -191,6 +191,10 @@ func TestReviewSchemasPreserveBoundedSupplementIdentities(t *testing.T) {
 				review["workset_key"] = key
 				if strings.HasPrefix(tc.filename, "documentation-review-") {
 					review["lens"] = "documentation"
+				}
+				if tc.filename == "supplement-review-v2.json" {
+					review["supplement_origin_task_id"] = "4"
+					review["supplement_origin_gap_index"] = "0"
 				}
 				valid := key == "unit-0000" || key == "unit-0031" || key == "supplement-0000" || key == "supplement-0007" ||
 					tc.largeWorkset && (key == "unit-0032" || key == "unit-1999")

@@ -417,7 +417,11 @@ func (c *Coordinator) executeTask(parentCtx context.Context, task TaskDef, todoI
 		agentTimeout = 600 * time.Second
 	}
 
-	maxAttempts := c.effectiveWorkerMaxAttempts(agentDef)
+	priorWorksetRetry := priorWorksetRetryPause(c.todoItemByID(todoID))
+	maxAttempts := c.effectiveWorkerMaxAttempts(agentDef) - priorWorksetRetry.AttemptsUsed
+	if maxAttempts < 1 {
+		return "", fmt.Errorf("workset occurrence has exhausted its worker retry budget")
+	}
 
 	expectedStatus := TaskPending
 	if item := c.todoItemByID(todoID); item != nil && (item.Status == TaskPlanned || item.Source == TaskSourceSubagent && item.Status == TaskInProgress) {
@@ -653,7 +657,7 @@ func (c *Coordinator) executeTask(parentCtx context.Context, task TaskDef, todoI
 	// lastFingerprint tracks the previous attempt's failure fingerprint
 	// so DecideRecovery can detect repeated failures via normalised digest
 	// comparison (§6.1) rather than raw err.Error() equality.
-	var lastFingerprint string
+	lastFingerprint := priorWorksetRetry.Fingerprint
 	// Retry-context tracking (§6.1: retry prompt must include class,
 	// evidence, prior command/exit, and explicit mutable fields).
 	var lastClass TaskFailureClass      // previous attempt's failure class
@@ -2430,9 +2434,8 @@ retryLoop:
 		if receipt.ExitCode == nil || *receipt.ExitCode == 0 {
 			receipt.ExitCode = new(1)
 		}
-		var failedReceiptErr error
 		if c.taskTracker != nil && c.taskTracker.TodoList() != nil {
-			failedReceiptErr = c.setAttemptReceipt(todoID, &receipt)
+			_ = c.setAttemptReceipt(todoID, &receipt)
 		}
 		c.recordAttemptUsage(todoID, attempt, usageWithProgressTokens(steps, attemptTokens))
 		// Classify the current attempt's failure using structured inputs
@@ -2597,11 +2600,20 @@ retryLoop:
 				c.toolSequenceObservable(attemptTarget) && !slices.ContainsFunc(executedCalls.snapshot(), func(call executedToolCall) bool {
 				return !c.readOnlyToolCall(call.name, call.input)
 			}) {
-				closeTranscript()
-				if failedReceiptErr != nil {
-					return "", fmt.Errorf("preserve paused workset attempt: %w", failedReceiptErr)
+				receipt.WorksetRetryPause = WorksetRetryPause{
+					AttemptsUsed: priorWorksetRetry.AttemptsUsed + retryAttempt,
+					Fingerprint:  currentFingerprint,
 				}
-				return "", c.pauseWorksetForBudget(parentCtx, attemptIdentity, output, errWorksetRetryWallClock)
+				closeTranscript()
+				if saveErr := c.setAttemptReceipt(todoID, &receipt); saveErr != nil {
+					return "", fmt.Errorf("preserve paused workset attempt: %w", saveErr)
+				}
+				paused := TaskPaused
+				if saveErr := c.persistFailureWithOutput(agentName, taskDesc, todoID, c.FailureDetail(err, ""), RetryWorker, currentClass, &paused, output); saveErr != nil {
+					return "", saveErr
+				}
+				c.startWorkflowBudgetDrain(errWorksetRetryWallClock.Error())
+				return "", errors.Join(errWorksetRetryWallClock, err)
 			}
 			disposition = RetryNone
 			reason = "invocation wall-clock budget exhausted; workset stopped dispatching"

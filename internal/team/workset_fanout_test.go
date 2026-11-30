@@ -29,23 +29,30 @@ func writeWorksetManifest(t *testing.T, workspace string, content string) string
 
 func TestWorksetBudgetStopResumesPendingOccurrences(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		pauseError error
+		name        string
+		pauseError  error
+		resumeError error
+		maxRetries  int
 	}{
-		{"unstarted leaves", nil},
-		{"quota wait and concurrent queue", errProviderRecoveryWallClock},
-		{"retryable failure and concurrent queue", errors.New("read-only work failed transiently")},
+		{"unstarted leaves", nil, nil, 0},
+		{"quota wait and concurrent queue", errProviderRecoveryWallClock, nil, 0},
+		{"retryable failure and concurrent queue", errors.New("read-only work failed transiently"), nil, 0},
+		{"remaining retry budget", errors.New("read-only work failed transiently"), errors.New("second independent worker failure"), 1},
+		{"repeated failure fingerprint", errors.New("read-only work failed transiently"), errors.New("read-only work failed transiently"), 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			testWorksetBudgetStopResumesPendingOccurrences(t, tc.pauseError)
+			testWorksetBudgetStopResumesPendingOccurrences(t, tc.pauseError, tc.resumeError, tc.maxRetries)
 		})
 	}
 }
 
-func testWorksetBudgetStopResumesPendingOccurrences(t *testing.T, pauseError error) {
+func testWorksetBudgetStopResumesPendingOccurrences(t *testing.T, pauseError, resumeError error, maxRetries int) {
 	t.Helper()
 	const concurrency, leafCount = 3, 7
 	c, store := newDrainedWorkflow(t, concurrency, true)
+	if maxRetries > 0 {
+		c.session.Agents["worker"].MaxRetries = maxRetries
+	}
 	c.wrapUp.Store(0)
 	c.reportStatus = func(StatusEvent) {}
 	c.sessionTime = time.Now().Add(-2 * time.Second)
@@ -108,7 +115,11 @@ func testWorksetBudgetStopResumesPendingOccurrences(t *testing.T, pauseError err
 		if pausedLeaf == nil || pausedLeaf.ExecutionReceipt == nil || pausedLeaf.ExecutionReceipt.Succeeded() {
 			t.Fatal("paused work did not retain a failed attempt receipt")
 		}
-		testMixedWorksetSecondCutoff(t, ctx, c, before, pausedLeaf, pending)
+		if resumeError != nil {
+			testFailedWorksetRetryStaysTerminal(t, ctx, c, before, pausedLeaf, pauseError, resumeError)
+		} else {
+			testMixedWorksetSecondCutoff(t, ctx, c, before, pausedLeaf, pending)
+		}
 		return
 	}
 	rejected, idleWorker := resumeWorksetTestCoordinator(t, c, ReduceToSessionData(before), concurrency, "rejected-workset-resume")
@@ -149,6 +160,42 @@ func testWorksetBudgetStopResumesPendingOccurrences(t *testing.T, pauseError err
 		}
 		if event.Type == string(EventTaskCreated) || event.Type == agent.EventDecisionAdmitted {
 			t.Fatalf("resume appended %s for task %s attempt %d in run %s, event %s", event.Type, event.TaskID, event.Attempt, event.RunID, event.ID)
+		}
+	}
+}
+
+func testFailedWorksetRetryStaysTerminal(t *testing.T, ctx context.Context, initial *Coordinator, history []RunEvent, paused *TodoItem, pauseError, resumeError error) {
+	t.Helper()
+	if paused.FailureEvent == nil || !strings.Contains(paused.Detail, pauseError.Error()) ||
+		paused.ExecutionReceipt.WorksetRetryPause.AttemptsUsed != 1 || paused.ExecutionReceipt.WorksetRetryPause.Fingerprint == "" {
+		t.Fatalf("pause lost canonical failed-attempt evidence: detail=%q receipt=%+v", paused.Detail, paused.ExecutionReceipt.WorksetRetryPause)
+	}
+	sealed := ReduceToSessionData(history)
+	resumed, _ := resumeWorksetTestCoordinator(t, initial, sealed, 3, "resumed-failed-workset")
+	resumed.sessionTime = time.Now().Add(-2 * time.Second)
+	var attempts atomic.Int32
+	resumed.workerAgentOverride = scriptWorker(scriptedTurn{stream: func(ctx context.Context, _ fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
+		if id, _ := ctx.Value(todoIDKey{}).(string); id == paused.ID {
+			resumed.SetBudget(1, 0)
+			attempts.Add(1)
+			return nil, resumeError
+		}
+		return textAgentResult("reviewed"), nil
+	}})
+	_, _ = resumed.ResumeInterruptedTasks(WithSessionResume(ctx))
+	current := todoByID(t, resumed, paused.ID)
+	if attempts.Load() != 1 || current.Status != TaskError && current.Status != TaskBlocked ||
+		current.FailureEvent == nil || !strings.Contains(current.Detail, resumeError.Error()) {
+		t.Fatalf("resumed failure did not become terminal: calls=%d status=%s detail=%s", attempts.Load(), current.Status, current.Detail)
+	}
+	oldReceipt := latestExecutionReceiptWithTranscript(current, paused.ExecutionReceipt.RunID)
+	if oldReceipt == nil || !sameCanonicalEvidence(oldReceipt, paused.ExecutionReceipt) ||
+		current.ExecutionReceipt == nil || current.ExecutionReceipt.Succeeded() || current.ExecutionReceipt.RunID != resumed.executionRunID {
+		t.Fatal("resume lost either failed-attempt receipt")
+	}
+	for _, item := range sealed.Tasks {
+		if item.Status == TaskDone && !sameCanonicalEvidence(item.ExecutionReceipt, todoByID(t, resumed, item.ID).ExecutionReceipt) {
+			t.Fatalf("resume reopened an accepted sibling %s", item.ID)
 		}
 	}
 }

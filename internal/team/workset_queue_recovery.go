@@ -84,6 +84,24 @@ func (c *Coordinator) parkUnenteredWorksetCollections(ctx context.Context, items
 
 var errWorksetRetryWallClock = errors.New("invocation wall-clock budget exhausted; workset worker retry paused")
 
+type WorksetRetryPause struct {
+	AttemptsUsed int    `json:"attempts_used"`
+	Fingerprint  string `json:"fingerprint"`
+}
+
+func priorWorksetRetryPause(item *TodoItem) WorksetRetryPause {
+	var prior WorksetRetryPause
+	if item == nil || item.WorksetBinding == nil {
+		return prior
+	}
+	for _, receipt := range item.ExecutionReceipts {
+		if receipt.OccurrenceAttempt == item.Retries+1 && receipt.WorksetRetryPause.AttemptsUsed > prior.AttemptsUsed {
+			prior = receipt.WorksetRetryPause
+		}
+	}
+	return prior
+}
+
 func (c *Coordinator) pauseWorksetForBudget(ctx context.Context, identity submitResultRuntimeIdentity, output string, cause error) error {
 	expected := TaskInProgress
 	if err := c.commitTaskTransition(ctx, identity.TaskID, &expected, identity.OccurrenceRevision, TaskPaused, cause.Error(), output, nil); err != nil {
@@ -94,7 +112,8 @@ func (c *Coordinator) pauseWorksetForBudget(ctx context.Context, identity submit
 }
 
 func pausedWorksetWorker(item *TodoItem) bool {
-	return item.Status == TaskPaused && (item.Detail == errWorksetRetryWallClock.Error() || item.Detail == errProviderRecoveryWallClock.Error())
+	return item.Status == TaskPaused && (item.Detail == errProviderRecoveryWallClock.Error() ||
+		item.ExecutionReceipt != nil && item.ExecutionReceipt.WorksetRetryPause.AttemptsUsed > 0 && item.FailureEvent != nil)
 }
 
 func (c *Coordinator) worksetBudgetStopped(taskID string, err error) bool {
@@ -106,7 +125,7 @@ func (c *Coordinator) worksetBudgetStopped(taskID string, err error) bool {
 		return false
 	}
 	if pausedWorksetWorker(item) {
-		return errors.Is(err, errWorksetRetryWallClock) && item.Detail == errWorksetRetryWallClock.Error() ||
+		return errors.Is(err, errWorksetRetryWallClock) && item.ExecutionReceipt != nil && item.ExecutionReceipt.WorksetRetryPause.AttemptsUsed > 0 ||
 			errors.Is(err, errProviderRecoveryWallClock) && item.Detail == errProviderRecoveryWallClock.Error()
 	}
 	return errors.Is(err, errProviderRecoveryWallClock) && item.Status == TaskInProgress &&

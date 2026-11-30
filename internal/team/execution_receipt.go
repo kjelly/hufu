@@ -173,6 +173,10 @@ type ToolInvocationReceipt struct {
 
 // ExecutionReceipt represents the execution provenance and metadata for a single task run attempt.
 type ExecutionReceipt struct {
+	// WorksetRetryPause carries the spent worker retry budget across a
+	// budget-stopped dispatch. Ordinary interruption and quota waits do
+	// not consume this budget.
+	WorksetRetryPause WorksetRetryPause `json:"workset_retry_pause,omitzero"`
 	// WorkStopReason distinguishes stopped work from normal return. Collection
 	// keeps the original work receipt (including its exit code) in its sealed
 	// work artifact; ExitCode here records the final attempt after collection.
