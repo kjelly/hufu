@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 )
 
 // SecretRedactor is the process-memory redaction boundary used by
@@ -425,10 +426,9 @@ func isLearnableSecret(value string) bool {
 			return false
 		}
 	}
-	// Prose can put a sentence-ending period immediately after a source
-	// identifier or file reference. Classify its source shape without the
-	// period, but keep the original bytes if the value qualifies as a secret.
-	source := strings.TrimSuffix(value, ".")
+	// A source token can end with sentence or closing punctuation. Use only
+	// its source shape for classification and retain the actual value bytes.
+	source := strings.TrimRightFunc(value, sourceTextTerminator)
 	if strings.HasPrefix(source, "/") || strings.HasPrefix(source, "./") || strings.HasPrefix(source, "../") || strings.HasPrefix(source, "~/") ||
 		strings.Contains(source, "://") || fileReferenceRe.MatchString(source) {
 		return false
@@ -450,6 +450,21 @@ var (
 	// keeps a JWT, whose base64 segments carry digits, learnable.
 	selectorChainRe = regexp.MustCompile(`^[A-Za-z_]+(?:\.[A-Za-z_]+)+$`)
 )
+
+func sourceTextTerminator(r rune) bool {
+	// An exclamation mark is also a common password suffix. An unquoted
+	// colon label has a separate prose check during text discovery.
+	return r != '!' && unicode.Is(unicode.Terminal_Punctuation, r) ||
+		unicode.In(r, unicode.Pe, unicode.Pf) || r == '…'
+}
+
+func isSourceAfterProseLabel(prefix, value string) bool {
+	if !strings.HasSuffix(strings.TrimSpace(prefix), ":") || unquoteSecretValue(value) != value {
+		return false
+	}
+	stem := strings.TrimRightFunc(value, func(r rune) bool { return r == '!' || sourceTextTerminator(r) })
+	return stem != value && !isLearnableSecret(stem)
+}
 
 // looksLikeSourceText reports a value whose shape says it is a word or a
 // piece of code that merely sits beside a credential-named key. Reviewing
@@ -527,6 +542,9 @@ func scanTextCredentialValues(content string, record func(string)) {
 			if len(match) == 3 {
 				if (re == secretKeyValueRe || re == secretJSONRe) &&
 					safeSecretMetadataValue(secretKeyFromPrefix(match[1]), unquoteSecretValue(match[2])) {
+					continue
+				}
+				if re == secretKeyValueRe && isSourceAfterProseLabel(match[1], match[2]) {
 					continue
 				}
 				// Authorization's value group captures the trailing quote

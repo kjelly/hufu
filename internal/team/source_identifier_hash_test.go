@@ -31,7 +31,9 @@ func TestAcceptedPayloadHashSurvivesLaterSourceIdentifierDiscovery(t *testing.T)
 	// public environment variable. It must not become a process-wide secret.
 	utils.RedactSecrets("api_key: DOCUMENT_API_KEY")
 	utils.RedactSecrets("api_key: `DOCUMENT_API_KEY`")
-	utils.RedactSecrets("api_key: defaultMaxReviewInputTokens.")
+	for _, suffix := range []string{".", "...", ";", ":", ")", "。", "!"} {
+		utils.RedactSecrets("api_key: defaultMaxReviewInputTokens" + suffix)
+	}
 	utils.RedactSecrets("Missing credential: fail-closed before any network call")
 	if keyAfter := taskTransitionEventKey(item); keyAfter != keyBefore {
 		t.Fatalf("unchanged task acquired a different event idempotency key: %q != %q", keyAfter, keyBefore)

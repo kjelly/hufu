@@ -66,3 +66,16 @@ func TestSecretRedactionScopeMasksMatchingJSONScalars(t *testing.T) {
 		t.Fatal("scalar redaction changed unrelated values or leaked a credential")
 	}
 }
+
+func TestSecretRedactionScopePreservesPunctuatedSourceIdentifiers(t *testing.T) {
+	const identifier = "stableCredentialDiscoveryCounter"
+	for _, suffix := range []string{".", "...", ";", ":", ")", "。", "!"} {
+		var scope SecretRedactionScope
+		scope.DiscoverText("api_key: " + identifier + suffix)
+		const diagnostic = `{"source":"stableCredentialDiscoveryCounter"}`
+		got, err := scope.RedactJSONCompact([]byte(diagnostic))
+		if err != nil || string(got) != diagnostic {
+			t.Errorf("source suffix %q changed a later diagnostic: %v", suffix, err)
+		}
+	}
+}

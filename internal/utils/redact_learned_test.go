@@ -74,11 +74,12 @@ func TestLearnedSecretRedactsProgressiveEcho(t *testing.T) {
 
 func TestLearnedSecretRedactsNearCompleteIdentifierEcho(t *testing.T) {
 	resetLearnedSecrets(t)
-	const credential = "QuasarHarborFixture1!"
-	RedactSecrets("password=" + credential)
-	for _, echo := range []string{credential, credential[:len(credential)-1], credential[:len(credential)-2]} {
-		if got := RedactSecrets("echo " + echo + " end"); got != "echo [REDACTED] end" {
-			t.Error("the previously learned credential echo was not fully redacted")
+	for _, credential := range []string{"QuasarHarborFixture1!", "PlutoHarborFixture!"} {
+		RedactSecrets("password=" + credential)
+		for _, echo := range []string{credential, credential[:len(credential)-1], credential[:len(credential)-2]} {
+			if got := RedactSecrets("echo " + echo + " end"); got != "echo [REDACTED] end" {
+				t.Error("the previously learned credential echo was not fully redacted")
+			}
 		}
 	}
 }
@@ -123,6 +124,11 @@ func TestLearnSecretValueRejectsNonCredentials(t *testing.T) {
 		{"english word", "requires"},
 		{"identifier", "requestTokens"},
 		{"sentence-final identifier", "defaultMaxReviewInputTokens."},
+		{"semicolon after an identifier", "defaultMaxReviewInputTokens;"},
+		{"colon after an identifier", "defaultMaxReviewInputTokens:"},
+		{"closing punctuation on identifier", "defaultMaxReviewInputTokens)"},
+		{"ellipsis after an identifier", "defaultMaxReviewInputTokens..."},
+		{"unicode terminal punctuation", "defaultMaxReviewInputTokens。"},
 		{"sentence-final selector", "cfg.ProviderAPIKey."},
 		{"sentence-final file reference", "docs/reference/action-providers.md."},
 		{"environment variable identifier", "SERVICE_API_KEY"},
@@ -151,6 +157,8 @@ func TestLearnedSecretsDoNotRewriteEnvironmentVariableReferences(t *testing.T) {
 	for _, source := range []string{
 		"api_key: SERVICE_API_KEY", "credential=provider_api_key", "api_key: `SERVICE_API_KEY`",
 		"api_key: defaultMaxReviewInputTokens.", "api_key: cfg.ProviderAPIKey.",
+		"api_key: defaultMaxReviewInputTokens;)", "api_key: cfg.ProviderAPIKey!",
+		"api_key: defaultMaxReviewInputTokens...",
 	} {
 		RedactSecrets(source)
 	}
