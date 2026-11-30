@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kjelly/hufu/internal/actionstate"
 	"github.com/kjelly/hufu/internal/agent"
 	"github.com/kjelly/hufu/internal/golangruntime"
 	"github.com/kjelly/hufu/internal/mcp"
@@ -390,7 +391,12 @@ func (p *commandActionProvider) Execute(ctx context.Context, action Action) (int
 	cmd := exec.CommandContext(ctx, p.command[0], p.command[1:]...)
 	cmd.Dir = p.dir
 	cmd.Stdin = bytes.NewReader(payload)
-	cmd.Env = actionCommandEnvironment(ctx)
+	env, cleanup, err := actionCommandEnvironment(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanup()
+	cmd.Env = env
 	stdout := newBoundedBuffer(1024 * 1024)
 	stderr := newActionProgressWriter(ctx)
 	cmd.Stdout = stdout
@@ -491,7 +497,12 @@ func (p *commandActionProvider) ResolveRunInput(ctx context.Context, request Run
 	cmd := exec.CommandContext(ctx, p.command[0], p.command[1:]...)
 	cmd.Dir = p.dir
 	cmd.Stdin = bytes.NewReader(payload)
-	cmd.Env = actionCommandEnvironment(ctx)
+	env, cleanup, err := actionCommandEnvironment(ctx, false)
+	if err != nil {
+		return RunInputResolverResponse{}, err
+	}
+	defer cleanup()
+	cmd.Env = env
 	stdout := newBoundedBuffer(maxRunInputResolverOutputBytes)
 	stderr := newBoundedBuffer(maxRunInputResolverDiagnosticBytes)
 	cmd.Stdout = stdout
@@ -556,7 +567,12 @@ func (p *golangActionProvider) run(ctx context.Context, payload []byte, outputLi
 		ctx, cancel = context.WithTimeout(ctx, p.timeout)
 		defer cancel()
 	}
-	result, err := p.execute(ctx, p.program, payload, actionCommandEnvironment(ctx), outputLimit, errorLimit)
+	env, cleanup, err := actionCommandEnvironment(ctx, true)
+	if err != nil {
+		return golangruntime.Result{}, err
+	}
+	defer cleanup()
+	result, err := p.execute(ctx, p.program, payload, env, outputLimit, errorLimit)
 	if err == nil {
 		return result, nil
 	}
@@ -573,18 +589,17 @@ func (p *golangActionProvider) run(ctx context.Context, payload []byte, outputLi
 	return result, fmt.Errorf("%s: %w", utils.RedactSecrets(detail), err)
 }
 
-func actionCommandEnvironment(ctx context.Context) []string {
-	env := os.Environ()
+func actionCommandEnvironment(ctx context.Context, trustedGo bool) ([]string, func(), error) {
 	actionEnv := ActionEnvironmentFromContext(ctx)
+	grant, cleanup, err := actionstate.PrepareRecoveryOrigins(actionEnv.Workspace, actionEnv.RunID, actionEnv.ActionInvocationID, actionEnv.RecoveredTaskRuns, trustedGo)
+	if err != nil {
+		return nil, nil, err
+	}
 	// Never inherit a caller-supplied recovery grant. Even an empty runtime
 	// grant replaces the parent process's value for every local adapter.
-	env = slices.DeleteFunc(env, func(entry string) bool { return strings.HasPrefix(entry, "HUFU_RECOVERED_TASK_RUNS=") })
-	origins := actionEnv.RecoveredTaskRuns
-	if origins == nil {
-		origins = map[string]string{}
-	}
-	encoded, _ := jsonv2.Marshal(origins, jsonv2.Deterministic(true))
-	env = append(env, "HUFU_RECOVERED_TASK_RUNS="+string(encoded))
+	const prefix = actionstate.RecoveryOriginsEnv + "="
+	env := slices.DeleteFunc(os.Environ(), func(entry string) bool { return strings.HasPrefix(entry, prefix) })
+	env = append(env, prefix+grant)
 	if actionEnv.Workspace != "" {
 		env = append(env, "HUFU_WORKSPACE="+actionEnv.Workspace)
 	}
@@ -609,7 +624,7 @@ func actionCommandEnvironment(ctx context.Context) []string {
 	if actionEnv.CatalogInvocationID != "" {
 		env = append(env, "HUFU_CATALOG_INVOCATION_ID="+actionEnv.CatalogInvocationID)
 	}
-	return env
+	return env, cleanup, nil
 }
 
 // ActionProviderError represents a provider execution error.

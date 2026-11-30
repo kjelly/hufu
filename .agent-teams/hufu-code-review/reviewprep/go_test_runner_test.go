@@ -25,7 +25,7 @@ func TestSnapshotGoTestsPreserveFullOutputAndSummarize(t *testing.T) {
 			// and an ending diagnostic that the old prefix-only buffer discarded.
 			body := "BEGIN\n" + strings.Repeat("diagnostic line\n", 12000) + "END\n"
 			writeFile(t, filepath.Join(root, "source"), body)
-			writeFile(t, filepath.Join(root, "go"), "#!/bin/sh\n/bin/cat source\nprintf 'STDERR-END\\n' >&2\nexit "+code+"\n")
+			writeFile(t, filepath.Join(root, "go"), "#!/bin/sh\nif [ -e full.log ]; then exit 87; fi\n/bin/cat source\nprintf 'STDERR-END\\n' >&2\nexit "+code+"\n")
 			if err := os.Chmod(filepath.Join(root, "go"), 0o700); err != nil {
 				t.Fatal(err)
 			}

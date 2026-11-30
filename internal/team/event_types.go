@@ -26,6 +26,7 @@ const (
 	EventTaskVerifying                           EventType = "task_verifying"
 	EventTaskPaused                              EventType = "task_paused"
 	EventTaskCompleted                           EventType = "task_completed"
+	EventTaskResultPayloadReconciled             EventType = "task_result_payload_reconciled"
 	EventTaskFailed                              EventType = "task_failed"
 	EventTaskBlocked                             EventType = "task_blocked"
 	EventTaskSkipped                             EventType = "task_skipped"
@@ -138,7 +139,7 @@ func (e EventType) String() string { return string(e) }
 // reducers intentionally ignore what they do not understand.
 func IsKnownEventType(eventType string) bool {
 	switch EventType(eventType) {
-	case EventArtifactReadCoverageObserved, EventHumanVerificationObserved:
+	case EventArtifactReadCoverageObserved, EventHumanVerificationObserved, EventTaskResultPayloadReconciled:
 		return true
 	case EventMediaInputAdmitted, EventTaskMediaBound, EventMediaProviderAdmitted, EventToolMediaPublished, EventMediaConsumerBound, EventTaskResultCandidate, EventTaskResultCollectionCheckpointed, EventProviderQuotaCooldown, EventRunStarted, EventRunFinished, EventWrapUpPhase, EventRunCancellationRequested,
 		EventDecisionArtifactObserved, EventArtifactEvidenceObserved, EventDecisionPrimitiveStarted, EventDecisionPrimitiveSettled, EventDecisionPrimitiveReused, EventControlDecisionObserved, EventRecoveryChangeObserved,

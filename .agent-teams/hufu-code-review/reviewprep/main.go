@@ -341,19 +341,21 @@ type routedWorkset struct {
 }
 
 type reviewSourceSnapshot struct {
-	root             string
-	identity         *repositorySnapshotManifest
-	revision         string
-	baseRevision     string
-	goIndex          []goSnapshotIndexEntry
-	goIndexErr       error
-	goIndexReady     bool
-	goPackagePaths   map[string]string
-	goReverseImports map[string]map[string]bool
-	goDependents     map[string]map[string]bool
-	frozenArtifact   artifact
-	frozenRoot       string
-	skipFrozenSource bool
+	root                string
+	identity            *repositorySnapshotManifest
+	revision            string
+	baseRevision        string
+	goIndex             []goSnapshotIndexEntry
+	goIndexErr          error
+	goIndexReady        bool
+	goPackagePaths      map[string]string
+	goReverseImports    map[string]map[string]bool
+	goDependents        map[string]map[string]bool
+	relatedGoPathsCache *relatedGoPathSelection
+	lastGoSyntax        *frozenGoSyntax
+	frozenArtifact      artifact
+	frozenRoot          string
+	skipFrozenSource    bool
 }
 
 type listedGoPackage struct {
@@ -446,7 +448,30 @@ func run(ctx context.Context, in io.Reader, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if count, ok := result.Outputs["item_count"].(int); request.Type == "prepare_review_workset" && ok && count > 32 {
+		return encodePreparedReviewAction(out, result)
+	}
 	return json.NewEncoder(out).Encode(result)
+}
+
+// The action runtime recomputes identities, hashes and byte counts when it
+// registers files. Publish the paths and types to avoid repeating the exact
+// content references already recorded in the workset manifest.
+func encodePreparedReviewAction(out io.Writer, result actionResult) error {
+	type declaration struct {
+		Path        string `json:"path"`
+		Kind        string `json:"kind"`
+		Description string `json:"description,omitempty"`
+	}
+	files := make([]declaration, 0, len(result.Artifacts))
+	for _, file := range result.Artifacts {
+		description := ""
+		if file.Kind == "workset_manifest" {
+			description = file.Description
+		}
+		files = append(files, declaration{Path: file.Path, Kind: file.Kind, Description: description})
+	}
+	return json.NewEncoder(out).Encode(map[string]any{"outputs": result.Outputs, "artifacts": files})
 }
 
 const maxRunInputRequestBytes = 512 * 1024
@@ -627,7 +652,7 @@ func Prepare(ctx context.Context, config Config) (result actionResult, resultErr
 	}()
 	applyConfigDefaults(&config)
 	// The trusted-static interpreter does not implement the min/max built-ins.
-	if config.Routing == routingDocumentation && config.MaxWorksetItems > 32 {
+	if config.Scope.Kind == "repository_snapshot" && config.Routing == routingDocumentation && config.MaxWorksetItems > 32 {
 		config.MaxWorksetItems = 32
 	}
 	if err := validateConfig(config); err != nil {
@@ -765,6 +790,45 @@ func Prepare(ctx context.Context, config Config) (result actionResult, resultErr
 		"total_diff_bytes": observed.TotalDiffBytes,
 		"total_diff_lines": observed.TotalDiffLines,
 	}, Artifacts: artifacts}, nil
+}
+
+// Large manifests carry the scheduler's exact fields and required-read spans.
+// The verified producer declarations supply paths, descriptions, and kinds.
+func encodeReviewWorkset(m manifest) ([]byte, error) {
+	if len(m.Items) <= 32 {
+		return json.MarshalIndent(m, "", "  ")
+	}
+	type input struct {
+		ID     string `json:"id"`
+		SHA256 string `json:"sha256"`
+		Bytes  int64  `json:"bytes"`
+	}
+	type assignment struct {
+		Key           string                       `json:"key"`
+		Bindings      map[string]string            `json:"bindings"`
+		TouchedPaths  []string                     `json:"touched_paths"`
+		Inputs        []input                      `json:"inputs"`
+		RequiredReads []tools.ArtifactReadCoverage `json:"required_reads"`
+	}
+	assignments := make([]assignment, 0, len(m.Items))
+	for _, item := range m.Items {
+		row := assignment{Key: item.Key, Bindings: item.Bindings, TouchedPaths: item.TouchedPaths, RequiredReads: item.RequiredReads}
+		for _, artifact := range item.Inputs {
+			row.Inputs = append(row.Inputs, input{ID: artifact.ID, SHA256: artifact.SHA256, Bytes: artifact.Bytes})
+		}
+		assignments = append(assignments, row)
+	}
+	encoded, err := json.Marshal(map[string]any{
+		"schema_version": m.SchemaVersion, "scope": m.Scope, "observed_budget": m.Observed, "range": m.Range, "changed_files": m.ChangedFiles, "items": assignments,
+	})
+	if err != nil {
+		return nil, err
+	}
+	const manifestLimit = 4 * 1024 * 1024
+	if len(encoded)+1 > manifestLimit {
+		return nil, fmt.Errorf("review workset manifest has %d bytes, above the %d byte runtime limit", len(encoded)+1, manifestLimit)
+	}
+	return encoded, nil
 }
 
 // VerifyReviewTests executes Go tests only inside an immutable snapshot of the
@@ -1194,7 +1258,7 @@ func writeRoutedWorkset(artifactRoot, outputDir string, r reviewRange, scope sco
 	partitionScope := scope
 	partitionScope.ObservedBudget = partitionObserved
 	m := manifest{SchemaVersion: manifestSchemaVersion, Scope: partitionScope, Observed: partitionObserved, Range: r, ChangedFiles: len(workset.paths), Items: items}
-	encoded, err := json.MarshalIndent(m, "", "  ")
+	encoded, err := encodeReviewWorkset(m)
 	if err != nil {
 		return artifact{}, nil, 0, fmt.Errorf("encode %s manifest: %w", workset.name, err)
 	}
@@ -3033,14 +3097,13 @@ func buildBatches(ctx context.Context, repo string, r reviewRange, diffPlan sele
 		}
 		lens := lensForPath(path)
 		for _, unit := range splitDiff([]byte(diff)) {
-			unitLines := bytes.Count(unit, []byte("\n"))
 			candidate := findBatch(batches, lens)
 			newPath := candidate == nil || !candidate.hasPath(path)
-			if candidate == nil || candidate.shouldFlush(len(unit), unitLines, newPath, config) {
+			if candidate == nil || candidate.shouldFlushUnit(path, unit, newPath, config) {
 				candidate = &batch{lens: lens, pathSeen: make(map[string]struct{})}
 				batches = append(batches, candidate)
 			}
-			candidate.add(path, unit, unitLines)
+			candidate.add(path, unit, bytes.Count(unit, []byte("\n")))
 		}
 	}
 
@@ -3249,13 +3312,39 @@ func (b *batch) shouldFlush(bytesToAdd, linesToAdd int, newPath bool, config Con
 }
 
 func (b *batch) add(path string, unit []byte, lines int) {
+	body := b.appendedDiffPart(path, unit)
 	b.parts = append(b.parts, batchPart{path: path, diff: unit, lines: lines})
-	b.diff.Write(unit)
-	b.lines += lines
+	b.diff.Write(body)
+	b.lines += lines - bytes.Count(unit[:len(unit)-len(body)], []byte("\n"))
 	if _, ok := b.pathSeen[path]; !ok {
 		b.pathSeen[path] = struct{}{}
 		b.paths = append(b.paths, path)
 	}
+}
+
+func (b *batch) shouldFlushUnit(path string, unit []byte, newPath bool, config Config) bool {
+	body := b.appendedDiffPart(path, unit)
+	return b.shouldFlush(len(body), bytes.Count(body, []byte("\n")), newPath, config)
+}
+
+// Each independently splittable hunk retains its complete file header. The
+// assembled patch only needs that header once for consecutive hunks from the
+// same file revision.
+func (b *batch) appendedDiffPart(path string, unit []byte) []byte {
+	if len(b.parts) == 0 || b.parts[len(b.parts)-1].path != path {
+		return unit
+	}
+	const headerMarker = "\n@@ "
+	previous := b.parts[len(b.parts)-1].diff
+	headerEnd := bytes.Index(unit, []byte(headerMarker))
+	if headerEnd < 0 {
+		return unit
+	}
+	previousEnd := bytes.Index(previous, []byte(headerMarker))
+	if previousEnd != headerEnd || !bytes.Equal(unit[:headerEnd], previous[:previousEnd]) {
+		return unit
+	}
+	return unit[headerEnd+1:]
 }
 
 func splitDiff(diff []byte) [][]byte {

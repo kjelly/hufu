@@ -16,7 +16,6 @@ import (
 )
 
 func TestCodexDelayedAcknowledgementCanBeInterruptedAfterCancel(t *testing.T) {
-	skipUnsupportedCodexIntegration(t)
 	gate := filepath.Join(t.TempDir(), "turn-start-reply")
 	server := startFakeCodexServer(t, []fakeCodexStep{
 		{ReplyGate: gate, Result: json.RawMessage(`{"turn":{"id":"late-turn"}}`)}, {},
@@ -62,7 +61,6 @@ func TestCodexDelayedAcknowledgementCanBeInterruptedAfterCancel(t *testing.T) {
 }
 
 func TestCodexAuthenticatedTerminalAndCancellationPrecedence(t *testing.T) {
-	skipUnsupportedCodexIntegration(t)
 	for _, status := range []string{"completed", "interrupted"} {
 		t.Run(status, func(t *testing.T) {
 			step := fakeCodexTurnCompletedStep(t, "terminal-turn", validProposalJSON(""))
@@ -108,7 +106,6 @@ func TestCodexAuthenticatedTerminalAndCancellationPrecedence(t *testing.T) {
 // TestCodexRPCInitialize proves a basic request/response round trip: the
 // client's Call sends a request and correctly decodes the matching response.
 func TestCodexRPCInitialize(t *testing.T) {
-	skipUnsupportedCodexIntegration(t)
 	t.Parallel()
 	server := startFakeCodexServer(t, []fakeCodexStep{
 		{Result: rawJSON(t, map[string]any{"userAgent": "fake/1.0", "codexHome": "/fake/home"})},
@@ -127,7 +124,6 @@ func TestCodexRPCInitialize(t *testing.T) {
 // TestCodexRPCUnknownNotificationIgnored proves an unrecognized notification
 // method never crashes the client and never blocks a subsequent call.
 func TestCodexRPCUnknownNotificationIgnored(t *testing.T) {
-	skipUnsupportedCodexIntegration(t)
 	t.Parallel()
 	server := startFakeCodexServer(t, []fakeCodexStep{
 		{
@@ -149,7 +145,6 @@ func TestCodexRPCUnknownNotificationIgnored(t *testing.T) {
 }
 
 func TestCodexRPCPreservesTerminalAfterAdvisoryQueueFills(t *testing.T) {
-	skipUnsupportedCodexIntegration(t)
 	t.Parallel()
 	const advisoryCount = 1100
 	notifications := make([]fakeCodexNotification, 0, advisoryCount+1)
@@ -187,7 +182,6 @@ func TestCodexRPCPreservesTerminalAfterAdvisoryQueueFills(t *testing.T) {
 }
 
 func TestCodexRPCAdvisoryByteLimitPreservesTerminalAndSuppressesDetail(t *testing.T) {
-	skipUnsupportedCodexIntegration(t)
 	t.Parallel()
 	const budget = 128
 	advisory := func(text string) fakeCodexNotification {
@@ -230,7 +224,6 @@ func TestCodexRPCAdvisoryByteLimitPreservesTerminalAndSuppressesDetail(t *testin
 }
 
 func TestCodexTurnRoutesStaleSameThreadFramesAtAcknowledgment(t *testing.T) {
-	skipUnsupportedCodexIntegration(t)
 	t.Parallel()
 	for _, tc := range []struct {
 		name          string
@@ -313,7 +306,6 @@ func TestCodexTurnRoutesStaleSameThreadFramesAtAcknowledgment(t *testing.T) {
 }
 
 func TestCodexDrainedDiagnosticsRemainBoundedUntilTerminal(t *testing.T) {
-	skipUnsupportedCodexIntegration(t)
 	t.Parallel()
 	for _, valid := range []bool{false, true} {
 		t.Run(strconv.FormatBool(valid), func(t *testing.T) {
@@ -394,7 +386,6 @@ func TestCodexDrainedDiagnosticsRemainBoundedUntilTerminal(t *testing.T) {
 }
 
 func TestCodexDiagnosticCredentialOverflowSuppressesProviderDetail(t *testing.T) {
-	skipUnsupportedCodexIntegration(t)
 	t.Parallel()
 	const first = "opaque-diagnostic-credential-0000"
 	distractors := make([]map[string]string, 300)
@@ -432,7 +423,6 @@ func TestCodexDiagnosticCredentialOverflowSuppressesProviderDetail(t *testing.T)
 }
 
 func TestCodexRPCDeliversQueuedTurnAndReplyAtEOF(t *testing.T) {
-	skipUnsupportedCodexIntegration(t)
 	t.Parallel()
 	for _, name := range []string{"complete", "absent terminal IDs", "mismatch followed by match",
 		"wrong terminal thread", "wrong terminal turn", "blank terminal ID", "wrong ack thread", "missing ack ID",
@@ -565,7 +555,6 @@ func TestCodexRPCDeliversQueuedTurnAndReplyAtEOF(t *testing.T) {
 // response IDs are part of the transport correlation invariant: malformed
 // and unmatched IDs must terminate the client rather than being ignored.
 func TestCodexRPCInvalidResponseIDsFailClosed(t *testing.T) {
-	skipUnsupportedCodexIntegration(t)
 	t.Parallel()
 	cases := []struct {
 		name string
@@ -596,7 +585,6 @@ func TestCodexRPCInvalidResponseIDsFailClosed(t *testing.T) {
 // the configured frame bound terminates the client as a protocol violation
 // (§17.2) rather than hanging or silently truncating.
 func TestCodexRPCOversizedFrameFails(t *testing.T) {
-	skipUnsupportedCodexIntegration(t)
 	t.Parallel()
 	oversized := strings.Repeat("x", 4096)
 	server := startFakeCodexServerWithFrameBound(t, []fakeCodexStep{
@@ -614,7 +602,6 @@ func TestCodexRPCOversizedFrameFails(t *testing.T) {
 // crosses Scanner's historical 1 MiB default. The explicit small-bound test
 // above preserves fail-closed rejection for genuinely oversized frames.
 func TestCodexRPCDefaultFrameAcceptsLargeCodexEvent(t *testing.T) {
-	skipUnsupportedCodexIntegration(t)
 	t.Parallel()
 	largeEvent := strings.Repeat("x", (1<<20)+4096)
 	server := startFakeCodexServer(t, []fakeCodexStep{
@@ -631,7 +618,6 @@ func TestCodexRPCDefaultFrameAcceptsLargeCodexEvent(t *testing.T) {
 // app-server process exits without responding, every in-flight Call fails
 // promptly instead of hanging forever.
 func TestCodexRPCProcessCrashFailsInflightRequests(t *testing.T) {
-	skipUnsupportedCodexIntegration(t)
 	t.Parallel()
 	server := startFakeCodexServer(t, []fakeCodexStep{
 		{CloseAfter: true},
@@ -659,7 +645,6 @@ func TestCodexRPCProcessCrashFailsInflightRequests(t *testing.T) {
 // TestCodexRPCCancellation proves ctx cancellation on Call returns promptly
 // with a context error instead of waiting for a response that never comes.
 func TestCodexRPCCancellation(t *testing.T) {
-	skipUnsupportedCodexIntegration(t)
 	t.Parallel()
 	server := startFakeCodexServer(t, []fakeCodexStep{
 		{NoResponse: true},
@@ -686,7 +671,6 @@ func TestCodexRPCCancellation(t *testing.T) {
 }
 
 func TestCodexRPCWriteHonorsCancellationWhenPeerDoesNotRead(t *testing.T) {
-	skipUnsupportedCodexIntegration(t)
 	t.Parallel()
 	input, stdin := io.Pipe()
 	stdout, output := io.Pipe()
@@ -710,7 +694,6 @@ func TestCodexRPCWriteHonorsCancellationWhenPeerDoesNotRead(t *testing.T) {
 }
 
 func TestCodexTurnStartRPCErrorSurvivesFullDiagnostics(t *testing.T) {
-	skipUnsupportedCodexIntegration(t)
 	t.Parallel()
 	const secret = "queue-sensitive-88125"
 	item := fakeCodexNotification{
@@ -740,7 +723,6 @@ func TestCodexTurnStartRPCErrorSurvivesFullDiagnostics(t *testing.T) {
 }
 
 func TestCodexTurnStartCanceledBeforeWriteDoesNotReachPeer(t *testing.T) {
-	skipUnsupportedCodexIntegration(t)
 	t.Parallel()
 	for _, busy := range []bool{false, true} {
 		t.Run(fmt.Sprintf("busy writer %t", busy), func(t *testing.T) {

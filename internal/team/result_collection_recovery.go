@@ -14,15 +14,19 @@ import (
 type ResultCollectionRecoveryDisposition string
 
 const (
-	RecoveryCommitLocal                    ResultCollectionRecoveryDisposition = "commit_local"
-	RecoveryRepairClaims                   ResultCollectionRecoveryDisposition = "repair_claims"
-	RecoveryResumeCollection               ResultCollectionRecoveryDisposition = "resume_collection"
-	RecoveryBlocked                        ResultCollectionRecoveryDisposition = "blocked"
-	RecoverySelectReferences               ResultCollectionRecoveryDisposition = "select_references"
-	resultRecoveryStrandedVerifierRevision                                     = 18
-	resultRecoveryBoundedSchemaRevision                                        = 19
-	resultRecoveryValidatorRevision                                            = resultRecoveryBoundedSchemaRevision
-	collectionSchemaBudgetCheck                                                = "collection_schema_budget"
+	RecoveryCommitLocal                       ResultCollectionRecoveryDisposition = "commit_local"
+	RecoveryRepairClaims                      ResultCollectionRecoveryDisposition = "repair_claims"
+	RecoveryResumeCollection                  ResultCollectionRecoveryDisposition = "resume_collection"
+	RecoveryBlocked                           ResultCollectionRecoveryDisposition = "blocked"
+	RecoverySelectReferences                  ResultCollectionRecoveryDisposition = "select_references"
+	resultRecoveryStrandedVerifierRevision                                        = 18
+	resultRecoveryBoundedSchemaRevision                                           = 19
+	resultRecoveryArrayRestorationRevision                                        = 20
+	resultRecoveryArraySetRestorationRevision                                     = 21
+	resultRecoveryWorksetArrayRevision                                            = 22
+	resultRecoveryOpenDeferralsRevision                                           = 23
+	resultRecoveryValidatorRevision                                               = resultRecoveryOpenDeferralsRevision
+	collectionSchemaBudgetCheck                                                   = "collection_schema_budget"
 )
 
 type ResultCollectionRecoveryCheck struct {
@@ -57,7 +61,9 @@ type ResultCollectionRecoveryAssessment struct {
 	ReferenceSelections   []AcceptedReferenceSelection        `json:"reference_selections,omitempty"`
 	ReferenceChoices      []AcceptedReferenceChoice           `json:"reference_choices,omitempty"`
 	ReferenceClaimsSHA256 string                              `json:"reference_claims_sha256,omitempty"`
+	ArrayRestoration      *ResultCollectionArrayRestoration   `json:"array_restoration,omitempty"`
 	Fingerprint           string                              `json:"fingerprint"`
+	preparedArrayClaims   []byte
 }
 
 func (a *ResultCollectionRecoveryAssessment) requirePreparedLocalCommit(check func(string, error) bool) {
@@ -92,6 +98,11 @@ func cloneRecoveryAssessment(a *ResultCollectionRecoveryAssessment) *ResultColle
 	copy.DeferredDispatch = slices.Clone(a.DeferredDispatch)
 	copy.ReferenceSelections = slices.Clone(a.ReferenceSelections)
 	copy.ReferenceChoices = slices.Clone(a.ReferenceChoices)
+	if a.ArrayRestoration != nil {
+		copy.ArrayRestoration = new(*a.ArrayRestoration)
+		copy.ArrayRestoration.Pointers = slices.Clone(a.ArrayRestoration.Pointers)
+	}
+	copy.preparedArrayClaims = nil
 	return &copy
 }
 
@@ -212,7 +223,7 @@ func (c *Coordinator) AssessResultCollectionRecovery(ctx context.Context, taskID
 	if !check("workflow_recovery", workflowErr) {
 		return finish()
 	}
-	if workflow.WorkflowState == PhaseFailed && !localCommitOnly {
+	if !localCommitOnly && (workflow.WorkflowState == PhaseFailed || isOpenCollectionPhase(workflow.WorkflowState) && workflow.WorkflowState == item.Phase) {
 		for _, peer := range workflow.Tasks {
 			if collectionDispatchDeferred(peer, item) {
 				a.DeferredDispatch = append(a.DeferredDispatch, peer.ID)
@@ -392,6 +403,12 @@ func validateRecoveryAssessment(a *ResultCollectionRecoveryAssessment) error {
 }
 
 func validateRecoveryDisposition(a *ResultCollectionRecoveryAssessment) error {
+	if proof := a.ArrayRestoration; proof != nil && (a.ValidatorRevision < resultRecoveryArrayRestorationRevision || a.Disposition != RecoveryCommitLocal ||
+		a.ContinuesWorkflow || !proof.validCheckpoint(a) ||
+		proof.PredecessorEventID == "" || proof.CorrectionEventID == "" || proof.ResponseEventID == "" ||
+		!proof.validPointers(a.ValidatorRevision) || !validCollectionRef(&proof.Prepared)) {
+		return errResultCollectionStale
+	}
 	if a.ValidatorRevision >= resultRecoveryBoundedSchemaRevision && isCollectionSchemaRecovery(a) &&
 		!usesRemainingCollectionSchemaTurn(a, collectionSchemaBudgetCheck) {
 		return errResultCollectionStale
@@ -464,6 +481,18 @@ func (c *Coordinator) AssessResumeResultCollection(ctx context.Context, source *
 	if err := c.validateResumeRecoveryMode(WithResultOnlyRepair(ctx, taskID), source); err != nil {
 		return nil, err
 	}
+	item := c.todoItemByID(taskID)
+	if HasPendingLocalResultRestoration(item) {
+		ctx = WithSessionResume(WithResultOnlyRepair(ctx, taskID))
+		if !c.ResultRepairRequiresLocalCommit(ctx) {
+			return nil, errResultCollectionStale
+		}
+		if err := c.validateResumeSources(ctx); err != nil {
+			return nil, err
+		}
+		grant := localArrayRestorationGrant(item)
+		return cloneRecoveryAssessment(grant.Recovery), nil
+	}
 	a, err := c.AssessResultCollectionRecovery(ctx, taskID)
 	if err != nil {
 		return nil, err
@@ -489,7 +518,7 @@ func (c *Coordinator) AssessResumeResultCollection(ctx context.Context, source *
 
 // Historical grants validate against their saved revision and checkpoint,
 // never by running today's evaluator on today's source results.
-func validateCollectionRecoveryGrantEvent(event RunEvent, grant *ResultRepairGrant, receipt *ExecutionReceipt) error {
+func validateCollectionRecoveryGrantEvent(event RunEvent, grant *ResultRepairGrant, receipt *ExecutionReceipt, binding *WorksetBinding) error {
 	a := grant.Recovery
 	if a != nil && a.Disposition != RecoverySelectReferences && grant.ReferenceProjection != nil {
 		return errResultCollectionStale
@@ -530,6 +559,16 @@ func validateCollectionRecoveryGrantEvent(event RunEvent, grant *ResultRepairGra
 		} else if cp.Prepared != nil {
 			expected = ResultCollectionPrepared
 		}
+		if proof := a.ArrayRestoration; proof != nil {
+			if next.Prepared == nil || *next.Prepared != proof.Prepared || !proof.matchesWorksetBinding(binding) ||
+				!sameCollectionResponse(next, cp) || next.FailureReason != "" {
+				return errResultCollectionStale
+			}
+			if proof.WorksetBinding != "" && (next.LastRejectedTurn != cp.LastRejectedTurn || next.LastRejectedSHA256 != cp.LastRejectedSHA256) {
+				return errResultCollectionStale
+			}
+			expected = ResultCollectionPrepared
+		}
 		if next.State != expected {
 			return errResultCollectionStale
 		}
@@ -543,12 +582,17 @@ func validateCollectionRecoveryGrantEvent(event RunEvent, grant *ResultRepairGra
 
 func validateCollectionRecoveryReplay(events []RunEvent) error {
 	checkpoints := make(map[string]*ResultCollectionCheckpoint)
+	worksetBindings := make(map[string]*WorksetBinding)
 	sourceFieldGrants := make(map[[2]string]bool)
 	for index, event := range events {
 		if event.Type == string(EventContractRecovery) {
+			clear(worksetBindings)
 			for _, item := range ReduceToTodoList(events[:index+1]) {
 				if cp := currentResultCollection(item); cp != nil {
 					checkpoints[item.ID] = cp
+				}
+				if item.WorksetBinding != nil {
+					worksetBindings[item.ID] = item.WorksetBinding
 				}
 			}
 			continue
@@ -568,20 +612,28 @@ func validateCollectionRecoveryReplay(events []RunEvent) error {
 			continue
 		}
 		var payload struct {
-			Grant   *ResultRepairGrant `json:"result_repair_grant"`
-			Receipt *ExecutionReceipt  `json:"execution_receipt"`
+			Grant          *ResultRepairGrant `json:"result_repair_grant"`
+			Receipt        *ExecutionReceipt  `json:"execution_receipt"`
+			WorksetBinding *WorksetBinding    `json:"workset_binding"`
 		}
 		if err := json.Unmarshal(event.Payload, &payload, collectionDurationFormat); err != nil {
 			continue
 		}
 		if payload.Grant != nil && payload.Grant.Recovery != nil {
-			if err := validateCollectionRecoveryGrantEvent(event, payload.Grant, payload.Receipt); err != nil {
+			if err := validateCollectionRecoveryGrantEvent(event, payload.Grant, payload.Receipt, payload.WorksetBinding); err != nil {
 				return fmt.Errorf("recovery grant at %s: %w", event.ID, err)
 			}
 			prior := checkpoints[event.TaskID]
 			digest, err := collectionDigest(prior)
 			if err != nil || prior == nil || digest != payload.Grant.Recovery.CheckpointSHA256 {
 				return fmt.Errorf("recovery grant at %s has stale prior checkpoint", event.ID)
+			}
+			if proof := payload.Grant.Recovery.ArrayRestoration; proof != nil {
+				history := collectionArrayRestorationHistory(events[:index], prior)
+				if history.predecessor.ID != proof.PredecessorEventID || history.correction.ID != proof.CorrectionEventID ||
+					history.response.ID != proof.ResponseEventID || !proof.matchesWorksetBinding(worksetBindings[event.TaskID]) {
+					return fmt.Errorf("recovery grant at %s has stale array restoration evidence", event.ID)
+				}
 			}
 			key := [2]string{event.BranchID, prior.Work.ArtifactID}
 			if sourceFieldGrants[key] && payload.Grant.AdditionalAttempts > 0 {
@@ -590,6 +642,9 @@ func validateCollectionRecoveryReplay(events []RunEvent) error {
 			if isCollectionSourceFieldRecollection(payload.Grant.Recovery) {
 				sourceFieldGrants[key] = true
 			}
+		}
+		if payload.WorksetBinding != nil {
+			worksetBindings[event.TaskID] = payload.WorksetBinding
 		}
 		if payload.Receipt != nil && payload.Receipt.ResultCollection != nil {
 			if err := validateMigratedCollectionProgress(checkpoints[event.TaskID], payload.Receipt.ResultCollection); err != nil {

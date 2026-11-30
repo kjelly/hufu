@@ -60,16 +60,19 @@ func collectSupplementOutcomes(current sourceSession) ([]supplementOutcome, erro
 	if err := acceptedSupplementAction(*producer); err != nil {
 		return nil, err
 	}
-	expected, err := json.Marshal(requests)
-	if err != nil || !equalJSON(expected, inventory.Result.RuntimeOutputs["review_supplement_requests"]) {
-		return nil, fmt.Errorf("supplement requests differ from the accepted original gaps")
+	if err := verifySupplementRequests(current.ArtifactDataDirectory, inventory.Result.RuntimeOutputs["review_supplement_requests"], requests); err != nil {
+		return nil, err
 	}
 	var round int
 	var prepared bool
 	if json.Unmarshal(producer.Result.RuntimeOutputs["supplement_round"], &round) != nil || round != 1 || json.Unmarshal(producer.Result.RuntimeOutputs["supplement_prepared"], &prepared) != nil || !prepared {
 		return nil, fmt.Errorf("supplement producer lacks its single-round attestation")
 	}
-	if err := json.Unmarshal(producer.Result.RuntimeOutputs["supplement_outcomes"], &outcomes); err != nil || outcomes == nil || len(outcomes) != len(requests.Requests) {
+	outcomes, err = loadSupplementOutcomes(current.ArtifactDataDirectory, producer.Result.RuntimeOutputs)
+	if err != nil {
+		return nil, err
+	}
+	if outcomes == nil || len(outcomes) != len(requests.Requests) {
 		return nil, fmt.Errorf("supplement outcomes omit accepted requests")
 	}
 	byKey := map[string]frozenGapIdentity{}
@@ -96,14 +99,110 @@ func collectSupplementOutcomes(current sourceSession) ([]supplementOutcome, erro
 			originals++
 		}
 	}
-	if originals+len(byKey) > 32 {
-		return nil, fmt.Errorf("supplement exceeds the 32-review source bound")
+	limit := reviewHandoffBatchSize
+	if originals > limit {
+		limit = 2000
+	}
+	if originals+len(byKey) > limit {
+		return nil, fmt.Errorf("supplement exceeds the %d-review source bound", limit)
 	}
 	if len(byKey) > 8 {
 		return nil, fmt.Errorf("supplement workset exceeds eight-item round limit")
 	}
 	if err := verifySupplementReviews(current, byKey); err != nil {
 		return nil, err
+	}
+	return outcomes, nil
+}
+
+func verifySupplementRequests(directory string, issued json.RawMessage, requests supplementRequests) error {
+	var receipt struct {
+		Round      int                          `json:"round"`
+		SnapshotID string                       `json:"run_input_snapshot_id"`
+		Count      int                          `json:"request_count"`
+		Artifact   *snapshotInventoryReference  `json:"artifact"`
+		Pages      []snapshotInventoryReference `json:"pages"`
+	}
+	if err := json.Unmarshal(issued, &receipt); err != nil {
+		return err
+	}
+	if receipt.Artifact == nil && receipt.Pages == nil {
+		expected, err := json.Marshal(requests)
+		if err != nil || !equalJSON(expected, issued) {
+			return fmt.Errorf("supplement requests differ from the accepted original gaps")
+		}
+		return nil
+	}
+	if receipt.Round != requests.Round || receipt.SnapshotID != requests.SnapshotID || receipt.Count != len(requests.Requests) {
+		return fmt.Errorf("supplement request receipt differs from the accepted original gaps")
+	}
+	if receipt.Artifact != nil {
+		if receipt.Pages != nil {
+			return fmt.Errorf("conflicting supplement request artifacts")
+		}
+		receipt.Pages = []snapshotInventoryReference{*receipt.Artifact}
+	}
+	start := 0
+	for _, ref := range receipt.Pages {
+		if ref.Kind != "review_supplement_requests" {
+			return fmt.Errorf("invalid supplement request artifact kind")
+		}
+		data, err := readSnapshotArtifact(directory, ref)
+		if err != nil {
+			return err
+		}
+		var part supplementRequests
+		if err := json.Unmarshal(data, &part); err != nil || len(part.Requests) == 0 || len(part.Requests) > len(requests.Requests)-start {
+			return fmt.Errorf("invalid supplement request page")
+		}
+		end := start + len(part.Requests)
+		expected := requests
+		expected.Requests = requests.Requests[start:end]
+		body, err := json.Marshal(expected)
+		if err != nil || !equalJSON(body, data) {
+			return fmt.Errorf("supplement request page differs from the accepted original gaps")
+		}
+		start = end
+	}
+	if start != len(requests.Requests) {
+		return fmt.Errorf("supplement request pages omitted accepted gaps")
+	}
+	return nil
+}
+
+func loadSupplementOutcomes(directory string, outputs map[string]json.RawMessage) ([]supplementOutcome, error) {
+	data, single, paged := outputs["supplement_outcomes"], outputs["supplement_outcomes_artifact"], outputs["supplement_outcomes_pages"]
+	var outcomes []supplementOutcome
+	if single == nil && paged == nil {
+		err := json.Unmarshal(data, &outcomes)
+		return outcomes, err
+	}
+	if data != nil || (single != nil && paged != nil) {
+		return nil, fmt.Errorf("conflicting supplement outcome evidence")
+	}
+	var pages []snapshotInventoryReference
+	if single != nil {
+		var ref snapshotInventoryReference
+		if err := json.Unmarshal(single, &ref); err != nil {
+			return nil, err
+		}
+		pages = []snapshotInventoryReference{ref}
+	} else if err := json.Unmarshal(paged, &pages); err != nil {
+		return nil, err
+	}
+	for _, ref := range pages {
+		if ref.Kind != "review_supplement_outcomes" {
+			return nil, fmt.Errorf("invalid supplement outcome artifact kind")
+		}
+		body, err := readSnapshotArtifact(directory, ref)
+		if err != nil {
+			return nil, err
+		}
+		var part []supplementOutcome
+		if err := json.Unmarshal(body, &part); err != nil || len(part) == 0 {
+			return nil, fmt.Errorf("invalid supplement outcome page")
+		}
+		outcomes = append(outcomes, part...)
 	}
 	return outcomes, nil
 }

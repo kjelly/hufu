@@ -2,6 +2,7 @@ package ollamaquota
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -9,6 +10,8 @@ import (
 
 	"github.com/kjelly/hufu/internal/waitbudget"
 )
+
+var errQuotaRejectionUnsettled = errors.New("quota rejection for Ollama has no confirmed durable cooldown")
 
 // Store journals only a credential-free account identity and its next check.
 // A zero deadline clears the cooldown. Save must commit before returning.
@@ -24,6 +27,7 @@ type account struct {
 	integrity     error
 	availableAt   time.Time
 	waiting       atomic.Int64
+	unsettled     atomic.Int64
 	scheduled     atomic.Int64
 	queryDeadline atomic.Int64
 }
@@ -64,7 +68,34 @@ func (e *Engine) account(id string) *account {
 	return a
 }
 
+// TryReady grants immediate admission only for a loaded, healthy account.
+// It does not load persisted state, wait for another caller, or probe quota.
+func (e *Engine) TryReady(ctx context.Context, id string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	e.mu.Lock()
+	a := e.accounts[id]
+	e.mu.Unlock()
+	if a == nil {
+		return false, nil
+	}
+	select {
+	case a.gate <- struct{}{}:
+		defer func() { <-a.gate }()
+	default:
+		return false, nil
+	}
+	if a.integrity != nil {
+		return false, a.integrity
+	}
+	return a.loaded && a.until.IsZero() && a.unsettled.Load() == 0, ctx.Err()
+}
+
 func (e *Engine) acquire(ctx context.Context, id string, store Store) (*account, func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
 	a := e.account(id)
 	select {
 	case a.gate <- struct{}{}:
@@ -120,6 +151,12 @@ func (a *account) query(ctx context.Context, e *Engine, key string) (time.Time, 
 // Wait rechecks the balance at the persisted deadline before permitting another
 // generation. Only one caller probes an account; other callers remain paused.
 func (e *Engine) Wait(ctx context.Context, id, key string, store Store) (func(bool) error, error) {
+	return e.WaitWithSettlement(ctx, ctx, id, key, store)
+}
+
+// WaitWithSettlement keeps the wait bounded by ctx. An admitted probe uses
+// the parent invocation's context for the final durable write.
+func (e *Engine) WaitWithSettlement(ctx, settlement context.Context, id, key string, store Store) (func(bool) error, error) {
 	waiting := e.account(id)
 	waiting.waiting.Add(1)
 	defer waiting.waiting.Add(-1)
@@ -135,13 +172,22 @@ func (e *Engine) Wait(ctx context.Context, id, key string, store Store) (func(bo
 			release()
 		}
 	}()
+	if a.unsettled.Load() != 0 {
+		return nil, errQuotaRejectionUnsettled
+	}
 	for !a.until.IsZero() {
 		if err := sleep(ctx, time.Until(a.until)); err != nil {
 			return nil, err
 		}
+		if a.unsettled.Load() != 0 {
+			return nil, errQuotaRejectionUnsettled
+		}
 		until, queryErr := a.query(ctx, e, key)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+		if a.unsettled.Load() != 0 {
+			return nil, errQuotaRejectionUnsettled
 		}
 		if queryErr != nil && until.IsZero() {
 			// Reserve the next probe before releasing this caller. Holding the gate
@@ -156,6 +202,8 @@ func (e *Engine) Wait(ctx context.Context, id, key string, store Store) (func(bo
 				once.Do(func() {
 					defer release()
 					if accepted {
+						ctx, cancel := context.WithTimeout(settlement, 5*time.Second)
+						defer cancel()
 						finishErr = a.save(ctx, id, time.Time{}, store)
 					}
 				})
@@ -171,12 +219,31 @@ func (e *Engine) Wait(ctx context.Context, id, key string, store Store) (func(bo
 			return nil, err
 		}
 	}
+	if a.unsettled.Load() != 0 {
+		return nil, errQuotaRejectionUnsettled
+	}
 	return nil, ctx.Err()
 }
 
 // Rejected is called only for a proven HTTP 429 before any response was
 // observed. It schedules a cooldown; Wait owns the cancellable wait itself.
 func (e *Engine) Rejected(ctx context.Context, id, key, retryHeader string, store Store) error {
+	return e.recordRejection(ctx, id, key, retryHeader, store, true)
+}
+
+// SettleRejection records a known rejection without a balance request when
+// the caller has no remaining budget to wait or resend.
+func (e *Engine) SettleRejection(ctx context.Context, id, retryHeader string, store Store) error {
+	a := e.account(id)
+	a.unsettled.Add(1)
+	if err := e.recordRejection(ctx, id, "", retryHeader, store, false); err != nil {
+		return err
+	}
+	a.unsettled.Add(-1)
+	return nil
+}
+
+func (e *Engine) recordRejection(ctx context.Context, id, key, retryHeader string, store Store, queryBalance bool) error {
 	rejectedAt := time.Now()
 	waiting := e.account(id)
 	waiting.waiting.Add(1)
@@ -194,16 +261,23 @@ func (e *Engine) Rejected(ctx context.Context, id, key, retryHeader string, stor
 		return nil
 	}
 	if a.until.After(time.Now()) {
+		if header := retryAfter(retryHeader, rejectedAt); !queryBalance && header.After(a.until) {
+			return a.save(ctx, id, header, store)
+		}
 		return nil
 	}
-	until, queryErr := a.query(ctx, e, key)
+	var until time.Time
+	var queryErr error
+	if queryBalance {
+		until, queryErr = a.query(ctx, e, key)
+	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	if header := retryAfter(retryHeader, time.Now()); header.After(until) {
 		until = header
 	}
-	if until.IsZero() || queryErr != nil {
+	if !queryBalance || until.IsZero() || queryErr != nil {
 		if fallback := time.Now().Add(10 * time.Minute); fallback.After(until) {
 			until = fallback
 		}

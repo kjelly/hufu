@@ -220,14 +220,15 @@ func (w *runtimeWorkflow) providerName(capability string) string {
 }
 
 // permitActionRetry records a retryable provider failure under its stable
-// signature and applies the configured per-signature limit. It deliberately
-// handles only ActionProvider execution: generic worker retries retain their
-// established DAG and recovery policies.
-func (w *runtimeWorkflow) permitActionRetry(task TaskDef, err error) bool {
+// signature and enforces the configured limit against both the signature and
+// the task's durable retry count. Worker retries use their own DAG and
+// recovery policies.
+func (w *runtimeWorkflow) permitActionRetry(task TaskDef, previousRetries int, err error) bool {
 	if w == nil || !w.ActionsEnabled() || task.Action == nil || err == nil {
 		return false
 	}
-	switch ClassifyTaskFailureStructured(FailureClassificationInput{Err: err}) {
+	class := ClassifyTaskFailureStructured(FailureClassificationInput{Err: err})
+	switch class {
 	case FailureCancelled, FailureEnvironment, FailureContract:
 		return false
 	}
@@ -257,7 +258,7 @@ func (w *runtimeWorkflow) permitActionRetry(task TaskDef, err error) bool {
 	if limit <= 0 {
 		limit = task.MaxRetries
 	}
-	if limit <= 0 {
+	if limit <= 0 || previousRetries >= limit {
 		return false
 	}
 	category := CategoryProviderFailure
@@ -270,7 +271,9 @@ func (w *runtimeWorkflow) permitActionRetry(task TaskDef, err error) bool {
 	}
 	failure := ExecutionError{
 		Phase: w.state, Component: task.Action.Type, Source: source,
-		Category: category, Message: err.Error(), Cause: err.Error(), Retryable: true,
+		// An action can include its changing output path in the diagnostic.
+		// Account retries by the canonical failure class.
+		Category: category, Message: err.Error(), Cause: string(class), Retryable: true,
 	}
 	return w.retryState.RecordFailure(failure, limit)
 }

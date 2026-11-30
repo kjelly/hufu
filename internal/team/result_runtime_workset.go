@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -69,6 +70,59 @@ type worksetSourceVerification struct {
 	parent *worksetSourceVerification
 }
 
+type worksetManifestValidationKey struct{}
+
+// A synchronous validation may share whole-manifest proofs while the same
+// canonical source view is selected. Each use still checks its consumer and
+// assigned artifact bytes against that view.
+type worksetManifestValidation struct {
+	replay    *recoveryEvidenceReplay
+	workspace string
+	head      validatedEventHead
+	manifests map[string]verifiedWorksetManifest
+}
+
+type verifiedWorksetManifest struct {
+	receipt        *WorksetExpansionReceipt
+	producerTaskID string
+	rows           map[string]WorksetItem
+}
+
+func (c *Coordinator) withWorksetManifestValidation(ctx context.Context) context.Context {
+	ctx = c.withRecoveryEvidenceReplay(ctx)
+	replay := c.recoveryEvidenceReplay(ctx)
+	if replay == nil || c.session == nil {
+		return ctx
+	}
+	head, valid := replay.store.validatedHead(ctx)
+	if !valid || head.branch != replay.branch {
+		return ctx
+	}
+	return context.WithValue(ctx, worksetManifestValidationKey{}, &worksetManifestValidation{
+		replay: replay, workspace: c.session.Workspace, head: head,
+		manifests: make(map[string]verifiedWorksetManifest),
+	})
+}
+
+func (v *worksetManifestValidation) matches(c *Coordinator, head validatedEventHead) bool {
+	if head != v.head || c.session == nil || v.workspace != c.session.Workspace || v.replay.workspace != c.artifactStoreRootPath() {
+		return false
+	}
+	snapshot, _ := c.terminalRunInputs(c.executionRunID)
+	return sameCanonicalEvidence(v.replay.snapshot, snapshot)
+}
+
+func (c *Coordinator) worksetManifestValidation(ctx context.Context) *worksetManifestValidation {
+	if _, bounded := ctx.Value(artifactReadBudgetKey{}).(*ArtifactReadBudget); bounded {
+		return nil
+	}
+	validation, _ := ctx.Value(worksetManifestValidationKey{}).(*worksetManifestValidation)
+	if validation != nil && validation.replay == c.recoveryEvidenceReplay(ctx) {
+		return validation
+	}
+	return nil
+}
+
 func (c *Coordinator) verifiedResultWorksetBinding(ctx context.Context, taskID string) (*WorksetBinding, error) {
 	if err := context.Cause(ctx); err != nil {
 		return nil, err
@@ -107,36 +161,69 @@ func (c *Coordinator) verifiedResultWorksetBinding(ctx context.Context, taskID s
 			return nil, err
 		}
 	}
-	store, err := OpenFileArtifactStoreReadOnly(c.session.Workspace, c.session.Workspace)
+	row, err := c.verifiedResultWorksetRow(ctx, receipt, binding, source, producerTaskID)
 	if err != nil {
 		return nil, err
+	}
+	if !sameCanonicalEvidence(row.Bindings, binding.Bindings) || !sameCanonicalEvidence(row.Inputs, binding.Inputs) ||
+		!sameCanonicalEvidence(row.RequiredReads, binding.RequiredReads) || !sameCanonicalEvidence(row.TouchedPaths, binding.TouchedPaths) {
+		return nil, fmt.Errorf("workset runtime input differs from its frozen manifest row")
+	}
+	return cloneWorksetBinding(binding), nil
+}
+
+func (c *Coordinator) verifiedResultWorksetRow(ctx context.Context, receipt *WorksetExpansionReceipt, binding *WorksetBinding, source ArtifactRef, producerTaskID string) (WorksetItem, error) {
+	validation := c.worksetManifestValidation(ctx)
+	if validation != nil {
+		if verified, ok := validation.manifests[receipt.WorksetID]; ok {
+			if !equivalentWorksetReceipts(verified.receipt, receipt) || verified.producerTaskID != producerTaskID {
+				return WorksetItem{}, fmt.Errorf("workset runtime input source manifest changed")
+			}
+			row, ok := verified.rows[binding.ItemKey]
+			if !ok {
+				return WorksetItem{}, fmt.Errorf("workset runtime input has no assigned manifest row")
+			}
+			// validateWorksetInputs normalizes the input slice in place. Keep
+			// both this consumer's verification and the cached rows detached.
+			row.Inputs = slices.Clone(row.Inputs)
+			manifest, err := c.validateWorksetInputs(ctx, WorksetManifest{Items: []WorksetItem{row}}, producerTaskID)
+			if err != nil {
+				return WorksetItem{}, err
+			}
+			return manifest.Items[0], nil
+		}
+	}
+	store, err := OpenFileArtifactStoreReadOnly(c.session.Workspace, c.session.Workspace)
+	if err != nil {
+		return WorksetItem{}, err
 	}
 	data, err := readWorksetManifestArtifact(ctx, store, source)
 	if err != nil {
-		return nil, err
+		return WorksetItem{}, err
 	}
 	manifest, err := normalizeStructuredWorkset(data)
 	if err != nil {
-		return nil, err
+		return WorksetItem{}, err
 	}
 	manifest, err = c.validateWorksetInputs(ctx, manifest, producerTaskID)
 	if err != nil {
-		return nil, err
+		return WorksetItem{}, err
 	}
 	if worksetID(source.ID, source.SHA256, manifest.Items) != binding.WorksetID || len(manifest.Items) != receipt.ItemCount {
-		return nil, fmt.Errorf("workset runtime input source manifest changed")
+		return WorksetItem{}, fmt.Errorf("workset runtime input source manifest changed")
 	}
-	for _, row := range manifest.Items {
-		if row.Key != binding.ItemKey {
-			continue
-		}
-		if !sameCanonicalEvidence(row.Bindings, binding.Bindings) || !sameCanonicalEvidence(row.Inputs, binding.Inputs) ||
-			!sameCanonicalEvidence(row.RequiredReads, binding.RequiredReads) || !sameCanonicalEvidence(row.TouchedPaths, binding.TouchedPaths) {
-			return nil, fmt.Errorf("workset runtime input differs from its frozen manifest row")
-		}
-		return cloneWorksetBinding(binding), nil
+	index := slices.IndexFunc(manifest.Items, func(row WorksetItem) bool { return row.Key == binding.ItemKey })
+	if index < 0 {
+		return WorksetItem{}, fmt.Errorf("workset runtime input has no assigned manifest row")
 	}
-	return nil, fmt.Errorf("workset runtime input has no assigned manifest row")
+	if validation != nil {
+		rows := make(map[string]WorksetItem, len(manifest.Items))
+		for _, row := range manifest.Items {
+			rows[row.Key] = row
+		}
+		validation.manifests[receipt.WorksetID] = verifiedWorksetManifest{cloneWorksetReceipt(receipt), producerTaskID, rows}
+	}
+	return manifest.Items[index], nil
 }
 
 // Permit bounded local references along an object path without mutating the

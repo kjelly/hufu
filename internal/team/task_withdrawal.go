@@ -90,7 +90,7 @@ func (c *Coordinator) forgetDelegatedTasks(tasks []TaskDef, duplicates map[int]b
 	c.delegatedTasksMu.Lock()
 	defer c.delegatedTasksMu.Unlock()
 	for index, task := range tasks {
-		if duplicates[index] || task.EvidenceInventoryBinding != nil || task.InvariantVerification != "" || task.CatalogAction != nil {
+		if duplicates[index] || task.WorksetBinding != nil || task.EvidenceInventoryBinding != nil || task.InvariantVerification != "" || task.CatalogAction != nil {
 			continue
 		}
 		desc := task.Goal

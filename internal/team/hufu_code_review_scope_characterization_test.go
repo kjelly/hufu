@@ -271,7 +271,7 @@ func TestHufuCodeReviewDeclaresTypedScopeAndBindsProducer(t *testing.T) {
 	acceptance := session.Config.AcceptanceSpec
 	if acceptance == nil || len(acceptance.Verifications) != 9 ||
 		acceptance.Verifications[0].Type != VerifyTaskOutputAssert ||
-		acceptance.Verifications[0].WorksetSourceTask != "verify-review-report" ||
+		acceptance.Verifications[0].WorksetSourceTask != "verify-review-completion" ||
 		acceptance.Verifications[0].TaskOutputName != "review_report_verification" ||
 		acceptance.Verifications[1].Type != VerifyTaskOutputAssert ||
 		acceptance.Verifications[2].Type != VerifyTaskOutputAssert ||

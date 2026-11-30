@@ -4,17 +4,107 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"charm.land/fantasy"
 	"github.com/kjelly/hufu/internal/agent"
 	"github.com/kjelly/hufu/internal/execution"
 )
+
+func TestWorksetCollectorRetainsSealedWorkAtQuotaCutoff(t *testing.T) {
+	t.Setenv("OLLAMA_API_KEY", "")
+	for _, cooldown := range []bool{false, true} {
+		t.Run(map[bool]string{false: "ready collector finishes", true: "cooldown keeps original turn"}[cooldown], func(t *testing.T) {
+			const model = "ollama/test:cloud"
+			target := execution.ExecutionTarget{Backend: execution.OllamaBackendName, Model: "test:cloud"}
+			var turns atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/chat/completions" {
+					_, _ = fmt.Fprint(w, `{"model":"test:cloud","parameters":"num_ctx 131072","capabilities":["completion","tools"]}`)
+					return
+				}
+				turns.Add(1)
+				writeNativeRepairStream(t, w, map[string]any{"content": `{"status":"success","summary":"original transcript recovered"}`}, "stop", "test:cloud")
+			}))
+			t.Cleanup(server.Close)
+			c, item, ctx, receipt := resultCollectionTaskFixture(t, server.URL+"/v1", true, func(spec *TodoSpec) {
+				spec.Model, spec.ExecutionTarget, spec.ExecutionTopology = model, target, []execution.ExecutionTarget{target}
+			}, func(c *Coordinator) {
+				c.session.Agents["worker"].Generation.Model = model
+			})
+			receipt.Model, receipt.ExecutionTarget = model, target
+			identity, active := c.activeTaskResultOccurrence(item.ID)
+			if !active {
+				t.Fatal("worker has no admitted occurrence")
+			}
+			ctx = c.withAdmittedWorksetBudgetTask(ctx, item.ID)
+			providerModel := c.executionModelIDForTarget(target, model)
+			ctx = c.bindWorksetQuotaDrain(ctx, identity, providerModel)
+			c.SetBudget(60, 0)
+			request := agent.ProviderRequest{ModelID: providerModel}
+			admission := providerRequestAdmission{c}
+			if _, err := admission.WaitProviderRequest(ctx, request); err != nil {
+				t.Fatal(err)
+			}
+			if cooldown {
+				if retry, err := admission.RecoverProviderRequest(ctx, request, &fantasy.ProviderError{StatusCode: 429}); err != nil || !retry {
+					t.Fatalf("fixture cooldown retry=%t err=%v", retry, err)
+				}
+			}
+			c.sessionTime = time.Now().Add(-time.Hour)
+			err := c.collectReturnedWork(ctx, c.session.Agents["worker"], receipt, "complete work report", "original work input")
+			current := todoByID(t, c, item.ID)
+			checkpoint := currentResultCollection(current)
+			if checkpoint == nil || checkpoint.WorkDispatchID != identity.DispatchID || checkpoint.SubmissionDispatchID != current.DispatchID {
+				t.Fatal("collector lost the original work lease")
+			}
+			if cooldown {
+				if !errors.Is(err, errProviderRecoveryWallClock) || !returnedCollectionCanResume(current, err) || turns.Load() != 0 || checkpoint.TurnsUsed != 0 || checkpoint.State != ResultCollectionPending {
+					t.Fatalf("collector spent a turn during cooldown: turns=%d state=%s err=%v", turns.Load(), checkpoint.State, err)
+				}
+				assertUnenteredCollectionSurvivesSecondCutoff(t, c, checkpoint)
+			} else if err != nil || turns.Load() != 1 || checkpoint.TurnsUsed != 1 || checkpoint.State != ResultCollectionCommitted {
+				t.Fatalf("ready collector failed to retain its result: turns=%d state=%s err=%v", turns.Load(), checkpoint.State, err)
+			}
+		})
+	}
+}
+
+func assertUnenteredCollectionSurvivesSecondCutoff(t *testing.T, c *Coordinator, original *ResultCollectionCheckpoint) {
+	t.Helper()
+	before, err := c.EventJournal().ReadEvents(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.revokeTaskOccurrence(original.TaskID)
+	c.taskTracker = NewTaskTracker()
+	c.taskTracker.TodoList().AddReserved(ReduceToTodoList(before))
+	c.executionRunID = "run-next-cutoff"
+	item := todoByID(t, c, original.TaskID)
+	if c.worksetCollectionParked(item) {
+		t.Fatal("cold collection inherited an in-memory parked marker")
+	}
+	if err := c.parkUnenteredWorksetCollections(t.Context(), []*TodoItem{item}); err != nil {
+		t.Fatal(err)
+	}
+	if !c.worksetCollectionParked(item) || item.Status != TaskInProgress || item.DispatchID != original.SubmissionDispatchID {
+		t.Fatal("second drain replaced the unentered collector's submission lease")
+	}
+	after, err := c.EventJournal().ReadEvents(t.Context())
+	if err != nil || !reflect.DeepEqual(before, after) || !reflect.DeepEqual(original, currentResultCollection(todoByID(t, c, original.TaskID))) {
+		t.Fatalf("parking altered sealed evidence or turn accounting: %v", err)
+	}
+}
 
 func resultCollectionFixture(t *testing.T) (*Coordinator, *TodoItem, context.Context, ExecutionReceipt) {
 	return resultCollectionProviderFixture(t, "http://127.0.0.1:1/v1", false)

@@ -133,6 +133,18 @@ func (es *EventStore) BranchID() string {
 	return es.branchID
 }
 
+type validatedEventHead struct{ branch, id, hash string }
+
+// validatedHead identifies the in-process validated journal view without
+// copying its events. A workset proof can use it only within the same writer.
+func (es *EventStore) validatedHead(ctx context.Context) (validatedEventHead, bool) {
+	if err := es.acquire(ctx); err != nil {
+		return validatedEventHead{}, false
+	}
+	defer es.release()
+	return validatedEventHead{es.branchID, es.lastEventID, es.lastHash}, es.stateValid && !es.closed && ctx.Err() == nil
+}
+
 // SetInvocationID binds subsequent events to their top-level CLI invocation.
 // Historical writers that do not set it remain valid and omit the field.
 func (es *EventStore) SetInvocationID(invocationID string) {
@@ -364,6 +376,7 @@ func (es *EventStore) appendPersistedContext(ctx context.Context, event RunEvent
 // prepareEvent redacts, stamps, validates, and chains event onto the
 // validated head.
 func (es *EventStore) prepareEvent(event RunEvent) (RunEvent, error) {
+	originalPayload := event.Payload
 	if event.Type == string(EventDerivedForkCreated) {
 		if _, err := decodeDerivedForkCreatedPayload(event.Payload); err != nil {
 			return RunEvent{}, err
@@ -423,6 +436,11 @@ func (es *EventStore) prepareEvent(event RunEvent) (RunEvent, error) {
 	}
 	if err := ValidateEventPayload(event); err != nil {
 		return RunEvent{}, fmt.Errorf("validate run event: %w", err)
+	}
+	if event.Type == string(EventTaskCompleted) && event.SchemaVersion >= eventStoreSchemaVersion {
+		if err := validateCompletedTaskPayloadDigest(originalPayload, event.Payload); err != nil {
+			return RunEvent{}, err
+		}
 	}
 
 	event.PreviousID = es.lastEventID

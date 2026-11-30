@@ -20,7 +20,7 @@ promise that every short test is a pure unit test.
 | Reviewed process/PTY, persistence, architecture/generator cases | `mise run test-integration` | Separate `integration` job, with race and no short flag |
 | Complete offline regression | `mise exec -- go run ./scripts/testlayers -layer full` | Unchanged `cgo-free` job executes all tests with `CGO_ENABLED=0` and no short flag |
 | Active test inventory | `mise run test-inventory` | Every short/integration invocation validates the same discovered sources |
-| Codex App Server integration | Paused | Dedicated offline and live tests report skipped because the backend is temporarily unsupported |
+| Codex App Server integration | Partially active | Hermetic JSON-RPC transport tests run with a fake server; backend integration and live tests remain paused while the backend is temporarily unsupported |
 
 `mise run test` retains its existing full core-suite behavior. The new full
 entry additionally includes diagnostic-pilot. Live Codex smoke tests report

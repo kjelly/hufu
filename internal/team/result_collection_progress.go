@@ -2,8 +2,6 @@ package team
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -186,14 +184,10 @@ func (c *Coordinator) recordCollectionFormatFailure(ctx context.Context, expecte
 	if err != nil {
 		return nil, rejectNormalizationRecoveryRead(err)
 	}
-	if value, decodeErr := decodeUniqueJSON(raw); decodeErr == nil {
-		raw, err = json.Marshal(value, json.Deterministic(true))
-		if err != nil {
-			return nil, err
-		}
+	digest, err := collectionRejectionDigest(raw)
+	if err != nil {
+		return nil, err
 	}
-	sum := sha256.Sum256(raw)
-	digest := hex.EncodeToString(sum[:])
 	repeated := false
 	next, err := c.updateResultCollection(ctx, expected, func(next *ResultCollectionCheckpoint, receipt *ExecutionReceipt) error {
 		roundStart := 0
@@ -227,6 +221,16 @@ func (c *Coordinator) recordCollectionFormatFailure(ctx context.Context, expecte
 		return next, errResultCollectionNoProgress
 	}
 	return next, err
+}
+
+func collectionRejectionDigest(raw []byte) (string, error) {
+	if value, err := decodeUniqueJSON(raw); err == nil {
+		raw, err = json.Marshal(value, json.Deterministic(true))
+		if err != nil {
+			return "", err
+		}
+	}
+	return sha256HexBytes(raw), nil
 }
 
 func (c *Coordinator) recordCollectionResponse(ctx context.Context, expected *ResultCollectionCheckpoint, response []byte) (*ResultCollectionCheckpoint, error) {

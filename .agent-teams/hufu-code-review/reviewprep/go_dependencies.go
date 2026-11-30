@@ -90,6 +90,9 @@ func goFileIdentifiers(filename string, data []byte) map[string]struct{} {
 }
 
 func identifierSetsIntersect(first, second map[string]struct{}) bool {
+	if len(first) > len(second) {
+		return identifierSetsIntersect(second, first)
+	}
 	for identifier := range first {
 		if _, ok := second[identifier]; ok {
 			return true
@@ -110,6 +113,33 @@ type goReferenceScope struct {
 	packagePath string
 	symbols     map[string]struct{}
 	methods     map[string]struct{}
+}
+
+type relatedGoPathSelection struct {
+	primaryKey string
+	paths      []string
+	omitted    int
+}
+
+// Splitting a hunk or source interval and reducing optional context can
+// revisit the same primary paths many times. Reuse the bounded selection from
+// the immutable snapshot while preparing those partitions.
+func (s *reviewSourceSnapshot) selectRelatedGoPaths(primaryPaths []string) (relatedGoPathSelection, error) {
+	key := strings.Join(primaryPaths, "\x00")
+	if cached := s.relatedGoPathsCache; cached != nil && cached.primaryKey == key {
+		return *cached, nil
+	}
+	paths, err := s.relatedGoPaths(primaryPaths)
+	if err != nil {
+		return relatedGoPathSelection{}, err
+	}
+	selection := relatedGoPathSelection{primaryKey: key, paths: paths}
+	if len(paths) > maxSnapshotRelatedPaths {
+		selection.omitted = len(paths) - maxSnapshotRelatedPaths
+		selection.paths = append([]string(nil), paths[:maxSnapshotRelatedPaths]...)
+	}
+	s.relatedGoPathsCache = &selection
+	return selection, nil
 }
 
 // Identifier names are a candidate heuristic, not a typed call graph. Bind

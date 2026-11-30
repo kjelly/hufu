@@ -58,6 +58,7 @@ func TestAbortedPreflightTerminalRecovery(t *testing.T) {
 			// clear only its pending marker, and keep existing worker tasks.
 			c.sessionData.PendingTerminalCommit = pending
 			c.sessionData.RecoveryRequired = true
+			c.sessionData.RecoveryReason = "terminal persistence failure: event durability unknown"
 			c.sessionData.Tasks = []*TodoItem{{ID: "existing", Status: TaskDone}}
 			present, reconciled := c.reconcilePendingTerminalCommit(NewSessionTree(), "main")
 			if !present || !reconciled || c.sessionData.PendingTerminalCommit != nil || c.sessionData.RecoveryRequired || len(c.sessionData.Tasks) != 1 {
@@ -73,6 +74,7 @@ func TestAbortedPreflightTerminalRecovery(t *testing.T) {
 			}
 			c.sessionData.PendingTerminalCommit = pending
 			c.sessionData.RecoveryRequired = true
+			c.sessionData.RecoveryReason = "terminal persistence failure: event durability unknown"
 			if _, reconciled := c.reconcilePendingTerminalCommit(NewSessionTree(), "main"); !reconciled {
 				t.Fatal("could not reconcile the already committed terminal event")
 			}

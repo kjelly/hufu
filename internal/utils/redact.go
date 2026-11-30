@@ -287,7 +287,7 @@ var safeSecretMetadataValues = map[string]map[string]struct{}{
 // value recognized once must stay redacted everywhere it appears afterwards.
 var learnedSecrets struct {
 	sync.RWMutex
-	values map[string]*regexp.Regexp
+	values map[string]credentialMatch
 	order  []string
 }
 
@@ -316,30 +316,24 @@ const (
 	minLearnedSecretPrefixLen = 12
 )
 
-// learnedSecretPattern matches a credential value, or a prefix of it that is
-// within learnedSecretPrefixSlack characters of the whole value. The optional
-// tail is greedy, so the fullest occurrence present is what gets replaced.
-func learnedSecretPattern(value string) *regexp.Regexp {
-	exact := regexp.MustCompile(regexp.QuoteMeta(value))
+// learnedSecretMatch also masks near-complete echoes that independently look
+// like credentials. A punctuation suffix can make the full value learnable
+// even when its shorter spelling is a source identifier.
+func learnedSecretMatch(value string) credentialMatch {
+	probe := value
+	alternatives := []string{regexp.QuoteMeta(value)}
 	runes := []rune(value)
-	if len(runes) > maxLearnedSecretPrefixLen {
-		return exact
-	}
 	mandatory := len(runes) - learnedSecretPrefixSlack
-	if mandatory < minLearnedSecretPrefixLen {
-		// Too short for a prefix match to be distinguishable from ordinary
-		// text; the exact value is all that can be matched safely.
-		return exact
+	if len(runes) <= maxLearnedSecretPrefixLen && mandatory >= minLearnedSecretPrefixLen {
+		for size := len(runes) - 1; size >= mandatory; size-- {
+			prefix := string(runes[:size])
+			if isLearnableSecret(prefix) {
+				probe = prefix
+				alternatives = append(alternatives, regexp.QuoteMeta(prefix))
+			}
+		}
 	}
-	tail := ""
-	for i := len(runes) - 1; i >= mandatory; i-- {
-		tail = "(?:" + regexp.QuoteMeta(string(runes[i])) + tail + ")?"
-	}
-	compiled, err := regexp.Compile(regexp.QuoteMeta(string(runes[:mandatory])) + tail)
-	if err != nil {
-		return exact
-	}
-	return compiled
+	return credentialMatch{probe: probe, pattern: regexp.MustCompile(strings.Join(alternatives, "|"))}
 }
 
 // learnableSecretValue filters candidates for value-based redaction.
@@ -366,9 +360,9 @@ func learnSecretValue(raw string) {
 		return
 	}
 	if learnedSecrets.values == nil {
-		learnedSecrets.values = make(map[string]*regexp.Regexp)
+		learnedSecrets.values = make(map[string]credentialMatch)
 	}
-	learnedSecrets.values[value] = learnedSecretPattern(value)
+	learnedSecrets.values[value] = learnedSecretMatch(value)
 	learnedSecrets.order = append(learnedSecrets.order, value)
 	for len(learnedSecrets.order) > maxLearnedSecrets {
 		delete(learnedSecrets.values, learnedSecrets.order[0])
@@ -551,36 +545,20 @@ func scanTextCredentialValues(content string, record func(string)) {
 // appears and whether or not it still has a key beside it.
 func redactLearnedSecrets(content string) string {
 	learnedSecrets.RLock()
-	patterns := make([]*regexp.Regexp, 0, len(learnedSecrets.order))
-	prefixes := make([]string, 0, len(learnedSecrets.order))
+	matches := make([]credentialMatch, 0, len(learnedSecrets.order))
 	for _, value := range learnedSecrets.order {
-		if pattern := learnedSecrets.values[value]; pattern != nil {
-			patterns = append(patterns, pattern)
-			prefixes = append(prefixes, learnedSecretProbe(value))
-		}
+		matches = append(matches, learnedSecrets.values[value])
 	}
 	learnedSecrets.RUnlock()
-	for i, pattern := range patterns {
+	for _, match := range matches {
 		// The literal probe is a cheap reject: scanning for a fixed substring
 		// is far cheaper than running the prefix-chain regex over content that
 		// cannot contain the secret at all.
-		if !strings.Contains(content, prefixes[i]) {
-			continue
+		if strings.Contains(content, match.probe) {
+			content = match.pattern.ReplaceAllString(content, redactedSecret)
 		}
-		content = pattern.ReplaceAllString(content, redactedSecret)
 	}
 	return content
-}
-
-// learnedSecretProbe is the shortest literal that any match of the value's
-// pattern must contain, used as a cheap reject before running the pattern.
-func learnedSecretProbe(value string) string {
-	runes := []rune(value)
-	mandatory := len(runes) - learnedSecretPrefixSlack
-	if len(runes) > maxLearnedSecretPrefixLen || mandatory < minLearnedSecretPrefixLen {
-		return value
-	}
-	return string(runes[:mandatory])
 }
 
 // RedactSecrets removes recognizable credential values before content is

@@ -782,7 +782,7 @@ func (c *Coordinator) findExistingTodoDuplicate(ctx context.Context, agentKey, d
 }
 
 func (c *Coordinator) taskRequiresOwnEvidence(ctx context.Context, task TaskDef) bool {
-	return task.EvidenceInventoryBinding != nil || c.taskNeedsOwnMediaExecution(ctx, task)
+	return task.WorksetBinding != nil || task.EvidenceInventoryBinding != nil || c.taskNeedsOwnMediaExecution(ctx, task)
 }
 
 func (c *Coordinator) checkDuplicateTasks(ctx context.Context, tasks []TaskDef) ([]string, map[int]bool, map[int]*duplicateTodoMatch) {

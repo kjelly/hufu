@@ -25,7 +25,10 @@ type semSlot struct {
 // budgetAdmissionError is emitted when a task was queued behind a concurrency
 // permit and the run budget expired before that permit became available. It is
 // distinct from a provider or local tool failure: the task was never invoked.
-type budgetAdmissionError struct{ reason string }
+type budgetAdmissionError struct {
+	reason    string
+	wallClock bool
+}
 
 func (e budgetAdmissionError) Error() string {
 	if e.reason == "" {
@@ -40,11 +43,14 @@ func isBudgetAdmissionError(err error) bool {
 }
 
 func budgetAdmissionErrorFor(c *Coordinator) error {
-	if c == nil {
+	owner := c.tokenBudgetRoot()
+	if owner == nil {
 		return nil
 	}
-	if exceeded, reason := c.budgetExceeded(); exceeded {
-		return budgetAdmissionError{reason: reason}
+	elapsed := owner.runBudgetElapsed()
+	if exceeded, reason := owner.Exceeded(elapsed); exceeded {
+		limit := owner.Limits().MaxWallClock
+		return budgetAdmissionError{reason: reason, wallClock: limit > 0 && elapsed > limit}
 	}
 	return nil
 }
@@ -105,11 +111,12 @@ func (s *semSlot) release() {
 // needs locking. The only shared structures are the inflight dedup map (its
 // own mutex) and the semaphore channel.
 type dagScheduler struct {
-	coord      *Coordinator
-	tasks      []TaskDef
-	todoItems  []*TodoItem
-	envelopes  []TaskExecutionEnvelope
-	duplicates map[int]bool // batch indices flagged as duplicate delegations
+	coord       *Coordinator
+	tasks       []TaskDef
+	todoItems   []*TodoItem
+	envelopes   []TaskExecutionEnvelope
+	duplicates  map[int]bool // batch indices flagged as duplicate delegations
+	budgetDrain bool
 
 	states  []TaskStatus
 	retries []int
@@ -150,6 +157,7 @@ func newDAGScheduler(c *Coordinator, tasks []TaskDef, todoItems []*TodoItem, env
 		todoItems:            todoItems,
 		envelopes:            make([]TaskExecutionEnvelope, len(envelopes)),
 		duplicates:           duplicates,
+		budgetDrain:          c.canDrainWorksetQueue(todoItems),
 		states:               make([]TaskStatus, len(tasks)),
 		retries:              make([]int, len(tasks)),
 		criterionRetryBudget: maxCriterionRetryBudget(tasks),
@@ -221,7 +229,7 @@ func (s *dagScheduler) run(ctx context.Context) ([]agentTaskResult, error) {
 		case res := <-s.eventCh:
 			if err := ctx.Err(); err != nil {
 				s.dispatchStopped = true
-				s.consumeCancelledResult(res)
+				s.settleDrainedResult(res)
 				s.drainInProgress()
 				return nil, err
 			}
@@ -241,29 +249,50 @@ func (s *dagScheduler) run(ctx context.Context) ([]agentTaskResult, error) {
 }
 
 // drainInProgress waits for every task already admitted by launchReady. It
-// deliberately does not call handleEvent: the parent context is cancelled,
-// so applying retry/DAG routing here could start new work after cancellation.
+// deliberately skips retry and dependency routing after cancellation.
 // Each runTask has already committed its own canonical task outcome before it
 // sends this completion event; the scheduler only needs to release its local
 // bookkeeping before returning control to ExecuteTasks.
 func (s *dagScheduler) drainInProgress() {
 	for s.inProgress > 0 {
 		res := <-s.eventCh
-		s.consumeCancelledResult(res)
+		s.settleDrainedResult(res)
 	}
 }
 
-func (s *dagScheduler) consumeCancelledResult(res agentTaskResult) {
+func (s *dagScheduler) settleDrainedResult(res agentTaskResult) {
 	if res.err != nil {
 		// Keep cancellation from skipping the canonical failure projection
 		// normally performed by handleEvent. Checkpoint control is a
 		// lifecycle transition rather than a task failure, so it remains
 		// untouched while scheduler/provider errors are terminalized.
-		if _, checkpointStopped := asCheckpointControlError(res.err); !checkpointStopped && s.coord != nil {
+		if _, checkpointStopped := asCheckpointControlError(res.err); !checkpointStopped && s.coord != nil && !s.shouldDeferWallClockError(res.err) {
 			s.coord.terminalizeTaskErrorIfUnresolved(res.todoID, res.err)
 		}
 	}
 	s.releaseInProgress(res)
+}
+
+func (s *dagScheduler) draining() bool {
+	return s.coord.workflowDispatchDraining()
+}
+
+func (s *dagScheduler) shouldDeferWallClockError(err error) bool {
+	budget, ok := err.(budgetAdmissionError)
+	return s.budgetDrain && ok && budget.wallClock
+}
+
+func (s *dagScheduler) deferWorksetBudgetAdmission(result agentTaskResult) bool {
+	if !s.shouldDeferWallClockError(result.err) {
+		return false
+	}
+	// The budget check raced slot acquisition. The worker has no receipt or
+	// provider call, so the original occurrence can still be scheduled.
+	s.releaseInProgress(result)
+	s.states[result.idx] = TaskPending
+	budget := result.err.(budgetAdmissionError)
+	s.coord.startWorkflowBudgetDrain(budget.reason)
+	return true
 }
 
 func (s *dagScheduler) releaseInProgress(res agentTaskResult) {
@@ -279,11 +308,11 @@ func (s *dagScheduler) releaseInProgress(res agentTaskResult) {
 // order, up to the configured team concurrency limit. Tasks beyond that limit
 // remain pending in both scheduler and durable projections until a slot opens.
 func (s *dagScheduler) launchReady(ctx context.Context) {
-	if s.dispatchStopped || (s.running && ctx.Err() != nil) {
+	if s.dispatchStopped || s.draining() || (s.running && ctx.Err() != nil) {
 		return
 	}
 	for i, t := range s.tasks {
-		if s.dispatchStopped || (s.running && ctx.Err() != nil) {
+		if s.dispatchStopped || s.draining() || (s.running && ctx.Err() != nil) {
 			return
 		}
 		if s.states[i] != TaskPending || !s.readyToLaunch(i) {
@@ -291,6 +320,12 @@ func (s *dagScheduler) launchReady(ctx context.Context) {
 		}
 		if s.resourceConflict(i) {
 			continue
+		}
+		if s.budgetDrain {
+			if budget, exceeded := budgetAdmissionErrorFor(s.coord).(budgetAdmissionError); exceeded && budget.wallClock {
+				s.coord.startWorkflowBudgetDrain(budget.reason)
+				return
+			}
 		}
 		if blocked, disposition := s.coord.antiThrashingDispatchBlock(t, s.todoItems[i]); blocked {
 			s.blockDispatch(i, disposition)
@@ -300,7 +335,7 @@ func (s *dagScheduler) launchReady(ctx context.Context) {
 		if !acquired {
 			return
 		}
-		if s.dispatchStopped || (s.running && ctx.Err() != nil) {
+		if s.dispatchStopped || s.draining() || (s.running && ctx.Err() != nil) {
 			teamSlot.release()
 			return
 		}
@@ -322,6 +357,17 @@ func (s *dagScheduler) handleEvent(ctx context.Context, res agentTaskResult) {
 	idx := res.idx
 	if idx < 0 || idx >= len(s.tasks) {
 		s.inProgress--
+		return
+	}
+	if s.deferWorksetBudgetAdmission(res) {
+		return
+	}
+	if s.draining() {
+		s.settleDrainedResult(res)
+		s.results[idx] = res
+		if item := c.todoItemByID(res.todoID); item != nil {
+			s.states[idx] = item.Status
+		}
 		return
 	}
 	s.releaseInProgress(res)
@@ -383,11 +429,8 @@ func (s *dagScheduler) handleEvent(ctx context.Context, res agentTaskResult) {
 		s.results[idx] = res
 		s.states[idx] = TaskDone
 		s.coord.forgetRecoveredFailures(res.todoID)
-		// A worker can complete successfully while making no progress toward
-		// its referenced criteria. Re-evaluate cached/sidecar completions here
-		// as well as in executeTask, then route a still-failed criterion to a
-		// matching repair task instead of treating lifecycle success as outcome
-		// progress.
+		// Reuse the completed worker's criterion evaluation. Cached and
+		// sidecar completions can still need their initial evaluation here.
 		if s.routeNoProgressCriterionRetry(ctx, idx) {
 			return
 		}
@@ -398,15 +441,17 @@ func (s *dagScheduler) handleEvent(ctx context.Context, res agentTaskResult) {
 	s.states[idx] = TaskError
 	res.failedCriteria = s.coord.failedCriteriaForTask(s.tasks[idx])
 	s.results[idx] = res
-	if s.coord.phaseWorkflow != nil && s.coord.phaseWorkflow.permitActionRetry(s.tasks[idx], res.err) {
-		s.retries[idx]++
-		c.report(c.newEvent("step").withMessage(fmt.Sprintf("retrying structured action %q after transient provider failure", s.tasks[idx].Action.Type)))
-		if err := s.resetTask(ctx, idx, "retrying transient structured action failure"); err != nil {
+	if workflow := c.phaseWorkflow; workflow != nil && s.tasks[idx].Action != nil {
+		if item := c.todoItemByID(res.todoID); item != nil && workflow.permitActionRetry(s.tasks[idx], item.Retries, res.err) {
+			s.retries[idx]++
+			c.report(c.newEvent("step").withMessage(fmt.Sprintf("retrying structured action %q after transient provider failure", s.tasks[idx].Action.Type)))
+			if err := s.resetTask(ctx, idx, "retrying transient structured action failure"); err != nil {
+				return
+			}
+			c.report(c.newEvent("todos_updated").withTodos(c.taskTracker.TodoList().Items()))
+			s.launchReady(ctx)
 			return
 		}
-		c.report(c.newEvent("todos_updated").withTodos(c.taskTracker.TodoList().Items()))
-		s.launchReady(ctx)
-		return
 	}
 	// An explicit failure edge owns this failure's routing, class allowlist,
 	// retry budget, and remediation evidence. Criterion routing must not
@@ -538,15 +583,18 @@ func (s *dagScheduler) resourceConflict(candidate int) bool {
 }
 
 func (s *dagScheduler) routeNoProgressCriterionRetry(ctx context.Context, idx int) bool {
-	if idx < 0 || idx >= len(s.tasks) || s.tasks[idx].Kind == TaskKindDiagnostic {
+	if idx < 0 || idx >= len(s.tasks) || s.tasks[idx].Kind == TaskKindDiagnostic || s.todoItems[idx] == nil {
 		return false
 	}
-	item := s.todoItems[idx]
-	if item == nil || item.Progress == ProgressUnknown {
+	item := s.coord.todoItemByID(s.todoItems[idx].ID)
+	if item == nil || item.Status != TaskDone {
+		return false
+	}
+	if item.Progress == ProgressUnknown {
 		s.coord.reEvaluateAffectedCriteria(ctx, item)
 	}
 	failed := s.coord.failedCriteriaForTask(s.tasks[idx])
-	if item == nil || !criterionRetryEligible(item.Progress, failed) {
+	if !criterionRetryEligible(item.Progress, failed) {
 		return false
 	}
 	return s.routeCriterionRetry(ctx, idx, failed)
@@ -662,6 +710,9 @@ func (s *dagScheduler) resetTask(ctx context.Context, i int, detail string) erro
 }
 
 func (s *dagScheduler) resetTaskWithRemediation(ctx context.Context, i int, detail string, remediation *RemediationContext) error {
+	if s.draining() {
+		return context.Canceled
+	}
 	task := s.tasks[i]
 	if task.EvidenceInventoryBinding == nil {
 		s.coord.invalidateTaskCacheWithTypedVerification(strings.ToLower(task.Agent), s.taskDesc(i), task.VerifySpec, task.Verify, task.VerifyMode)
@@ -712,9 +763,19 @@ func (s *dagScheduler) markStranded() {
 		if s.states[i] != TaskPending {
 			continue
 		}
+		item := s.todoItems[i]
+		if s.draining() {
+			// No worker or retry was dispatched for this occurrence. Keep its
+			// durable pending state so resume can use the original admission.
+			err := context.Canceled
+			if c.wrapUp.Load() == wrapUpFromBudgetDrain {
+				err = budgetAdmissionError{reason: c.budgetDrainReason(), wallClock: true}
+			}
+			s.results[i] = agentTaskResult{agentName: s.tasks[i].Agent, todoID: item.ID, task: s.taskDesc(i), err: err, idx: i}
+			continue
+		}
 		stranded = true
 		detail, class := s.strandedDependencyDetail(i)
-		item := s.todoItems[i]
 		s.states[i] = TaskBlocked
 		c.persistStrandedDependent(item, detail, class)
 		s.results[i] = agentTaskResult{
@@ -847,6 +908,9 @@ func (s *dagScheduler) runTask(ctx context.Context, td TaskDef, tid string, idx 
 	if err := budgetAdmissionErrorFor(c); err != nil {
 		s.eventCh <- agentTaskResult{agentName: td.Agent, todoID: tid, task: desc, err: err, idx: idx}
 		return
+	}
+	if s.budgetDrain {
+		ctx = c.withAdmittedWorksetBudgetTask(ctx, tid)
 	}
 
 	if len(td.Requires) > 0 {

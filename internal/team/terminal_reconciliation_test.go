@@ -28,13 +28,6 @@ func TestPendingTerminalCommitReconcilesDelayedAppendExactlyOnce(t *testing.T) {
 	release := make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
 	defer unblock()
-	store.commitHook = func() error {
-		// Cancel the caller only after the append has reached the fixture's
-		// delayed acknowledgement. The hook retains the append until release.
-		cancel()
-		<-release
-		return nil
-	}
 	c := &Coordinator{
 		eventStore:             store,
 		executionRunID:         "run-delayed",
@@ -44,7 +37,15 @@ func TestPendingTerminalCommitReconcilesDelayedAppendExactlyOnce(t *testing.T) {
 		sessionData:            NewSession(),
 		taskTracker:            NewTaskTracker(),
 	}
-	candidate := &RunResult{RunID: "run-delayed", Outcome: RunOutcomeFailed}
+	c.SetWrapUp()
+	store.commitHook = func() error {
+		// Cancel the caller only after the append has reached the fixture's
+		// delayed acknowledgement. The hook retains the append until release.
+		cancel()
+		<-release
+		return nil
+	}
+	candidate := &RunResult{RunID: "run-delayed", Outcome: RunOutcomeCancelled, StopReason: StopReasonCancelled}
 	candidate, _ = c.electTerminalCandidate(candidate)
 	c.prepareTerminalResult(candidate)
 	c.finishTerminalPreparation()
@@ -60,6 +61,9 @@ func TestPendingTerminalCommitReconcilesDelayedAppendExactlyOnce(t *testing.T) {
 	if saved.PendingTerminalCommit.RunID != "run-delayed" || saved.PendingTerminalCommit.IdempotencyKey != terminalFinishedIdempotencyKey("run-delayed") || saved.PendingTerminalCommit.BranchID != "main" {
 		t.Fatalf("pending identity = %#v", saved.PendingTerminalCommit)
 	}
+	if saved.PendingWrapUp == nil || saved.PendingWrapUp.RunID != "run-delayed" || saved.PendingWrapUp.BranchID != "main" || !saved.PendingWrapUp.EventDurable {
+		t.Fatalf("pending wrap-up = %#v", saved.PendingWrapUp)
+	}
 
 	unblock()
 	if _, err := store.ReadEvents(); err != nil {
@@ -68,16 +72,41 @@ func TestPendingTerminalCommitReconcilesDelayedAppendExactlyOnce(t *testing.T) {
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
+	// The first restart may have recorded a missing event before the delayed
+	// acknowledgement reached durable storage.
+	saved.RecoveryReason = "pending terminal commit has no matching run_finished event"
+	if err := SaveSession(workspace, saved); err != nil {
+		t.Fatal(err)
+	}
+	readOnly, err := OpenEventStoreReadOnly(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforePreview, err := readOnly.ReadEvents()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := readOnly.Close(); err != nil {
+		t.Fatal(err)
+	}
+	preview := &ResumeSource{BranchID: "main", activeBranch: "main", workspace: workspace, lineage: beforePreview}
+	if err := validateResumeCheckpointProjection(preview); err != nil {
+		t.Fatalf("read-only preview refused the committed terminal result: %v", err)
+	}
+	if checkpoint := LoadSession(workspace); checkpoint.PendingTerminalCommit == nil || !checkpoint.RecoveryRequired || checkpoint.PendingWrapUp == nil {
+		t.Fatalf("preview persisted terminal reconciliation: %#v", checkpoint)
+	}
 
 	restarted := &Coordinator{
 		session:     &TeamSession{Workspace: workspace},
 		sessionData: saved,
 		taskTracker: NewTaskTracker(),
 	}
+	t.Cleanup(func() { _ = restarted.Close() })
 	restarted.SetSessionData(saved)
 	restarted.initEventStore()
-	if restarted.sessionData.RecoveryRequired || restarted.sessionData.PendingTerminalCommit != nil {
-		t.Fatalf("reconciled session = %#v", restarted.sessionData)
+	if restarted.sessionData.RecoveryRequired || restarted.sessionData.PendingTerminalCommit != nil || restarted.sessionData.PendingWrapUp != nil {
+		t.Fatalf("terminal reconciliation left recovery state: reason=%q terminal=%+v wrap-up=%+v", restarted.sessionData.RecoveryReason, restarted.sessionData.PendingTerminalCommit, restarted.sessionData.PendingWrapUp)
 	}
 	if restarted.sessionData.RunResult == nil || restarted.sessionData.RunResult.RunID != "run-delayed" {
 		t.Fatalf("reconciled run result = %#v", restarted.sessionData.RunResult)
@@ -97,6 +126,35 @@ func TestPendingTerminalCommitReconcilesDelayedAppendExactlyOnce(t *testing.T) {
 	}
 	if finished != 1 {
 		t.Fatalf("run_finished count = %d, want exactly one", finished)
+	}
+	if err := CompareCanonicalProjection(LoadSession(workspace), events); err != nil {
+		t.Fatalf("restarted checkpoint differs from replay: %v", err)
+	}
+}
+
+func TestPendingTerminalEventRejectsConflictingAndSupersededHistory(t *testing.T) {
+	t.Parallel()
+	pending := &PendingTerminalCommit{RunID: "run-previous", BranchID: "main", IdempotencyKey: terminalFinishedIdempotencyKey("run-previous")}
+	terminal := RunEvent{Type: "run_finished", RunID: pending.RunID, BranchID: pending.BranchID,
+		IdempotencyKey: pending.IdempotencyKey, Payload: []byte(`{"outcome":"partial","stop_reason":"budget_exceeded"}`)}
+	conflicting := terminal
+	conflicting.IdempotencyKey = "run_finished:conflict"
+	malformed := terminal
+	malformed.Payload = []byte(`{}`)
+	for _, test := range []struct {
+		name    string
+		lineage []RunEvent
+	}{
+		{name: "earlier conflicting terminal", lineage: []RunEvent{conflicting, terminal}},
+		{name: "duplicate terminal", lineage: []RunEvent{terminal, terminal}},
+		{name: "malformed terminal", lineage: []RunEvent{malformed}},
+		{name: "new workflow cycle", lineage: []RunEvent{terminal, {Type: string(EventWorkflowCycleStarted), RunID: "run-new", BranchID: "main"}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if _, err := findPendingTerminalEvent(test.lineage, pending, "main"); err == nil {
+				t.Fatal("unproven terminal admitted")
+			}
+		})
 	}
 }
 
@@ -197,9 +255,11 @@ func TestPendingTerminalCommitWrongIdentityRemainsRecoveryRequired(t *testing.T)
 		name        string
 		eventKey    string
 		eventBranch string
+		barrier     string
 	}{
 		{name: "wrong key", eventKey: "run_finished:other", eventBranch: "main"},
 		{name: "wrong branch", eventKey: terminalFinishedIdempotencyKey("run-invalid"), eventBranch: "feature"},
+		{name: "unrelated recovery", eventKey: terminalFinishedIdempotencyKey("run-invalid"), eventBranch: "main", barrier: "cost ledger replay failed"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			workspace := t.TempDir()
@@ -217,7 +277,10 @@ func TestPendingTerminalCommitWrongIdentityRemainsRecoveryRequired(t *testing.T)
 			_ = store.Close()
 			session := NewSession()
 			session.RecoveryRequired = true
-			session.RecoveryReason = "terminal persistence unconfirmed"
+			session.RecoveryReason = "terminal persistence failure: event durability unknown"
+			if test.barrier != "" {
+				session.RecoveryReason = test.barrier
+			}
 			session.PendingTerminalCommit = &PendingTerminalCommit{RunID: "run-invalid", IdempotencyKey: terminalFinishedIdempotencyKey("run-invalid"), BranchID: "main"}
 			if err := SaveSession(workspace, session); err != nil {
 				t.Fatal(err)
@@ -230,6 +293,9 @@ func TestPendingTerminalCommitWrongIdentityRemainsRecoveryRequired(t *testing.T)
 			}
 			if err := restarted.checkRunAdmission(); err == nil {
 				t.Fatal("invalid pending identity was admitted")
+			}
+			if test.barrier != "" && restarted.sessionData.RecoveryReason != test.barrier {
+				t.Fatalf("pending terminal changed unrelated recovery reason: %s", restarted.sessionData.RecoveryReason)
 			}
 		})
 	}

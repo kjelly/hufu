@@ -369,6 +369,66 @@ func TestCriterionRetryRoutingHonorsMaxRetriesAfterBudgetReset(t *testing.T) {
 	}
 }
 
+func TestSchedulerUsesCurrentCriterionProgress(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		progress        TaskProgress
+		wantEvaluations int
+		wantRoute       bool
+	}{
+		{name: "already advanced", progress: ProgressAdvanced},
+		{name: "evaluated without progress", progress: ProgressNoChange, wantRoute: true},
+		{name: "unassessed completion", progress: ProgressUnknown, wantEvaluations: 1, wantRoute: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newTestCoordinator(t)
+			c.sessionData = NewSession()
+			c.sessionData.CriterionResults = []CriterionResult{{ID: "build", State: CriterionFailed}}
+			c.acceptanceSpec = &AcceptanceSpec{Criteria: []AcceptanceCriterion{{ID: "build", Verify: VerificationSpec{Type: VerifyCommandExit, Command: "false"}}}}
+			var evaluations int
+			c.reportStatus = func(event StatusEvent) {
+				if event.Type == "reliability_metrics" {
+					evaluations++
+				}
+			}
+			tasks := []TaskDef{
+				{Agent: "worker", Kind: TaskKindOutcome, Advances: []string{"build"}},
+				{Agent: "worker", Kind: TaskKindRepair, Advances: []string{"build"}, MaxRetries: 1},
+			}
+			list := c.taskTracker.TodoList()
+			items := list.AddBatch([]TodoSpec{
+				{Agent: "worker", Desc: "outcome", Kind: TaskKindOutcome, Advances: []string{"build"}},
+				{Agent: "worker", Desc: "repair", Kind: TaskKindRepair, Advances: []string{"build"}},
+			})
+			if err := c.CommitTaskTransition(t.Context(), items[0].ID, TaskPending, TaskInProgress, "working", "", nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := list.SetProgress(items[0].ID, ProgressUnknown, nil); err != nil {
+				t.Fatal(err)
+			}
+			scheduler := mustNewDAGScheduler(t, c, tasks, list.Items(), nil)
+			scheduler.states[0] = TaskDone
+			scheduler.criterionRetryBudget = 1
+			scheduler.dispatchStopped = true
+			if err := c.CommitTaskTransition(t.Context(), items[0].ID, TaskInProgress, TaskDone, "verified", "", nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := list.SetProgress(items[0].ID, tc.progress, nil); err != nil {
+				t.Fatal(err)
+			}
+			if routed := scheduler.routeNoProgressCriterionRetry(t.Context(), 0); routed != tc.wantRoute || evaluations != tc.wantEvaluations {
+				t.Fatalf("scheduler routed=%t and evaluated=%d, want routed=%t and evaluated=%d", routed, evaluations, tc.wantRoute, tc.wantEvaluations)
+			}
+			if tc.progress == ProgressAdvanced && todoByID(t, c, items[0].ID).Progress != ProgressAdvanced {
+				t.Fatal("scheduler replaced already committed criterion progress")
+			}
+			if tc.wantRoute && scheduler.routeNoProgressCriterionRetry(t.Context(), 0) {
+				t.Fatal("scheduler exceeded its remediation budget")
+			}
+		})
+	}
+}
+
 func TestDAGSchedulerRoutesSuccessfulNoProgressWithBoundedBudget(t *testing.T) {
 	t.Parallel()
 	coord := &Coordinator{
@@ -407,7 +467,7 @@ func TestDAGSchedulerRoutesSuccessfulNoProgressWithBoundedBudget(t *testing.T) {
 	}
 	select {
 	case result := <-s.eventCh:
-		s.consumeCancelledResult(result)
+		s.settleDrainedResult(result)
 	case <-time.After(time.Second):
 		t.Fatal("routed task did not terminate after canceled context")
 	}
@@ -546,4 +606,3 @@ func TestScaleDAGDiamondDependencyAndPartialFailureStranding(t *testing.T) {
 		}
 	}
 }
-

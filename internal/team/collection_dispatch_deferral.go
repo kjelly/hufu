@@ -23,7 +23,12 @@ func collectionReadOnlyPendingTask(item *TodoItem) bool {
 
 func collectionDispatchDeferred(item, source *TodoItem) bool {
 	return collectionReadOnlyPendingTask(item) && schedulerDispatchDeferred(item) &&
-		item.Phase == source.Phase && item.Agent == source.Agent && stableOperation(item) == stableOperation(source)
+		sameCollectionDispatchScope(item, source)
+}
+
+func sameCollectionDispatchScope(item, source *TodoItem) bool {
+	return item != nil && source != nil && item.Phase == source.Phase &&
+		item.Agent == source.Agent && stableOperation(item) == stableOperation(source)
 }
 
 func schedulerDispatchDeferred(item *TodoItem) bool {

@@ -13,7 +13,7 @@ const (
 	maxScopedRedactionMatches = 4096
 )
 
-type scopedCredential struct {
+type credentialMatch struct {
 	probe   string
 	pattern *regexp.Regexp // nil for an exact byte match
 }
@@ -22,7 +22,7 @@ type scopedCredential struct {
 // operation. It does not depend on the process-wide learning cache.
 type SecretRedactionScope struct {
 	values      map[string]struct{}
-	credentials []scopedCredential
+	credentials []credentialMatch
 	bytes       int
 	incomplete  bool
 }
@@ -124,16 +124,16 @@ func (s *SecretRedactionScope) recordValue(value string, exact bool) {
 	s.values[value] = struct{}{}
 	s.bytes += cost
 	if exact {
-		s.credentials = append(s.credentials, scopedCredential{probe: value})
+		s.credentials = append(s.credentials, credentialMatch{probe: value})
 	} else {
-		s.credentials = append(s.credentials, scopedCredential{learnedSecretProbe(value), learnedSecretPattern(value)})
+		s.credentials = append(s.credentials, learnedSecretMatch(value))
 	}
 	if escaped != value {
-		s.credentials = append(s.credentials, scopedCredential{probe: escaped})
+		s.credentials = append(s.credentials, credentialMatch{probe: escaped})
 	}
 }
 
-func (c scopedCredential) appendMatches(matches [][]int, text string) [][]int {
+func (c credentialMatch) appendMatches(matches [][]int, text string) [][]int {
 	if c.pattern != nil {
 		return append(matches, c.pattern.FindAllStringIndex(text, maxScopedRedactionMatches-len(matches))...)
 	}

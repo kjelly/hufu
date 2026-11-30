@@ -9,7 +9,6 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 
@@ -303,15 +302,9 @@ func ActionSources(ctx context.Context) ([]byte, error) {
 	if !matched {
 		return nil, errors.New("current action occurrence is absent from checkpoint")
 	}
-	encoded := os.Getenv("HUFU_RECOVERED_TASK_RUNS")
-	origins := map[string]string{}
-	if len(encoded) > 64<<10 {
-		return nil, errors.New("runtime recovery origins exceed 64 KiB")
-	}
-	if encoded != "" {
-		if err := json.Unmarshal([]byte(encoded), &origins); err != nil {
-			return nil, fmt.Errorf("invalid runtime recovery origins: %w", err)
-		}
+	origins, err := actionRecoveryOrigins(workspace, runID, actionID)
+	if err != nil {
+		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err

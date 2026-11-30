@@ -200,6 +200,7 @@ func (c *Coordinator) collectionWorkflowSnapshot() *SessionData {
 	state := &SessionData{Tasks: c.taskTracker.TodoList().Items()}
 	c.viewSessionData(func(sd *SessionData) {
 		state.WorkflowState, state.PhaseResults = sd.WorkflowState, sd.PhaseResults
+		state.WorkflowCycleID = sd.WorkflowCycleID
 	})
 	if w := c.phaseWorkflow; w != nil && w.Enabled() && w.State() != PhaseInit {
 		state.WorkflowState, state.PhaseResults, _, _ = w.snapshot()
@@ -223,14 +224,28 @@ func (c *Coordinator) admitFailedWorkflowResultRepair(ctx context.Context) error
 // handles a crash after task completion but before workflow reconciliation.
 func (c *Coordinator) reconcileCollectedWorkflow(ctx context.Context) error {
 	w := c.phaseWorkflow
-	if w == nil || !w.Enabled() || w.State() != PhaseFailed {
+	if w == nil || !w.Enabled() {
 		return nil
+	}
+	if w.State() != PhaseFailed {
+		return c.reconcileOpenCollectionDispatches(ctx)
 	}
 	proof, err := c.completedCollectionWorkflowProof(ctx)
 	if err != nil || proof == nil {
 		return err
 	}
-	for _, id := range proof.deferred {
+	if err := c.releaseCollectionDispatches(ctx, proof.deferred); err != nil {
+		return err
+	}
+	if !w.reconcileCollectedFailure(proof.taskID, proof.phase, proof.results) {
+		return errResultCollectionStale
+	}
+	c.saveCheckpoint()
+	return nil
+}
+
+func (c *Coordinator) releaseCollectionDispatches(ctx context.Context, deferred []string) error {
+	for _, id := range deferred {
 		item := c.todoItemByID(id)
 		if collectionDispatchRequeued(item) {
 			continue
@@ -241,10 +256,6 @@ func (c *Coordinator) reconcileCollectedWorkflow(ctx context.Context) error {
 		}
 	}
 	c.rebuildAntiThrashingState()
-	if !w.reconcileCollectedFailure(proof.taskID, proof.phase, proof.results) {
-		return errResultCollectionStale
-	}
-	c.saveCheckpoint()
 	return nil
 }
 
@@ -362,7 +373,7 @@ func (c *Coordinator) completedCollectionWorkflowProof(ctx context.Context) (*co
 	if len(required) != 0 {
 		return nil, nil
 	}
-	released, err := c.verifyDeferredCollectionDispatches(events, items, replayed, deferred)
+	released, err := c.verifyDeferredCollectionDispatches(events, items, replayed, deferred, true)
 	if err != nil || len(released) != len(deferred) {
 		return nil, err
 	}
@@ -387,7 +398,7 @@ func (c *Coordinator) validateWorkflowCollectionCompletion(ctx context.Context, 
 	return nil
 }
 
-func (c *Coordinator) verifyDeferredCollectionDispatches(events []RunEvent, items, replayed []*TodoItem, deferred map[string]bool) ([]string, error) {
+func (c *Coordinator) verifyDeferredCollectionDispatches(events []RunEvent, items, replayed []*TodoItem, deferred map[string]bool, requireAllUnresolved bool) ([]string, error) {
 	for _, event := range events {
 		if deferred[event.TaskID] {
 			switch EventType(event.Type) {
@@ -397,14 +408,24 @@ func (c *Coordinator) verifyDeferredCollectionDispatches(events []RunEvent, item
 		}
 	}
 	var reliability AntiThrashingState
-	reliability.rebuild(items, c.reliabilityConfig())
+	reliabilityItems := items
+	if !requireAllUnresolved {
+		reliabilityItems = replayed
+	}
+	reliability.rebuild(reliabilityItems, c.reliabilityConfig())
 	var released []string
 	for _, item := range items {
 		if item == nil || !isUnresolvedTaskStatus(item.Status) {
 			continue
 		}
+		if !deferred[item.ID] {
+			if requireAllUnresolved {
+				return nil, nil
+			}
+			continue
+		}
 		canonical := todoItemByID(replayed, item.ID)
-		if !deferred[item.ID] || !sameResumeTaskEvidence(canonical, item) ||
+		if !sameResumeTaskEvidence(canonical, item) ||
 			!sameCanonicalEvidence(canonical.FailureEvent, item.FailureEvent) || canonical.Detail != item.Detail {
 			return nil, nil
 		}

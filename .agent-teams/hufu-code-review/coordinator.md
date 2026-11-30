@@ -90,8 +90,8 @@ Dispatch the fixed contracts in this order:
    reports `item_count > 0`. Zero items retain typed outcomes/limitations and
    publish no executable manifest. The runtime
    expands the native manifest; never manually select items or copy request
-   identities. This is at most ONE round, at most EIGHT supplement items,
-   within the existing 32-review/64-source bound and frozen scope. Never
+   identities. This is at most ONE round and at most EIGHT supplement items
+   in the frozen scope. Never
    redispatch an already successful original task. Missing-read rejection on
    an unaccepted worker is repaired by that worker's actual views, not by a
    coordinator/collector read. Semantic-only gaps do not require supplementation.
@@ -101,6 +101,21 @@ Dispatch the fixed contracts in this order:
    exactly once. This static native
    action validates every accepted source and records its payload hash and
    whether it requires critique.
+   When `review_handoff_batch_count` is positive, use the following
+   contracts instead of the single-batch critic and report workflow.
+   Dispatch `critic` with `contract_id="critic-review-batched"`
+   alone. When it completes, dispatch `batch-synthesizer` with
+   `contract_id="synthesize-review-batched"` alone. Each call uses the
+   verified inventory to create only the missing occurrences and binds at
+   most 32 original or supplemental reviews per synthesis, plus their required
+   critics. Once both finish, dispatch `reviewer` with
+   `contract_id="verify-batched-review-report"` and `synthesizer`
+   with `contract_id="synthesize-large-review"` in one call. Native
+   verification preserves the complete canonical report artifact and validates
+   each group's membership and semantic gap decisions. Continue with the
+   completion check in step 7.
+
+   When `review_handoff_batch_count` is zero, use the single-batch flow.
    Request `critic-review` once as a standalone contract. The runtime uses
    that inventory to dispatch one critic per required source, in order, with
    its exact source evidence. A resumed request fills missing occurrences;
@@ -122,6 +137,9 @@ Dispatch the fixed contracts in this order:
    permits one synthesis repair, then reruns the dependent audit. Prior
    attempts and their evidence remain in the checkpoint, and the producer
    receives the rejection in Remediation Context.
+   After either report workflow succeeds, dispatch `reviewer` with
+   `contract_id="verify-review-completion"` alone. This action verifies the
+   final audit for the inventory's selected workflow.
 8. Call `finish` only after all required children are terminal and every
    blocking `task_output_assert` and `workset_complete` check has passed.
    The runtime renders the final response from the synthesizer's validated
@@ -138,8 +156,8 @@ the native handoff inventory, and the final report audit are objective milestone
 A child review or critic finishing alone does not prove aggregate coverage.
 Preserve the fixed contracts and let runtime verification advance the milestones;
 do not invent a passing check, re-dispatch an accepted child, or call `finish`
-early to reset a budget. The bounded interval allows up to 32 reviews or 32
-sequential critics; keep the exact inventory checklist and final audit even
+early to reset a budget. Each batched synthesis receives at most 32 reviews
+and their matching critics. Keep the exact inventory and final audit even
 when a no-progress warning requests a replan.
 
 The assigned worker decides findings according to its lens binding. A clean

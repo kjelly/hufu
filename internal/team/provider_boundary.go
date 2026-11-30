@@ -11,6 +11,9 @@ import (
 // proxy process is the resource that can be killed when a provider ignores
 // cancellation.
 func (c *Coordinator) startProviderExecutionBoundary(ctx context.Context) error {
+	if localCollectionCommitOnly(ctx) {
+		return fmt.Errorf("local result restoration cannot start provider execution")
+	}
 	if err := requireInvocationBinding(ctx); err != nil {
 		return err
 	}

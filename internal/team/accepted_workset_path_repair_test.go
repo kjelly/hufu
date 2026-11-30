@@ -12,7 +12,7 @@ import (
 	"github.com/kjelly/hufu/internal/execution"
 )
 
-func collectionFrozenPathProducer(t *testing.T, c *Coordinator, snapshot *RunInputSnapshot, input *ArtifactRef, paths []string, lineInventory string) *WorksetBinding {
+func collectionFrozenPathProducer(t *testing.T, c *Coordinator, snapshot *RunInputSnapshot, input *ArtifactRef, paths []string, lineInventory string, bindings map[string]string) *WorksetBinding {
 	t.Helper()
 	definition := TaskDef{ID: "path-source", Agent: "worker", Phase: PhasePrepare, SideEffect: SideEffectNone, Recovery: RecoveryManual}
 	hash, err := effectiveContractHash(definition.ID, definition.Agent, definition.Execution, definition.OutputMode, definition.SideEffect, definition.Recovery, definition.MaxRetries, definition.Action, definition.FanOut, definition.Optional, definition)
@@ -68,7 +68,7 @@ func collectionFrozenPathProducer(t *testing.T, c *Coordinator, snapshot *RunInp
 		t.Fatal(err)
 	}
 	*input = assigned.ArtifactRef
-	manifest, err := json.Marshal(WorksetManifest{SchemaVersion: WorksetSchemaVersion, Items: []WorksetItem{{Key: "sample", Bindings: map[string]string{"identity": "frozen-sample"}, TouchedPaths: paths, Inputs: []ArtifactRef{*input}}}})
+	manifest, err := json.Marshal(WorksetManifest{SchemaVersion: WorksetSchemaVersion, Items: []WorksetItem{{Key: "sample", Bindings: bindings, TouchedPaths: paths, Inputs: []ArtifactRef{*input}}}})
 	if err != nil {
 		t.Fatal(err)
 	}

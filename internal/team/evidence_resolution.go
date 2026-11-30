@@ -70,5 +70,5 @@ func verifyEvidenceResolution(manifest EvidenceManifest, result EvidenceResult) 
 	}
 	// Check the replacement as an ordinary execution; never recurse through
 	// another resolution or accept an evidence-reference cycle.
-	return verifyEvidenceBinding(manifest, *replacement)
+	return verifyEvidenceBinding(manifest, *replacement, nil)
 }

@@ -91,31 +91,60 @@ func (pm *ProviderManager) ProviderQuotaWaiting() bool {
 
 // WaitProviderQuota restores an account cooldown before opening a provider
 // invocation. Only the credential-free identity is exposed to the store.
-func (pm *ProviderManager) WaitProviderQuota(ctx context.Context, modelID string, store ollamaquota.Store) (func(bool) error, error) {
+func (pm *ProviderManager) WaitProviderQuota(ctx, settlement context.Context, modelID string, store ollamaquota.Store) (func(bool) error, error) {
 	id, key, ok := pm.quotaTarget(modelID)
 	if !ok {
 		return nil, nil
 	}
-	return pm.quotaEngine().Wait(ctx, id, key, store)
+	return pm.quotaEngine().WaitWithSettlement(ctx, settlement, id, key, store)
 }
 
-func (pm *ProviderManager) RecoverProviderQuota(ctx context.Context, modelID string, providerErr error, store ollamaquota.Store) (bool, error) {
-	failed, ok := errors.AsType[*fantasy.ProviderError](providerErr)
-	if !ok || failed.StatusCode != http.StatusTooManyRequests || failed.AuthError {
-		return false, nil
-	}
-	id, key, ok := pm.quotaTarget(modelID)
+// ProviderQuotaReady checks only already loaded state for the effective account.
+func (pm *ProviderManager) ProviderQuotaReady(ctx context.Context, modelID string) (bool, error) {
+	id, _, ok := pm.quotaTarget(modelID)
 	if !ok {
 		return false, nil
 	}
-	var retry string
+	return pm.quotaEngine().TryReady(ctx, id)
+}
+
+func quotaRejection(providerErr error) (string, bool) {
+	failed, ok := errors.AsType[*fantasy.ProviderError](providerErr)
+	if !ok || failed.StatusCode != http.StatusTooManyRequests || failed.AuthError {
+		return "", false
+	}
 	for name, value := range failed.ResponseHeaders {
 		if strings.EqualFold(name, "Retry-After") {
-			retry = value
+			return value, true
 		}
+	}
+	return "", true
+}
+
+func (pm *ProviderManager) RecoverProviderQuota(ctx context.Context, modelID string, providerErr error, store ollamaquota.Store) (bool, error) {
+	retry, rejected := quotaRejection(providerErr)
+	if !rejected {
+		return false, nil
+	}
+	id, key, supported := pm.quotaTarget(modelID)
+	if !supported {
+		return false, nil
 	}
 	if err := pm.quotaEngine().Rejected(ctx, id, key, retry, store); err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+// SettleProviderQuota records an observed rejection without authorizing a resend.
+func (pm *ProviderManager) SettleProviderQuota(ctx context.Context, modelID string, providerErr error, store ollamaquota.Store) (bool, error) {
+	retry, rejected := quotaRejection(providerErr)
+	if !rejected {
+		return false, nil
+	}
+	id, _, supported := pm.quotaTarget(modelID)
+	if !supported {
+		return false, nil
+	}
+	return true, pm.quotaEngine().SettleRejection(ctx, id, retry, store)
 }

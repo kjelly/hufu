@@ -7,13 +7,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kjelly/hufu/internal/tools"
 	"github.com/kjelly/hufu/internal/utils"
 )
 
 func TestAcceptedPayloadHashSurvivesLaterSourceIdentifierDiscovery(t *testing.T) {
 	t.Parallel()
 	compiled, ref := compiledReviewContract(t, true)
-	payload, err := validateStructuredResultPayload(compiled, ref, []byte(`{"verdict":"approve","findings":[{"summary":"DOCUMENT_API_KEY handling is fail-closed; it cannot be verified within this workset"}]}`))
+	payload, err := validateStructuredResultPayload(compiled, ref, []byte(`{"verdict":"approve","findings":[{"summary":"DOCUMENT_API_KEY and defaultMaxReviewInputTokens are documented source identifiers"}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,6 +31,7 @@ func TestAcceptedPayloadHashSurvivesLaterSourceIdentifierDiscovery(t *testing.T)
 	// public environment variable. It must not become a process-wide secret.
 	utils.RedactSecrets("api_key: DOCUMENT_API_KEY")
 	utils.RedactSecrets("api_key: `DOCUMENT_API_KEY`")
+	utils.RedactSecrets("api_key: defaultMaxReviewInputTokens.")
 	utils.RedactSecrets("Missing credential: fail-closed before any network call")
 	if keyAfter := taskTransitionEventKey(item); keyAfter != keyBefore {
 		t.Fatalf("unchanged task acquired a different event idempotency key: %q != %q", keyAfter, keyBefore)
@@ -111,5 +113,68 @@ func TestAcceptedPayloadHashSurvivesLaterSourceIdentifierDiscovery(t *testing.T)
 	assertPayload(record.TypedResult.StructuredPayload)
 	if strings.Contains(string(data), "[REDACTED]") {
 		t.Fatal("source identifier was redacted in the journal")
+	}
+}
+
+func TestCompletedTaskWriteRejectsNewRedactionOfAcceptedPayload(t *testing.T) {
+	t.Parallel()
+	const credential = "LateJournalCredential9274!"
+	for _, tc := range []struct {
+		name, claim string
+		maskDigest  bool
+	}{
+		{"learned credential in claims", "Observed " + credential + " in the input", false},
+		{"registered value equals receipt digest", "Reviewed the immutable assignment", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			compiled, ref := compiledReviewContract(t, true)
+			raw, err := json.Marshal(map[string]any{
+				"verdict": "approve", "findings": []map[string]string{{"summary": tc.claim}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			payload, err := validateStructuredResultPayload(compiled, ref, raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := &TaskResult{TaskID: "1", Agent: "worker", Status: TaskResultStatusSuccess, Summary: "review complete", Source: "submitted", StructuredPayload: payload}
+			data, err := json.Marshal(map[string]any{
+				"id": "1", "status": TaskDone, "typed_result": result,
+				"execution_receipt": ExecutionReceipt{ResultPayloadSHA256: payload.SHA256},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			store, err := NewEventStore(t.TempDir(), "run-result-digest", "session-result-digest")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = store.Close() })
+			event := RunEvent{Type: string(EventTaskCompleted), TaskID: "1", Actor: "worker", Payload: data}
+			original, err := store.AppendPersistedContext(t.Context(), event)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.maskDigest {
+				registry := tools.NewSecretRegistry()
+				if err := registry.Register(tools.SecretRef{Name: "test.receipt", Source: "fixture", ExactValue: payload.SHA256}); err != nil {
+					t.Fatal(err)
+				}
+				utils.RegisterSecretRedactor(registry)
+			} else {
+				utils.RedactSecrets("api_key: " + credential)
+			}
+			if _, err := store.AppendPersistedContext(t.Context(), event); err == nil {
+				t.Fatal("published a completion whose accepted claims or digest changed during redaction")
+			}
+			events, err := store.ReadEvents()
+			if err != nil || len(events) != 1 || events[0].Hash != original.Hash {
+				t.Fatalf("failed append changed durable completion: events=%d, err=%v", len(events), err)
+			}
+			if err := store.VerifyHashChain(); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"path/filepath"
 	"time"
+
+	"github.com/kjelly/hufu/internal/agent"
 )
 
 // Only the current work attempt can prevent a fresh dispatch. Historical
@@ -62,8 +64,14 @@ func (c *Coordinator) resumeCollectedTask(ctx context.Context, task TaskDef, ite
 	if checkpoint == nil {
 		return "", errResultCollectionStale
 	}
-	defer func() {
+	defer func(requestCtx context.Context) {
 		if returnErr != nil {
+			if localCollectionCommitOnly(requestCtx) && (context.Cause(requestCtx) != nil ||
+				errors.Is(returnErr, context.Canceled) || errors.Is(returnErr, context.DeadlineExceeded)) {
+				// Preserve the prepared or committed result under its existing
+				// grant so a new explicit repair can finish local verification.
+				return
+			}
 			if ctx.Err() == context.Canceled && errors.Is(returnErr, context.Canceled) {
 				detail := c.FailureDetail(returnErr, FailureSourceContextCanceled)
 				returnErr = errors.Join(returnErr, c.PersistFailureWithClassAndStatusError(item.Agent, task.Goal, item.ID, detail, RetryNone, FailureCancelled, TaskError))
@@ -86,7 +94,7 @@ func (c *Coordinator) resumeCollectedTask(ctx context.Context, task TaskDef, ite
 			}
 			c.PersistFailureWithClassAndStatusAndOutput(item.Agent, task.Goal, item.ID, c.FailureDetail(returnErr, FailureSourceError), NeedsHuman, class, TaskBlocked, item.Output)
 		}
-	}()
+	}(ctx)
 
 	if err := c.ensureExecutionPolicySnapshot(); err != nil {
 		return "", c.classifyCommittedCollectionRead(item, task, err)
@@ -143,7 +151,7 @@ func (c *Coordinator) resumeCollectedTask(ctx context.Context, task TaskDef, ite
 			c.closeIsolatedAttempt(ctx, isolated, "collection_resume_exit")
 		}()
 	}
-	if err := c.collectWorkResult(ctx, def, checkpoint); err != nil {
+	if err := c.collectResumedWorkResult(ctx, def, checkpoint, work.Receipt.Model); err != nil {
 		return "", c.classifyCommittedCollectionRead(item, task, err)
 	}
 	result := c.GetTaskResult(item.ID)
@@ -165,6 +173,17 @@ func (c *Coordinator) resumeCollectedTask(ctx context.Context, task TaskDef, ite
 		return "", err
 	}
 	return c.finishProtocolRepair(ctx, current, task, def.Name, work.Receipt.Model, result, output)
+}
+
+func (c *Coordinator) collectResumedWorkResult(ctx context.Context, def *agent.AgentDef, checkpoint *ResultCollectionCheckpoint, workModel string) error {
+	identity := submitResultRuntimeIdentity{RunID: checkpoint.SourceRunID, TaskID: checkpoint.TaskID, Attempt: checkpoint.Attempt, Agent: checkpoint.Agent,
+		OccurrenceRevision: checkpoint.SubmissionRevision, DispatchID: checkpoint.SubmissionDispatchID}
+	ctx = c.bindWorksetQuotaDrain(ctx, identity, c.executionModelIDForTarget(checkpoint.ExecutionTarget, workModel))
+	err := c.collectWorkResult(ctx, def, checkpoint)
+	if errors.Is(err, errProviderRecoveryWallClock) && returnedCollectionCanResume(c.todoItemByID(checkpoint.TaskID), err) {
+		c.parkWorksetCollectionForQuota(identity)
+	}
+	return err
 }
 
 func (c *Coordinator) validateCollectedCompletionEvidence(ctx context.Context, item *TodoItem, task TaskDef, attempt int, output string) error {

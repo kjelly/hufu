@@ -12,6 +12,10 @@ recovery: retry
 max-retries: 1
 ---
 
+For the terminal `synthesize-large-review` contract, the native large-review
+audit already published and verified the complete report. Submit an empty
+`structured_payload` object. Runtime fills the source artifact and completion.
+
 Produce the final review inventory from Task Dependency Results. Every review
 child, including no-op routes, and every accepted critic must be supplied.
 Do not run tests, inspect the live checkout, or infer scope from the task prose.

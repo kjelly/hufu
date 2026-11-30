@@ -21,6 +21,12 @@ func validateResumeRepairTarget(source *team.ResumeSource, taskID string) error 
 		}
 	}
 	for _, item := range source.Session.Tasks {
+		if item != nil && item.ID == taskID && team.HasPendingLocalResultRestoration(item) {
+			if resumeRepairModel != "" || resumeRepairMaxTokens != 0 || len(resumeRepairReferences) > 0 {
+				return fmt.Errorf("task %q has a local result continuation with a frozen target and claims", taskID)
+			}
+			return nil
+		}
 		if item != nil && item.ID == taskID && item.FailureEvent != nil &&
 			((item.Status == team.TaskBlocked && item.FailureEvent.FailureClass == team.FailureProtocol) ||
 				(item.Status == team.TaskError && item.FailureEvent.FailureClass == team.FailureCancelled && item.ExecutionReceipt != nil && item.ExecutionReceipt.ResultCollection != nil)) {

@@ -1,10 +1,16 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 )
+
+const maxInlineSupplementEvidence = 64 * 1024
 
 type evidenceRange struct {
 	Start int64 `json:"start"`
@@ -96,34 +102,108 @@ func collectSupplementRequests(current sourceSession) (supplementRequests, error
 	if err != nil {
 		return result, err
 	}
+	tasks := make(map[string]sourceTask, len(current.Tasks))
+	for _, item := range current.Tasks {
+		tasks[item.ID] = item
+	}
 	for _, source := range inventory.Sources {
-		for _, item := range current.Tasks {
-			if item.ID != source.TaskID {
-				continue
-			}
-			if item.ContractID == "review-supplement-workset" {
-				continue
-			}
-			value, err := accepted(item)
+		item := tasks[source.TaskID]
+		if item.ContractID == "review-supplement-workset" {
+			continue
+		}
+		value, err := accepted(item)
+		if err != nil {
+			return result, err
+		}
+		var r record
+		if err := json.Unmarshal(value.Record, &r); err != nil {
+			return result, err
+		}
+		for index, raw := range r.Gaps {
+			gap, err := decodeSourceGap(raw)
 			if err != nil {
-				return result, err
+				return result, fmt.Errorf("task %s gap %d: %w", item.ID, index, err)
 			}
-			var r record
-			if err := json.Unmarshal(value.Record, &r); err != nil {
-				return result, err
+			if gap.Kind == "semantic_uncertainty" {
+				continue
 			}
-			for index, raw := range r.Gaps {
-				gap, err := decodeSourceGap(raw)
-				if err != nil {
-					return result, fmt.Errorf("task %s gap %d: %w", item.ID, index, err)
-				}
-				if gap.Kind == "semantic_uncertainty" {
-					continue
-				}
-				result.Requests = append(result.Requests, supplementRequest{SourceTaskID: item.ID, SourceHash: source.PayloadHash, GapIndex: index, ReviewRevision: r.Revision, Bindings: item.Binding.Bindings,
-					Description: gap.Description, MissingEvidence: gap.MissingEvidence, Kind: gap.Kind, RequestedEvidence: gap.RequestedEvidence, Limitations: gap.Limitations})
-			}
+			result.Requests = append(result.Requests, supplementRequest{SourceTaskID: item.ID, SourceHash: source.PayloadHash, GapIndex: index, ReviewRevision: r.Revision, Bindings: item.Binding.Bindings,
+				Description: gap.Description, MissingEvidence: gap.MissingEvidence, Kind: gap.Kind, RequestedEvidence: gap.RequestedEvidence, Limitations: gap.Limitations})
 		}
 	}
 	return result, nil
+}
+
+func supplementRequestsAction(current sourceSession) (map[string]any, error) {
+	requests, err := collectSupplementRequests(current)
+	if err != nil {
+		return nil, err
+	}
+	return publishSupplementRequests(os.Getenv("HUFU_WORKSPACE"), requests)
+}
+
+func publishSupplementRequests(workspace string, requests supplementRequests) (map[string]any, error) {
+	data, err := json.Marshal(requests)
+	if err != nil {
+		return nil, err
+	}
+	outputs := map[string]any{"review_supplement_requests": requests}
+	result := map[string]any{"outputs": outputs}
+	if len(data) <= maxInlineSupplementEvidence {
+		return result, nil
+	}
+	if workspace == "" {
+		return nil, fmt.Errorf("supplement request inventory requires an artifact workspace")
+	}
+	receipt := map[string]any{"round": requests.Round, "run_input_snapshot_id": requests.SnapshotID, "request_count": len(requests.Requests)}
+	var refs []snapshotInventoryReference
+	if len(data) <= maxSnapshotArtifactBytes {
+		ref, err := writeSupplementRequestArtifact(workspace, "supplement-requests.json", data)
+		if err != nil {
+			return nil, err
+		}
+		receipt["artifact"] = ref
+		refs = []snapshotInventoryReference{ref}
+	} else {
+		for start := 0; start < len(requests.Requests); {
+			// Leave ample room for JSON framing and each maximum-sized entry.
+			end, size := start, 0
+			for end < len(requests.Requests) && size < maxSnapshotArtifactBytes/2 {
+				row, err := json.Marshal(requests.Requests[end])
+				if err != nil {
+					return nil, err
+				}
+				size += len(row) + 1
+				end++
+			}
+			page := requests
+			page.Requests = requests.Requests[start:end]
+			body, err := json.Marshal(page)
+			if err != nil {
+				return nil, err
+			}
+			ref, err := writeSupplementRequestArtifact(workspace, fmt.Sprintf("supplement-requests-%04d.json", len(refs)+1), body)
+			if err != nil {
+				return nil, err
+			}
+			refs = append(refs, ref)
+			start = end
+		}
+		receipt["pages"] = refs
+	}
+	outputs["review_supplement_requests"] = receipt
+	result["artifacts"] = refs
+	return result, nil
+}
+
+func writeSupplementRequestArtifact(directory, name string, data []byte) (snapshotInventoryReference, error) {
+	if len(data) > maxSnapshotArtifactBytes {
+		return snapshotInventoryReference{}, fmt.Errorf("supplement request page exceeds %d bytes", maxSnapshotArtifactBytes)
+	}
+	if err := os.WriteFile(filepath.Join(directory, name), data, 0o600); err != nil {
+		return snapshotInventoryReference{}, err
+	}
+	sum := sha256.Sum256(data)
+	digest := hex.EncodeToString(sum[:])
+	return snapshotInventoryReference{ID: "sha256-" + digest, Kind: "review_supplement_requests", Path: name, SHA256: digest, Bytes: int64(len(data))}, nil
 }

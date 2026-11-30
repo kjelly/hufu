@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -249,6 +250,218 @@ func TestEmbeddedRuntimeEnforcesSourceSnapshotBudget(t *testing.T) {
 	for _, entry := range m.Items {
 		assertReviewInputBudget(t, workspace, entry, config)
 		assertFrozenEvidenceIntegrity(t, workspace, entry)
+	}
+}
+
+func TestEmbeddedRuntimePartitionsLargeDeletedHunk(t *testing.T) {
+	repo := newFixtureRepo(t)
+	const path = "src/large.go"
+	var sourceText strings.Builder
+	sourceText.WriteString("package sample\n")
+	for index := range 200 {
+		fmt.Fprintf(&sourceText, "// row %03d %s\n", index, strings.Repeat("a", 72))
+	}
+	writeFile(t, filepath.Join(repo, path), sourceText.String())
+	commit(t, repo, "add source with many lines", "2025-01-02T00:00:00Z")
+	if err := os.Remove(filepath.Join(repo, path)); err != nil {
+		t.Fatal(err)
+	}
+	commit(t, repo, "delete source in one large hunk", "2025-01-03T00:00:00Z")
+
+	scope := lastNScope(1)
+	payload := wireConfig{
+		Scope: &scope, Routing: routingDocumentation,
+		MaxSourceSnapshotBytes: defaultMaxSourceSnapshotBytes, MaxReviewInputTokens: 12_000,
+	}
+	request := mustJSON(t, actionRequest{Type: "prepare_review_workset", Payload: string(mustJSON(t, payload))})
+	source, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	program, err := golangruntime.Prepare(source, ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	workspace := t.TempDir()
+	env := append(os.Environ(), "HUFU_REPOSITORY="+repo, "HUFU_WORKSPACE="+workspace)
+	result, err := golangruntime.Execute(t.Context(), "", program, request, env, 1<<20, 16<<10)
+	if err != nil {
+		t.Fatalf("execute review producer: %v; stderr=%s", err, result.Stderr)
+	}
+
+	manifest := readManifest(t, filepath.Join(workspace, "workset", "primary", "workset-manifest.json"))
+	if len(manifest.Items) != 2 {
+		t.Fatalf("want two review partitions, got %d", len(manifest.Items))
+	}
+	config := Config{MaxSourceSnapshotBytes: payload.MaxSourceSnapshotBytes, MaxReviewInputTokens: payload.MaxReviewInputTokens}
+	var deleted strings.Builder
+	for _, entry := range manifest.Items {
+		assertReviewInputBudget(t, workspace, entry, config)
+		diff, err := os.ReadFile(filepath.Join(workspace, "workset", "primary", entry.DiffPath))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for line := range strings.SplitAfterSeq(string(diff), "\n") {
+			if strings.HasPrefix(line, "-package ") || strings.HasPrefix(line, "-// row ") {
+				deleted.WriteString(line[1:])
+			}
+		}
+	}
+	if deleted.String() != sourceText.String() {
+		t.Fatal("partitioning lost, re-ordered, or duplicated deleted source lines")
+	}
+}
+
+func TestPreparePartitionsLongReplacementWithoutLosingSource(t *testing.T) {
+	repo := newFixtureRepo(t)
+	const path = "src/template.json"
+	old := `{"template":"` + strings.Repeat("old", 2300) + `"}`
+	current := `{"template":"` + strings.Repeat("新", 2700) + `"}`
+	writeAndCommit(t, repo, path, old, "add template", "2025-01-02T00:00:00Z")
+	writeAndCommit(t, repo, path, current, "replace template", "2025-01-03T00:00:00Z")
+
+	config := sourceBudgetFixtureConfig(repo, "out")
+	config.Routing = routingDocumentation
+	config.MaxReviewInputTokens = defaultMaxReviewInputTokens
+	if _, err := Prepare(t.Context(), config); err != nil {
+		t.Fatal(err)
+	}
+	manifest := readManifest(t, filepath.Join(repo, "out", "primary", "workset-manifest.json"))
+	rebuilt := make(map[string][]byte)
+	foundOld, foundCurrent := false, false
+	for _, entry := range manifest.Items {
+		assertReviewInputBudget(t, repo, entry, config)
+		collectBudgetedPrimary(t, repo, entry, rebuilt)
+		diff, err := os.ReadFile(filepath.Join(repo, "out", "primary", entry.DiffPath))
+		if err != nil {
+			t.Fatal(err)
+		}
+		foundOld = foundOld || bytes.Contains(diff, []byte("-"+old+"\n\\ No newline at end of file\n"))
+		foundCurrent = foundCurrent || bytes.Contains(diff, []byte("+"+current+"\n\\ No newline at end of file\n"))
+	}
+	if !foundOld || !foundCurrent || !bytes.Equal(rebuilt[path], []byte(current)) {
+		t.Fatal("partitioned review lost a replacement line, its newline marker, or primary source bytes")
+	}
+}
+
+func TestPrepareKeepsSmallScatteredChangesTogether(t *testing.T) {
+	repo := newFixtureRepo(t)
+	const path = "src/scattered.go"
+	var old, current strings.Builder
+	old.WriteString("package sample\n")
+	current.WriteString("package sample\n")
+	for index := range 30 {
+		header := fmt.Sprintf("func section%d() int {\n", index)
+		context := strings.Repeat("\t// Collect nearby evidence and preserve the declaration.\n", 20)
+		old.WriteString(header + context + "\treturn 0\n}\n")
+		current.WriteString(header + context + "\treturn 1\n}\n")
+	}
+	writeAndCommit(t, repo, path, old.String(), "add sections", "2025-01-02T00:00:00Z")
+	writeAndCommit(t, repo, path, current.String(), "change one line per section", "2025-01-03T00:00:00Z")
+	config := sourceBudgetFixtureConfig(repo, "out")
+	config.MaxReviewInputTokens = defaultMaxReviewInputTokens
+	config.MaxSourceSnapshotBytes = defaultMaxSourceSnapshotBytes
+	if _, err := Prepare(t.Context(), config); err != nil {
+		t.Fatal(err)
+	}
+	manifest := readManifest(t, filepath.Join(repo, "out", "workset-manifest.json"))
+	if len(manifest.Items) < 2 || len(manifest.Items) > 8 {
+		t.Fatalf("distributed %d input hunks across %d partitions", 30, len(manifest.Items))
+	}
+	rebuilt := make(map[string][]byte)
+	for _, entry := range manifest.Items {
+		assertReviewInputBudget(t, repo, entry, config)
+		collectBudgetedPrimary(t, repo, entry, rebuilt)
+		diff, err := os.ReadFile(filepath.Join(repo, "out", entry.DiffPath))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Count(diff, []byte("+\treturn 1\n")) != 30 {
+			t.Fatal("source partition lost part of its assigned diff")
+		}
+		if bytes.Count(diff, []byte("diff --git ")) != 1 {
+			t.Fatal("source partition repeated the same file revision header")
+		}
+	}
+	if string(rebuilt[path]) != current.String() {
+		t.Fatal("partitioned review lost primary source bytes")
+	}
+}
+
+func TestSourceBudgetAlignsSourceWhenSeparatingHunks(t *testing.T) {
+	const filename = "changed.txt"
+	head := strings.Repeat("plain\n", 32)
+	for _, test := range []struct {
+		name, right string
+		align       bool
+	}{
+		{name: "same frozen lines", right: "plain", align: true},
+		{name: "source changed again", right: "different"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeFile(t, filepath.Join(root, filename), head)
+			snapshot := &reviewSourceSnapshot{root: root}
+			current := &batch{pathSeen: make(map[string]struct{})}
+			const header = "diff --git a/changed.txt b/changed.txt\nhufu-old-revision first\n"
+			current.add(filename, []byte(header+"@@ -3 +3 @@\n-old\n+plain\n"), 5)
+			current.add(filename, []byte(header+"@@ -25 +25 @@\n-old\n+"+test.right+"\n"), 5)
+			left, right := splitReviewBatch(current)
+			partitionAlignedHunkSource(current, left, right, snapshot)
+			if !test.align {
+				if len(left.sourceScopes)+len(right.sourceScopes) != 0 {
+					t.Fatal("unmatched hunk narrowed the source")
+				}
+				return
+			}
+			if len(left.sourceScopes[filename]) != 1 || len(right.sourceScopes[filename]) != 1 {
+				t.Fatal("verified hunk boundaries should assign source intervals")
+			}
+			first, second := left.sourceScopes[filename][0], right.sourceScopes[filename][0]
+			if first.Start != 0 || second.End != int64(len(head)) || second.Start > first.End ||
+				first.End >= 24*6 || second.Start <= 3*6 {
+				t.Fatalf("hunk partition did not preserve aligned source and overlap: %v %v", first, second)
+			}
+		})
+	}
+}
+
+func TestPrepareKeepsNewFileFragmentsWithTheirSource(t *testing.T) {
+	repo := newFixtureRepo(t)
+	const path = "src/new.txt"
+	var body strings.Builder
+	for line := range 250 {
+		fmt.Fprintf(&body, "%03d %s\n", line, strings.Repeat("review context ", 7))
+	}
+	writeAndCommit(t, repo, path, body.String(), "add one large file", "2025-01-02T00:00:00Z")
+	config := sourceBudgetFixtureConfig(repo, "out")
+	config.MaxDiffBytes = 96_000
+	config.MaxReviewInputTokens = defaultMaxReviewInputTokens
+	config.MaxSourceSnapshotBytes = defaultMaxSourceSnapshotBytes
+	if _, err := Prepare(t.Context(), config); err != nil {
+		t.Fatal(err)
+	}
+	manifest := readManifest(t, filepath.Join(repo, "out", "workset-manifest.json"))
+	if len(manifest.Items) < 2 || len(manifest.Items) > 8 {
+		t.Fatalf("new file required %d workset items", len(manifest.Items))
+	}
+	rebuilt := make(map[string][]byte)
+	var patchSource strings.Builder
+	for _, item := range manifest.Items {
+		assertReviewInputBudget(t, repo, item, config)
+		collectBudgetedPrimary(t, repo, item, rebuilt)
+		diff, err := os.ReadFile(filepath.Join(repo, "out", item.DiffPath))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for line := range strings.SplitAfterSeq(string(diff), "\n") {
+			if strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++ ") {
+				patchSource.WriteString(line[1:])
+			}
+		}
+	}
+	if patchSource.String() != body.String() || string(rebuilt[path]) != body.String() {
+		t.Fatalf("partitioned new file lost or duplicated content: %d items, patch=%d bytes, source=%d bytes, want %d", len(manifest.Items), patchSource.Len(), len(rebuilt[path]), body.Len())
 	}
 }
 

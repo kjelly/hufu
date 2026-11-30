@@ -2,6 +2,7 @@ package team
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -93,6 +94,12 @@ func (c *Coordinator) authorizeOperatorResultRepair(ctx context.Context) error {
 	if item == nil || item.ExecutionReceipt == nil {
 		return fmt.Errorf("task %q has no repair receipt", taskID)
 	}
+	if HasPendingLocalResultRestoration(item) {
+		if !localCollectionCommitOnly(ctx) {
+			return fmt.Errorf("task %q requires local continuation of its authorized result: %w", taskID, errResultCollectionStale)
+		}
+		return c.validateLocalResultRestoration(ctx, item, localArrayRestorationGrant(item))
+	}
 	if item.ExecutionReceipt.ResultCollection == nil {
 		if tokens, _ := ctx.Value(resultRepairMaxOutputKey{}).(int); tokens != 0 {
 			return fmt.Errorf("collector output limit requires a frozen collection checkpoint")
@@ -117,6 +124,9 @@ func (c *Coordinator) authorizeOperatorResultRepair(ctx context.Context) error {
 		if err := validateRecoveryAssessment(assessment); err != nil {
 			return fmt.Errorf("task %q recovery blocked: %v: %w", taskID, assessment.Checks, err)
 		}
+		if localCollectionCommitOnly(ctx) && (assessment.Disposition != RecoveryCommitLocal || !localCollectionVerificationAllowed(item)) {
+			return fmt.Errorf("task %q has no verified local collection commit: %w", taskID, errResultCollectionStale)
+		}
 
 		if model, _ := ctx.Value(resultRepairModelKey{}).(string); model != "" {
 			return fmt.Errorf("collection repair must retain its original target")
@@ -126,6 +136,12 @@ func (c *Coordinator) authorizeOperatorResultRepair(ctx context.Context) error {
 			grant.ReferenceProjection, err = c.prepareAcceptedReferenceProjection(ctx, assessment)
 			if err != nil {
 				return err
+			}
+		}
+		if proof := assessment.ArrayRestoration; proof != nil {
+			ref, err := c.putCollectionBlob(ctx, assessment.Checkpoint, "claims", assessment.preparedArrayClaims)
+			if err != nil || ref == nil || *ref != proof.Prepared {
+				return fmt.Errorf("prepare local array restoration: %w", errors.Join(errResultCollectionStale, err))
 			}
 		}
 		return c.CommitTaskTransition(ctx, taskID, item.Status, TaskProtocolIncomplete,
@@ -191,24 +207,7 @@ func (c *Coordinator) validateResultRepairGrant(ctx context.Context, item *TodoI
 		if grant.AfterAttempts != fresh.TurnsUsed || grant.AdditionalAttempts != fresh.AdditionalTurns || grant.TranscriptRef != fresh.TranscriptRef {
 			return fmt.Errorf("recovery grant budget or transcript changed: %w", errResultCollectionStale)
 		}
-		if fresh.Disposition == RecoverySelectReferences {
-			preview, _ := ctx.Value(referenceProjectionPreviewKey{}).(bool)
-			if grant.ReferenceProjection == nil {
-				if preview {
-					return nil
-				}
-				return errResultCollectionStale
-			}
-			if !strings.HasPrefix(grant.ReferenceProjection.InvocationID, "operator-reference-") {
-				return errResultCollectionStale
-			}
-			if err := c.validateAcceptedReferenceProjectionBlobs(ctx, grant); err != nil {
-				return err
-			}
-		} else if fresh.Disposition != RecoverySelectReferences && grant.ReferenceProjection != nil {
-			return errResultCollectionStale
-		}
-		return nil
+		return c.validateCollectionRepairProjection(ctx, fresh, grant)
 	}
 	if grant == nil || validateResultRepairTarget(item) != nil || next != TaskProtocolIncomplete {
 		return fmt.Errorf("invalid result repair target: %w", errResultCollectionStale)
@@ -227,4 +226,29 @@ func (c *Coordinator) validateResultRepairGrant(ctx context.Context, item *TodoI
 		return nil
 	}
 	return fmt.Errorf("result repair grant budget changed: %w", errResultCollectionStale)
+}
+
+func (c *Coordinator) validateCollectionRepairProjection(ctx context.Context, fresh *ResultCollectionRecoveryAssessment, grant *ResultRepairGrant) error {
+	preview, _ := ctx.Value(referenceProjectionPreviewKey{}).(bool)
+	if proof := fresh.ArrayRestoration; proof != nil && !preview {
+		if _, err := c.readCollectionBlob(ctx, fresh.Checkpoint, "claims", &proof.Prepared); err != nil {
+			return fmt.Errorf("validate prepared local array restoration: %w", err)
+		}
+	}
+	if fresh.Disposition != RecoverySelectReferences {
+		if grant.ReferenceProjection != nil {
+			return errResultCollectionStale
+		}
+		return nil
+	}
+	if grant.ReferenceProjection == nil {
+		if preview {
+			return nil
+		}
+		return errResultCollectionStale
+	}
+	if !strings.HasPrefix(grant.ReferenceProjection.InvocationID, "operator-reference-") {
+		return errResultCollectionStale
+	}
+	return c.validateAcceptedReferenceProjectionBlobs(ctx, grant)
 }

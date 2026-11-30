@@ -17,10 +17,15 @@ import (
 
 func newDrainedWorkflowWrapUp(t *testing.T) (*Coordinator, *EventStore) {
 	t.Helper()
+	return newDrainedWorkflow(t, 1, false)
+}
+
+func newDrainedWorkflow(t *testing.T, maxConcurrent int, freezeInputs bool) (*Coordinator, *EventStore) {
+	t.Helper()
 	c, store := failureEventCoordinator(t, "graceful-workflow", "")
 	c.sessionData = NewSession()
 	c.delegatedTasks = make(map[string]int)
-	c.maxConcurrent = 1
+	c.maxConcurrent = maxConcurrent
 	registry := NewExecutionRegistry()
 	if err := registry.Register(fakeLanguageModelBackend{fakeExecutionBackend{name: "ollama", kind: execution.BackendKindLLM}}); err != nil {
 		t.Fatal(err)
@@ -59,6 +64,13 @@ func newDrainedWorkflowWrapUp(t *testing.T) (*Coordinator, *EventStore) {
 	}
 	if err := w.Start(); err != nil {
 		t.Fatal(err)
+	}
+	if freezeInputs {
+		c.session.RunInputDefinitions = []RunInputDefinition{{Name: "scope", Schema: RunInputSchema{Type: "string"}, Required: true}}
+		c.SetRunInputAssignments([]RunInputAssignment{{Name: "scope", RawValue: []byte(`"workset-fixture"`), Source: RunInputSourceCLI}})
+		if err := c.resolveRunInputsForInvocation(t.Context(), "freeze workset input"); err != nil {
+			t.Fatal(err)
+		}
 	}
 	c.saveCheckpoint()
 	if _, err := c.ExecuteTasks(t.Context(), []TaskDef{{Agent: "worker", ContractID: "prepare", Goal: "prepare inputs", Phase: PhasePrepare}}); err != nil {
@@ -242,12 +254,13 @@ func TestGracefulWorkflowWrapUpStopsCoordinatorBeforeAnotherModelStep(t *testing
 
 func TestWorkflowWrapUpBoundariesPreserveVerificationAndWorkerDrain(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"pending", "unrequested", "budget", "blocked_stop", "verified", "acceptance_recovery", "no_progress"} {
+	for _, name := range []string{"active_worker", "unrequested", "budget", "blocked_stop", "verified", "acceptance_recovery", "no_progress"} {
 		t.Run(name, func(t *testing.T) {
 			c, _ := newDrainedWorkflowWrapUp(t)
 			switch name {
-			case "pending":
-				addTodo(t, c, "worker still pending")
+			case "active_worker":
+				id := addTodo(t, c, "worker still active")
+				c.taskTracker.TodoList().UpdateStatus(id, TaskInProgress, "active")
 			case "unrequested":
 				c.wrapUp.Store(0)
 			case "budget":
@@ -265,6 +278,36 @@ func TestWorkflowWrapUpBoundariesPreserveVerificationAndWorkerDrain(t *testing.T
 				t.Fatalf("wrap-up bypassed %s boundary: phase=%s", name, c.phaseWorkflow.State())
 			}
 		})
+	}
+}
+
+func TestGracefulWorkflowPersistsPendingOccurrenceForResume(t *testing.T) {
+	c, store := newDrainedWorkflowWrapUp(t)
+	list := c.taskTracker.TodoList()
+	ids := list.ReserveIDs(1)
+	spec := TodoSpec{Agent: "worker", ContractID: "verify", Desc: "verify inputs", Phase: PhaseVerify, SideEffect: SideEffectNone}
+	if _, err := c.admitTaskOccurrence(t.Context(), todoItemFromSpec(spec, ids[0]), ids[0], 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.CommitTaskCreationResolved(t.Context(), []TodoSpec{spec}, ids); err != nil {
+		t.Fatal(err)
+	}
+	if _, finished := c.finalizeWorkflowWrapUp(t.Context()); !finished || c.LastRunResult().Outcome != RunOutcomeCancelled {
+		t.Fatal("pending worker prevented graceful cancellation")
+	}
+	c.FinalizeRun(t.Context(), c.LastRunResult(), nil)
+	events, err := store.ReadEvents()
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayed := ReduceToSessionData(events)
+	if replayed.WorkflowState != PhaseVerify || len(replayed.Tasks) != 2 || replayed.Tasks[0].Status != TaskDone || replayed.Tasks[1].Status != TaskPending {
+		t.Fatalf("graceful cancellation lost accepted or pending work: phase=%s tasks=%v", replayed.WorkflowState, replayed.Tasks)
+	}
+	list.Restore(replayed.Tasks)
+	remaining := c.getInterruptedTasks()
+	if len(remaining) != 1 || remaining[0].ID != ids[0] {
+		t.Fatalf("resume selected the wrong occurrences: %v", remaining)
 	}
 }
 

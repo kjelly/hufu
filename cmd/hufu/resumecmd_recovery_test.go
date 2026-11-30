@@ -44,20 +44,39 @@ func TestResumeRecoveryPreviewThenExecute(t *testing.T) {
 	}
 }
 
-type resumeRecoveryUpgradeFixture struct{ versioned bool }
+type resumeRecoveryFixtureOptions struct {
+	versionedUpgrade bool
+	upgradeContracts bool
+	localRestoration bool
+}
 
 func TestResumeContractRecoveryUpgradesOnlyReturnedWork(t *testing.T) {
 	for _, versioned := range []bool{false, true} {
 		t.Run(fmt.Sprintf("versioned=%t", versioned), func(t *testing.T) {
-			exerciseResumeRecovery(t, true, true, true, true, resumeRecoveryUpgradeFixture{versioned: versioned})
+			exerciseResumeRecovery(t, true, true, true, true, resumeRecoveryFixtureOptions{upgradeContracts: true, versionedUpgrade: versioned})
 		})
 	}
 }
 
-func exerciseResumeRecovery(t *testing.T, succeeds, delegated, noInputs, workflow bool, upgrade ...resumeRecoveryUpgradeFixture) {
-	upgradeContracts := len(upgrade) > 0
-	versionedUpgrade := upgradeContracts && upgrade[0].versioned
+func TestResumeRecoveryPreviewThenExecuteLocalResultAfterRestart(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration: mise run test-integration")
+	}
+	t.Run("direct", func(t *testing.T) {
+		exerciseResumeRecovery(t, false, false, false, false, resumeRecoveryFixtureOptions{localRestoration: true})
+	})
+	t.Run("failed_workflow", func(t *testing.T) {
+		exerciseResumeRecovery(t, false, true, false, true, resumeRecoveryFixtureOptions{localRestoration: true})
+	})
+}
+
+func exerciseResumeRecovery(t *testing.T, succeeds, delegated, noInputs, workflow bool, cases ...resumeRecoveryFixtureOptions) {
 	t.Helper()
+	var fixture resumeRecoveryFixtureOptions
+	if len(cases) > 0 {
+		fixture = cases[0]
+	}
+	upgradeContracts, versionedUpgrade, localRestoration := fixture.upgradeContracts, fixture.versionedUpgrade, fixture.localRestoration
 	oldOpts := opts
 	oldUpgrade, oldMetadata, oldRecoveryBranch, oldRecoveryPlan := resumeUpgradeContracts, resumeMetadataOnly, resumeRecoveryBranch, resumeRecoveryPlan
 	t.Cleanup(func() {
@@ -98,6 +117,13 @@ func exerciseResumeRecovery(t *testing.T, succeeds, delegated, noInputs, workflo
 		files["team.yaml"] = strings.Replace(files["team.yaml"], "phase: prepare\n    side_effect: none", "phase: prepare\n    side_effect: browser_interaction\n    recovery: manual", 1)
 		files["research.json"] = `{"type":"object","required":["findings"],"properties":{"findings":{"type":"array","maxItems":12,"items":{"type":"string"}}},"additionalProperties":false}`
 	}
+	if localRestoration {
+		files["worker.md"] = strings.Replace(files["worker.md"], "role: worker\n", "role: worker\nresult-contract: {schema: restoration.json, require-structured: true}\n", 1)
+		files["restoration.json"] = `{"type":"object","required":["rows","judgment"],"properties":{"rows":{"type":"array","items":{"type":"object","required":["id","requested"],"properties":{"id":{"type":"string"},"requested":{"type":"array","items":{"type":"string"}}}}},"judgment":{"type":"string"}}}`
+		if workflow {
+			files["team.yaml"] = strings.Replace(files["team.yaml"], "phase: prepare\n    side_effect: none", "phase: prepare\n    side_effect: none\n    result-contract: {schema: restoration.json, require-structured: true}", 1)
+		}
+	}
 	for name, body := range files {
 		if err := os.WriteFile(filepath.Join(teamDir, name), []byte(body), 0o600); err != nil {
 			t.Fatal(err)
@@ -107,7 +133,9 @@ func exerciseResumeRecovery(t *testing.T, succeeds, delegated, noInputs, workflo
 	var dispatched atomic.Bool
 	var verificationDispatched atomic.Bool
 	var workCalls, collectorCalls atomic.Int32
+	var providerRequests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		providerRequests.Add(1)
 		if r.URL.Path != "/v1/chat/completions" {
 			_, _ = fmt.Fprint(w, `{"model":"recovery-cli-fixture","parameters":"num_ctx 131072","model_info":{"general.architecture":"qwen2","qwen2.context_length":131072},"capabilities":["completion","tools"]}`)
 			return
@@ -121,8 +149,14 @@ func exerciseResumeRecovery(t *testing.T, succeeds, delegated, noInputs, workflo
 		delta := map[string]any{"role": "assistant"}
 		finishReason := "stop"
 		if strings.Contains(prompt, "supplied model-authored claims schema") {
-			collectorCalls.Add(1)
-			if upgradeContracts {
+			turn := collectorCalls.Add(1)
+			if localRestoration {
+				if turn == 1 {
+					delta["content"] = `{"status":"success","summary":"prior","structured_payload":{"rows":[{"id":"fixture","requested":[]}]}}`
+				} else {
+					delta["content"] = `{"status":"success","summary":"current","structured_payload":{"rows":[{"id":"fixture"}],"judgment":"original limitation"}}`
+				}
+			} else if upgradeContracts {
 				findings := make([]string, 14)
 				for i := range 14 {
 					findings[i] = fmt.Sprint("Original finding ", i)
@@ -290,6 +324,10 @@ func exerciseResumeRecovery(t *testing.T, succeeds, delegated, noInputs, workflo
 	// flags survive. Rehydrate them from the selected SQLite event lineage.
 	opts.modelOverride, opts.maxTokensOverride, opts.temperatureOverride = "", "", ""
 	opts.timeoutOverride, opts.contextWindowOverride = 0, 0
+	if localRestoration {
+		assertLocalResultRepairCLI(t, workspace, blocked, &providerRequests, workflow)
+		return
+	}
 	if upgradeContracts {
 		if err := os.WriteFile(filepath.Join(teamDir, "research.json"), []byte(`{"type":"object","required":["findings"],"properties":{"findings":{"type":"array","items":{"type":"string"}}},"additionalProperties":false}`), 0o600); err != nil {
 			t.Fatal(err)
@@ -466,6 +504,70 @@ func exerciseResumeRecovery(t *testing.T, succeeds, delegated, noInputs, workflo
 			len(previous.ExecutionReceipt.RepairProvenance.OperatorGrants) != 0 {
 			t.Fatal("exhausted resume changed the original collection or added a grant")
 		}
+	}
+}
+
+func assertLocalResultRepairCLI(t *testing.T, workspace string, blocked *team.TodoItem, providerRequests *atomic.Int32, workflow bool) {
+	t.Helper()
+	requests := providerRequests.Load()
+	before := runtimeStoreFiles(t, workspace)
+	cmd := &cobra.Command{Use: "resume"}
+	cmd.SetContext(t.Context())
+	var output bytes.Buffer
+	cmd.SetOut(&output)
+	preview := func() team.ResultCollectionRecoveryAssessment {
+		t.Helper()
+		opts.dryRun, opts.outputFormat = true, "json"
+		output.Reset()
+		if err := runResumeCommand(cmd, nil); err != nil {
+			t.Fatal(err)
+		}
+		var plan team.ResultCollectionRecoveryAssessment
+		if err := json.Unmarshal(output.Bytes(), &plan); err != nil || plan.Disposition != team.RecoveryCommitLocal ||
+			plan.ArrayRestoration == nil || plan.TurnsUsed != 2 || plan.AdditionalTurns != 0 || plan.ContinuesWorkflow {
+			t.Fatalf("preview=%+v err=%v", plan, err)
+		}
+		return plan
+	}
+	initial := preview()
+	if !reflect.DeepEqual(before, runtimeStoreFiles(t, workspace)) || providerRequests.Load() != requests {
+		t.Fatal("preview changed the workspace or called the provider")
+	}
+	execResumeRecoveryFixtureSQL(t, workspace, `CREATE TRIGGER interrupt_local_collection_commit BEFORE INSERT ON events
+		WHEN NEW.type = 'task_result_collection_checkpointed'
+		AND json_extract(NEW.payload, '$.execution_receipt.result_collection.state') = 'committed'
+		BEGIN SELECT RAISE(ABORT, 'fixture interruption after durable grant'); END`)
+	opts.dryRun, opts.outputFormat = false, ""
+	if err := runResumeCommand(cmd, nil); err == nil {
+		t.Fatal("interrupted local commit reported workflow success")
+	}
+	execResumeRecoveryFixtureSQL(t, workspace, "DROP TRIGGER interrupt_local_collection_commit")
+	continued := preview()
+	if !reflect.DeepEqual(initial.ArrayRestoration, continued.ArrayRestoration) {
+		t.Fatal("retry lost the original prepared claims")
+	}
+	opts.dryRun, opts.outputFormat = false, ""
+	if err := runResumeCommand(cmd, nil); err == nil {
+		t.Fatal("local result commit reported overall workflow acceptance")
+	}
+	source, err := team.ReadResumeSource(workspace, resumeBranch, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected := slices.IndexFunc(source.Session.Tasks, func(item *team.TodoItem) bool { return item.ID == blocked.ID })
+	if selected < 0 || providerRequests.Load() != requests {
+		t.Fatalf("local recovery lost its selected task or contacted the provider, requests before=%d after=%d", requests, providerRequests.Load())
+	}
+	item := source.Session.Tasks[selected]
+	cp, original := item.ExecutionReceipt.ResultCollection, blocked.ExecutionReceipt.ResultCollection
+	if item.Status != team.TaskDone || item.TypedResult == nil || item.TypedResult.Summary != "current" ||
+		source.Session.RunResult == nil || source.Session.RunResult.GoalSatisfied || len(item.ExecutionReceipt.RepairProvenance.OperatorGrants) != 1 ||
+		cp.Work != original.Work || !reflect.DeepEqual(cp.Request, original.Request) || !reflect.DeepEqual(cp.Response, original.Response) ||
+		cp.TurnsUsed != original.TurnsUsed || cp.TurnLimit != original.TurnLimit {
+		t.Fatalf("local repair changed the work, budget, or acceptance: task=%+v result=%+v", item, source.Session.RunResult)
+	}
+	if workflow && source.Session.WorkflowState != team.PhaseFailed {
+		t.Fatalf("local repair changed the failure phase: %s", source.Session.WorkflowState)
 	}
 }
 

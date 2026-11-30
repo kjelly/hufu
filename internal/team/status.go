@@ -344,28 +344,29 @@ type TodoItem struct {
 	// compareTaskDefWithTodoOccurrence reconstructs a TaskDef from this
 	// TodoItem via taskDefFromTodoItem and rejects the whole dispatch if it
 	// differs from the originally-supplied TaskDef.
-	OnFailureClasses    []TaskFailureClass   `json:"on_failure_classes,omitempty"`
-	Escalate            bool                 `json:"escalate,omitempty"`
-	AdversarialVerify   int                  `json:"adversarial_verify,omitempty"`
-	SideEffect          SideEffectClass      `json:"side_effect,omitempty"`
-	Recovery            RecoveryPolicy       `json:"recovery,omitempty"`
-	ReconcileTool       string               `json:"reconcile_tool,omitempty"`
-	RecoveryState       string               `json:"recovery_state,omitempty"`
-	TypedResult         *TaskResult          `json:"typed_result,omitempty"`
-	ResultCandidate     *ResultCandidate     `json:"result_candidate,omitempty"`
-	Resolution          *TaskResolution      `json:"resolution,omitempty"`
-	Kind                TaskKind             `json:"kind,omitempty"`
-	Advances            []string             `json:"advances,omitempty"`
-	ExpectedStateChange string               `json:"expected_state_change,omitempty"`
-	Progress            TaskProgress         `json:"progress,omitempty"`
-	ProgressCriteria    []string             `json:"progress_criteria,omitempty"`
-	FailureFingerprints []FailureFingerprint `json:"failure_fingerprints,omitempty"`
-	RecoveryHypothesis  *RecoveryHypothesis  `json:"recovery_hypothesis,omitempty"`
-	DiagnosticHints     []string             `json:"diagnostic_hints,omitempty"`
-	LastOperation       string               `json:"last_operation,omitempty"`
-	Execution           ExecutionContract    `json:"execution,omitempty"`
-	Optional            bool                 `json:"optional,omitempty"`
-	ResourceClaims      []string             `json:"resource_claims,omitempty"`
+	OnFailureClasses        []TaskFailureClass   `json:"on_failure_classes,omitempty"`
+	Escalate                bool                 `json:"escalate,omitempty"`
+	AdversarialVerify       int                  `json:"adversarial_verify,omitempty"`
+	SideEffect              SideEffectClass      `json:"side_effect,omitempty"`
+	Recovery                RecoveryPolicy       `json:"recovery,omitempty"`
+	ReconcileTool           string               `json:"reconcile_tool,omitempty"`
+	RecoveryState           string               `json:"recovery_state,omitempty"`
+	TypedResult             *TaskResult          `json:"typed_result,omitempty"`
+	ResultCandidate         *ResultCandidate     `json:"result_candidate,omitempty"`
+	Resolution              *TaskResolution      `json:"resolution,omitempty"`
+	Kind                    TaskKind             `json:"kind,omitempty"`
+	Advances                []string             `json:"advances,omitempty"`
+	ExpectedStateChange     string               `json:"expected_state_change,omitempty"`
+	Progress                TaskProgress         `json:"progress,omitempty"`
+	ProgressCriteria        []string             `json:"progress_criteria,omitempty"`
+	VerifiedBoundProgressAt string               `json:"verified_bound_progress_at,omitempty"`
+	FailureFingerprints     []FailureFingerprint `json:"failure_fingerprints,omitempty"`
+	RecoveryHypothesis      *RecoveryHypothesis  `json:"recovery_hypothesis,omitempty"`
+	DiagnosticHints         []string             `json:"diagnostic_hints,omitempty"`
+	LastOperation           string               `json:"last_operation,omitempty"`
+	Execution               ExecutionContract    `json:"execution,omitempty"`
+	Optional                bool                 `json:"optional,omitempty"`
+	ResourceClaims          []string             `json:"resource_claims,omitempty"`
 	// EvidenceFrom names completed tasks whose results this task checks. Unlike
 	// DependsOn it may name tasks from earlier batches and never orders
 	// scheduling; it grants the worker their results and reviewed inputs.
@@ -1458,6 +1459,7 @@ func cloneTodoItem(item *TodoItem) *TodoItem {
 		ExpectedStateChange:           item.ExpectedStateChange,
 		Progress:                      item.Progress,
 		ProgressCriteria:              append([]string(nil), item.ProgressCriteria...),
+		VerifiedBoundProgressAt:       item.VerifiedBoundProgressAt,
 		FailureFingerprints:           append([]FailureFingerprint(nil), item.FailureFingerprints...),
 		RecoveryHypothesis:            cloneRecoveryHypothesis(item.RecoveryHypothesis),
 		DiagnosticHints:               diagnosticHints,
@@ -1973,6 +1975,17 @@ func (tl *TodoList) Items() []*TodoItem {
 		result[i] = cloneTodoItem(item)
 	}
 	return result
+}
+
+func (tl *TodoList) itemSnapshot(id string) *TodoItem {
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+	for _, item := range tl.items {
+		if item != nil && item.ID == id {
+			return cloneTodoItem(item)
+		}
+	}
+	return nil
 }
 
 // Has reports whether id identifies a live todo item. Callers that annotate

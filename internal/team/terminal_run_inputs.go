@@ -1,6 +1,7 @@
 package team
 
 import (
+	"context"
 	jsonv1 "encoding/json"
 	"encoding/json/v2"
 	"fmt"
@@ -75,15 +76,24 @@ func validateTerminalInputOrigins(events []RunEvent) error {
 	return nil
 }
 
-func (c *Coordinator) validateTerminalInputOriginForAppend(event RunEvent) error {
+func (c *Coordinator) validateTerminalInputOriginForAppend(ctx context.Context, event RunEvent) error {
+	if err := context.Cause(ctx); err != nil {
+		return err
+	}
 	events, err := c.eventStore.ReadEvents()
 	if err != nil {
 		return err
 	}
-	tree, err := LoadSessionTree(c.session.Workspace)
+	tree, err := c.loadJournalSessionTree(ctx, c.session.Workspace)
 	if err != nil {
 		return err
 	}
-	lineage := FilterEventsForBranch(events, tree, event.BranchID)
+	lineage, err := projectEventsForBranch(events, tree, event.BranchID)
+	if err != nil {
+		return err
+	}
+	if err := context.Cause(ctx); err != nil {
+		return err
+	}
 	return validateTerminalInputOrigins(append(lineage, event))
 }

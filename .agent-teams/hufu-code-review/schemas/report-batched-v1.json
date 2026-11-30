@@ -1,0 +1,138 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "completion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "summary",
+        "counts"
+      ],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "success",
+            "completed_with_gaps"
+          ]
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "counts": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "sources": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "critiques": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "findings": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "gaps": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "decisions": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "unverified": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "sources",
+            "critiques",
+            "findings",
+            "gaps",
+            "decisions",
+            "unverified"
+          ]
+        }
+      }
+    },
+    "report_artifact": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^sha256-[a-f0-9]{64}$"
+        },
+        "kind": {
+          "const": "canonical_review_report"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "sha256",
+        "bytes",
+        "path"
+      ],
+      "additionalProperties": false
+    },
+    "report_path": {
+      "type": "string",
+      "minLength": 1
+    },
+    "reader_report_path": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "completion",
+    "report_artifact",
+    "report_path",
+    "reader_report_path"
+  ],
+  "additionalProperties": false,
+  "x-hufu-runtime-inputs": [
+    {
+      "target": "/completion",
+      "source_task": "verify-batched-review-report",
+      "output": "review_completion"
+    },
+    {
+      "target": "/report_artifact",
+      "source_task": "verify-batched-review-report",
+      "output": "report_artifact"
+    },
+    {
+      "target": "/report_path",
+      "source_task": "verify-batched-review-report",
+      "output": "report_path"
+    },
+    {
+      "target": "/reader_report_path",
+      "source_task": "verify-batched-review-report",
+      "output": "reader_report_path"
+    }
+  ],
+  "x-hufu-runtime-completion": "/completion",
+  "x-hufu-final-report": "## 審查結果\n\n{{.completion.summary}}\n\n審查狀態 `{{.completion.status}}`\n\n閱讀 [審查報告](<{{.reader_report_path}}>) 與 [稽核附錄](<{{.report_path}}>)。\n"
+}

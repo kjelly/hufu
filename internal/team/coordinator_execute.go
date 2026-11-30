@@ -115,14 +115,19 @@ func (c *Coordinator) ExecuteTasks(ctx context.Context, tasks []TaskDef) (_ stri
 		return "", c.rejectDelegationPolicy(err.Error())
 	}
 	inventoryDispatch := slices.ContainsFunc(tasks, func(task TaskDef) bool { return task.EvidenceInventory != nil })
+	evidenceCtx := ctx
 	if inventoryDispatch {
+		if err := artifactReadContextError(ctx); err != nil {
+			return "", err
+		}
 		c.evidenceInventoryDispatchMu.Lock()
 		defer c.evidenceInventoryDispatchMu.Unlock()
+		evidenceCtx = c.withWorksetManifestValidation(ctx)
 	}
 	requestedTasks := tasks
 	// Fan-out must expand before the final goal-contract binding: the final
 	// pass matches against the real, substituted Goal text.
-	tasks, err = c.expandFanOutTasks(ctx, tasks)
+	tasks, err = c.expandFanOutTasks(evidenceCtx, tasks)
 	if err != nil {
 		if ctxErr := artifactReadContextError(ctx); ctxErr != nil {
 			return "", ctxErr
@@ -168,11 +173,11 @@ func (c *Coordinator) ExecuteTasks(ctx context.Context, tasks []TaskDef) (_ stri
 			return "", c.rejectDelegationPolicy(err.Error())
 		}
 	}
-	tasks, err = c.bindInventoryEvidence(ctx, tasks)
+	tasks, err = c.bindInventoryEvidence(evidenceCtx, tasks)
 	if err != nil {
 		return "", c.rejectDelegationPolicy(err.Error())
 	}
-	tasks, err = c.bindEvidenceSources(ctx, tasks)
+	tasks, err = c.bindEvidenceSources(evidenceCtx, tasks)
 	if err != nil {
 		return "", c.rejectDelegationPolicy(err.Error())
 	}
@@ -335,11 +340,13 @@ func (c *Coordinator) ExecuteTasks(ctx context.Context, tasks []TaskDef) (_ stri
 	c.report(c.newEvent("step").withMessage(fmt.Sprintf("Round %d: delegating %d task(s)", c.round, len(tasks))))
 
 	duplicateWarnings, duplicateIndices, suppressedDuplicates := c.Planner().CheckDuplicate(ctx, tasks)
-	// An inventory join and its named static dependencies are admitted and
-	// withdrawn as a unit. A durable prefix cannot be safely dispatched again.
-	atomicBatch := slices.ContainsFunc(tasks, func(task TaskDef) bool {
+	worksetBatch := len(tasks) > 0 && !slices.ContainsFunc(tasks, func(task TaskDef) bool { return task.WorksetBinding == nil })
+	// A complete workset or inventory join is published as a unit. A durable
+	// prefix cannot be safely dispatched again.
+	atomicBatch := worksetBatch || slices.ContainsFunc(tasks, func(task TaskDef) bool {
 		return task.EvidenceInventory != nil && !task.EvidenceInventory.isExpansion()
 	})
+	preflightBeforeCreation := inventoryDispatch || worksetBatch
 	// A batch that fails before its workers start must not leave anything
 	// that refuses the same work later in this round.
 	dispatched := false
@@ -585,8 +592,8 @@ func (c *Coordinator) ExecuteTasks(ctx context.Context, tasks []TaskDef) (_ stri
 	c.stepConfirmFnMu.RLock()
 	stepFn := c.stepConfirmFn
 	c.stepConfirmFnMu.RUnlock()
-	if inventoryDispatch {
-		// Inventory occurrences can become runnable on recovery as soon as
+	if preflightBeforeCreation {
+		// Bound occurrences can become runnable on recovery as soon as
 		// they are created. Confirm the resolved batch before that boundary.
 		if err := c.checkBatchPreflight(ctx, nil); err != nil {
 			return "", err
@@ -627,6 +634,14 @@ func (c *Coordinator) ExecuteTasks(ctx context.Context, tasks []TaskDef) (_ stri
 			}
 		}
 	}
+	if worksetBatch {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		if c.IsWrapUp() && !c.acceptanceRecovery.Load() {
+			return "", c.rejectDelegationPolicy("wrap-up in progress: refusing to publish the staged workset")
+		}
+	}
 	todoItems, err := c.commitTaskCreationResolved(ctx, todoBatch, ids, atomicBatch)
 	created = todoItems
 	if err != nil {
@@ -646,7 +661,7 @@ func (c *Coordinator) ExecuteTasks(ctx context.Context, tasks []TaskDef) (_ stri
 	}
 	// Account for each validated bounded expansion as one delegation.
 	c.recordNoProgressTaskBatch(tasks)
-	if !inventoryDispatch {
+	if !preflightBeforeCreation {
 		if err := c.checkBatchPreflight(ctx, todoItems); err != nil {
 			return "", err
 		}
@@ -665,7 +680,7 @@ func (c *Coordinator) ExecuteTasks(ctx context.Context, tasks []TaskDef) (_ stri
 
 	c.report(c.newEvent("todos_updated").withTodos(c.taskTracker.TodoList().Items()))
 
-	if !inventoryDispatch && stepFn != nil {
+	if !preflightBeforeCreation && stepFn != nil {
 		approved, err := stepFn(ctx, tasks)
 		if err != nil {
 			return "", err
@@ -707,7 +722,15 @@ func (c *Coordinator) ExecuteTasks(ctx context.Context, tasks []TaskDef) (_ stri
 		return "", markCoordinatorFatal(err)
 	}
 	if c.phaseWorkflow != nil && c.phaseWorkflow.Enabled() {
-		if err := c.phaseWorkflow.observe(c.taskTracker.TodoList().Items()); err != nil {
+		items := c.taskTracker.TodoList().Items()
+		if pending := len(pendingTodoItems(items)); c.workflowDispatchDraining() && pending > 0 {
+			c.saveCheckpoint()
+			if c.wrapUp.Load() == wrapUpFromBudgetDrain {
+				return fmt.Sprintf("%s. %d admitted tasks remain pending for resume.", c.budgetDrainReason(), pending), nil
+			}
+			return formatTaskResults(results, len(tasks), duplicateWarnings)
+		}
+		if err := c.phaseWorkflow.observe(items); err != nil {
 			c.saveCheckpoint()
 			return "", c.workflowFailureResult(err)
 		}

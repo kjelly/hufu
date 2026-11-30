@@ -121,15 +121,38 @@ func visitBoundReviewBatch(current *batch, artifactRoot, outputDir string, snaps
 		current.relatedBudget = relatedBudget
 		return accept(current, primary)
 	}
-	left, right := splitReviewBatch(current)
-	if left == nil && estimateReviewInputTokens(current.diff.Len()) > config.MaxReviewInputTokens/2 {
-		left, right = splitDiffFragment(current)
+	var left, right *batch
+	if len(current.paths) > 1 {
+		left, right = splitReviewBatch(current)
+	}
+	diffTokens := estimateReviewInputTokens(current.diff.Len())
+	if left == nil && len(current.paths) == 1 && diffTokens > config.MaxReviewInputTokens/4 {
+		first, second := splitReviewBatch(current)
+		if first == nil {
+			first, second = splitDiffFragment(current)
+		}
+		if first != nil && partitionAlignedHunkSource(current, first, second, snapshot) {
+			left = first
+			right = second
+		}
+	}
+	// For a single file with a small patch and a large head snapshot, divide
+	// the snapshot first. Splitting its hunks first would allocate a full
+	// copy of that same snapshot for every small hunk.
+	if left == nil && diffTokens > config.MaxReviewInputTokens/2 {
+		left, right = splitReviewBatch(current)
+		if left == nil {
+			left, right = splitDiffFragment(current)
+		}
 	}
 	if left == nil {
 		left, right, err = splitPrimarySource(current, snapshot)
 		if err != nil {
 			return err
 		}
+	}
+	if left == nil {
+		left, right = splitReviewBatch(current)
 	}
 	if left == nil {
 		left, right = splitDiffFragment(current)
@@ -155,8 +178,7 @@ func cloneReviewBatch(current *batch) *batch {
 	return result
 }
 
-// Paths and diff hunks remain the preferred boundaries. A later source split
-// retains the complete assigned diff, callers, and focused-test inventory.
+// Split by path or, for a patch that needs its own budget, by diff hunk.
 func splitReviewBatch(current *batch) (*batch, *batch) {
 	if len(current.parts) < 2 {
 		return nil, nil
@@ -188,9 +210,106 @@ func splitReviewBatch(current *batch) (*batch, *batch) {
 	return left, right
 }
 
+// When both children are adjacent hunks of one head-aligned patch, split the
+// primary interval at their boundary. Each range keeps its changed lines
+// and surrounding context; together the ranges retain the original interval.
+// Incompatible patch revisions and unverified coordinates keep full context.
+func partitionAlignedHunkSource(current, left, right *batch, snapshot *reviewSourceSnapshot) bool {
+	if len(left.parts) == 0 || len(right.parts) == 0 {
+		return false
+	}
+	path := current.paths[0]
+	data, err := snapshot.readRegularFile(path)
+	if err != nil || len(data) == 0 || !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
+		return false
+	}
+	span := tools.ArtifactByteRange{Start: 0, End: int64(len(data))}
+	if assigned, ok := current.sourceScopes[path]; ok {
+		if len(assigned) != 1 {
+			return false
+		}
+		span = assigned[0]
+	}
+	lines := bytes.SplitAfter(data, []byte("\n"))
+	if len(lines[len(lines)-1]) == 0 {
+		lines = lines[:len(lines)-1]
+	}
+	offsets := make([]int64, len(lines)+1)
+	for index, line := range lines {
+		offsets[index+1] = offsets[index] + int64(len(line))
+	}
+	var patchHeader []byte
+	var leftEnd, rightStart, lastEnd int
+	parts := append(append([]batchPart{}, left.parts...), right.parts...)
+	for index, part := range parts {
+		header, hunk, ok := bytes.Cut(part.diff, []byte("\n@@ "))
+		if !ok || (index > 0 && !bytes.Equal(header, patchHeader)) {
+			return false
+		}
+		patchHeader = header
+		start, end, matches := headHunkLines(hunk, lines)
+		if !matches || offsets[start] < span.Start || offsets[end] > span.End || start < lastEnd {
+			return false
+		}
+		if index == len(left.parts)-1 {
+			leftEnd = end
+		}
+		if index == len(left.parts) {
+			rightStart = start
+		}
+		lastEnd = end
+	}
+	boundary := (leftEnd + rightStart) / 2
+	if offsets[boundary] <= span.Start || offsets[boundary] >= span.End {
+		return false
+	}
+	leftLimit := offsets[boundary]
+	if boundary+3 < len(offsets) && offsets[boundary+3] < span.End {
+		leftLimit = offsets[boundary+3]
+	}
+	rightLimit := offsets[boundary]
+	if boundary >= 3 && offsets[boundary-3] > span.Start {
+		rightLimit = offsets[boundary-3]
+	}
+	left.sourceScopes[path] = []tools.ArtifactByteRange{{Start: span.Start, End: leftLimit}}
+	right.sourceScopes[path] = []tools.ArtifactByteRange{{Start: rightLimit, End: span.End}}
+	return true
+}
+
+func headHunkLines(hunk []byte, source [][]byte) (start, end int, matches bool) {
+	header, body, ok := bytes.Cut(hunk, []byte("\n"))
+	fields := strings.Fields(string(header))
+	if !ok || len(fields) < 3 || fields[2] != "@@" {
+		return 0, 0, false
+	}
+	line, count := diffFragmentRange(fields[1], "+")
+	if count < 0 {
+		return 0, 0, false
+	}
+	start = line
+	if count > 0 {
+		start--
+	}
+	end = start + count
+	if end > len(source) {
+		return 0, 0, false
+	}
+	index := start
+	for _, line := range bytes.SplitAfter(body, []byte("\n")) {
+		if len(line) == 0 || line[0] == '-' || bytes.HasPrefix(line, []byte(`\ No newline at end of file`)) {
+			continue
+		}
+		if (line[0] != '+' && line[0] != ' ') || index >= end || !bytes.Equal(bytes.TrimSuffix(line[1:], []byte("\n")), bytes.TrimSuffix(source[index], []byte("\n"))) {
+			return 0, 0, false
+		}
+		index++
+	}
+	return start, end, index == end
+}
+
 // Partition the largest primary interval. Go declaration starts within the
 // middle half are preferred; a large declaration falls back to original line
-// boundaries. A snapshot line with no usable boundary can be split at a UTF-8
+// boundaries. A source line with no usable boundary can be split at a UTF-8
 // rune. Overlap supplies adjacent context but always makes progress.
 func splitPrimarySource(current *batch, snapshot *reviewSourceSnapshot) (*batch, *batch, error) {
 	var chosen string
@@ -240,7 +359,7 @@ func splitPrimarySource(current *batch, snapshot *reviewSourceSnapshot) (*batch,
 			}
 		}
 	}
-	if boundary < 0 && snapshot.identity != nil {
+	if boundary < 0 && utf8.Valid(chosenData) && bytes.IndexByte(chosenData, 0) < 0 {
 		boundary = middle
 		for boundary < span.End && !utf8.RuneStart(chosenData[boundary]) {
 			boundary++
@@ -296,20 +415,9 @@ func splitDiffFragment(current *batch) (*batch, *batch) {
 		}
 	}
 	body := data[headerEnd:]
-	cut := bytes.IndexByte(body[len(body)/2:], '\n')
-	if cut < 0 {
+	cut := diffFragmentCut(body)
+	if cut == 0 {
 		return nil, nil
-	}
-	cut += len(body)/2 + 1
-	if cut >= len(body) {
-		return nil, nil
-	}
-	if bytes.HasPrefix(body[cut:], []byte(`\ No newline at end of file`)) {
-		newline := bytes.IndexByte(body[cut:], '\n')
-		if newline < 0 || cut+newline+1 == len(body) {
-			return nil, nil
-		}
-		cut += newline + 1
 	}
 	leftHeader, rightHeader, splitHunk := splitDiffHunkHeader(string(data[start:headerEnd]), body[:cut])
 	left, right := cloneReviewBatch(current), cloneReviewBatch(current)
@@ -317,7 +425,10 @@ func splitDiffFragment(current *batch) (*batch, *batch) {
 		target.diff.Reset()
 		from, to := 0, cut
 		if index == 1 {
-			from, to = cut, len(body)
+			// Trusted-static execution can lose the first write in a
+			// multiple assignment inside this loop.
+			from = cut
+			to = len(body)
 		}
 		if splitHunk {
 			target.diff.Write(data[:start])
@@ -333,11 +444,42 @@ func splitDiffFragment(current *batch) (*batch, *batch) {
 		target.diff.Write(body[from:to])
 		target.lines = bytes.Count(target.diff.Bytes(), []byte("\n"))
 		target.parts = nil
+		if splitHunk && len(current.paths) == 1 {
+			target.parts = []batchPart{{path: current.paths[0], diff: target.diff.Bytes(), lines: target.lines}}
+		}
 	}
 	if left.diff.Len() >= len(data) || right.diff.Len() >= len(data) {
 		return nil, nil
 	}
 	return left, right
+}
+
+func diffFragmentCut(body []byte) int {
+	middle := len(body) / 2
+	marker := []byte(`\ No newline at end of file`)
+	// Keep a missing-newline marker in the fragment that contains its line.
+	for cursor := middle; cursor < len(body); {
+		newline := bytes.IndexByte(body[cursor:], '\n')
+		if newline < 0 {
+			break
+		}
+		cursor += newline + 1
+		if cursor < len(body) && !bytes.HasPrefix(body[cursor:], marker) {
+			return cursor
+		}
+	}
+	// A long final line can occupy the entire second half of the diff.
+	for cursor := middle; cursor > 0; {
+		newline := bytes.LastIndexByte(body[:cursor], '\n')
+		if newline < 0 {
+			break
+		}
+		if !bytes.HasPrefix(body[newline+1:], marker) {
+			return newline + 1
+		}
+		cursor = newline
+	}
+	return 0
 }
 
 // Write a valid header for each fragment so original line coordinates remain

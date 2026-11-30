@@ -222,36 +222,32 @@ func (c *Coordinator) reconcilePendingTerminalCommit(st *SessionTree, activeBran
 		return false, false
 	}
 	var pending *PendingTerminalCommit
+	var unrelatedRecovery bool
 	c.viewSessionData(func(sd *SessionData) {
 		if sd.PendingTerminalCommit != nil {
 			copyPending := *sd.PendingTerminalCommit
 			pending = &copyPending
+			unrelatedRecovery = sd.RecoveryRequired && !terminalCommitRecoveryReason(sd.RecoveryReason)
 		}
 	})
 	if pending == nil {
 		return false, false
 	}
+	if unrelatedRecovery {
+		return true, false
+	}
 	invalid := func(reason string) (bool, bool) {
 		c.markTerminalRecoveryPending(reason, pending)
 		return true, false
-	}
-	if strings.TrimSpace(pending.RunID) == "" || strings.TrimSpace(pending.IdempotencyKey) == "" || strings.TrimSpace(pending.BranchID) == "" {
-		return invalid("pending terminal commit identity is incomplete")
 	}
 	events, err := c.eventStore.ReadEvents()
 	if err != nil {
 		return invalid("pending terminal commit reconciliation read failed: " + utils.RedactSecrets(err.Error()))
 	}
 	lineage := FilterEventsForBranch(events, st, activeBranch)
-	matchIndex := -1
-	for index, event := range lineage {
-		if event.Type != "run_finished" || event.RunID != pending.RunID || event.IdempotencyKey != pending.IdempotencyKey || event.BranchID != pending.BranchID {
-			continue
-		}
-		if matchIndex != -1 {
-			return invalid("pending terminal commit matched multiple run_finished events")
-		}
-		matchIndex = index
+	matchIndex, err := findPendingTerminalEvent(lineage, pending, activeBranch)
+	if err != nil {
+		return invalid(err.Error())
 	}
 	if matchIndex == -1 {
 		event, recovered, err := c.recoverAbortedPreflightTerminal(lineage, pending)
@@ -264,16 +260,12 @@ func (c *Coordinator) reconcilePendingTerminalCommit(st *SessionTree, activeBran
 		matchIndex = len(lineage)
 		lineage = append(lineage, event)
 	}
-	projected := ReduceToSessionData(lineage[:matchIndex+1])
-	if projected == nil || projected.RunResult == nil || projected.RunResult.RunID != pending.RunID {
-		return invalid("pending terminal commit run_finished result identity is invalid")
+	result, err := replayPendingTerminalResult(lineage, matchIndex, pending)
+	if err != nil {
+		return invalid(err.Error())
 	}
-	result := projected.RunResult
 	if err := c.mutateSessionData(func(sd *SessionData) error {
-		sd.RunResult = result
-		sd.PendingTerminalCommit = nil
-		sd.RecoveryRequired = false
-		sd.RecoveryReason = ""
+		projectReconciledTerminal(sd, pending, result)
 		return nil
 	}); err != nil {
 		return invalid("persist reconciled terminal result failed: " + utils.RedactSecrets(err.Error()))
@@ -287,6 +279,74 @@ func (c *Coordinator) reconcilePendingTerminalCommit(st *SessionTree, activeBran
 	}
 	c.reconcileTerminalStatusProjection(result)
 	return true, true
+}
+
+// findPendingTerminalEvent is shared by recovery and its read-only preview.
+// A missing event is left for startup's separate aborted-preflight check.
+func findPendingTerminalEvent(lineage []RunEvent, pending *PendingTerminalCommit, activeBranch string) (int, error) {
+	if strings.TrimSpace(pending.RunID) == "" || pending.IdempotencyKey != terminalFinishedIdempotencyKey(pending.RunID) || strings.TrimSpace(pending.BranchID) == "" {
+		return -1, fmt.Errorf("pending terminal commit identity is incomplete or invalid")
+	}
+	if pending.BranchID != activeBranch {
+		return -1, fmt.Errorf("pending terminal commit belongs to a different branch")
+	}
+	match := -1
+	for index, event := range lineage {
+		if event.Type != "run_finished" || event.RunID != pending.RunID || event.BranchID != pending.BranchID {
+			continue
+		}
+		if event.IdempotencyKey != pending.IdempotencyKey {
+			return -1, fmt.Errorf("pending terminal commit run_finished has a conflicting idempotency key")
+		}
+		if match != -1 {
+			return -1, fmt.Errorf("pending terminal commit matched multiple run_finished events")
+		}
+		match = index
+	}
+	if match < 0 {
+		return match, nil
+	}
+	if err := validateRunFinishedEventPayload(lineage[match]); err != nil {
+		return -1, fmt.Errorf("pending terminal commit run_finished payload is invalid: %w", err)
+	}
+	for _, event := range lineage[match+1:] {
+		if event.BranchID != pending.BranchID {
+			continue
+		}
+		switch EventType(event.Type) {
+		case EventRunStarted, EventRunFinished, EventWorkflowCycleStarted:
+			return -1, fmt.Errorf("pending terminal commit has been superseded")
+		}
+	}
+	return match, nil
+}
+
+func replayPendingTerminalResult(lineage []RunEvent, match int, pending *PendingTerminalCommit) (*RunResult, error) {
+	projected := ReduceToSessionData(lineage[:match+1])
+	if projected == nil || projected.RunResult == nil || projected.RunResult.RunID != pending.RunID {
+		return nil, fmt.Errorf("pending terminal commit run_finished result identity is invalid")
+	}
+	return projected.RunResult, nil
+}
+
+func projectReconciledTerminal(session *SessionData, pending *PendingTerminalCommit, result *RunResult) {
+	session.RunResult = result
+	session.PendingTerminalCommit = nil
+	session.RecoveryRequired = false
+	session.RecoveryReason = ""
+	clearPendingWrapUpForRun(session, pending.RunID, pending.BranchID)
+}
+
+func terminalCommitRecoveryReason(reason string) bool {
+	return strings.HasPrefix(reason, "terminal persistence failure: ") ||
+		strings.HasPrefix(reason, "terminal preparation wait exceeded: ") ||
+		strings.HasPrefix(reason, "terminal commit wait exceeded: ") ||
+		strings.HasPrefix(reason, "emergency terminal persistence unconfirmed: ") ||
+		strings.HasPrefix(reason, "pending terminal commit ") ||
+		strings.HasPrefix(reason, "aborted preflight terminal recovery failed: ") ||
+		strings.HasPrefix(reason, "persist reconciled terminal result failed: ") ||
+		reason == "invocation ended without a terminal result" ||
+		reason == "deferred terminal finalization did not confirm run_finished"
 }
 
 // clearTerminalRecoveryAfterCommit advances only canonical projections after
@@ -311,16 +371,13 @@ func (c *Coordinator) clearTerminalRecoveryAfterCommit(result *RunResult, commit
 	if pending := c.sessionData.PendingTerminalCommit; pending != nil &&
 		pending.RunID == committed.RunID &&
 		pending.IdempotencyKey == committed.IdempotencyKey &&
-		pending.BranchID == committed.BranchID {
+		pending.BranchID == committed.BranchID &&
+		(!c.sessionData.RecoveryRequired || terminalCommitRecoveryReason(c.sessionData.RecoveryReason)) {
 		c.sessionData.PendingTerminalCommit = nil
 		c.sessionData.RecoveryRequired = false
 		c.sessionData.RecoveryReason = ""
 	}
-	if pending := c.sessionData.PendingWrapUp; pending != nil &&
-		pending.RunID == committed.RunID &&
-		pending.BranchID == committed.BranchID {
-		c.sessionData.PendingWrapUp = nil
-	}
+	clearPendingWrapUpForRun(c.sessionData, committed.RunID, committed.BranchID)
 	// The event is now canonical, so publishing this detached snapshot into the
 	// session projection is event-first and safe even when no recovery marker
 	// was present.
@@ -330,6 +387,12 @@ func (c *Coordinator) clearTerminalRecoveryAfterCommit(result *RunResult, commit
 		if err := store.SaveSession(c.session.Workspace, c.sessionData); err != nil {
 			log.Printf("warning: persist canonical terminal projection failed: %v", err)
 		}
+	}
+}
+
+func clearPendingWrapUpForRun(session *SessionData, runID, branchID string) {
+	if pending := session.PendingWrapUp; pending != nil && pending.RunID == runID && pending.BranchID == branchID {
+		session.PendingWrapUp = nil
 	}
 }
 
@@ -923,7 +986,7 @@ func (c *Coordinator) commitTaskTransition(ctx context.Context, taskID string, e
 		return fmt.Errorf("commit task transition: unsupported task status %s", next)
 	}
 	if c.hasDurableEventJournal() && !c.isModelFanoutLeaf(taskID) {
-		event, err := c.appendTaskTransition(ctx, &projected, metadata)
+		event, err := c.appendTaskTransitionWithBoundProgress(ctx, current, &projected, metadata)
 		if err != nil {
 			return err
 		}
@@ -942,6 +1005,25 @@ func (c *Coordinator) commitTaskTransition(ctx context.Context, taskID string, e
 		}
 	}
 	return nil
+}
+
+func (c *Coordinator) appendTaskTransitionWithBoundProgress(ctx context.Context, current, projected *TodoItem, metadata map[string]any) (RunEvent, error) {
+	if _, override := metadata["verified_bound_progress_at"]; override {
+		return RunEvent{}, fmt.Errorf("verified bound progress is runtime owned")
+	}
+	receipt := verifiedBoundProgressReceipt(current, projected)
+	if receipt == nil || receipt.RunID != coordinatorRuntimeRunID(c) {
+		return c.appendTaskTransition(ctx, projected, metadata)
+	}
+	projected.VerifiedBoundProgressAt = time.Now().UTC().Format(time.RFC3339Nano)
+	event, err := c.appendTaskTransition(ctx, projected, metadata)
+	if err == nil {
+		if receipt.Usage != nil {
+			c.recordAttemptUsage(projected.ID, receipt.Attempt, *receipt.Usage)
+		}
+		c.resetNoProgressAt(projected.VerifiedBoundProgressAt)
+	}
+	return event, err
 }
 
 func (c *Coordinator) validateSuccessfulTaskTransition(ctx context.Context, taskID string) error {
@@ -1833,6 +1915,9 @@ func addTaskEvidenceBindingPayload(payload map[string]interface{}, item *TodoIte
 	// Write the bindings only when used to preserve historical task payloads.
 	if item.EvidenceInventoryBinding != nil {
 		payload["evidence_inventory_binding"] = item.EvidenceInventoryBinding
+	}
+	if item.VerifiedBoundProgressAt != "" {
+		payload["verified_bound_progress_at"] = item.VerifiedBoundProgressAt
 	}
 	if len(item.EvidenceFrom) > 0 {
 		payload["evidence_from"] = append([]string(nil), item.EvidenceFrom...)

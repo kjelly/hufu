@@ -74,7 +74,7 @@ func TestActionCancellationAndEnvironmentDoNotConsumeRetryState(t *testing.T) {
 	task := TaskDef{Agent: "executor", Action: &Action{Capability: "structured-actions", Type: "apply"}}
 	for _, class := range []TaskFailureClass{FailureCancelled, FailureEnvironment} {
 		err := ActionProviderError{Capability: "structured-actions", Cause: &ActionCommandError{Class: class, Cause: errors.New("policy banner"), Diagnostic: "stopped"}}
-		if w.permitActionRetry(task, err) {
+		if w.permitActionRetry(task, 0, err) {
 			t.Fatalf("%s failure was replayed", class)
 		}
 	}

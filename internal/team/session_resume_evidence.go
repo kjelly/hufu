@@ -47,7 +47,8 @@ func (c *Coordinator) admitResumeSources(ctx context.Context, settleActiveCollec
 	}) {
 		return fail(fmt.Errorf("frozen inputs have no matching canonical source for this team and branch"))
 	}
-	if err := c.validateInventoryOccurrences(ctx, items); err != nil {
+	scopeCtx := c.withWorksetManifestValidation(ctx)
+	if err := c.validateInventoryOccurrences(scopeCtx, items); err != nil {
 		return fail(err)
 	}
 	for _, item := range items {
@@ -85,16 +86,30 @@ func (c *Coordinator) admitResumeSources(ctx context.Context, settleActiveCollec
 			progress.checked("task " + item.ID)
 			continue
 		}
-		if err := c.validateCompletedResumeEvidence(ctx, item, snapshot); err != nil {
+		if err := c.validateCompletedResumeEvidence(scopeCtx, item, snapshot); err != nil {
 			return fail(err)
 		}
 		progress.checked("task " + item.ID)
 	}
+	var authorizer *artifactInputAuthorizer
 	for _, item := range items {
-		if item != nil && isInterruptedStatus(item.Status) && !IsPrimaryOccurrence(item) {
-			if _, err := c.buildArtifactAccessScope(ctx, item.ID, 1); err != nil {
-				return fail(fmt.Errorf("task %s artifact scope: %w", item.ID, err))
+		if item == nil || !isInterruptedStatus(item.Status) || IsPrimaryOccurrence(item) {
+			continue
+		}
+		if err := context.Cause(scopeCtx); err != nil {
+			return err
+		}
+		var err error
+		if c.worksetManifestValidation(scopeCtx) != nil && c.dependencyViewOwner(item.ID) == c {
+			if authorizer == nil {
+				authorizer = c.newArtifactInputAuthorizer(scopeCtx, items)
 			}
+			_, err = c.buildArtifactAccessScopeFromSnapshot(authorizer, item.ID, 1)
+		} else {
+			_, err = c.buildArtifactAccessScope(scopeCtx, item.ID, 1)
+		}
+		if err != nil {
+			return fail(fmt.Errorf("task %s artifact scope: %w", item.ID, err))
 		}
 	}
 	if taskID, _ := ctx.Value(resultOnlyRepairKey{}).(string); taskID != "" {
@@ -261,6 +276,12 @@ func (c *Coordinator) validateResumeRepairSources(ctx context.Context, taskID st
 		}
 	}
 	item := c.todoItemByID(taskID)
+	if HasPendingLocalResultRestoration(item) {
+		if !c.ResultRepairRequiresLocalCommit(ctx) {
+			return errResultCollectionStale
+		}
+		return c.validateLocalResultRestoration(ctx, item, localArrayRestorationGrant(item))
+	}
 	if currentResultCollection(item) != nil {
 		if model, _ := ctx.Value(resultRepairModelKey{}).(string); model != "" {
 			return fmt.Errorf("collection repair must retain its original target")

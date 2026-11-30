@@ -1088,6 +1088,9 @@ retryLoop:
 			// worker must derive its context without that state so its own final
 			// ResolvedWorkerTools remain authoritative at the provider boundary.
 			taskCtx, cancel := tools.WithInteractiveAwareTimeout(withoutCoordinatorRequestPreflight(attemptCtx), agentTimeout)
+			if attemptIdentityOK && attemptIdentity.RunID == c.executionRunID && attemptIdentity.Attempt == 1 {
+				taskCtx = c.bindWorksetQuotaDrain(taskCtx, attemptIdentity, invocation.ModelID)
+			}
 			if runtimeCollection {
 				collectionCtx, cancelCollection = taskCtx, cancel
 			} else {
@@ -1543,6 +1546,18 @@ retryLoop:
 			receipt.ExitCode = new(0)
 		}
 		err, terminalBlocked := c.finalizeTaskTerminalResources(parentCtx, todoID, err)
+		if !terminalBlocked && errors.Is(err, errProviderRecoveryWallClock) && attemptIdentityOK && resolvedSideEffect == SideEffectNone && isolated == nil &&
+			validArtifactID(transcriptRef) && c.GetTaskResult(todoID) == nil && c.toolSequenceObservable(attemptTarget) &&
+			!slices.ContainsFunc(executedCalls.snapshot(), func(call executedToolCall) bool { return !c.readOnlyToolCall(call.name, call.input) }) {
+			receipt.ExitCode = new(1)
+			if saveErr := c.setAttemptReceipt(todoID, &receipt); saveErr != nil {
+				closeTranscript()
+				return "", fmt.Errorf("preserve paused workset attempt: %w", saveErr)
+			}
+			c.recordAttemptUsage(todoID, attempt, usageWithProgressTokens(steps, attemptTokens))
+			closeTranscript()
+			return "", c.pauseWorksetForQuota(parentCtx, attemptIdentity, output)
+		}
 		stoppedToolLoop := runtimeCollection && collectionSealErr == nil && !terminalBlocked && attemptContextErr == nil &&
 			collectableToolLoop(parentCtx, err, task, attemptDispositions)
 		if stoppedToolLoop {
@@ -1596,6 +1611,11 @@ retryLoop:
 					isolated.state = isolatedAttemptRetained
 				}
 				_ = c.setAttemptReceipt(todoID, &receipt)
+				if errors.Is(err, errProviderRecoveryWallClock) && attemptIdentityOK && returnedCollectionCanResume(c.todoItemByID(todoID), err) {
+					c.parkWorksetCollectionForQuota(attemptIdentity)
+					closeTranscript()
+					return "", err
+				}
 				c.recordCollectionStopReceipt(todoID, err)
 				if !returnedCollectionCanResume(c.todoItemByID(todoID), err) {
 					c.PersistFailureWithClassAndStatusAndOutput(agentName, taskDesc, todoID, c.FailureDetail(err, FailureSourceError), NeedsHuman, FailureProtocol, TaskBlocked, output)
@@ -2570,6 +2590,10 @@ retryLoop:
 			disposition = NeedsHuman
 			reason = "isolated attempt changes were not fully applied; the attempt world is kept for review"
 		}
+		if disposition == RetryWorker && c.hasAdmittedWorksetBudgetTask(parentCtx, todoID) && !c.hasProviderRecoveryBudget() {
+			disposition = RetryNone
+			reason = "invocation wall-clock budget exhausted; workset stopped dispatching"
+		}
 		// Make a deliberately avoided worker replay distinct from another
 		// failed worker attempt in the event timeline and run metrics. Repair
 		// tasks defer repeated-fingerprint reporting to persistFailure, where
@@ -2998,7 +3022,7 @@ func (c *Coordinator) executeRuntimeAction(ctx context.Context, task TaskDef, to
 		c.emitRuntimeActionEvent("action_failed", task, todoID, actionID, "failure", startedAt, time.Now().UTC(), "", blocked)
 		return "", blocked
 	}
-	origins, err := c.runtimeActionRecoveryOrigins(ctx)
+	origins, err := c.recoveredTaskOutputOrigins(ctx, c.taskTracker.TodoList().Items())
 	if err != nil {
 		failure := fmt.Errorf("authorize native action recovery sources: %w", err)
 		c.emitRuntimeActionEvent("action_failed", task, todoID, actionID, "failure", startedAt, time.Now().UTC(), "", failure)
@@ -3996,6 +4020,9 @@ func (c *Coordinator) finishProtocolRepair(ctx context.Context, item *TodoItem, 
 			_ = c.taskTracker.TodoList().SetVerificationResult(item.ID, verification)
 		}
 		if err != nil {
+			if cause := context.Cause(ctx); localCollectionCommitOnly(ctx) && cause != nil {
+				return "", cause
+			}
 			detail := c.FailureDetail(fmt.Errorf("deliverable verification failed after protocol repair: %w", err), FailureSourceError)
 			c.PersistFailureWithClassAndStatusAndOutput(agentName, task.Goal, item.ID, detail, NeedsHuman, FailureVerify, TaskBlocked, output)
 			return "", err

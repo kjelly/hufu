@@ -89,6 +89,14 @@ func validateRecoveryProofChecks(a *ResultCollectionRecoveryAssessment) error {
 		return errResultCollectionStale
 	}
 	required := requiredRecoveryProofChecks(a)
+	if a.ArrayRestoration != nil {
+		for _, code := range []string{"array_restoration", "canonical_claims", "claims_integrity", "required_artifact_reads"} {
+			required[code] = false
+		}
+		if a.ArrayRestoration.WorksetBinding != "" {
+			required["workset_array_binding"], required["evidence_keys"] = false, false
+		}
+	}
 	for _, check := range a.Checks {
 		if check.Code == collectionSourceFieldRepairCheck && (a.ValidatorRevision < 17 || a.Disposition != RecoveryRepairClaims || a.Checkpoint.Response == nil) {
 			return errResultCollectionStale

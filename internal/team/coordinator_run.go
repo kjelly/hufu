@@ -2046,6 +2046,10 @@ func (c *Coordinator) finalizeNormalCompletion() {
 		c.reconcileProjectedStatuses(AgentStatusIdle)
 		return
 	}
+	if c.workflowDispatchDraining() {
+		c.reconcileProjectedStatuses(AgentStatusIdle)
+		return
+	}
 	items := c.taskTracker.TodoList().Items()
 	changed := false
 	for _, item := range items {
@@ -2320,7 +2324,7 @@ func (c *Coordinator) validateInvocationWorkspace(ctx context.Context) error {
 }
 
 func (c *Coordinator) runRequest(ctx context.Context, userPrompt string) (string, error) {
-	ctx, endExecutionRun, err := c.beginPublicInvocationExecutionRun(ctx)
+	ctx, endExecutionRun, err := c.beginPublicInvocationExecutionRun(c.withLocalCollectionCommit(ctx))
 	if err != nil {
 		return "", err
 	}
@@ -2338,6 +2342,9 @@ func (c *Coordinator) runRequest(ctx context.Context, userPrompt string) (string
 	if err := c.validateInvocationWorkspace(ctx); err != nil {
 		c.finalizePublicInvocationFailure(err)
 		return "", err
+	}
+	if localCollectionCommitOnly(ctx) {
+		return c.runLocalCollectionCommit(ctx, userPrompt)
 	}
 	ctx, userPrompt, err = c.admitCoordinatorMediaInput(ctx, userPrompt)
 	if err != nil {
@@ -2367,17 +2374,13 @@ func (c *Coordinator) runRequest(ctx context.Context, userPrompt string) (string
 	}
 	c.advanceRequestContractRevision("")
 
-	// Validate configured model names once per coordinator. This is advisory:
-	// we warn on mismatches but keep running so a stale provider list does not
-	// block the whole team.
+	// Model discovery is advisory for invocations that can generate.
 	c.validateModelsOnce.Do(func() {
 		c.validateModelsErr = c.ValidateConfiguredModels(ctx)
 	})
 	if c.validateModelsErr != nil {
 		c.report(c.newEvent("step").withMessage(fmt.Sprintf("model validation warning: %v", c.validateModelsErr)))
 	}
-
-	// Start cleanup daemon for idle SSH sessions on first Run call (30 minute timeout, check every 5 minutes)
 	if c.sshSessionMgr != nil {
 		c.sshSessionMgr.StartCleanupDaemon(ctx, 5*time.Minute, 30*time.Minute)
 	}

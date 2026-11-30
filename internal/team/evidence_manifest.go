@@ -17,6 +17,8 @@ func (c *Coordinator) buildEvidenceManifest(ctx context.Context, strict bool) (*
 	if c == nil || c.session == nil || c.taskTracker == nil || c.taskTracker.TodoList() == nil {
 		return nil, fmt.Errorf("evidence manifest requires a task tracker")
 	}
+	progress := c.beginRuntimeValidation("evidence_manifest", "")
+	defer progress.close()
 	runID := c.executionRunID
 	if runID == "" {
 		runID = "run-unknown"
@@ -25,13 +27,16 @@ func (c *Coordinator) buildEvidenceManifest(ctx context.Context, strict bool) (*
 		RunID: runID, Workspace: c.session.Workspace,
 		Items: c.taskTracker.TodoList().Items(), Strict: strict,
 	}
+	progress.checked("task snapshot")
 	if err := c.bindRecoveredEvidence(ctx, &req); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("bind recovered evidence: %w", err)
 	}
+	progress.checked("recovered task evidence")
 	manifest, err := c.EvidenceService().BuildRunManifest(ctx, req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("build task evidence manifest: %w", err)
 	}
+	progress.checked("build and verify manifest")
 	c.lastEvidenceManifestMu.Lock()
 	c.lastEvidenceManifest = manifest
 	c.lastEvidenceManifestMu.Unlock()
@@ -53,6 +58,9 @@ func (*defaultEvidenceService) BuildRunManifest(ctx context.Context, req Evidenc
 	supportingCount := 0
 	primaryCount := 0
 	for _, item := range req.Items {
+		if err := context.Cause(ctx); err != nil {
+			return nil, err
+		}
 		if item == nil {
 			continue
 		}
@@ -197,13 +205,16 @@ func buildTaskEvidence(ctx context.Context, store *FileArtifactStore, runID stri
 	if err != nil {
 		return EvidenceResult{}, nil, true, err
 	}
-	existingRefs := append([]ArtifactRef(nil), refs...)
+	existingIDs := make(map[string]bool, len(refs)+len(artifactRefs))
+	for _, ref := range refs {
+		existingIDs[ref.ID] = true
+	}
 	for _, ref := range artifactRefs {
-		if containsArtifactID(existingRefs, ref.ID) {
+		if ref.ID != "" && existingIDs[ref.ID] {
 			continue
 		}
 		refs = append(refs, ref)
-		existingRefs = append(existingRefs, ref)
+		existingIDs[ref.ID] = true
 		result.ArtifactRefs = append(result.ArtifactRefs, ref)
 	}
 	if artifactFailed {
@@ -509,7 +520,7 @@ func (c *Coordinator) finalizeEvidenceManifest(ctx context.Context, acceptance *
 		Workspace: c.session.Workspace, Manifest: manifest, Acceptance: acceptance,
 	})
 	if err != nil {
-		return err
+		return fmt.Errorf("bind acceptance evidence and verify manifest: %w", err)
 	}
 	c.lastEvidenceManifestMu.Lock()
 	c.lastEvidenceManifest = manifest
@@ -568,7 +579,7 @@ func (*defaultEvidenceService) FinalizeRunManifest(ctx context.Context, req Evid
 
 func nowUTC() time.Time { return time.Now().UTC() }
 
-func verifyEvidenceBinding(manifest EvidenceManifest, result EvidenceResult) error {
+func verifyEvidenceBinding(manifest EvidenceManifest, result EvidenceResult, refsByID map[string][]ArtifactRef) error {
 	if result.Binding == nil {
 		return fmt.Errorf("evidence requirement %q has no sealed execution binding", result.RequirementID)
 	}
@@ -606,7 +617,11 @@ func verifyEvidenceBinding(manifest EvidenceManifest, result EvidenceResult) err
 		seen[ref.ID] = true
 		wantIDs = append(wantIDs, ref.ID)
 		found := false
-		for _, manifestRef := range manifest.ArtifactRefs {
+		candidates := manifest.ArtifactRefs
+		if refsByID != nil {
+			candidates = refsByID[ref.ID]
+		}
+		for _, manifestRef := range candidates {
 			if manifestRef.ID == ref.ID && manifestRef.RunID == b.RunID && manifestRef.TaskID == b.TaskID && manifestRef.Attempt == b.Attempt && (manifestRef.Agent == "" || manifestRef.Agent == b.ProducerID) {
 				found = true
 				break
@@ -635,7 +650,7 @@ func (m EvidenceManifest) VerifiedTaskBinding(taskID string) (*EvidenceBinding, 
 		if result.RequirementID != "task:"+taskID || !strings.EqualFold(result.Status, "passed") || result.Binding == nil {
 			continue
 		}
-		if verifyEvidenceBinding(m, result) != nil {
+		if verifyEvidenceBinding(m, result, nil) != nil {
 			return nil, false
 		}
 		binding := *result.Binding

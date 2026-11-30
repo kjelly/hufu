@@ -705,7 +705,7 @@ func TestRuntimeWorkflowRetriesProviderFailureBySignatureAndRestoresIt(t *testin
 	}
 	task := TaskDef{Agent: "executor", MaxRetries: 2, Action: &Action{Capability: "structured-actions", Type: "apply"}}
 	err = ActionProviderError{Capability: "structured-actions", Cause: fmt.Errorf("temporary unavailable request abcdef123456")}
-	if !w.permitActionRetry(task, err) || !w.permitActionRetry(task, err) {
+	if !w.permitActionRetry(task, 0, err) || !w.permitActionRetry(task, 0, err) {
 		t.Fatal("first two signature-limited retries should be allowed")
 	}
 	state, results, root, retryState := w.snapshot()
@@ -729,7 +729,7 @@ func TestRuntimeWorkflowRetriesProviderFailureBySignatureAndRestoresIt(t *testin
 	}
 	coordinator := &Coordinator{session: session, taskTracker: NewTaskTracker(), phaseWorkflow: restored}
 	coordinator.SetSessionData(loaded)
-	if restored.permitActionRetry(task, err) {
+	if restored.permitActionRetry(task, 0, err) {
 		t.Fatal("restored retry state allowed retry beyond signature limit")
 	}
 }
@@ -753,21 +753,25 @@ func TestRuntimeWorkflowRetryPoliciesKeepSignaturesAndPermanentFailuresDistinct(
 		t.Fatal(err)
 	}
 	action := TaskDef{Agent: "executor", Action: &Action{Capability: "structured-actions", Type: "apply"}}
-	first := ActionProviderError{Capability: "structured-actions", Cause: fmt.Errorf("connection reset aaaabbbbcccc")}
-	second := ActionProviderError{Capability: "structured-actions", Cause: fmt.Errorf("connection reset dddd11112222")}
-	if !w.permitActionRetry(action, first) {
+	first := ActionProviderError{Capability: "structured-actions", Cause: fmt.Errorf("write actions/structured-action-2-1795615542197408111-2/output: bad file descriptor")}
+	second := ActionProviderError{Capability: "structured-actions", Cause: fmt.Errorf("write actions/structured-action-2-1795615961637990544-3/output: bad file descriptor")}
+	if !w.permitActionRetry(action, 0, first) {
 		t.Fatal("first transient retry should be allowed")
 	}
-	if w.permitActionRetry(action, second) {
-		t.Fatal("normalized transient IDs should share one exhausted retry budget")
+	if w.permitActionRetry(action, 0, second) {
+		t.Fatal("changed action output paths should share one exhausted retry budget")
 	}
 	// A different generic source/action type is a different signature.
 	action.Action.Type = "reconcile"
-	if !w.permitActionRetry(action, first) {
+	if !w.permitActionRetry(action, 0, first) {
 		t.Fatal("distinct action signature should retain its own transient budget")
 	}
+	action.Action.Type = "restore"
+	if w.permitActionRetry(action, 1, first) {
+		t.Fatal("a previously committed retry must count even without a canonical signature")
+	}
 	before := len(w.retryState.Attempts)
-	if w.permitActionRetry(action, ActionValidationError{Capability: "structured-actions", Cause: fmt.Errorf("invalid action")}) {
+	if w.permitActionRetry(action, 0, ActionValidationError{Capability: "structured-actions", Cause: fmt.Errorf("invalid action")}) {
 		t.Fatal("validation failure must not be retried")
 	}
 	if len(w.retryState.Attempts) != before {

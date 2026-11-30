@@ -13,7 +13,10 @@ import (
 // cooldowns retain their separate policy; neither path repeats worker tools.
 const ProviderTransientRetryLimit = 2
 
-type providerRetryState struct{ transientRetries int }
+type providerRetryState struct {
+	transientRetries int
+	resending        bool
+}
 
 // IsTransientProviderError uses the SDK's typed retry signal, including SSE
 // errors with no HTTP failure status. Error messages never choose this policy.
@@ -45,8 +48,11 @@ func (m *admittedLanguageModel) recoverRejectedRequest(ctx context.Context, requ
 	}
 	request.TransientRetries = state.transientRetries
 	retry, err := recovery.RecoverProviderRequest(ctx, request, cause)
-	if err == nil && retry && transient {
-		state.transientRetries++
+	if err == nil && retry {
+		state.resending = true
+		if transient {
+			state.transientRetries++
+		}
 	}
 	return retry, err
 }

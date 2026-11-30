@@ -15,11 +15,12 @@ The reviewer role is reusable across the primary and distinct supplemental
 worksets. Its successful primary review cannot lock out the bounded supplement
 round. Workset receipts still reject re-expansion of the same workset; retry
 or recovery targets its existing children. Documentation reviewer and synthesizer
-retain their one-shot role policy. Submit the supplement inventory and prepare
+retain their one-shot role policy. The batch synthesizer handles each distinct
+receipt-bound group. Submit the supplement inventory and prepare
 contracts in one batch; their static edge supplies the execution order.
 
 Review identity schemas admit both the bounded primary keys (`unit-0000` through
-`unit-0031`) and the single supplement round (`supplement-0000` through
+`unit-1999`) and the single supplement round (`supplement-0000` through
 `supplement-0007`). Use the current frozen item key, including for supplemental
 results. Artifact directory names and the source review's original key do not
 identify the new result. The native handoff still requires exact equality with
@@ -77,14 +78,13 @@ The supplemental verifier preserves numbers and recomputes the original receipt
 digest without reapplying redaction. Its embedded integration fixture obtains
 receipts from the real runtime canonicalizer rather than the verifier itself.
 
-Exactly one round is permitted, at most eight supplemental items and within
-the unchanged 32-review/64-evidence-source capacity. Original worksets are not
-redispatched. The `reviewer` role is reusable for the distinct supplemental
+The team permits one round and at most eight supplemental items within the
+run's total review capacity. The `reviewer` role is reusable for the distinct supplemental
 workset; immutable expansion receipts reject redispatch of either workset.
 The `critic` role is likewise reusable for documentation escalation and
-independent critiques of distinct sources. `documentation-reviewer` and
-`synthesizer` retain role-level one-shot restrictions. Role reuse does not
-authorize another supplement round or replay of accepted tasks.
+independent critiques of distinct sources. The documentation reviewer retains
+its one-shot restriction. Synthesis uses distinct receipt-bound occurrences
+when the inventory spans multiple batches.
 Each supplement binds the original task, gap, hash, revision,
 frozen manifest identity and requested paths. The native producer validates
 paths, ordered ranges, scope grants, source identity and byte limits before
@@ -154,9 +154,11 @@ including nonempty restrictions for requests that could not be materialized.
 1. Dispatch the workset producer and snapshot-pinned Go verifier together.
 2. Expand all three review routes, including their no-op children.
 3. Run `inventory-review-handoffs` after all review children complete. This
-   native action validates their accepted records and emits exact source IDs,
-   payload hashes, finding/gap counts, workset keys, lenses, each source's
-   accepted artifact reads, and the required critic source IDs. The
+   native action validates their accepted records and builds the inventory of
+   exact source IDs, payload hashes, finding/gap counts, workset keys, lenses,
+   accepted artifact reads, and required critic source IDs. A multi-batch
+   receipt carries exact batch membership and digests, plus the hash of the
+   complete inventory. The single-batch receipt includes the full inventory. The
    `critic-review` contract expands the receipt-verified list in order and
    persists one occurrence and its source hash per ID. Its one evidence
    dependency is the source review. Critiques cover every finding of that
@@ -302,13 +304,14 @@ omitted/empty evidence list to `[]`, matching the inventory gate. An invented
 zero index or discarded missing evidence is rejected during submission, while
 the original review occurrence can still be corrected.
 
-A non-fan-out workflow contract cannot appear twice in one
-batch. The synthesis contract declares `max-evidence-sources: 64`, covering the
-producer's 32-review budget plus one accepted critique per review. Its full
-source inventory must not be reduced to the default eight-source handoff.
-The runtime joins the inventory's accepted primary reviews and their required
-accepted critics into one synthesis dependency list. A single accepted critic
-covers all findings in its source, including unflagged ones.
+Each synthesis receives at most 32 accepted original or supplemental reviews
+and their required critics, for up to 64 evidence sources. Larger scopes use
+`critic-review-batched` and `synthesize-review-batched`. The selected receipt
+binds the members of each batch, including supplemental reviews with their
+original source. A single accepted critic covers all findings in its source,
+including unflagged ones. The native audit verifies the full batch inventory
+and publishes the canonical report artifact. `verify-review-completion` verifies
+the terminal report binding for the selected workflow before final acceptance.
 The critique schema declares `x-hufu-evidence-inputs.runtime_bind: true`:
 the runtime copies the source ID, accepted payload hash, and exact source record
 into `record.input_review`. The critic omits this field. A fixed collection
@@ -399,15 +402,11 @@ synthesis contribute to the final report-audit criterion, which stays unpassed
 until the native audit checks the complete inventory and every required
 critique. A successful PREPARE or partial review cannot satisfy final acceptance.
 
-The producer caps the total at 32 review children, each of which can require one
-sequential critic. An interval can therefore contain 32 worker attempts at the
-500,000-token per-attempt guard. The no-progress token ceiling is 18,000,000,
-allowing 16,000,000 critic tokens, 500,000 synthesis tokens, and 1,500,000
-tokens of coordinator overhead.
-The task ceiling is 40, covering 32 critics plus synthesis and the audit. The
-coordinator-turn ceiling remains 8, hard enforcement stays enabled, and the
-24-hour wall-clock ceiling still bounds the whole run. `max-total-tokens: 0`
-remains the existing whole-run policy; it does not disable these guards.
+Commit scope preparation caps the full workset at 2,000 items and 512 changed
+paths. Each item retains the 16,000-unit input budget. The 18,000,000-token
+no-progress ceiling, 40-task ceiling and eight-turn ceiling bound work between
+objective checks. Each newly verified grouped synthesis contributes progress.
+The 24-hour wall-clock ceiling bounds the whole run.
 
 Changed task contracts and acceptance criteria require a fresh `--new` run;
 resuming an old frozen policy does not retrofit these milestones into its
@@ -420,9 +419,10 @@ the immutable source bundle and per-item reference report. This second pass
 applies to primary, documentation, and documentation-escalation routes. It
 splits primary paths first, then diff hunks when only one path remains. Item
 keys, paths, route annotations, reference candidate bindings, and artifact
-hashes are generated from the final partitions. The existing total diff and
-32-item limits are checked again before publishing any manifests; additional
-splits never silently narrow the requested scope.
+hashes are generated from the final partitions. The producer checks the total
+diff and applicable item limit again before publishing manifests. Snapshot
+batches retain their 32-item limit. If the revised partitions exceed a limit,
+preparation fails with an explicit diagnostic for the requested scope.
 
 The team's producer action explicitly sets `max_source_snapshot_bytes: 393216`
 (384 KiB) and `max_review_input_tokens: 16000`. The latter sums the planning
@@ -430,8 +430,9 @@ estimate of each assigned diff, source snapshot, and reference report,
 including their headers. The producer budgets one token per UTF-8 byte and
 256 tokens per item for framing. This leaves headroom under the unchanged 500,000-token
 attempt guard for instructions, reasoning, result submission, rereads, and
-repairs. Each manifest item records `source_snapshot_bytes` and
-`estimated_review_input_tokens` for comparison with the actual artifacts.
+repairs. Small manifests include `source_snapshot_bytes` and
+`estimated_review_input_tokens`. Compact manifests retain each input artifact's
+byte count, so the same estimate can be derived from the bound inputs.
 
 Go caller candidates are scoped to the owning directory and packages that
 import it directly or transitively in the frozen snapshot. Go tests run in the
@@ -784,10 +785,10 @@ silently rewrite a verdict. This remains semantic model work, not a new
 native assertion that code is correct. Historical invocations are unchanged;
 team policy changes require a fresh invocation under ordinary resume rules.
 
-Review result keys accept the producer's exact bounded vocabulary: `unit-0000`
-through `unit-0031` for primary items and `supplement-0000` through
-`supplement-0007` for incremental items. Critic and report schemas embed the
-same review definition. Workset binding still requires the assigned item key;
+Review and critique schemas accept primary item keys through `unit-1999`
+and supplemental keys `supplement-0000` through `supplement-0007`. The
+single-batch report schema retains its original bound. Workset binding
+requires the assigned item key;
 an allowed key from another item cannot substitute for that identity. Historical
 schema drift uses ordinary controlled contract recovery and result-only repair,
 preserving accepted sources and the completed worker transcript.
@@ -814,3 +815,12 @@ after independent source, receipt and binding checks pass. Preserve all findings
 severities and gaps; do not replay work or silently guess a corrected hash. A
 corrupt source, forged receipt, stale scope or repeated unrepaired response remains
 blocking. The inventory and final audit retain their exact evidence checks.
+
+## Large review artifacts
+
+The Markdown report links to the JSON audit appendix. The appendix retains
+every review, required critique, pinned Go test outcome, gap, and decision
+rationale. Larger inventories are stored in ordered pages. Final acceptance
+verifies the SHA-256 and byte count for both reports and each page. Supplement
+requests and outcomes also use bounded pages and retain every recorded
+limitation.

@@ -111,7 +111,7 @@ func TestRecoveredArtifactScopeRequiresCanonicalOrigin(t *testing.T) {
 			if err != nil || len(scope.AuthorizedRefs) != 1 || scope.RunID != c.executionRunID || scope.AuthorizedRefs[0].RunID != "source-run" {
 				t.Fatalf("scope=%+v err=%v", scope, err)
 			}
-			origins, err := c.runtimeActionRecoveryOrigins(t.Context())
+			origins, err := c.recoveredTaskOutputOrigins(t.Context(), c.taskTracker.TodoList().Items())
 			if err != nil || len(origins) != 1 || origins["1"] != "source-run" {
 				t.Fatalf("native adapter lost canonical recovery origins: origins=%v err=%v", origins, err)
 			}
@@ -158,7 +158,12 @@ func TestRecoveredArtifactActionEnvironmentRejectsInheritedGrants(t *testing.T) 
 				envSnapshot.RecoveredTaskRuns["1"] = "mutated-again"
 			}
 			seen := 0
-			for _, entry := range actionCommandEnvironment(ctx) {
+			environment, cleanup, err := actionCommandEnvironment(ctx, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cleanup()
+			for _, entry := range environment {
 				if value, ok := strings.CutPrefix(entry, "HUFU_RECOVERED_TASK_RUNS="); ok {
 					seen++
 					var actual map[string]string

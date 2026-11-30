@@ -3,10 +3,14 @@ package team
 import (
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/kjelly/hufu/internal/agent"
+	"github.com/kjelly/hufu/internal/cost"
 )
 
 var _ agent.ProviderRequestRecovery = providerRequestAdmission{}
@@ -26,9 +30,19 @@ func (a providerRequestAdmission) WaitProviderRequest(ctx context.Context, reque
 		return nil, nil
 	}
 	waitCtx, cancel := a.quotaWaitContext(ctx)
-	finish, err := a.c.providerManager.WaitProviderQuota(waitCtx, request.ModelID, providerQuotaJournal(a))
+	finish, err := a.c.providerManager.WaitProviderQuota(waitCtx, ctx, request.ModelID, providerQuotaJournal(a))
 	if finish == nil {
+		wallExpired := !a.c.hasProviderRecoveryBudget() && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded)
 		cancel()
+		if wallExpired && a.c.ownsWorksetQuotaDrain(ctx, request.ModelID) {
+			if !request.Resending {
+				ready, proofErr := a.c.providerManager.ProviderQuotaReady(ctx, request.ModelID)
+				if ready || proofErr != nil {
+					return nil, proofErr
+				}
+			}
+			return nil, errProviderRecoveryWallClock
+		}
 		return nil, err
 	}
 	return func(accepted bool) error { defer cancel(); return finish(accepted) }, err
@@ -50,6 +64,9 @@ func (a providerRequestAdmission) RecoverProviderRequest(ctx context.Context, re
 		defer timer.Stop()
 		select {
 		case <-waitCtx.Done():
+			if ctx.Err() == nil && !a.c.hasProviderRecoveryBudget() && a.c.ownsWorksetQuotaDrain(ctx, request.ModelID) {
+				return false, errProviderRecoveryWallClock
+			}
 			return false, waitCtx.Err()
 		case <-timer.C:
 			return true, nil
@@ -58,7 +75,129 @@ func (a providerRequestAdmission) RecoverProviderRequest(ctx context.Context, re
 	if a.c.providerManager == nil {
 		return false, nil
 	}
-	return a.c.providerManager.RecoverProviderQuota(waitCtx, request.ModelID, cause, providerQuotaJournal(a))
+	journal := providerQuotaJournal(a)
+	if a.c.hasProviderRecoveryBudget() {
+		retry, err := a.c.providerManager.RecoverProviderQuota(waitCtx, request.ModelID, cause, journal)
+		if ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) || a.c.hasProviderRecoveryBudget() {
+			return retry, err
+		}
+	}
+	// A rejection is real even if its response arrives during drain. Record
+	// a conservative cooldown once, without a quota query or another send.
+	settleCtx, settle := context.WithTimeout(ctx, 5*time.Second)
+	defer settle()
+	settled, err := a.c.providerManager.SettleProviderQuota(settleCtx, request.ModelID, cause, journal)
+	if settled && err == nil && a.c.ownsWorksetQuotaDrain(ctx, request.ModelID) {
+		return false, errProviderRecoveryWallClock
+	}
+	return false, err
+}
+
+var errProviderRecoveryWallClock = errors.New("provider quota wait or resend stopped at the invocation wall-clock limit")
+
+type worksetBudgetTaskKey struct{}
+type worksetQuotaDrainKey struct{}
+
+type admittedWorksetBudgetTask struct {
+	owner         *Coordinator
+	runID, taskID string
+}
+
+func (c *Coordinator) withAdmittedWorksetBudgetTask(ctx context.Context, taskID string) context.Context {
+	return context.WithValue(ctx, worksetBudgetTaskKey{}, admittedWorksetBudgetTask{owner: c, runID: c.executionRunID, taskID: taskID})
+}
+
+func (c *Coordinator) hasAdmittedWorksetBudgetTask(ctx context.Context, taskID string) bool {
+	admission, ok := ctx.Value(worksetBudgetTaskKey{}).(admittedWorksetBudgetTask)
+	return ok && admission.owner == c && admission.runID == c.executionRunID && admission.taskID == taskID
+}
+
+type worksetQuotaDrain struct {
+	owner         *Coordinator
+	invocationRun string
+	identity      submitResultRuntimeIdentity
+	model         string
+}
+
+func (c *Coordinator) bindWorksetQuotaDrain(ctx context.Context, identity submitResultRuntimeIdentity, model string) context.Context {
+	if !c.hasAdmittedWorksetBudgetTask(ctx, identity.TaskID) || !validSubmitResultIdentity(identity) || c.executionRunID == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, worksetQuotaDrainKey{}, worksetQuotaDrain{owner: c, invocationRun: c.executionRunID, identity: identity, model: model})
+}
+
+func (c *Coordinator) ownsWorksetQuotaDrain(ctx context.Context, model string) bool {
+	permit, ok := ctx.Value(worksetQuotaDrainKey{}).(worksetQuotaDrain)
+	if !ok || permit.owner != c || permit.invocationRun != c.executionRunID || permit.model != model {
+		return false
+	}
+	metadata, ok := invocationMetadataFromContext(ctx)
+	if !ok || metadata.RunID != permit.invocationRun || metadata.TaskID != permit.identity.TaskID ||
+		metadata.Attempt != permit.identity.Attempt || protocolRepairExecution(ctx) {
+		return false
+	}
+	explicit, attributed := ctx.Value(providerCostContextKey{}).(providerCostContext)
+	if attributed && explicit.Purpose != cost.PurposeWorker {
+		return false
+	}
+	switch metadata.Purpose {
+	case "task_execution":
+		if permit.identity.RunID != permit.invocationRun || !strings.EqualFold(metadata.AgentName, permit.identity.Agent) {
+			return false
+		}
+	case "result_collection":
+		invocationID, _ := ctx.Value(resultCollectionInvocationKey{}).(string)
+		if invocationID == "" || invocationID != metadata.ModelExecutionID || !attributed || !strings.EqualFold(explicit.Agent, permit.identity.Agent) {
+			return false
+		}
+	default:
+		return false
+	}
+	active, opened := c.activeTaskResultOccurrence(permit.identity.TaskID)
+	return opened && sameTaskResultOccurrence(permit.identity, active)
+}
+
+func (c *Coordinator) hasProviderRecoveryBudget() bool {
+	owner := c.tokenBudgetRoot()
+	if owner == nil {
+		return true
+	}
+	limit := owner.Budget().Limits().MaxWallClock
+	return limit <= 0 || owner.runBudgetElapsed() < limit
+}
+
+func (c *Coordinator) checkCollectorQuotaDuringDrain(ctx context.Context, model string) error {
+	if c.providerManager == nil || c.hasProviderRecoveryBudget() || !c.ownsWorksetQuotaDrain(ctx, model) || !c.providerManager.SupportsProviderQuota(model) {
+		return nil
+	}
+	ready, err := c.providerManager.ProviderQuotaReady(ctx, model)
+	if ready || err != nil {
+		return err
+	}
+	return errProviderRecoveryWallClock
+}
+
+func (c *Coordinator) pauseWorksetForQuota(ctx context.Context, identity submitResultRuntimeIdentity, output string) error {
+	expected := TaskInProgress
+	if err := c.commitTaskTransition(ctx, identity.TaskID, &expected, identity.OccurrenceRevision, TaskPaused, errProviderRecoveryWallClock.Error(), output, nil); err != nil {
+		return fmt.Errorf("checkpoint workset quota stop: %w", err)
+	}
+	c.startWorkflowBudgetDrain(errProviderRecoveryWallClock.Error())
+	return errProviderRecoveryWallClock
+}
+
+func (c *Coordinator) parkWorksetCollectionForQuota(identity submitResultRuntimeIdentity) {
+	// A normal task transition would replace the submission lease pinned by
+	// the work seal. Keep that lease intact for the next invocation's resume.
+	c.wrapUpMu.Lock()
+	if c.parkedWorksetCollectionsRun != c.executionRunID {
+		c.parkedWorksetCollections = nil
+		c.parkedWorksetCollectionsRun = c.executionRunID
+	}
+	c.parkedWorksetCollections = slices.DeleteFunc(c.parkedWorksetCollections, func(old submitResultRuntimeIdentity) bool { return old.TaskID == identity.TaskID })
+	c.parkedWorksetCollections = append(c.parkedWorksetCollections, identity)
+	c.wrapUpMu.Unlock()
+	c.startWorkflowBudgetDrain(errProviderRecoveryWallClock.Error())
 }
 
 // Provider cooldowns consume run duration, while explicit runtime idle (page

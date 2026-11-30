@@ -2,7 +2,6 @@ package team
 
 import (
 	"context"
-	"encoding/json/v2"
 	"fmt"
 )
 
@@ -12,21 +11,6 @@ func (c *Coordinator) recoveredTaskOutputOrigins(ctx context.Context, items []*T
 		return nil, err
 	}
 	return request.RecoveredTaskRuns, nil
-}
-
-func (c *Coordinator) runtimeActionRecoveryOrigins(ctx context.Context) (map[string]string, error) {
-	origins, err := c.recoveredTaskOutputOrigins(ctx, c.taskTracker.TodoList().Items())
-	if err != nil {
-		return nil, err
-	}
-	encoded, err := json.Marshal(origins)
-	if err != nil {
-		return nil, err
-	}
-	if len(encoded) > 64<<10 {
-		return nil, fmt.Errorf("runtime action recovery origins exceed the 64 KiB environment limit")
-	}
-	return origins, nil
 }
 
 // validateRecoveredArtifactOrigin uses the same selected-lineage authority as

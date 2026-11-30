@@ -394,47 +394,68 @@ func testPrepareDispatch(t *testing.T, failing, largeSnapshot bool) {
 	}
 }
 
-// Stop after the real admission/receipt boundary, before any model is called.
+// Check that approval precedes publication and use the status event to stop an
+// approved batch after publication, before any model is called.
 func assertPrepareFanoutAdmission(t *testing.T, coordinator *team.Coordinator, producer *team.TodoItem) {
 	t.Helper()
-	stop := errors.New("fan-out admitted; stop before model execution")
+	dispatch := []team.TaskDef{
+		{Agent: "reviewer", ContractID: "review-primary-workset", Goal: "Review the primary workset."},
+		{Agent: "documentation-reviewer", ContractID: "review-documentation-workset", Goal: "Review the documentation workset."},
+		{Agent: "critic", ContractID: "review-documentation-escalation", Goal: "Review the documentation escalation workset."},
+	}
+	todos := coordinator.TaskTracker().TodoList()
+	stop := errors.New("confirmation interrupted")
+	coordinator.SetStepConfirmFn(func(context.Context, []team.TaskDef) (bool, error) { return false, stop })
+	if _, err := coordinator.ExecuteTasks(t.Context(), dispatch); !errors.Is(err, stop) || len(todos.Items()) != 2 {
+		t.Fatalf("interrupted confirmation left children or did not run: %v", err)
+	}
+
 	var admitted []team.TaskDef
 	originalReceipt := raw(t, producer.ExecutionReceipt)
 	originalArtifacts := raw(t, producer.TypedResult.Artifacts)
 	coordinator.SetStepConfirmFn(func(_ context.Context, tasks []team.TaskDef) (bool, error) {
+		if len(todos.Items()) != 2 || len(tasks) == 0 {
+			t.Fatal("confirmation did not receive the unpublished workset")
+		}
 		admitted = tasks
-		receipts := map[string]*team.WorksetExpansionReceipt{}
-		for _, item := range coordinator.TaskTracker().TodoList().Items() {
-			if item.WorksetReceipt != nil {
-				receipts[item.WorksetReceipt.WorksetID] = item.WorksetReceipt
-			}
-		}
-		if len(receipts) != 3 {
-			t.Fatalf("expected three route receipts, got %d", len(receipts))
-		}
-		children := 0
-		for _, item := range coordinator.TaskTracker().TodoList().Items() {
-			if item.WorksetBinding == nil {
-				continue
-			}
-			children++
-			receipt := receipts[item.WorksetBinding.WorksetID]
-			if receipt == nil || receipt.Children[item.WorksetBinding.ItemKey] != item.ID || receipt.SourceArtifactID != item.WorksetBinding.SourceArtifactID {
-				t.Fatal("fan-out receipt does not assign child")
-			}
-		}
-		if children != len(tasks) {
-			t.Fatalf("receipt children=%d admitted=%d", children, len(tasks))
-		}
-		return false, stop
+		return true, nil
 	})
-	_, err := coordinator.ExecuteTasks(t.Context(), []team.TaskDef{
-		{Agent: "reviewer", ContractID: "review-primary-workset", Goal: "Review the primary workset."},
-		{Agent: "documentation-reviewer", ContractID: "review-documentation-workset", Goal: "Review the documentation workset."},
-		{Agent: "critic", ContractID: "review-documentation-escalation", Goal: "Review the documentation escalation workset."},
+	defer coordinator.SetStepConfirmFn(nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var published []*team.TodoItem
+	coordinator.SetStatusReporter(func(event team.StatusEvent) {
+		if event.Type == "todos_updated" && len(event.Todos) > 2 {
+			published = event.Todos
+			cancel()
+		}
 	})
-	if !errors.Is(err, stop) {
-		t.Fatalf("three-route fan-out did not reach model boundary: %v", err)
+	if _, err := coordinator.ExecuteTasks(ctx, dispatch); !errors.Is(err, context.Canceled) || len(published) != len(admitted)+2 {
+		t.Fatalf("fan-out did not publish the full batch before cancellation: published=%d admitted=%d err=%v", len(published), len(admitted), err)
+	}
+
+	receipts := map[string]*team.WorksetExpansionReceipt{}
+	for _, item := range published {
+		if item.WorksetReceipt != nil {
+			receipts[item.WorksetReceipt.WorksetID] = item.WorksetReceipt
+		}
+	}
+	if len(receipts) != 3 {
+		t.Fatalf("expected three route receipts, got %d", len(receipts))
+	}
+	children := 0
+	for _, item := range published {
+		if item.WorksetBinding == nil {
+			continue
+		}
+		children++
+		receipt := receipts[item.WorksetBinding.WorksetID]
+		if item.Status != team.TaskPending || receipt == nil || receipt.Children[item.WorksetBinding.ItemKey] != item.ID || receipt.SourceArtifactID != item.WorksetBinding.SourceArtifactID {
+			t.Fatal("fan-out receipt does not assign child")
+		}
+	}
+	if children != len(admitted) {
+		t.Fatalf("receipt children=%d admitted=%d", children, len(admitted))
 	}
 	routes := map[string]int{}
 	shared := map[string]int{}
@@ -477,8 +498,4 @@ func assertPrepareFanoutAdmission(t *testing.T, coordinator *team.Coordinator, p
 	if !equalJSON(originalReceipt, raw(t, producer.ExecutionReceipt)) || !equalJSON(originalArtifacts, raw(t, producer.TypedResult.Artifacts)) {
 		t.Fatal("fan-out rewrote producer evidence")
 	}
-	if len(coordinator.TaskTracker().TodoList().Items()) != 2 {
-		t.Fatal("stopped admission left pending children")
-	}
-
 }

@@ -161,6 +161,33 @@ func redactionStableJSON(canonical []byte) bool {
 	return err == nil && bytes.Equal(recanonical, canonical)
 }
 
+// Check new completion writes after redaction. Existing event history is
+// decoded separately so a damaged projection remains available for diagnosis.
+func validateCompletedTaskPayloadDigest(original, redacted json.RawMessage) error {
+	var before, after struct {
+		Result struct {
+			Payload *ResultPayload `json:"structured_payload"`
+		} `json:"typed_result"`
+		Receipt struct {
+			PayloadSHA256 string `json:"result_payload_sha256"`
+		} `json:"execution_receipt"`
+	}
+	if err := json.Unmarshal(original, &before); err != nil {
+		return fmt.Errorf("decode completed task result: %w", err)
+	}
+	digest := before.Receipt.PayloadSHA256
+	if before.Result.Payload == nil || !validCollectionDigest(digest) {
+		return nil
+	}
+	if err := json.Unmarshal(redacted, &after); err != nil {
+		return fmt.Errorf("decode redacted completed task result: %w", err)
+	}
+	if payload := after.Result.Payload; payload == nil || after.Receipt.PayloadSHA256 != digest || payload.SHA256 != digest || sha256HexBytes(payload.Value) != digest {
+		return errors.New("completed task result no longer matches its payload receipt after redaction")
+	}
+	return nil
+}
+
 // formatResultPayloadValidationError turns a schema validation error into a
 // bounded list of "location: message" lines the worker can act on.
 func formatResultPayloadValidationError(err error) string {
@@ -362,7 +389,8 @@ func (c *Coordinator) validateStructuredPayloadClaims(ctx context.Context, todoI
 		if bindingErr := c.validateAssembledEvidenceInputs(ctx, todoID, compiled, assembled, bindings); bindingErr != nil {
 			err = fmt.Errorf("%s: bind evidence inputs: %w", structuredPayloadInvalidCode, bindingErr)
 			_, referenceShape := errors.AsType[*resultEvidenceReferenceShapeError](bindingErr)
-			repairable = referenceShape || isResultEvidenceFormatError(bindingErr)
+			_, worksetArrayShape := bindingErr.(*resultWorksetArrayShapeError)
+			repairable = referenceShape || worksetArrayShape || isResultEvidenceFormatError(bindingErr)
 		}
 	}
 	var payload *ResultPayload

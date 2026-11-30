@@ -245,9 +245,12 @@ func runFakeCodexAppServer(scriptPath string) {
 				result = json.RawMessage(`{}`)
 			}
 			if step.ThreadCWD != "" && sameFakeCodexDirectory(req.Params.CWD, step.ThreadCWD) {
-				var response map[string]any
-				_ = json.Unmarshal(result, &response)
-				response["cwd"] = req.Params.CWD
+				var response map[string]json.RawMessage
+				if err := json.Unmarshal(result, &response); err != nil || response == nil {
+					writeFakeLine(out, map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": jsonRPCError{Code: -32000, Message: "fake server cwd response must be a JSON object"}})
+					break
+				}
+				response["cwd"], _ = json.Marshal(req.Params.CWD)
 				result, _ = json.Marshal(response)
 			}
 			writeFakeLine(out, map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
@@ -504,4 +507,37 @@ func verifyFakeCodexImages(line []byte, hashes []string) error {
 		}
 	}
 	return nil
+}
+
+func TestFakeCodexServerCWDRequiresObjectResponse(t *testing.T) {
+	t.Parallel()
+	for _, result := range []string{"null", "[]", `"text"`} {
+		t.Run(result, func(t *testing.T) {
+			cwd := t.TempDir()
+			server := startFakeCodexServer(t, []fakeCodexStep{
+				{ThreadCWD: cwd, Result: json.RawMessage(result)},
+				{Result: json.RawMessage(`{"ok":true}`)},
+			})
+			defer server.Client.Close()
+			if err := server.Client.Call(t.Context(), "probe", map[string]string{"cwd": cwd}, nil); err == nil || !strings.Contains(err.Error(), "cwd response must be a JSON object") {
+				t.Fatalf("non-object response error = %v", err)
+			}
+			if err := server.Client.Call(t.Context(), "probe", nil, nil); err != nil {
+				t.Fatalf("server did not remain available: %v", err)
+			}
+		})
+	}
+	t.Run("close after error", func(t *testing.T) {
+		cwd := t.TempDir()
+		server := startFakeCodexServer(t, []fakeCodexStep{{ThreadCWD: cwd, Result: json.RawMessage(`null`), CloseAfterResponse: true}})
+		defer server.Client.Close()
+		if err := server.Client.Call(t.Context(), "probe", map[string]string{"cwd": cwd}, nil); err == nil || !strings.Contains(err.Error(), "cwd response must be a JSON object") {
+			t.Fatal("expected an error for a non-object response")
+		}
+		select {
+		case <-server.Client.Done():
+		case <-time.After(5 * time.Second):
+			t.Fatal("server did not close after its error response")
+		}
+	})
 }

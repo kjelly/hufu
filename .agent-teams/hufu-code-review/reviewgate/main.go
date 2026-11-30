@@ -32,9 +32,12 @@ type finding struct {
 }
 
 type decision struct {
-	FindingIndex int      `json:"finding_index"`
-	Verdict      string   `json:"verdict"`
-	Evidence     []string `json:"evidence"`
+	FindingIndex    int      `json:"finding_index"`
+	Verdict         string   `json:"verdict"`
+	Evidence        []string `json:"evidence"`
+	Severity        string   `json:"severity,omitempty"`
+	Rationale       string   `json:"rationale,omitempty"`
+	MissingEvidence string   `json:"missing_evidence,omitempty"`
 }
 
 type inputReview struct {
@@ -79,6 +82,7 @@ type gapResolution struct {
 	Status          string   `json:"status"`
 	ResolvingTaskID string   `json:"resolving_task_id"`
 	Evidence        []string `json:"evidence"`
+	Explanation     string   `json:"explanation,omitempty"`
 }
 
 type payload struct {
@@ -160,7 +164,16 @@ func Run(ctx context.Context, in io.Reader, out io.Writer) error {
 	if err := decoder.Decode(&envelope); err != nil {
 		return err
 	}
-	if envelope.Type != "verify_review_report" && envelope.Type != "inventory_review_handoffs" && envelope.Type != "inventory_review_supplement_requests" && envelope.Type != "derive_review_report" {
+	contracts := map[string]string{
+		"verify_review_report":                 "verify-review-report",
+		"inventory_review_handoffs":            "inventory-review-handoffs",
+		"inventory_review_supplement_requests": "inventory-review-supplement-requests",
+		"derive_review_report":                 "derive-review-report",
+		"verify_batched_review_report":         "verify-batched-review-report",
+		"verify_review_completion":             "verify-review-completion",
+	}
+	contract := contracts[envelope.Type]
+	if contract == "" {
 		return fmt.Errorf("unsupported review gate action")
 	}
 	var arguments struct {
@@ -192,11 +205,7 @@ func Run(ctx context.Context, in io.Reader, out io.Writer) error {
 	}
 	matched := false
 	for _, item := range current.Tasks {
-		isGate := (envelope.Type == "verify_review_report" && item.ContractID == "verify-review-report") ||
-			(envelope.Type == "derive_review_report" && item.ContractID == "derive-review-report") ||
-			(envelope.Type == "inventory_review_handoffs" && item.ContractID == "inventory-review-handoffs") ||
-			(envelope.Type == "inventory_review_supplement_requests" && item.ContractID == "inventory-review-supplement-requests")
-		if item.ID == os.Getenv("HUFU_TASK_ID") && isGate {
+		if item.ID == os.Getenv("HUFU_TASK_ID") && item.ContractID == contract {
 			matched = true
 		}
 	}
@@ -600,6 +609,10 @@ func verifyActionEvidence(current sourceSession, report payload) error {
 }
 
 func verifyGaps(report payload, records map[string]record, tasks map[string]sourceTask) error {
+	return verifyBoundGaps(report, records, tasks, tasks[findReportID(tasks)])
+}
+
+func verifyBoundGaps(report payload, records map[string]record, tasks map[string]sourceTask, author sourceTask) error {
 	seen := make(map[string]bool)
 	for _, gap := range report.GapResolutions {
 		r, ok := records[gap.TaskID]
@@ -613,7 +626,7 @@ func verifyGaps(report payload, records map[string]record, tasks map[string]sour
 		seen[key] = true
 		if gap.Status == "resolved_cross_workset" {
 			resolver, ok := tasks[gap.ResolvingTaskID]
-			if !ok || records[gap.ResolvingTaskID].Kind != "review" || gap.ResolvingTaskID == gap.TaskID || !observed(resolver, gap.Evidence) || !observed(tasks[findReportID(tasks)], gap.Evidence) {
+			if !ok || records[gap.ResolvingTaskID].Kind != "review" || gap.ResolvingTaskID == gap.TaskID || !observed(resolver, gap.Evidence) || !observed(author, gap.Evidence) {
 				return fmt.Errorf("gap %s lacks observed cross-workset evidence", key)
 			}
 			if resolver.ContractID == "review-supplement-workset" && (resolver.Binding == nil || resolver.Binding.Bindings["source_task_id"] != gap.TaskID || resolver.Binding.Bindings["source_gap_index"] != strconv.Itoa(gap.Index)) {
@@ -648,15 +661,21 @@ func findReportID(tasks map[string]sourceTask) string {
 }
 
 func runGateAction(ctx context.Context, actionType string, current sourceSession, out io.Writer) error {
+	if actionType == "verify_batched_review_report" {
+		return publishBatchedReviewReport(current, out)
+	}
+	if actionType == "verify_review_completion" {
+		return verifyReviewCompletion(current, out)
+	}
 	if actionType == "derive_review_report" {
 		return deriveReportAction(current, out)
 	}
 	if actionType == "inventory_review_supplement_requests" {
-		requests, err := collectSupplementRequests(current)
+		result, err := supplementRequestsAction(current)
 		if err != nil {
 			return err
 		}
-		return json.NewEncoder(out).Encode(map[string]any{"outputs": map[string]any{"review_supplement_requests": requests}})
+		return json.NewEncoder(out).Encode(result)
 	}
 	if actionType == "inventory_review_handoffs" {
 		inventory, err := collectReviewHandoffs(current)
@@ -674,7 +693,14 @@ func runGateAction(ctx context.Context, actionType string, current sourceSession
 		if err != nil {
 			return err
 		}
-		outputs := map[string]any{"review_handoff_inventory": inventory, "snapshot_coverage": coverage, "supplement_outcomes": outcomes}
+		receipt, err := handoffInventoryReceipt(inventory)
+		if err != nil {
+			return err
+		}
+		outputs := map[string]any{"review_handoff_inventory": receipt, "snapshot_coverage": coverage, "review_handoff_batch_count": len(inventory.Batches)}
+		if len(inventory.Batches) == 0 {
+			outputs["supplement_outcomes"] = outcomes
+		}
 		result := map[string]any{"outputs": outputs}
 		if coverage.Mode == "repository_snapshot" {
 			data, err := json.Marshal(coverage)

@@ -24,7 +24,7 @@
               "value": true
             }
           ],
-          "source_task": "verify-review-report",
+          "source_task": "verify-review-completion",
           "output": "review_report_verification"
         },
         {
@@ -79,16 +79,6 @@
         {
           "type": "task_output_assert",
           "assertions": [
-            {
-              "pointer": "/exit_code",
-              "op": "minimum",
-              "value": 0
-            },
-            {
-              "pointer": "/timed_out",
-              "op": "equals",
-              "value": false
-            },
             {
               "pointer": "/output_truncated",
               "op": "equals",
@@ -226,16 +216,6 @@
             "type": "task_output_assert",
             "assertions": [
               {
-                "pointer": "/exit_code",
-                "op": "minimum",
-                "value": 0
-              },
-              {
-                "pointer": "/timed_out",
-                "op": "equals",
-                "value": false
-              },
-              {
                 "pointer": "/output_truncated",
                 "op": "equals",
                 "value": false
@@ -361,6 +341,22 @@
                 "value": true
               }
             ],
+            "source_task": "verify-review-completion",
+            "output": "review_report_verification"
+          }
+        },
+        {
+          "id": "single-report-evidence-verified",
+          "required": false,
+          "verify": {
+            "type": "task_output_assert",
+            "assertions": [
+              {
+                "pointer": "/passed",
+                "op": "equals",
+                "value": true
+              }
+            ],
             "source_task": "verify-review-report",
             "output": "review_report_verification"
           }
@@ -404,7 +400,8 @@
         "reviewer",
         "documentation-reviewer",
         "critic",
-        "synthesizer"
+        "synthesizer",
+        "batch-synthesizer"
       ],
       "InitialBatch": null,
       "RequireExactInitialBatch": false,
@@ -423,6 +420,15 @@
     }
   },
   "agents": [
+    {
+      "name": "batch-synthesizer",
+      "role": "worker",
+      "tools": "view",
+      "side_effect": "none",
+      "recovery": "retry",
+      "max_retries": 1,
+      "max_steps": 12
+    },
     {
       "name": "coordinator",
       "role": "coordinator",
@@ -559,6 +565,44 @@
     },
     {
       "id": "verify-review-report",
+      "agent": "reviewer",
+      "phase": "VERIFY",
+      "side_effect": "none",
+      "recovery": "retry",
+      "optional": true
+    },
+    {
+      "id": "critic-review-batched",
+      "agent": "critic",
+      "phase": "VERIFY",
+      "optional": true
+    },
+    {
+      "id": "synthesize-review-batched",
+      "agent": "batch-synthesizer",
+      "phase": "VERIFY",
+      "side_effect": "none",
+      "recovery": "retry",
+      "optional": true
+    },
+    {
+      "id": "verify-batched-review-report",
+      "agent": "reviewer",
+      "phase": "VERIFY",
+      "side_effect": "none",
+      "recovery": "retry",
+      "optional": true
+    },
+    {
+      "id": "synthesize-large-review",
+      "agent": "synthesizer",
+      "phase": "VERIFY",
+      "side_effect": "none",
+      "recovery": "retry",
+      "optional": true
+    },
+    {
+      "id": "verify-review-completion",
       "agent": "reviewer",
       "phase": "VERIFY",
       "side_effect": "none",
