@@ -164,6 +164,82 @@ func TestFinalAcceptanceRetryPreservesCompletedWork(t *testing.T) {
 	}
 }
 
+func TestFinalAcceptanceRetryAdmitsInterruptedSourceCorrection(t *testing.T) {
+	t.Parallel()
+	for _, interruption := range []struct {
+		kind string
+		err  error
+	}{{"timeout", context.DeadlineExceeded}, {"cancelled", context.Canceled}} {
+		t.Run(interruption.kind, func(t *testing.T) {
+			const request = "Inspect the report"
+			const response = "The report includes the requested results."
+			c := requestAcceptanceFixture(t)
+			c.providerBoundaryStarted = true
+			reviewCalls := 0
+			var sources []requestAcceptanceSource
+			c.SetRequestAcceptanceModel(requestAcceptanceModelFunc(func(_ context.Context, operation, _ string) ([]byte, error) {
+				switch operation {
+				case "contract":
+					return faithfulRequestContract(), nil
+				case "extract":
+					return requestExtraction(request, request, "observed"), nil
+				case "review":
+					reviewCalls++
+					if reviewCalls == 1 {
+						return assessedRequestReview(sources[0].ID, RequestDeliveryAssessment{
+							Match: "requested", Extent: "relevant_parts", Source: "not_applicable", Gaps: []string{},
+						}), nil
+					}
+					return nil, interruption.err
+				default:
+					t.Fatalf("unexpected review operation %s", operation)
+					return nil, nil
+				}
+			}))
+			ctx, end, err := c.beginPublicInvocationExecutionRun(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(end)
+			if err := c.checkRunAdmission(); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.resolveRunInputsForInvocation(ctx, request); err != nil {
+				t.Fatal(err)
+			}
+			item := completedRequestEvidence(t, c, "The report includes the requested results.", false)
+			sources, err = c.requestAcceptanceSources(ctx, c.RunInputSnapshot())
+			if err != nil || len(sources) == 0 {
+				t.Fatalf("no bound observation: %v", err)
+			}
+			if err := c.emitTaskEventsFromCheckpoint(c.taskTracker.TodoList().Items()); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.emitEvent(string(EventWorkflowStateChanged), "runtime", "", map[string]any{"state": PhaseDone}); err != nil {
+				t.Fatal(err)
+			}
+			result := c.finalizeDirectRun(ctx, item.ID, true, response)
+			if reviewCalls != 2 || result.GoalSatisfied || result.Acceptance.RequestAcceptance.ErrorKind != interruption.kind {
+				t.Fatalf("interrupted review reached an unexpected outcome: calls=%d, result=%+v", reviewCalls, result)
+			}
+			end()
+			source, err := ReadResumeSource(c.session.Workspace, c.activeBranchID(), result.RunID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			review := source.Session.RunResult.Acceptance.RequestAcceptance
+			if review.Validate() == nil {
+				t.Fatal("interrupted review validated as acceptance")
+			}
+			fresh := acceptanceRetryCoordinator(t, c, source)
+			assessment, err := fresh.AssessFinalAcceptanceRetry(t.Context(), source, result.RunID, time.Minute)
+			if err != nil || assessment.Retained != 1 {
+				t.Fatalf("source correction interruption lost retry admission: assessment=%+v err=%v", assessment, err)
+			}
+		})
+	}
+}
+
 func TestFinalAcceptanceRetryRejectsUnsafeSources(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration: mise run test-integration")
