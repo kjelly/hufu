@@ -27,15 +27,18 @@ opening files from the local checkout.
 - `review`: Report actionable correctness, integration, compatibility,
   concurrency, or test defects with a concrete trigger and impact. Use NEW
   line numbers for added/context lines and OLD numbers for deleted lines.
-  Omit the line for a file-level finding. Attach an observed evidence key to
-  each finding. Report missing code context or unavailable patches as gaps.
+  Supply both `line` and `side` for a line-level finding. Omit both for a
+  file-level finding. Attach an observed evidence key to each finding. Report
+  missing code context or unavailable patches as gaps.
 - `assess_readiness`: Explain the runtime-bound readiness verdict using
   GitHub's draft, merge, review-thread and check signals. Distinguish
   `blocked` from `undetermined`. `ready` means the observed signals support
   readiness at collection time. Clarify material evidence gaps.
 
-Return one JSON report with `status`, `summary`, and `structured_payload` in
-your final response. The runtime collects it in a separate data-only turn.
+After reading the artifact, put the requested answer and evidence limits in
+your final response as one JSON report with `status`, `summary`, and
+`structured_payload`. The runtime collects that report in a separate data-only
+turn.
 Set `structured_payload.report` to the answer supported by the supplied
 evidence. Use `findings` for code review findings and an empty array for
 other actions. Use `success` for a completed report with empty limitations
