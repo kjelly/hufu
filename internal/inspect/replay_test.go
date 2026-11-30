@@ -447,3 +447,31 @@ func readExistingFiles(t *testing.T, paths []string) map[string][]byte {
 	}
 	return out
 }
+
+func TestReplayAttemptParityIncludesToolLoopDecision(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name   string
+		mutate func(*team.ExecutionReceipt)
+	}{
+		{name: "matching"},
+		{name: "changed stop", mutate: func(r *team.ExecutionReceipt) { r.WorkStopReason = "" }},
+		{name: "changed outcome", mutate: func(r *team.ExecutionReceipt) { r.ToolLoop.Results[0].CallID = "different" }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			receipt := team.ExecutionReceipt{Attempt: 1, WorkStopReason: "tool_loop",
+				ToolLoop: &team.ToolLoopEvidence{TriggerCallID: "stop", Results: []team.ToolLoopResult{{CallID: "previous"}}}}
+			other := receipt
+			other.ToolLoop = receipt.ToolLoop.Clone()
+			if tt.mutate != nil {
+				tt.mutate(&other)
+			}
+			expected := []*team.TodoItem{{ID: "task", ExecutionReceipts: []team.ExecutionReceipt{receipt}}}
+			actual := []*team.TodoItem{{ID: "task", ExecutionReceipts: []team.ExecutionReceipt{other}}}
+			diffs := compareTaskProjections(expected, actual)
+			if (tt.mutate == nil && len(diffs) != 0) || (tt.mutate != nil && !slices.Equal(diffs, []string{"tasks[0].execution_receipts"})) {
+				t.Fatalf("unexpected differences: %v", diffs)
+			}
+		})
+	}
+}

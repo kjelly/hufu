@@ -164,14 +164,15 @@ type ToolExecutionDisposition struct {
 
 // ToolLoopEvidence records the runtime comparison that stopped a tool call.
 type ToolLoopEvidence struct {
-	ToolName             string           `json:"tool_name"`
-	ArgumentsFingerprint string           `json:"arguments_fingerprint"`
-	TriggerCallID        string           `json:"trigger_call_id"`
-	Reason               string           `json:"reason"`
-	Count                int              `json:"count"`
-	Threshold            int              `json:"threshold"`
-	Results              []ToolLoopResult `json:"results"`
-	ResultsOmitted       int              `json:"results_omitted,omitzero"`
+	ToolName                   string           `json:"tool_name"`
+	ArgumentsFingerprint       string           `json:"arguments_fingerprint,omitempty"`
+	ProtocolFailureFingerprint string           `json:"protocol_failure_fingerprint,omitempty"`
+	TriggerCallID              string           `json:"trigger_call_id"`
+	Reason                     string           `json:"reason"`
+	Count                      int              `json:"count"`
+	Threshold                  int              `json:"threshold"`
+	Results                    []ToolLoopResult `json:"results"`
+	ResultsOmitted             int              `json:"results_omitted,omitzero"`
 }
 
 type ToolLoopResult struct {
@@ -182,7 +183,8 @@ type ToolLoopResult struct {
 	ReasonCode       string    `json:"reason_code,omitempty"`
 }
 
-func cloneToolLoopEvidence(evidence *ToolLoopEvidence) *ToolLoopEvidence {
+// Clone returns a detached copy of the recorded outcome list.
+func (evidence *ToolLoopEvidence) Clone() *ToolLoopEvidence {
 	if evidence == nil {
 		return nil
 	}
@@ -196,19 +198,7 @@ func (receipt *ExecutionReceipt) setToolLoopEvidence(err error) {
 	if !ok || loop.evidence == nil {
 		return
 	}
-	receipt.ToolLoop = cloneToolLoopEvidence(loop.evidence)
-	for i := range receipt.ToolLoop.Results {
-		result := &receipt.ToolLoop.Results[i]
-		index := slices.IndexFunc(receipt.ToolInvocations, func(invocation ToolInvocationReceipt) bool {
-			return result.CallID == invocation.ToolCallID
-		})
-		if index >= 0 {
-			invocation := receipt.ToolInvocations[index]
-			result.LogicalTool = invocation.LogicalTool
-			result.DescriptorSHA256 = invocation.DescriptorSHA256
-			result.ReasonCode = invocation.ReasonCode
-		}
-	}
+	receipt.ToolLoop = loop.evidence.Clone()
 }
 
 type ToolInvocationReceipt struct {

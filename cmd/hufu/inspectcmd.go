@@ -556,13 +556,8 @@ func renderInspectTaskText(writer io.Writer, branchID string, data inspectpkg.Ta
 			return err
 		}
 		if loop := attempt.ToolLoop; loop != nil {
-			ids := make([]string, 0, len(loop.Results))
-			for _, result := range loop.Results {
-				ids = append(ids, result.CallID)
-			}
-			if _, err := fmt.Fprintf(writer, "  Tool loop: %s tool=%s count=%d threshold=%d trigger=%s results=%s results_omitted=%d arguments_fingerprint=%s\n",
-				loop.Reason, loop.ToolName, loop.Count, loop.Threshold, loop.TriggerCallID, refsOrNone(ids), loop.ResultsOmitted, loop.ArgumentsFingerprint); err != nil {
-				return err
+			if _, err := fmt.Fprintf(writer, "  %s\n", formatToolLoopEvidence(loop)); err != nil {
+				return fmt.Errorf("render tool loop evidence: %w", err)
 			}
 		}
 		if recovery := attempt.Recovery; recovery != nil {

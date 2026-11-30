@@ -376,47 +376,57 @@ func TestRunDirectAgentPromptNotesUseResolverSurface(t *testing.T) {
 
 func TestRunDirectAgentPersistsBatchedToolLoopEvidence(t *testing.T) {
 	t.Parallel()
-	c := newDirectTypedCoordinator(t, "view", nil, nil)
-	const toolName = "view"
-	const input = `{"path":"report.md"}`
-	const streak = 5
-	c.workerAgentOverride = scriptWorker(scriptedTurn{stream: func(_ context.Context, call fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
-		// Fantasy reports all calls in a model turn before their results.
-		for i := range streak {
-			id := fmt.Sprintf("call-%d", i)
-			if err := call.OnToolCall(fantasy.ToolCallContent{ToolCallID: id, ToolName: toolName, Input: input}); err != nil {
-				return nil, err
+	for _, tt := range []struct {
+		name    string
+		streak  int
+		omitted int
+	}{
+		{name: "threshold", streak: 3},
+		{name: "oversized batch", streak: 5, omitted: 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newDirectTypedCoordinator(t, "view", nil, nil)
+			const toolName = "view"
+			const input = `{"path":"report.md"}`
+			c.workerAgentOverride = scriptWorker(scriptedTurn{stream: func(_ context.Context, call fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
+				// Fantasy reports all calls in a model turn before their results.
+				for i := range tt.streak {
+					id := fmt.Sprintf("call-%d", i)
+					if err := call.OnToolCall(fantasy.ToolCallContent{ToolCallID: id, ToolName: toolName, Input: input}); err != nil {
+						return nil, err
+					}
+				}
+				for i := range tt.streak {
+					id := fmt.Sprintf("call-%d", i)
+					result := fantasy.ToolResultOutputContentText{Text: "report content"}
+					if err := call.OnToolResult(fantasy.ToolResultContent{ToolCallID: id, ToolName: toolName, Result: result}); err != nil {
+						return nil, err
+					}
+				}
+				return nil, call.OnToolCall(fantasy.ToolCallContent{ToolCallID: "trigger", ToolName: toolName, Input: input})
+			}})
+			result, err := c.RunDirectAgent(t.Context(), "worker", "read the report")
+			if err != nil || result == nil {
+				t.Fatalf("direct result = %#v, error = %v", result, err)
 			}
-		}
-		for i := range streak {
-			id := fmt.Sprintf("call-%d", i)
-			result := fantasy.ToolResultOutputContentText{Text: "report content"}
-			if err := call.OnToolResult(fantasy.ToolResultContent{ToolCallID: id, ToolName: toolName, Result: result}); err != nil {
-				return nil, err
+			if _, ok := errors.AsType[*toolLoopError](result.Error); !ok {
+				t.Fatalf("direct result error = %v, want tool loop", result.Error)
 			}
-		}
-		return nil, call.OnToolCall(fantasy.ToolCallContent{ToolCallID: "trigger", ToolName: toolName, Input: input})
-	}})
-	result, err := c.RunDirectAgent(t.Context(), "worker", "read the report")
-	if err != nil || result == nil {
-		t.Fatalf("direct result = %#v, error = %v", result, err)
-	}
-	if _, ok := errors.AsType[*toolLoopError](result.Error); !ok {
-		t.Fatalf("direct result error = %v, want tool loop", result.Error)
-	}
-	items := c.taskTracker.TodoList().Items()
-	if len(items) != 1 || items[0].Status != TaskError || items[0].ExecutionReceipt == nil {
-		t.Fatalf("want one failed task with a receipt, got %#v", items)
-	}
-	loop := items[0].ExecutionReceipt.ToolLoop
-	if loop == nil || loop.TriggerCallID != "trigger" || loop.Reason != "repeated_success" || loop.Count != streak ||
-		loop.Threshold != 3 || len(loop.Results) != 3 || loop.ResultsOmitted != 2 {
-		t.Fatalf("direct tool loop evidence = %#v", loop)
-	}
-	for i, outcome := range loop.Results {
-		if outcome.CallID != fmt.Sprintf("call-%d", i+loop.ResultsOmitted) {
-			t.Fatalf("recorded call = %s at index %d", outcome.CallID, i)
-		}
+			items := c.taskTracker.TodoList().Items()
+			if len(items) != 1 || items[0].Status != TaskError || items[0].ExecutionReceipt == nil {
+				t.Fatalf("want one failed task with a receipt, got %#v", items)
+			}
+			loop := items[0].ExecutionReceipt.ToolLoop
+			if loop == nil || loop.TriggerCallID != "trigger" || loop.Reason != "repeated_success" || loop.Count != tt.streak ||
+				loop.Threshold != 3 || len(loop.Results) != 3 || loop.ResultsOmitted != tt.omitted {
+				t.Fatalf("direct tool loop evidence = %#v", loop)
+			}
+			for i, outcome := range loop.Results {
+				if outcome.CallID != fmt.Sprintf("call-%d", i+loop.ResultsOmitted) {
+					t.Fatalf("recorded call = %s at index %d", outcome.CallID, i)
+				}
+			}
+		})
 	}
 }
 

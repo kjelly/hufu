@@ -688,7 +688,6 @@ func (c *Coordinator) runDirectAgent(ctx context.Context, agentName string, task
 	}
 	taskCtx = context.WithValue(taskCtx, tools.ToolExecutionDispositionReporterKey, newToolDispositionReporter(directDispositions, directSideEffect, directRunID, todoID, 1))
 	directDynamicInvocations := newDynamicInvocationAccumulator(c.stepBudget(agentDef, agent.DefaultMaxSteps))
-	taskCtx = withDynamicToolInvocationSink(taskCtx, directDynamicInvocations.record, dynamicInvocationDiagnosticsReporter(c, nil, nil, resolvedName, todoID))
 	// A direct agent runs in this process, so the gate sees every tool call.
 	directExecutedCalls := &executedToolCallRecorder{}
 	taskCtx = withExecutedToolCallRecorder(taskCtx, directExecutedCalls)
@@ -850,7 +849,7 @@ func (c *Coordinator) runDirectAgent(ctx context.Context, agentName string, task
 		return &DirectAgentResult{AgentName: resolvedName, Error: fmt.Errorf("direct-agent memory manifest preflight failed: %w", manifestErr)}, nil
 	}
 
-	output, steps, transcriptRef, err := c.runInlineWorkerTranscript(taskCtx, ag, resolvedName, prompt, timing)
+	output, steps, transcriptRef, err := c.runInlineWorkerTranscript(taskCtx, ag, resolvedName, prompt, timing, directDynamicInvocations)
 	roundCancel()
 	c.unregisterTerminalRound(todoID)
 	if _, checkpointStopped := asCheckpointControlError(err); checkpointStopped {

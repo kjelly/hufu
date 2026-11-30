@@ -193,7 +193,7 @@ func TestDynamicGatewayOutputOffload(t *testing.T) {
 			ctx = context.WithValue(ctx, todoIDKey{}, todoID)
 			ctx = context.WithValue(ctx, executionAttemptKey{}, 1)
 			ctx = svc.install(ctx, ResolvedWorkerTools{Names: []string{dynamicToolGatewayName, "view"}, AuthorizedNames: []string{dynamicToolGatewayName, "view"}})
-			ctx = withDynamicToolInvocationSink(ctx, accumulator.record, nil)
+			ctx = withDynamicToolInvocationSink(ctx, accumulator, nil)
 			callID := "gateway-" + strconv.Itoa(tc.bytes)
 			response, err := gateway.Run(svc.withToolOffloader(ctx, dynamicToolGatewayName, callID), fantasy.ToolCall{ID: callID, Input: valid})
 			if err != nil || response.IsError || !strings.HasPrefix(response.Content, "[context artifact] artifact_ref=") || len(response.Content) > 8192+512 {

@@ -558,7 +558,7 @@ func projectTaskWithEvents(item *team.TodoItem, query InspectQuery, events []Ind
 		}
 		attempt := AttemptData{
 			WorkStopReason:     receipt.WorkStopReason,
-			ToolLoop:           receipt.ToolLoop,
+			ToolLoop:           receipt.ToolLoop.Clone(),
 			Recovery:           recovery[attemptReceiptKey(receipt.RunID, receipt.TaskID, receipt.Attempt, receipt.ModelExecutionID)],
 			Attempt:            receipt.Attempt,
 			ModelExecutionID:   receipt.ModelExecutionID,

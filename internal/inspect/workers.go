@@ -33,15 +33,16 @@ const (
 // state. It carries identities, enums, targets, and counters only: never
 // output, prompts, tool arguments or results, or transcript content.
 type WorkerAttemptView struct {
-	WorkStopReason    string `json:"work_stop_reason,omitempty"`
-	AttemptKey        string `json:"attempt_key"`
-	RunID             string `json:"run_id"`
-	InvocationRunID   string `json:"invocation_run_id,omitempty"`
-	TaskID            string `json:"task_id"`
-	Agent             string `json:"agent"`
-	StartedEventID    string `json:"started_event_id"`
-	Attempt           int    `json:"attempt"`
-	OccurrenceAttempt int    `json:"occurrence_attempt"`
+	ToolLoop          *team.ToolLoopEvidence `json:"tool_loop,omitempty"`
+	WorkStopReason    string                 `json:"work_stop_reason,omitempty"`
+	AttemptKey        string                 `json:"attempt_key"`
+	RunID             string                 `json:"run_id"`
+	InvocationRunID   string                 `json:"invocation_run_id,omitempty"`
+	TaskID            string                 `json:"task_id"`
+	Agent             string                 `json:"agent"`
+	StartedEventID    string                 `json:"started_event_id"`
+	Attempt           int                    `json:"attempt"`
+	OccurrenceAttempt int                    `json:"occurrence_attempt"`
 
 	TaskStatus string `json:"task_status"`
 	Activity   string `json:"activity"`
@@ -379,6 +380,7 @@ func (b *attemptBuilder) finish(todo *team.TodoItem, latest bool, now time.Time)
 func projectResultCollection(view *WorkerAttemptView, receipt *team.ExecutionReceipt, latest bool, status team.TaskStatus) {
 	if receipt != nil {
 		view.WorkStopReason = receipt.WorkStopReason
+		view.ToolLoop = receipt.ToolLoop.Clone()
 	}
 	if receipt == nil || receipt.ResultCollection == nil {
 		return

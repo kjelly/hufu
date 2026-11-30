@@ -13,10 +13,12 @@ import (
 	"testing"
 
 	"charm.land/fantasy"
+
+	"github.com/kjelly/hufu/internal/utils"
 )
 
 func TestResultCollectionPreservesWorkAfterToolLoop(t *testing.T) {
-	for _, scenario := range []string{"collected", "successful_loop", "repair", "invalid", "cancelled"} {
+	for _, scenario := range []string{"collected", "successful_loop", "redacted_gateway", "repair", "invalid", "cancelled"} {
 		t.Run(scenario, func(t *testing.T) {
 			var collections atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -50,7 +52,9 @@ func TestResultCollectionPreservesWorkAfterToolLoop(t *testing.T) {
 			testTaskCache(c).entries = make(map[string][]cachedTaskEntry)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			worker := scriptWorker(scriptedTurn{stream: func(_ context.Context, call fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
+			const credentialTarget = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+			gateway := newDynamicToolGateway(c, nil, nil)
+			worker := scriptWorker(scriptedTurn{stream: func(ctx context.Context, call fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
 				limit := 3
 				if scenario == "successful_loop" {
 					limit = 4
@@ -61,6 +65,9 @@ func TestResultCollectionPreservesWorkAfterToolLoop(t *testing.T) {
 					if i == 0 {
 						input = `{"action":"call","target":"browser_snapshot","arguments":{"different":true}}`
 					}
+					if scenario == "redacted_gateway" {
+						input = fmt.Sprintf(`{"action":"call","target":%q,"arguments":{"different":%t}}`, credentialTarget, i == 0)
+					}
 					if err := call.OnToolCall(fantasy.ToolCallContent{ToolCallID: id, ToolName: "use_dynamic_tool", Input: input}); err != nil {
 						if scenario == "cancelled" {
 							cancel()
@@ -68,6 +75,13 @@ func TestResultCollectionPreservesWorkAfterToolLoop(t *testing.T) {
 						return textAgentResult("retained observation"), err
 					}
 					var result fantasy.ToolResultOutputContent = fantasy.ToolResultOutputContentError{Error: errors.New("source not readable")}
+					if scenario == "redacted_gateway" {
+						response, err := gateway.Run(ctx, fantasy.ToolCall{ID: id, Name: dynamicToolGatewayName, Input: input})
+						if err != nil || !response.IsError {
+							t.Fatalf("unauthorized gateway response=%#v err=%v", response, err)
+						}
+						result = fantasy.ToolResultOutputContentError{Error: errors.New(response.Content)}
+					}
 					if scenario == "successful_loop" {
 						result = fantasy.ToolResultOutputContentText{Text: `{"status":"source_unavailable","citable":false,"exhausted":true}`}
 					}
@@ -116,6 +130,27 @@ func TestResultCollectionPreservesWorkAfterToolLoop(t *testing.T) {
 			}
 			if !reflect.DeepEqual(work.Receipt.ToolLoop, loop) {
 				t.Fatal("sealed work lost the loop decision")
+			}
+			if scenario == "redacted_gateway" {
+				wantTarget := utils.RedactSecrets(credentialTarget)
+				if wantTarget == credentialTarget {
+					t.Fatal("fixture target did not match credential redaction")
+				}
+				input := fmt.Sprintf(`{"action":"call","target":%q,"arguments":{"different":false}}`, credentialTarget)
+				rawHash := hashContentKey(toolCallInputFingerprint(input))
+				if loop.ArgumentsFingerprint == rawHash || loop.ArgumentsFingerprint != toolLoopArgumentsFingerprint(toolCallInputFingerprint(input)) {
+					t.Fatal("loop fingerprint was not derived from redacted arguments")
+				}
+				for _, outcome := range work.Receipt.ToolLoop.Results {
+					if outcome.LogicalTool != wantTarget || outcome.ReasonCode != "dynamic_target_not_authorized" {
+						t.Fatalf("sealed loop lost denied target metadata: %#v", outcome)
+					}
+				}
+				for _, invocation := range work.Receipt.ToolInvocations {
+					if invocation.LogicalTool != wantTarget {
+						t.Fatal("sealed invocation exposed its original credential-like target")
+					}
+				}
 			}
 			if scenario == "invalid" {
 				if runErr == nil || item.Status != TaskBlocked || cp.TurnsUsed != resultCollectionDefaultTurns {

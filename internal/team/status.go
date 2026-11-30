@@ -1880,7 +1880,7 @@ func cloneExecutionReceipt(receipt *ExecutionReceipt) ExecutionReceipt {
 	copyR.ContextManifest = cloneContextInjectionManifest(receipt.ContextManifest)
 	copyR.ToolDispositions = append([]ToolExecutionDisposition(nil), receipt.ToolDispositions...)
 	copyR.ToolInvocations = append([]ToolInvocationReceipt(nil), receipt.ToolInvocations...)
-	copyR.ToolLoop = cloneToolLoopEvidence(receipt.ToolLoop)
+	copyR.ToolLoop = receipt.ToolLoop.Clone()
 	copyR.ToolSequence = cloneToolSequenceRecord(receipt.ToolSequence)
 	if receipt.StepBudget != nil {
 		stepBudget := *receipt.StepBudget

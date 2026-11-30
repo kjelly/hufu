@@ -1147,7 +1147,7 @@ retryLoop:
 			if transcript != nil {
 				taskCtx = context.WithValue(taskCtx, taskTranscriptKey{}, transcript)
 			}
-			taskCtx = withDynamicToolInvocationSink(taskCtx, dynamicInvocations.record, dynamicInvocationDiagnosticsReporter(c, transcript, attemptEvidence, agentName, todoID))
+			taskCtx = withDynamicToolInvocationSink(taskCtx, dynamicInvocations, dynamicInvocationDiagnosticsReporter(c, transcript, attemptEvidence, agentName, todoID))
 			if len(agentDef.Guard) > 0 {
 				taskCtx = context.WithValue(taskCtx, tools.GuardRulesKey, agentDef.Guard)
 			}
@@ -4288,93 +4288,6 @@ func (c *Coordinator) executeSidecarTask(ctx context.Context, task TaskDef, todo
 	return result, nil
 }
 
-// lastToolCallEntry tracks the most recent logical tool call for deadloop
-// detection. The fingerprint canonicalizes JSON arguments so inconsequential
-// key ordering or whitespace cannot evade the circuit breaker.
-type lastToolCallEntry struct {
-	toolName             string
-	inputFingerprint     string
-	consecutiveSuccesses int
-	results              []ToolLoopResult
-}
-
-func (e *lastToolCallEntry) evidence(call fantasy.ToolCallContent, reason string, count, threshold int) *ToolLoopEvidence {
-	return &ToolLoopEvidence{
-		ToolName: utils.RedactSecrets(e.toolName), ArgumentsFingerprint: hashContentKey(e.inputFingerprint),
-		TriggerCallID: utils.RedactSecrets(call.ToolCallID), Reason: reason, Count: count, Threshold: threshold,
-		Results: slices.Clone(e.results), ResultsOmitted: count - len(e.results),
-	}
-}
-
-func (e *lastToolCallEntry) recordResult(callID string) {
-	if len(e.results) == maxRepeatedSuccessfulToolCalls {
-		e.results = e.results[1:]
-	}
-	e.results = append(e.results, ToolLoopResult{CallID: utils.RedactSecrets(callID), FinishedAt: time.Now().UTC()})
-}
-
-const (
-	maxRepeatedSubmitResultFailures = 3
-	maxRepeatedSuccessfulToolCalls  = 3
-	maxRepeatedFailedToolCalls      = 2
-)
-
-func toolCallInputFingerprint(input string) string {
-	decoder := json.NewDecoder(strings.NewReader(input))
-	decoder.UseNumber()
-	var value any
-	if err := decoder.Decode(&value); err == nil {
-		var trailing any
-		if err := decoder.Decode(&trailing); errors.Is(err, io.EOF) {
-			if canonical, err := json.Marshal(value); err == nil {
-				return string(canonical)
-			}
-		}
-	}
-	return strings.TrimSpace(input)
-}
-
-// submitResultFailureFingerprint recognizes deterministic protocol rejections
-// emitted by submit_result. The model may vary its JSON between attempts, so
-// the error contract—not the raw tool input—is the stable loop identity.
-func submitResultFailureFingerprint(toolName, result string) (string, bool) {
-	if toolName != submitResultToolName {
-		return "", false
-	}
-	normalized := strings.ToLower(strings.TrimSpace(NormalizeFailureError(result)))
-	deterministicPrefixes := []struct {
-		prefix   string
-		category string
-	}{
-		{prefix: "invalid submit_result arguments:", category: "invalid_arguments"},
-		{prefix: "invalid evidence key:", category: "invalid_evidence_key"},
-		{prefix: strings.ToLower(toolSchemaValidationPromptPrefix(submitResultToolName)), category: "invalid_arguments"},
-		{prefix: structuredPayloadInvalidCode + ":", category: structuredPayloadInvalidCode},
-		{prefix: structuredPayloadMissingCode + ":", category: structuredPayloadMissingCode},
-		{prefix: "missing required parameter: structured_payload", category: structuredPayloadMissingCode},
-		{prefix: "summary is required", category: "summary_required"},
-		{prefix: "status must be success", category: "status_must_be_success"},
-		{prefix: "submit_result contract violation:", category: "contract_violation"},
-		{prefix: "invalid invariant assessment:", category: "invalid_invariant_assessment"},
-		{prefix: "ordinary task must omit invariant_assessments", category: "ordinary_task_invariant_assessments"},
-		{prefix: "protocol repair cannot add artifact evidence", category: "repair_artifact_evidence"},
-		{prefix: "outputs are runtime-owned", category: "runtime_owned_outputs"},
-		{prefix: "raw_output_ref is runtime-owned", category: "runtime_owned_raw_output_ref"},
-		{prefix: "artifacts are forbidden by this task's execution contract", category: "forbidden_artifacts"},
-		{prefix: "tool argument schema violation:", category: "tool_argument_schema_violation"},
-	}
-	for _, entry := range deterministicPrefixes {
-		if strings.HasPrefix(normalized, entry.prefix) {
-			// Only the stable rejection category belongs in the loop identity.
-			// Variable invariant IDs, JSON paths, and schema details must not let
-			// a model evade the bounded circuit breaker by changing its payload.
-			fingerprint := NewFailureFingerprint("", "worker", submitResultToolName, FailureProtocol, entry.category)
-			return fingerprint.Digest, true
-		}
-	}
-	return "", false
-}
-
 // toolCallEvidence captures the most recent tool call's name, input, and
 // result within a single executeTask attempt. It is per-attempt (not
 // coordinator-global) to prevent cross-task leakage in the DAG scheduler's
@@ -4768,7 +4681,7 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 	// plus one failure of input B trip the detector on a first repeat of B.
 	pendingToolInputs := make(map[string]string)
 	pendingToolStarted := make(map[string]time.Time)
-	submitResultFailures := make(map[string]int)
+	submitResultFailures := make(map[string]*toolLoopResults)
 	var recoveryMu sync.Mutex
 	pendingRecovery := ""
 	tp := &ThinkParser{}
@@ -5278,7 +5191,7 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 					consecutiveErrCount = 0
 					lastToolCall.consecutiveSuccesses++
 				}
-				lastToolCall.recordResult(tr.ToolCallID)
+				lastToolCall.recordResult(toolLoopResult(ctx, tr.ToolCallID, tr.ToolName))
 			}
 			submissionFailure := submissionFailureMetadata(tr.ClientMetadata)
 			if tr.ToolName == submitResultToolName && tracked && submissionFailure != ignoredSiblingSubmission && submissionFailure != submissionNeedsArtifactRead {
@@ -5292,9 +5205,8 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 			}
 			if isErrResult && submissionFailure != ignoredSiblingSubmission && submissionFailure != submissionNeedsArtifactRead {
 				if fingerprint, deterministic := submitResultFailureFingerprint(tr.ToolName, resultPreview); deterministic {
-					submitResultFailures[fingerprint]++
-					if submitResultFailures[fingerprint] >= maxRepeatedSubmitResultFailures {
-						repeatedProtocolErr = newToolLoopError(agentName, tr.ToolName, submitResultFailures[fingerprint])
+					if loop := recordProtocolLoopRejection(submitResultFailures, fingerprint, agentName, tr.ToolCallID); loop != nil {
+						repeatedProtocolErr = loop
 					}
 				}
 			}

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	inspectpkg "github.com/kjelly/hufu/internal/inspect"
+	"github.com/kjelly/hufu/internal/team"
 	tuipkg "github.com/kjelly/hufu/internal/tui"
 )
 
@@ -53,7 +54,7 @@ func workerAttemptDetailLines(attempt inspectpkg.WorkerAttemptView) []string {
 	if attempt.AttemptWorldID != "" {
 		world = attempt.AttemptWorldID + " (" + valueOrUnknown(attempt.AttemptWorldState) + ")"
 	}
-	return []string{
+	lines := []string{
 		"route: " + safeOverviewValue(valueOr(attempt.RouteName, "none")) + " · candidate: " + candidate +
 			fmt.Sprintf(" · retries: %d · fallbacks: %d", attempt.RetryCount, attempt.FallbackCount),
 		"usage: " + usage,
@@ -63,6 +64,30 @@ func workerAttemptDetailLines(attempt inspectpkg.WorkerAttemptView) []string {
 		"identity: key " + attempt.AttemptKey + " · started by " + safeOverviewValue(attempt.StartedEventID) +
 			" · run " + safeOverviewValue(valueOrUnknown(attempt.RunID)) + " · invocation " + safeOverviewValue(valueOrUnknown(attempt.InvocationRunID)),
 	}
+	if attempt.WorkStopReason != "" {
+		lines = append(lines, "work stop: "+safeOverviewValue(attempt.WorkStopReason))
+	}
+	if attempt.ToolLoop != nil {
+		lines = append(lines, formatToolLoopEvidence(attempt.ToolLoop))
+	}
+	return lines
+}
+
+func formatToolLoopEvidence(loop *team.ToolLoopEvidence) string {
+	ids := make([]string, 0, len(loop.Results))
+	for _, result := range loop.Results {
+		ids = append(ids, safeOverviewValue(result.CallID))
+	}
+	line := fmt.Sprintf("Tool loop: %s tool=%s count=%d threshold=%d trigger=%s results=%s results_omitted=%d",
+		safeOverviewValue(loop.Reason), safeOverviewValue(loop.ToolName), loop.Count, loop.Threshold,
+		safeOverviewValue(loop.TriggerCallID), refsOrNone(ids), loop.ResultsOmitted)
+	if loop.ArgumentsFingerprint != "" {
+		line += " arguments_fingerprint=" + safeOverviewValue(loop.ArgumentsFingerprint)
+	}
+	if loop.ProtocolFailureFingerprint != "" {
+		line += " protocol_failure_fingerprint=" + safeOverviewValue(loop.ProtocolFailureFingerprint)
+	}
+	return line
 }
 
 func workerAttemptAge(attempt inspectpkg.WorkerAttemptView) string {

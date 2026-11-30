@@ -210,7 +210,7 @@ func TestMCPWorkerTextEvidenceThroughGateway(t *testing.T) {
 	}
 	defer func() { _ = transcript.Close() }()
 	accumulator := newDynamicInvocationAccumulator(1)
-	ctx = withDynamicToolInvocationSink(ctx, accumulator.record, dynamicInvocationDiagnosticsReporter(c, transcript, new(toolCallEvidence), "worker", "task"))
+	ctx = withDynamicToolInvocationSink(ctx, accumulator, dynamicInvocationDiagnosticsReporter(c, transcript, new(toolCallEvidence), "worker", "task"))
 	response, err := gateway.Run(ctx, fantasy.ToolCall{ID: "observed", Input: `{"action":"call","target":"source__read_document","arguments":{"service":"public"}}`})
 	if err != nil || response.IsError || fake.calls.Load() != 1 {
 		t.Fatalf("response=%#v err=%v", response, err)

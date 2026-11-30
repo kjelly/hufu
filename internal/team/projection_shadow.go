@@ -250,6 +250,7 @@ func toCanonicalVerifyResult(vr *VerificationResult) *canonicalVerifyResult {
 }
 
 type canonicalReceipt struct {
+	WorkStopReason                string                     `json:"work_stop_reason,omitempty"`
 	RunID                         string                     `json:"run_id,omitempty"`
 	TaskID                        string                     `json:"task_id,omitempty"`
 	Attempt                       int                        `json:"attempt"`
@@ -296,6 +297,7 @@ func toCanonicalReceipts(receipts []ExecutionReceipt, single *ExecutionReceipt) 
 	out := make([]canonicalReceipt, 0, len(merged))
 	for _, r := range merged {
 		out = append(out, canonicalReceipt{
+			WorkStopReason:                r.WorkStopReason,
 			RunID:                         r.RunID,
 			TaskID:                        r.TaskID,
 			Attempt:                       r.Attempt,
@@ -317,7 +319,7 @@ func toCanonicalReceipts(receipts []ExecutionReceipt, single *ExecutionReceipt) 
 			ToolDispositions:              append([]ToolExecutionDisposition(nil), r.ToolDispositions...),
 			ToolInvocations:               append([]ToolInvocationReceipt(nil), r.ToolInvocations...),
 			ToolInvocationsTruncated:      r.ToolInvocationsTruncated,
-			ToolLoop:                      cloneToolLoopEvidence(r.ToolLoop),
+			ToolLoop:                      r.ToolLoop.Clone(),
 			ToolSequence:                  cloneToolSequenceRecord(r.ToolSequence),
 			HandoffState:                  r.HandoffState,
 			Semantic:                      semanticRetrievalIdentityFromReceipt(&r),
