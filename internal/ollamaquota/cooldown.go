@@ -27,9 +27,55 @@ type account struct {
 	integrity     error
 	availableAt   time.Time
 	waiting       atomic.Int64
-	unsettled     atomic.Int64
+	unsettled     atomic.Pointer[pendingRejection]
 	scheduled     atomic.Int64
 	queryDeadline atomic.Int64
+}
+
+// pendingRejection retains proof of rejected sends that may outlive their caller.
+type pendingRejection struct {
+	rejectedAt time.Time
+	until      time.Time
+}
+
+func (a *account) rememberRejection(rejection pendingRejection) {
+	for {
+		pending := a.unsettled.Load()
+		next := rejection
+		if pending != nil {
+			if pending.until.After(next.until) {
+				next.until = pending.until
+			}
+			if pending.rejectedAt.After(next.rejectedAt) {
+				next.rejectedAt = pending.rejectedAt
+			}
+		}
+		if a.unsettled.CompareAndSwap(pending, &next) {
+			return
+		}
+	}
+}
+
+// settlePendingRejection runs under the account gate. Publishing a newer
+// rejection during Save keeps it pending for its own durable confirmation.
+func (a *account) settlePendingRejection(ctx context.Context, id string, store Store) error {
+	pending := a.unsettled.Load()
+	if pending == nil {
+		return nil
+	}
+	until := pending.until
+	if !a.until.After(time.Now()) {
+		if fallback := pending.rejectedAt.Add(10 * time.Minute); fallback.After(until) {
+			until = fallback
+		}
+	}
+	if !a.availableAt.After(pending.rejectedAt) && a.until.Before(until) {
+		if err := a.save(ctx, id, until, store); err != nil {
+			return err
+		}
+	}
+	a.unsettled.CompareAndSwap(pending, nil)
+	return nil
 }
 
 // Engine is shared by all models using a ProviderManager. No goroutine or
@@ -89,7 +135,7 @@ func (e *Engine) TryReady(ctx context.Context, id string) (bool, error) {
 	if a.integrity != nil {
 		return false, a.integrity
 	}
-	return a.loaded && a.until.IsZero() && a.unsettled.Load() == 0, ctx.Err()
+	return a.loaded && a.until.IsZero() && a.unsettled.Load() == nil, ctx.Err()
 }
 
 func (e *Engine) acquire(ctx context.Context, id string, store Store) (*account, func(), error) {
@@ -172,21 +218,24 @@ func (e *Engine) WaitWithSettlement(ctx, settlement context.Context, id, key str
 			release()
 		}
 	}()
-	if a.unsettled.Load() != 0 {
+	if err := a.settlePendingRejection(ctx, id, store); err != nil {
+		return nil, err
+	}
+	if a.unsettled.Load() != nil {
 		return nil, errQuotaRejectionUnsettled
 	}
 	for !a.until.IsZero() {
 		if err := sleep(ctx, time.Until(a.until)); err != nil {
 			return nil, err
 		}
-		if a.unsettled.Load() != 0 {
+		if a.unsettled.Load() != nil {
 			return nil, errQuotaRejectionUnsettled
 		}
 		until, queryErr := a.query(ctx, e, key)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if a.unsettled.Load() != 0 {
+		if a.unsettled.Load() != nil {
 			return nil, errQuotaRejectionUnsettled
 		}
 		if queryErr != nil && until.IsZero() {
@@ -219,7 +268,7 @@ func (e *Engine) WaitWithSettlement(ctx, settlement context.Context, id, key str
 			return nil, err
 		}
 	}
-	if a.unsettled.Load() != 0 {
+	if a.unsettled.Load() != nil {
 		return nil, errQuotaRejectionUnsettled
 	}
 	return nil, ctx.Err()
@@ -234,13 +283,9 @@ func (e *Engine) Rejected(ctx context.Context, id, key, retryHeader string, stor
 // SettleRejection records a known rejection without a balance request when
 // the caller has no remaining budget to wait or resend.
 func (e *Engine) SettleRejection(ctx context.Context, id, retryHeader string, store Store) error {
-	a := e.account(id)
-	a.unsettled.Add(1)
-	if err := e.recordRejection(ctx, id, "", retryHeader, store, false); err != nil {
-		return err
-	}
-	a.unsettled.Add(-1)
-	return nil
+	rejectedAt := time.Now()
+	e.account(id).rememberRejection(pendingRejection{rejectedAt: rejectedAt, until: retryAfter(retryHeader, rejectedAt)})
+	return e.recordRejection(ctx, id, "", retryHeader, store, false)
 }
 
 func (e *Engine) recordRejection(ctx context.Context, id, key, retryHeader string, store Store, queryBalance bool) error {
@@ -255,29 +300,25 @@ func (e *Engine) recordRejection(ctx context.Context, id, key, retryHeader strin
 		return err
 	}
 	defer release()
+	if err := a.settlePendingRejection(ctx, id, store); err != nil || !queryBalance {
+		return err
+	}
 	// A delayed error from an earlier call must not recreate a cooldown that
 	// a newer balance check or successful probe has already cleared.
 	if !a.availableAt.IsZero() && !a.availableAt.Before(rejectedAt) {
 		return nil
 	}
 	if a.until.After(time.Now()) {
-		if header := retryAfter(retryHeader, rejectedAt); !queryBalance && header.After(a.until) {
-			return a.save(ctx, id, header, store)
-		}
 		return nil
 	}
-	var until time.Time
-	var queryErr error
-	if queryBalance {
-		until, queryErr = a.query(ctx, e, key)
-	}
+	until, queryErr := a.query(ctx, e, key)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	if header := retryAfter(retryHeader, time.Now()); header.After(until) {
 		until = header
 	}
-	if !queryBalance || until.IsZero() || queryErr != nil {
+	if until.IsZero() || queryErr != nil {
 		if fallback := time.Now().Add(10 * time.Minute); fallback.After(until) {
 			until = fallback
 		}

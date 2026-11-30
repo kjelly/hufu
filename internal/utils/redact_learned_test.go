@@ -72,6 +72,17 @@ func TestLearnedSecretRedactsProgressiveEcho(t *testing.T) {
 	}
 }
 
+func TestLearnedSecretRedactsNearCompleteIdentifierEcho(t *testing.T) {
+	resetLearnedSecrets(t)
+	const credential = "QuasarHarborFixture1!"
+	RedactSecrets("password=" + credential)
+	for _, echo := range []string{credential, credential[:len(credential)-1], credential[:len(credential)-2]} {
+		if got := RedactSecrets("echo " + echo + " end"); got != "echo [REDACTED] end" {
+			t.Error("the previously learned credential echo was not fully redacted")
+		}
+	}
+}
+
 // TestLearnedSecretDoesNotRedactAnOrdinaryWordPrefix is the regression for a
 // false positive this feature caused on its first pass: a credential value of
 // "protocol-secret" was matched by its first eight characters, so the word

@@ -14,6 +14,7 @@ import (
 )
 
 const maxSupplementItems = 8
+const maxSupplementSourceReviews = 2000
 const maxSupplementBytes = 2 * 1024 * 1024
 const maxSupplementSourceReadBytes = 2 * 1024 * 1024
 const maxInlineSupplementEvidence = 64 * 1024
@@ -195,19 +196,19 @@ func PrepareReviewSupplement(ctx context.Context, payload string) (actionResult,
 			originals++
 		}
 	}
+	return materializeReviewSupplement(ctx, workspace, producerRoot, scope, requests, remainingSupplementSlots(originals))
+}
+
+func remainingSupplementSlots(originals int) int {
 	// Keep the interpreted adapter compatible with Yaegi's built-in subset.
-	limit := 32
-	if originals > limit {
-		limit = 2000
-	}
-	remaining := limit - originals
+	remaining := maxSupplementSourceReviews - originals
 	if remaining < 0 {
 		remaining = 0
 	}
 	if remaining > maxSupplementItems {
 		remaining = maxSupplementItems
 	}
-	return materializeReviewSupplement(ctx, workspace, producerRoot, scope, requests, remaining)
+	return remaining
 }
 
 func materializeReviewSupplement(ctx context.Context, artifactRoot, producerRoot string, scope scopeAttestation, requests frozenSupplementRequests, maxItems int) (actionResult, error) {

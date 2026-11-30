@@ -1556,7 +1556,7 @@ retryLoop:
 			}
 			c.recordAttemptUsage(todoID, attempt, usageWithProgressTokens(steps, attemptTokens))
 			closeTranscript()
-			return "", c.pauseWorksetForQuota(parentCtx, attemptIdentity, output)
+			return "", c.pauseWorksetForBudget(parentCtx, attemptIdentity, output, errProviderRecoveryWallClock)
 		}
 		stoppedToolLoop := runtimeCollection && collectionSealErr == nil && !terminalBlocked && attemptContextErr == nil &&
 			collectableToolLoop(parentCtx, err, task, attemptDispositions)
@@ -2430,8 +2430,9 @@ retryLoop:
 		if receipt.ExitCode == nil || *receipt.ExitCode == 0 {
 			receipt.ExitCode = new(1)
 		}
+		var failedReceiptErr error
 		if c.taskTracker != nil && c.taskTracker.TodoList() != nil {
-			_ = c.setAttemptReceipt(todoID, &receipt)
+			failedReceiptErr = c.setAttemptReceipt(todoID, &receipt)
 		}
 		c.recordAttemptUsage(todoID, attempt, usageWithProgressTokens(steps, attemptTokens))
 		// Classify the current attempt's failure using structured inputs
@@ -2591,6 +2592,17 @@ retryLoop:
 			reason = "isolated attempt changes were not fully applied; the attempt world is kept for review"
 		}
 		if disposition == RetryWorker && c.hasAdmittedWorksetBudgetTask(parentCtx, todoID) && !c.hasProviderRecoveryBudget() {
+			if !terminalBlocked && !protocolFailure && attemptIdentityOK && resolvedSideEffect == SideEffectNone &&
+				!task.WorkerWorkspace.isolated() && validArtifactID(transcriptRef) && c.GetTaskResult(todoID) == nil && currentResultCollection(c.todoItemByID(todoID)) == nil &&
+				c.toolSequenceObservable(attemptTarget) && !slices.ContainsFunc(executedCalls.snapshot(), func(call executedToolCall) bool {
+				return !c.readOnlyToolCall(call.name, call.input)
+			}) {
+				closeTranscript()
+				if failedReceiptErr != nil {
+					return "", fmt.Errorf("preserve paused workset attempt: %w", failedReceiptErr)
+				}
+				return "", c.pauseWorksetForBudget(parentCtx, attemptIdentity, output, errWorksetRetryWallClock)
+			}
 			disposition = RetryNone
 			reason = "invocation wall-clock budget exhausted; workset stopped dispatching"
 		}

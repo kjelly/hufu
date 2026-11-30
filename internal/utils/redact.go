@@ -320,9 +320,8 @@ const (
 	minLearnedSecretPrefixLen = 12
 )
 
-// learnedSecretMatch also masks near-complete echoes that independently look
-// like credentials. A punctuation suffix can make the full value learnable
-// even when its shorter spelling is a source identifier.
+// learnedSecretMatch masks near-complete echoes of an already learned value.
+// Only the full value must pass the classifier when it is first learned.
 func learnedSecretMatch(value string) credentialMatch {
 	probe := value
 	alternatives := []string{regexp.QuoteMeta(value)}
@@ -330,11 +329,8 @@ func learnedSecretMatch(value string) credentialMatch {
 	mandatory := len(runes) - learnedSecretPrefixSlack
 	if len(runes) <= maxLearnedSecretPrefixLen && mandatory >= minLearnedSecretPrefixLen {
 		for size := len(runes) - 1; size >= mandatory; size-- {
-			prefix := string(runes[:size])
-			if isLearnableSecret(prefix) {
-				probe = prefix
-				alternatives = append(alternatives, regexp.QuoteMeta(prefix))
-			}
+			probe = string(runes[:size])
+			alternatives = append(alternatives, regexp.QuoteMeta(probe))
 		}
 	}
 	return credentialMatch{probe: probe, pattern: regexp.MustCompile(strings.Join(alternatives, "|"))}

@@ -28,14 +28,21 @@ func writeWorksetManifest(t *testing.T, workspace string, content string) string
 }
 
 func TestWorksetBudgetStopResumesPendingOccurrences(t *testing.T) {
-	for _, paused := range []bool{false, true} {
-		t.Run(map[bool]string{false: "unstarted leaves", true: "paused leaf and concurrent queue"}[paused], func(t *testing.T) {
-			testWorksetBudgetStopResumesPendingOccurrences(t, paused)
+	for _, tc := range []struct {
+		name       string
+		pauseError error
+	}{
+		{"unstarted leaves", nil},
+		{"quota wait and concurrent queue", errProviderRecoveryWallClock},
+		{"retryable failure and concurrent queue", errors.New("read-only work failed transiently")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testWorksetBudgetStopResumesPendingOccurrences(t, tc.pauseError)
 		})
 	}
 }
 
-func testWorksetBudgetStopResumesPendingOccurrences(t *testing.T, pauseWorker bool) {
+func testWorksetBudgetStopResumesPendingOccurrences(t *testing.T, pauseError error) {
 	t.Helper()
 	const concurrency, leafCount = 3, 7
 	c, store := newDrainedWorkflow(t, concurrency, true)
@@ -60,8 +67,8 @@ func testWorksetBudgetStopResumesPendingOccurrences(t *testing.T, pauseWorker bo
 		if !c.ownsWorksetQuotaDrain(ctx, model) || c.hasProviderRecoveryBudget() {
 			return errors.New("already dispatched worker lost its exact workset drain admission")
 		}
-		if pauseWorker && paused.CompareAndSwap(false, true) {
-			return errProviderRecoveryWallClock
+		if pauseError != nil && paused.CompareAndSwap(false, true) {
+			return pauseError
 		}
 		return nil
 	})
@@ -88,7 +95,7 @@ func testWorksetBudgetStopResumesPendingOccurrences(t *testing.T, pauseWorker bo
 	for _, item := range sealed.Tasks[1:] {
 		if item.Status == TaskPending {
 			pending = append(pending, item)
-		} else if item.Status == TaskPaused && pauseWorker && pausedLeaf == nil {
+		} else if item.Status == TaskPaused && pauseError != nil && pausedLeaf == nil {
 			pausedLeaf = item
 		} else if item.Status != TaskDone {
 			t.Fatalf("budget terminalized unstarted task %s as %s", item.ID, item.Status)
@@ -97,7 +104,7 @@ func testWorksetBudgetStopResumesPendingOccurrences(t *testing.T, pauseWorker bo
 	if len(pending) != leafCount-concurrency {
 		t.Fatalf("budget left %d pending leaves, want %d", len(pending), leafCount-concurrency)
 	}
-	if pauseWorker {
+	if pauseError != nil {
 		if pausedLeaf == nil || pausedLeaf.ExecutionReceipt == nil || pausedLeaf.ExecutionReceipt.Succeeded() {
 			t.Fatal("paused work did not retain a failed attempt receipt")
 		}

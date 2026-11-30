@@ -378,3 +378,17 @@ func TestSupplementActionUsesRuntimeReceiptFormat(t *testing.T) {
 		})
 	}
 }
+
+func TestSupplementCapacityUsesWholeReviewBound(t *testing.T) {
+	for _, tc := range []struct {
+		originals, supplements int
+		want                   bool
+	}{
+		{25, 8, true}, {32, 8, true}, {33, 8, true}, {32, 9, false},
+		{1995, 5, true}, {1995, 6, false}, {2000, 0, true}, {2000, 1, false},
+	} {
+		if err := verifySupplementCapacity(tc.originals, tc.supplements); (err == nil) != tc.want {
+			t.Errorf("original reviews=%d supplements=%d want valid=%t: %v", tc.originals, tc.supplements, tc.want, err)
+		}
+	}
+}

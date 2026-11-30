@@ -6,6 +6,8 @@ import (
 	"strconv"
 )
 
+const maxSupplementSourceReviews = 2000
+
 type supplementOutcome struct {
 	SourceTaskID string             `json:"source_task_id"`
 	GapIndex     int                `json:"gap_index"`
@@ -99,20 +101,23 @@ func collectSupplementOutcomes(current sourceSession) ([]supplementOutcome, erro
 			originals++
 		}
 	}
-	limit := reviewHandoffBatchSize
-	if originals > limit {
-		limit = 2000
-	}
-	if originals+len(byKey) > limit {
-		return nil, fmt.Errorf("supplement exceeds the %d-review source bound", limit)
-	}
-	if len(byKey) > 8 {
-		return nil, fmt.Errorf("supplement workset exceeds eight-item round limit")
+	if err := verifySupplementCapacity(originals, len(byKey)); err != nil {
+		return nil, err
 	}
 	if err := verifySupplementReviews(current, byKey); err != nil {
 		return nil, err
 	}
 	return outcomes, nil
+}
+
+func verifySupplementCapacity(originals, supplements int) error {
+	if originals+supplements > maxSupplementSourceReviews {
+		return fmt.Errorf("supplement exceeds the %d-review source bound", maxSupplementSourceReviews)
+	}
+	if supplements > 8 {
+		return fmt.Errorf("supplement workset exceeds eight-item round limit")
+	}
+	return nil
 }
 
 func verifySupplementRequests(directory string, issued json.RawMessage, requests supplementRequests) error {

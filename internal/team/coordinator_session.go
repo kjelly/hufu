@@ -1186,7 +1186,7 @@ func (c *Coordinator) ResumeInterruptedTasks(ctx context.Context) (int, error) {
 			return nil, false
 		}
 		if _, handled, err := c.resumeReturnedCollectionTask(ctx, task, it); handled {
-			if err != nil && !c.worksetQuotaStopped(it.ID, err) {
+			if err != nil && !c.worksetBudgetStopped(it.ID, err) {
 				if localResultRejectionReason(err) == RepairFailureCommit {
 					return count + 1, err
 				}
@@ -1295,7 +1295,7 @@ func (c *Coordinator) ResumeInterruptedTasks(ctx context.Context) (int, error) {
 				"decision":    "retry",
 			})
 			c.report(c.newEvent("todos_updated").withTodos(c.taskTracker.TodoList().Items()))
-			if _, err := c.executeTask(ctx, task, it.ID); err != nil && firstErr == nil && !c.worksetQuotaStopped(it.ID, err) {
+			if _, err := c.executeTask(ctx, task, it.ID); err != nil && firstErr == nil && !c.worksetBudgetStopped(it.ID, err) {
 				firstErr = err
 			}
 			count++

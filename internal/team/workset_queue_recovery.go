@@ -53,7 +53,7 @@ func (c *Coordinator) splitInterruptedWorksetQueue(items []*TodoItem) (started, 
 			continue
 		}
 		checkpoint := currentResultCollection(item)
-		pausedWorker := item.Status == TaskPaused && item.Detail == errProviderRecoveryWallClock.Error() && checkpoint == nil &&
+		pausedWorker := pausedWorksetWorker(item) && checkpoint == nil &&
 			item.ExecutionReceipt != nil && validArtifactID(item.ExecutionReceipt.TranscriptRef) && !item.ExecutionReceipt.Succeeded()
 		parkedCollector := item.Status == TaskInProgress && checkpoint != nil && checkpoint.State != ResultCollectionBlocked &&
 			checkpoint.SubmissionRevision == item.OccurrenceRevision && checkpoint.SubmissionDispatchID == item.DispatchID
@@ -82,13 +82,35 @@ func (c *Coordinator) parkUnenteredWorksetCollections(ctx context.Context, items
 	return nil
 }
 
-func (c *Coordinator) worksetQuotaStopped(taskID string, err error) bool {
-	if !errors.Is(err, errProviderRecoveryWallClock) || !c.workflowDispatchDraining() {
+var errWorksetRetryWallClock = errors.New("invocation wall-clock budget exhausted; workset worker retry paused")
+
+func (c *Coordinator) pauseWorksetForBudget(ctx context.Context, identity submitResultRuntimeIdentity, output string, cause error) error {
+	expected := TaskInProgress
+	if err := c.commitTaskTransition(ctx, identity.TaskID, &expected, identity.OccurrenceRevision, TaskPaused, cause.Error(), output, nil); err != nil {
+		return fmt.Errorf("checkpoint workset budget stop: %w", err)
+	}
+	c.startWorkflowBudgetDrain(cause.Error())
+	return cause
+}
+
+func pausedWorksetWorker(item *TodoItem) bool {
+	return item.Status == TaskPaused && (item.Detail == errWorksetRetryWallClock.Error() || item.Detail == errProviderRecoveryWallClock.Error())
+}
+
+func (c *Coordinator) worksetBudgetStopped(taskID string, err error) bool {
+	if err == nil || !c.workflowDispatchDraining() {
 		return false
 	}
 	item := c.todoItemByID(taskID)
-	return item != nil && (item.Status == TaskPaused && item.Detail == errProviderRecoveryWallClock.Error() ||
-		item.Status == TaskInProgress && c.worksetCollectionParked(item) && returnedCollectionCanResume(item, err))
+	if item == nil {
+		return false
+	}
+	if pausedWorksetWorker(item) {
+		return errors.Is(err, errWorksetRetryWallClock) && item.Detail == errWorksetRetryWallClock.Error() ||
+			errors.Is(err, errProviderRecoveryWallClock) && item.Detail == errProviderRecoveryWallClock.Error()
+	}
+	return errors.Is(err, errProviderRecoveryWallClock) && item.Status == TaskInProgress &&
+		c.worksetCollectionParked(item) && returnedCollectionCanResume(item, err)
 }
 
 func (c *Coordinator) resumePendingWorksetQueue(ctx context.Context, items []*TodoItem) (int, bool, error) {
@@ -115,7 +137,7 @@ func (c *Coordinator) runResumedWorksetScheduler(ctx context.Context, scheduler 
 			continue
 		}
 		count++
-		if firstErr == nil && !c.worksetQuotaStopped(result.todoID, result.err) {
+		if firstErr == nil && !c.worksetBudgetStopped(result.todoID, result.err) {
 			firstErr = result.err
 		}
 	}

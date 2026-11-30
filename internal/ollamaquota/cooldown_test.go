@@ -13,10 +13,11 @@ import (
 )
 
 type memoryStore struct {
-	mu    sync.Mutex
-	until time.Time
-	saves []time.Time
-	err   error
+	mu         sync.Mutex
+	until      time.Time
+	saves      []time.Time
+	err        error
+	beforeSave func()
 }
 
 func (s *memoryStore) Load(context.Context, string) (time.Time, error) {
@@ -27,6 +28,9 @@ func (s *memoryStore) Load(context.Context, string) (time.Time, error) {
 func (s *memoryStore) Save(ctx context.Context, _ string, until time.Time) error {
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if s.beforeSave != nil {
+		s.beforeSave()
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -179,6 +183,7 @@ func TestNoQueryQuotaRejectionProtectsPeersAndRestart(t *testing.T) {
 					t.Fatal(err)
 				}
 				if contended {
+					rejectedAt := time.Now()
 					account := engine.account("account")
 					account.gate <- struct{}{}
 					ctx, cancel := context.WithTimeout(t.Context(), time.Second)
@@ -188,8 +193,16 @@ func TestNoQueryQuotaRejectionProtectsPeersAndRestart(t *testing.T) {
 					if !errors.Is(err, context.DeadlineExceeded) {
 						t.Fatalf("settlement err=%v", err)
 					}
-					if _, err := engine.Wait(t.Context(), "account", "", store); !errors.Is(err, errQuotaRejectionUnsettled) {
-						t.Fatalf("ordinary wait accepted uncertain account: %v", err)
+					if ready, err := engine.TryReady(t.Context(), "account"); ready || err != nil {
+						t.Fatalf("contended settlement admitted a peer: ready=%t err=%v", ready, err)
+					}
+					retry, cancelRetry := context.WithTimeout(t.Context(), time.Second)
+					defer cancelRetry()
+					if _, err := engine.Wait(retry, "account", "", store); !errors.Is(err, context.DeadlineExceeded) {
+						t.Fatalf("later wait did not settle and honor the rejected send's cooldown: %v", err)
+					}
+					if !store.until.Equal(rejectedAt.Add(20 * time.Minute)) {
+						t.Fatalf("durable cooldown lost the original Retry-After: %v", store.until)
 					}
 				} else {
 					if err := engine.SettleRejection(t.Context(), "account", "1200", store); err != nil || store.until.Sub(time.Now()) != 20*time.Minute {
@@ -210,6 +223,35 @@ func TestNoQueryQuotaRejectionProtectsPeersAndRestart(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestQuotaSettlementKeepsRejectionPublishedDuringSave(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		engine := New(nil)
+		store := &memoryStore{}
+		rejectedAt := time.Now()
+		store.beforeSave = sync.OnceFunc(func() {
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			if err := engine.SettleRejection(ctx, "account", "1800", store); !errors.Is(err, context.Canceled) {
+				t.Fatalf("second settlement: %v", err)
+			}
+		})
+		if err := engine.SettleRejection(t.Context(), "account", "1200", store); err != nil {
+			t.Fatal(err)
+		}
+		if !store.until.Equal(rejectedAt.Add(20 * time.Minute)) {
+			t.Fatalf("first write did not commit its deadline: %v", store.until)
+		}
+		waitCtx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if _, err := engine.Wait(waitCtx, "account", "", store); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("wait did not honor the newer cooldown: %v", err)
+		}
+		if !store.until.Equal(rejectedAt.Add(30*time.Minute)) || len(store.saves) != 2 {
+			t.Fatalf("an earlier save lost the newer rejection: %v", store.saves)
+		}
+	})
 }
 
 func TestCooldownDoesNotHideStalledProbeBehindOtherWaiters(t *testing.T) {

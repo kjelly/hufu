@@ -438,3 +438,13 @@ func canonicalSupplementJSON(data []byte) ([]byte, error) {
 	}
 	return json.Marshal(value)
 }
+
+func TestRemainingSupplementSlotsUseWholeReviewCapacity(t *testing.T) {
+	for _, tc := range []struct{ originals, want int }{
+		{25, 8}, {32, 8}, {33, 8}, {1995, 5}, {2000, 0},
+	} {
+		if got := remainingSupplementSlots(tc.originals); got != tc.want {
+			t.Errorf("original reviews=%d supplement slots=%d, want %d", tc.originals, got, tc.want)
+		}
+	}
+}

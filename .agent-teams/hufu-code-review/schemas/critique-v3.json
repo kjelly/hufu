@@ -178,9 +178,8 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 8192,
-          "pattern": "^(unit|supplement)-[0-9]{4}$",
           "description": "Exact WorksetBinding.bindings.key / ItemKey: unit- followed by four digits or supplemental supplement-0000 through supplement-0007; never the Workset ID.",
-          "pattern": "^(unit-[0-9]{4}|supplement-000[0-7])$"
+          "pattern": "^(unit-[01][0-9]{3}|supplement-000[0-7])$"
         },
         "lens": {
           "type": "string",

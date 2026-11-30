@@ -177,15 +177,6 @@ func (c *Coordinator) checkCollectorQuotaDuringDrain(ctx context.Context, model 
 	return errProviderRecoveryWallClock
 }
 
-func (c *Coordinator) pauseWorksetForQuota(ctx context.Context, identity submitResultRuntimeIdentity, output string) error {
-	expected := TaskInProgress
-	if err := c.commitTaskTransition(ctx, identity.TaskID, &expected, identity.OccurrenceRevision, TaskPaused, errProviderRecoveryWallClock.Error(), output, nil); err != nil {
-		return fmt.Errorf("checkpoint workset quota stop: %w", err)
-	}
-	c.startWorkflowBudgetDrain(errProviderRecoveryWallClock.Error())
-	return errProviderRecoveryWallClock
-}
-
 func (c *Coordinator) parkWorksetCollectionForQuota(identity submitResultRuntimeIdentity) {
 	// A normal task transition would replace the submission lease pinned by
 	// the work seal. Keep that lease intact for the next invocation's resume.
