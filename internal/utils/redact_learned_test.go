@@ -193,6 +193,15 @@ func TestLearnedSecretsDoNotRewriteEnvironmentVariableReferences(t *testing.T) {
 			}
 		}
 	}
+	for _, path := range []string{"/etc/secrets", "../review-output", "~/workspace", "./scratch-output"} {
+		later := "source path " + path + " (" + path + ") “`" + path + "`”"
+		for _, token := range []string{path + ".", "(" + path + ").", "“`" + path + "`”。"} {
+			RedactSecrets("api_key: " + token)
+			if got := RedactSecrets(later); got != later {
+				t.Errorf("source path token %q changed a later diagnostic", token)
+			}
+		}
+	}
 	RedactSecrets("api_key: ActualCredential123!")
 	if got := RedactSecrets("value was ActualCredential123!"); strings.Contains(got, "ActualCredential123!") {
 		t.Fatalf("actual learned credential escaped redaction: %q", got)

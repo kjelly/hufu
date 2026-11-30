@@ -88,6 +88,17 @@ func TestSecretRedactionScopePreservesPunctuatedSourceIdentifiers(t *testing.T) 
 			}
 		}
 	}
+	for _, path := range []string{"/etc/secrets", "../review-output", "~/workspace", "./scratch-output"} {
+		later := "source path " + path + " (" + path + ") “`" + path + "`”"
+		for _, token := range []string{path + ".", "(" + path + ").", "“`" + path + "`”。"} {
+			var scope SecretRedactionScope
+			scope.DiscoverText("api_key: " + token)
+			if got := scope.RedactText(later); got != later {
+				t.Errorf("source path token %q changed a later diagnostic", token)
+			}
+		}
+	}
+
 	var scope SecretRedactionScope
 	scope.DiscoverText(`password: "ScopedHarborFixture?"`)
 	if got := scope.RedactText("echo ScopedHarborFixture end"); got != "echo [REDACTED] end" {

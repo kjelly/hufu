@@ -42,10 +42,12 @@ punctuation combinations able to publish a public identifier as a match.
 
 Use the shared text scanner for weak colon labels. Treat punctuation and
 presentation symbols as framing at either edge of the token. Strip those
-edges together, including nested Markdown and paired Unicode delimiters,
-before classifying the exposed source shape with the shared learner predicate.
-Values that pass still reach the learner with their original bytes. Assignments, structured values, and
-explicit single- or double-quoted literals retain their literal boundaries.
+edges, including nested Markdown and paired Unicode delimiters, while
+preserving an exposed absolute, relative, or home-relative path prefix.
+Classify the resulting shape with the shared learner predicate.
+Values that pass still reach the learner with their original bytes.
+Assignments, structured values, and explicit single- or double-quoted
+literals retain their literal boundaries.
 
 ### Consequences
 
@@ -58,8 +60,9 @@ explicit single- or double-quoted literals retain their literal boundaries.
 ### Confirmation
 
 Cross plain, Markdown and paired-wrapper source identifiers with sentence
-and closing delimiters, including nested and Unicode forms. Verify the same result in the
-process-wide learner, scoped JSON and accepted payload, event and journal
-projections. Verify truncated echoes of punctuation-ending credentials from
+and closing delimiters, including nested and Unicode forms. Exercise bare
+and wrapped extensionless paths with absolute and relative prefixes. Verify
+the same result in global and scoped discovery, accepted payloads, event keys,
+and the journal. Verify truncated echoes of punctuation-ending credentials from
 assignments, literal quotes and JSON. Require focused race tests, the complete
 offline gates and exact-head CI for PR #62.

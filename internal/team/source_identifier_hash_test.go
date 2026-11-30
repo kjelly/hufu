@@ -14,7 +14,7 @@ import (
 func TestAcceptedPayloadHashSurvivesLaterSourceIdentifierDiscovery(t *testing.T) {
 	t.Parallel()
 	compiled, ref := compiledReviewContract(t, true)
-	payload, err := validateStructuredResultPayload(compiled, ref, []byte(`{"verdict":"approve","findings":[{"summary":"DOCUMENT_API_KEY, defaultMaxReviewInputTokens, (defaultMaxReviewInputTokens), “defaultMaxReviewInputTokens” and **defaultMaxReviewInputTokens** are documented source spellings"}]}`))
+	payload, err := validateStructuredResultPayload(compiled, ref, []byte(`{"verdict":"approve","findings":[{"summary":"DOCUMENT_API_KEY, defaultMaxReviewInputTokens, (defaultMaxReviewInputTokens), “defaultMaxReviewInputTokens” and **defaultMaxReviewInputTokens** are documented source spellings"},{"summary":"Public path references /etc/secrets, (../review-output), “~/workspace”, (./scratch-output) and (/etc/secrets)"}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,6 +42,11 @@ func TestAcceptedPayloadHashSurvivesLaterSourceIdentifierDiscovery(t *testing.T)
 			"**" + identifier + "**" + suffix,
 			"“(`" + identifier + suffix + "`)”" + suffix,
 		} {
+			utils.RedactSecrets("api_key: " + token)
+		}
+	}
+	for _, path := range []string{"/etc/secrets", "../review-output", "~/workspace", "./scratch-output"} {
+		for _, token := range []string{path + ".", "(" + path + ").", "“`" + path + "`”。"} {
 			utils.RedactSecrets("api_key: " + token)
 		}
 	}

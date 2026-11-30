@@ -431,11 +431,15 @@ func isLearnableSecret(value string) bool {
 	}
 	// A filesystem path or URL names a location, not a credential; redacting
 	// one would destroy exactly the evidence a failed run is read for.
-	if strings.HasPrefix(value, "/") || strings.HasPrefix(value, "./") || strings.HasPrefix(value, "../") || strings.HasPrefix(value, "~/") ||
-		strings.Contains(value, "://") || fileReferenceRe.MatchString(value) {
+	if hasSourcePathPrefix(value) || strings.Contains(value, "://") || fileReferenceRe.MatchString(value) {
 		return false
 	}
 	return !looksLikeSourceText(value)
+}
+
+func hasSourcePathPrefix(value string) bool {
+	return strings.HasPrefix(value, "/") || strings.HasPrefix(value, "./") ||
+		strings.HasPrefix(value, "../") || strings.HasPrefix(value, "~/")
 }
 
 var (
@@ -461,12 +465,21 @@ func isSourceAfterProseLabel(prefix, value string) bool {
 		unquoteSecretValue(value) != value && !strings.HasPrefix(value, "`") {
 		return false
 	}
-	// Prose can nest code spans, punctuation and presentation symbols at
-	// either edge. Classify the exposed source shape and leave value intact.
-	stem := strings.TrimFunc(value, func(r rune) bool {
-		return unicode.IsPunct(r) || unicode.IsSymbol(r)
-	})
+	stem := proseSourceCandidate(value)
 	return stem != value && learnableSecretValue(stem) == ""
+}
+
+func proseSourceCandidate(value string) string {
+	isFraming := func(r rune) bool { return unicode.IsPunct(r) || unicode.IsSymbol(r) }
+	stem := strings.TrimRightFunc(value, isFraming)
+	for offset, r := range stem {
+		// Once exposed, a path prefix belongs to the source token. Preserve
+		// it so the same path rule applies to both bare and wrapped values.
+		if !isFraming(r) || hasSourcePathPrefix(stem[offset:]) {
+			return stem[offset:]
+		}
+	}
+	return ""
 }
 
 // looksLikeSourceText reports a value whose shape says it is a word or a
