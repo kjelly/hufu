@@ -425,6 +425,8 @@ func (c *Coordinator) ExecuteSubAgent(ctx context.Context, name string, task str
 	timing.reset()
 	ctx = c.bindDependencyViewCall(ctx, &manifest)
 	ctx = withInvocationMetadata(ctx, invocationMetadataFromRequest(request, manifest))
+	invocations := newDynamicInvocationAccumulator(c.stepBudget(agentDef, agent.DefaultMaxSteps))
+	ctx = withDynamicToolInvocationSink(ctx, invocations.record, dynamicInvocationDiagnosticsReporter(c, nil, nil, agentDef.Name, todoID))
 	startedAt := time.Now().UTC()
 	_, steps, transcriptRef, err := c.runInlineWorkerTranscript(ctx, ag, agentDef.Name, prompt, timing)
 	defer func() {
@@ -433,6 +435,7 @@ func (c *Coordinator) ExecuteSubAgent(ctx context.Context, name string, task str
 			RunInputSnapshotID: canonical.Task.RunInputSnapshotID, RunInputSnapshotHash: canonical.Task.RunInputSnapshotHash,
 			StartedAt: startedAt, FinishedAt: time.Now().UTC(), ModelExecutionID: manifest.ModelExecutionID,
 			ContextManifest: cloneContextInjectionManifest(&manifest), Usage: receiptUsage(usageFromSteps(steps)), ExitCode: new(0)}
+		receipt.ToolInvocations, receipt.ToolInvocationsTruncated = invocations.snapshot()
 		returnErr = errors.Join(returnErr, c.persistInlineWorkerReceipt(receipt, transcriptRef, steps, returnErr))
 	}()
 	if err != nil {

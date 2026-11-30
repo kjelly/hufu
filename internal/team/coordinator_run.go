@@ -874,6 +874,7 @@ func (c *Coordinator) runDirectAgent(ctx context.Context, agentName string, task
 		ToolDispositions: directDispositions.snapshot(),
 	}
 	directReceipt.ToolInvocations, directReceipt.ToolInvocationsTruncated = directDynamicInvocations.snapshot()
+	directReceipt.setToolLoopEvidence(err)
 	directReceipt.ToolSequence = toolSequenceRecord(directExecutedCalls.snapshot())
 	if transcriptRef != nil {
 		directReceipt.TranscriptRef = transcriptRef.ID

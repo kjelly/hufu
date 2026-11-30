@@ -1484,19 +1484,7 @@ retryLoop:
 			receipt.RepairProvenance = &RepairProvenance{FailureReason: receipt.WorkSubmissionFailure, Error: repairValidationError(steps)}
 		}
 		receipt.ToolInvocations, receipt.ToolInvocationsTruncated = dynamicInvocations.snapshot()
-		if loop, ok := errors.AsType[*toolLoopError](err); ok && loop.evidence != nil {
-			receipt.ToolLoop = loop.evidence
-			for i, result := range receipt.ToolLoop.Results {
-				for _, invocation := range receipt.ToolInvocations {
-					if result.CallID == invocation.ToolCallID {
-						receipt.ToolLoop.Results[i].LogicalTool = invocation.LogicalTool
-						receipt.ToolLoop.Results[i].DescriptorSHA256 = invocation.DescriptorSHA256
-						receipt.ToolLoop.Results[i].ReasonCode = invocation.ReasonCode
-						break
-					}
-				}
-			}
-		}
+		receipt.setToolLoopEvidence(err)
 		if c.toolSequenceObservable(attemptTarget) {
 			receipt.ToolSequence = toolSequenceRecord(executedCalls.snapshot())
 		}
@@ -4314,7 +4302,7 @@ func (e *lastToolCallEntry) evidence(call fantasy.ToolCallContent, reason string
 	return &ToolLoopEvidence{
 		ToolName: utils.RedactSecrets(e.toolName), ArgumentsFingerprint: hashContentKey(e.inputFingerprint),
 		TriggerCallID: utils.RedactSecrets(call.ToolCallID), Reason: reason, Count: count, Threshold: threshold,
-		Results: slices.Clone(e.results),
+		Results: slices.Clone(e.results), ResultsOmitted: count - len(e.results),
 	}
 }
 

@@ -2,6 +2,7 @@ package team
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -143,6 +144,78 @@ func TestRequestAgentToolUsesTypedResultWorkerSurface(t *testing.T) {
 		if slices.Contains(requests[0], forbidden) {
 			t.Fatalf("nested provider tools=%v contains coordinator-only tool %q", requests[0], forbidden)
 		}
+	}
+}
+
+func TestRequestAgentToolKeepsLoopInvocationsInChildReceipt(t *testing.T) {
+	c, _, _ := newWorkerProviderSurfaceCoordinator(t, "inline-tool-loop-test", "sub-agent")
+	setTaskInputSnapshot(t, c, false)
+	testTaskCache(c).entries = make(map[string][]cachedTaskEntry)
+	if err := c.startProviderExecutionBoundary(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := c.stopProviderExecutionBoundary(); err != nil {
+			t.Error(err)
+		}
+	})
+
+	const logicalTool = "source__read_document"
+	const descriptor = "fixture-descriptor"
+	input := gatewayCallInput(logicalTool)
+	c.workerAgentOverride = scriptWorker(scriptedTurn{stream: func(ctx context.Context, call fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
+		for i := range maxRepeatedSuccessfulToolCalls {
+			id := fmt.Sprintf("call-%d", i)
+			if err := call.OnToolCall(fantasy.ToolCallContent{ToolCallID: id, ToolName: dynamicToolGatewayName, Input: input}); err != nil {
+				return nil, err
+			}
+			reportDynamicToolInvocation(ctx, DynamicToolInvocationEvent{
+				Phase: "finished", GatewayTool: dynamicToolGatewayName, LogicalTool: logicalTool, ToolCallID: id,
+				DescriptorSHA256: descriptor,
+			}, input, "report content")
+			result := fantasy.ToolResultOutputContentText{Text: "report content"}
+			if err := call.OnToolResult(fantasy.ToolResultContent{ToolCallID: id, ToolName: dynamicToolGatewayName, Result: result}); err != nil {
+				return nil, err
+			}
+		}
+		return nil, call.OnToolCall(fantasy.ToolCallContent{ToolCallID: "trigger", ToolName: dynamicToolGatewayName, Input: input})
+	}})
+
+	parentInvocations := newDynamicInvocationAccumulator(agent.DefaultMaxSteps)
+	ctx := withDynamicToolInvocationSink(t.Context(), parentInvocations.record, nil)
+	response, err := (&requestAgentTool{coordinator: c}).Run(ctx, fantasy.ToolCall{
+		Name: "request_agent", Input: `{"goal":"read the report","agent":"worker"}`,
+	})
+	if err != nil || !response.IsError {
+		t.Fatalf("request_agent response=%#v err=%v", response, err)
+	}
+	if receipts, _ := parentInvocations.snapshot(); len(receipts) != 0 {
+		t.Fatalf("child invocations leaked into parent: %#v", receipts)
+	}
+	items := c.taskTracker.TodoList().Items()
+	if len(items) != 1 || items[0].Status != TaskError || items[0].ExecutionReceipt == nil {
+		t.Fatalf("want one failed child with a receipt, got %#v", items)
+	}
+	receipt := items[0].ExecutionReceipt
+	loop := receipt.ToolLoop
+	if len(receipt.ToolInvocations) != maxRepeatedSuccessfulToolCalls || loop == nil || loop.Reason != "repeated_success" ||
+		loop.TriggerCallID != "trigger" || len(loop.Results) != maxRepeatedSuccessfulToolCalls || loop.ResultsOmitted != 0 {
+		t.Fatalf("inline tool loop evidence = %#v, invocations = %#v, response = %s", loop, receipt.ToolInvocations, response.Content)
+	}
+	for i, outcome := range loop.Results {
+		if outcome.CallID != fmt.Sprintf("call-%d", i) || outcome.LogicalTool != logicalTool ||
+			outcome.DescriptorSHA256 != descriptor {
+			t.Fatalf("incorrect inline loop outcome: %#v", outcome)
+		}
+	}
+	events, err := c.EventJournal().ReadEvents(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayed := todoItemByID(ReduceToTodoList(events), items[0].ID)
+	if replayed == nil || replayed.ExecutionReceipt == nil || replayed.ExecutionReceipt.ToolLoop == nil ||
+		!slices.Equal(replayed.ExecutionReceipt.ToolLoop.Results, loop.Results) {
+		t.Fatalf("inline replay lost the tool loop outcomes: %#v", replayed)
 	}
 }
 

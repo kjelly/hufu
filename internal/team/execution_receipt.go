@@ -3,9 +3,11 @@ package team
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -169,6 +171,7 @@ type ToolLoopEvidence struct {
 	Count                int              `json:"count"`
 	Threshold            int              `json:"threshold"`
 	Results              []ToolLoopResult `json:"results"`
+	ResultsOmitted       int              `json:"results_omitted,omitzero"`
 }
 
 type ToolLoopResult struct {
@@ -177,6 +180,35 @@ type ToolLoopResult struct {
 	LogicalTool      string    `json:"logical_tool,omitempty"`
 	DescriptorSHA256 string    `json:"descriptor_sha256,omitempty"`
 	ReasonCode       string    `json:"reason_code,omitempty"`
+}
+
+func cloneToolLoopEvidence(evidence *ToolLoopEvidence) *ToolLoopEvidence {
+	if evidence == nil {
+		return nil
+	}
+	cloned := *evidence
+	cloned.Results = slices.Clone(evidence.Results)
+	return &cloned
+}
+
+func (receipt *ExecutionReceipt) setToolLoopEvidence(err error) {
+	loop, ok := errors.AsType[*toolLoopError](err)
+	if !ok || loop.evidence == nil {
+		return
+	}
+	receipt.ToolLoop = cloneToolLoopEvidence(loop.evidence)
+	for i := range receipt.ToolLoop.Results {
+		result := &receipt.ToolLoop.Results[i]
+		index := slices.IndexFunc(receipt.ToolInvocations, func(invocation ToolInvocationReceipt) bool {
+			return result.CallID == invocation.ToolCallID
+		})
+		if index >= 0 {
+			invocation := receipt.ToolInvocations[index]
+			result.LogicalTool = invocation.LogicalTool
+			result.DescriptorSHA256 = invocation.DescriptorSHA256
+			result.ReasonCode = invocation.ReasonCode
+		}
+	}
 }
 
 type ToolInvocationReceipt struct {

@@ -35,6 +35,7 @@ func (c *Coordinator) persistInlineWorkerReceipt(receipt *ExecutionReceipt, tran
 	}
 	if runErr != nil {
 		receipt.ExitCode = new(1)
+		receipt.setToolLoopEvidence(runErr)
 	}
 	c.applyResultContractReceipt(receipt.TaskID, c.GetTaskResult(receipt.TaskID), receipt)
 	err := c.setAttemptReceipt(receipt.TaskID, receipt)

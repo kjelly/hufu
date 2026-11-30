@@ -47,6 +47,44 @@ func TestCompareCanonicalProjectionMatchesCurrentTaskEvent(t *testing.T) {
 	}
 }
 
+func TestCompareCanonicalProjectionChecksToolLoopEvidence(t *testing.T) {
+	t.Parallel()
+	item := &TodoItem{ID: "task-1", Agent: "worker", Desc: "read report", Status: TaskDone,
+		ExecutionReceipt: &ExecutionReceipt{TaskID: "task-1", Attempt: 1, ExitCode: new(0)}}
+	live := NewSession()
+	live.Tasks = []*TodoItem{item}
+	events := []RunEvent{
+		{SchemaVersion: eventStoreSchemaVersion, Type: string(EventTaskStarted), TaskID: item.ID, Payload: []byte(`{"id":"task-1","desc":"read report"}`)},
+		{SchemaVersion: eventStoreSchemaVersion, Type: string(EventTaskCompleted), TaskID: item.ID},
+	}
+
+	for _, withEvidence := range []bool{false, true} {
+		if withEvidence {
+			item.ExecutionReceipt.ToolLoop = &ToolLoopEvidence{
+				ToolName: "view", TriggerCallID: "trigger", Reason: "repeated_failure", Count: 2, Threshold: 2,
+				Results: []ToolLoopResult{{CallID: "first"}, {CallID: "second"}},
+			}
+		}
+		var err error
+		events[1].Payload, err = taskTransitionPayloadJSON(item)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := CompareCanonicalProjection(live, events); err != nil {
+			t.Fatalf("matching receipt rejected, evidence=%t: %v", withEvidence, err)
+		}
+	}
+
+	item.ExecutionReceipt.ToolLoop.Results[0].CallID = "different"
+	if err := CompareCanonicalProjection(live, events); err == nil {
+		t.Fatal("changed tool loop evidence passed canonical projection comparison")
+	}
+	item.ExecutionReceipt.ToolLoop = nil
+	if err := CompareCanonicalProjection(live, events); err == nil {
+		t.Fatal("missing tool loop evidence passed canonical projection comparison")
+	}
+}
+
 func TestCompareCanonicalProjectionReportsMismatch(t *testing.T) {
 	t.Parallel()
 	live := NewSession()

@@ -271,6 +271,7 @@ type canonicalReceipt struct {
 	ToolDispositions              []ToolExecutionDisposition `json:"tool_dispositions,omitempty"`
 	ToolInvocations               []ToolInvocationReceipt    `json:"tool_invocations,omitempty"`
 	ToolInvocationsTruncated      int                        `json:"tool_invocations_truncated,omitempty"`
+	ToolLoop                      *ToolLoopEvidence          `json:"tool_loop,omitempty"`
 	ToolSequence                  *ToolSequenceRecord        `json:"tool_sequence,omitempty"`
 	HandoffState                  ResultHandoffState         `json:"handoff_state,omitempty"`
 	Semantic                      *SemanticRetrievalIdentity `json:"semantic_retrieval,omitempty"`
@@ -316,6 +317,7 @@ func toCanonicalReceipts(receipts []ExecutionReceipt, single *ExecutionReceipt) 
 			ToolDispositions:              append([]ToolExecutionDisposition(nil), r.ToolDispositions...),
 			ToolInvocations:               append([]ToolInvocationReceipt(nil), r.ToolInvocations...),
 			ToolInvocationsTruncated:      r.ToolInvocationsTruncated,
+			ToolLoop:                      cloneToolLoopEvidence(r.ToolLoop),
 			ToolSequence:                  cloneToolSequenceRecord(r.ToolSequence),
 			HandoffState:                  r.HandoffState,
 			Semantic:                      semanticRetrievalIdentityFromReceipt(&r),
