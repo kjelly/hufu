@@ -191,19 +191,20 @@ func TestRequestAcceptanceRepairsOnlyInapplicableObservedSource(t *testing.T) {
 func TestRequestAcceptanceOptionalSourceCorrectionPreservesRequiredDelivery(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, reply string
-		pass        bool
+		name, reply            string
+		pass, badRequiredProof bool
 	}{
-		{"unknown source", `{"source":"unknown"}`, true},
-		{"insufficient provenance", `{"source":"secondary"}`, true},
-		{"invalid protocol", `{"source":"unspecified"}`, false},
+		{"unknown source", `{"source":"unknown"}`, true, false},
+		{"insufficient provenance", `{"source":"secondary"}`, true, false},
+		{"invalid protocol", `{"source":"unspecified"}`, false, false},
+		{"invalid required proof", "", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const request = "Explain the finding and optionally inspect the original report."
 			const answer = "The finding is explained."
 			c := requestAcceptanceFixture(t)
 			extraction := []byte(`{"requirements":[{"statement":"Explain the finding","source_quote":"Explain the finding","required":true,"verification":"response","delivery":{"target":"explanation","extent":"not_applicable","source":"any","allowed_substitutes":[]}},{"statement":"Inspect the original report","source_quote":"optionally inspect the original report","required":false,"verification":"observed","delivery":{"target":"original report","extent":"relevant_parts","source":"primary","allowed_substitutes":[]}}]}`)
-			c.SetRequestAcceptanceModel(requestAcceptanceModelFunc(func(_ context.Context, operation, _ string) ([]byte, error) {
+			c.SetRequestAcceptanceModel(requestAcceptanceModelFunc(func(_ context.Context, operation, prompt string) ([]byte, error) {
 				if operation == "contract" {
 					return faithfulRequestContract(), nil
 				}
@@ -223,13 +224,29 @@ func TestRequestAcceptanceOptionalSourceCorrectionPreservesRequiredDelivery(t *t
 				t.Fatalf("no bound observation: %v", err)
 			}
 			calls := 0
-			c.SetRequestAcceptanceModel(requestAcceptanceModelFunc(func(_ context.Context, operation, _ string) ([]byte, error) {
+			const (
+				candidateProof        = `"source_id":"candidate-response","quote_index":0`
+				invalidCandidateProof = `"source_id":"candidate-response","quote_index":999`
+				optionalPositive      = `"status":"satisfied","reason":"The original was inspected."`
+				optionalMissing       = `"status":"missing","reason":"Original provenance was not established."`
+			)
+			c.SetRequestAcceptanceModel(requestAcceptanceModelFunc(func(_ context.Context, operation, prompt string) ([]byte, error) {
 				if operation != "review" {
 					t.Fatalf("unexpected review operation %s", operation)
 				}
 				calls++
+				initial := `{"request_covered":true,"checks":[{"id":"requirement-1","status":"satisfied","reason":"Explanation delivered.","delivery":{"match":"requested","extent":"not_applicable","source":"not_applicable","gaps":[]},"evidence":[{"source_id":"candidate-response","quote_index":0}]},{"id":"requirement-2","status":"satisfied","reason":"The original was inspected.","delivery":{"match":"requested","extent":"relevant_parts","source":"not_applicable","gaps":[]},"evidence":[{"source_id":"` + sources[0].ID + `","quote_index":0}]}]}`
+				if tc.badRequiredProof {
+					if calls == 1 {
+						return []byte(strings.Replace(initial, candidateProof, invalidCandidateProof, 1)), nil
+					}
+					if !strings.Contains(prompt, "previous review failed deterministic proof validation") {
+						t.Fatal("expected proof repair")
+					}
+					return []byte(strings.Replace(initial, optionalPositive, optionalMissing, 1)), nil
+				}
 				if calls == 1 {
-					return []byte(`{"request_covered":true,"checks":[{"id":"requirement-1","status":"satisfied","reason":"Explanation delivered.","delivery":{"match":"requested","extent":"not_applicable","source":"not_applicable","gaps":[]},"evidence":[{"source_id":"candidate-response","quote_index":0}]},{"id":"requirement-2","status":"satisfied","reason":"The original was inspected.","delivery":{"match":"requested","extent":"relevant_parts","source":"not_applicable","gaps":[]},"evidence":[{"source_id":"` + sources[0].ID + `","quote_index":0}]}]}`), nil
+					return []byte(initial), nil
 				}
 				return []byte(tc.reply), nil
 			}))
