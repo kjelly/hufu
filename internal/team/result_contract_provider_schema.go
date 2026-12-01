@@ -114,6 +114,7 @@ func projectResultSchema(root map[string]any, guidance bool) map[string]any {
 		}
 		if guidance {
 			appendVisibleLogicalGuidance(schema, result, depth, &nodes)
+			appendVisiblePropertyDependencies(schema, result)
 		}
 		return result
 	}
@@ -144,6 +145,24 @@ func appendVisibleLogicalGuidance(schema, result map[string]any, depth int, node
 		for key, value := range logical {
 			result[key] = value
 		}
+	}
+}
+
+// A dependency on an omitted field is only enforced by canonical validation.
+func appendVisiblePropertyDependencies(schema, result map[string]any) {
+	dependencies, _ := schema["dependentRequired"].(map[string]any)
+	if len(dependencies) == 0 {
+		return
+	}
+	properties, _ := result["properties"].(map[string]any)
+	visible := make(map[string]any)
+	for trigger, required := range dependencies {
+		if properties[trigger] != nil && resultGuidanceRequiredVisible(required, properties) {
+			visible[trigger] = required
+		}
+	}
+	if len(visible) > 0 {
+		result["dependentRequired"] = visible
 	}
 }
 
@@ -207,15 +226,8 @@ func resultGuidanceConstraintVisible(value any, shape map[string]any, depth int,
 				}
 			}
 		case "required":
-			names, ok := value.([]any)
-			if !ok {
+			if !resultGuidanceRequiredVisible(value, properties) {
 				return false
-			}
-			for _, name := range names {
-				name, ok := name.(string)
-				if !ok || properties[name] == nil {
-					return false
-				}
 			}
 		case "items", "additionalProperties":
 			return false
@@ -239,6 +251,20 @@ func resultGuidanceConstraintVisible(value any, shape map[string]any, depth int,
 			if !resultSchemaKeyword(key, true) {
 				return false
 			}
+		}
+	}
+	return true
+}
+
+func resultGuidanceRequiredVisible(required any, properties map[string]any) bool {
+	names, ok := required.([]any)
+	if !ok {
+		return false
+	}
+	for _, name := range names {
+		name, ok := name.(string)
+		if !ok || properties[name] == nil {
+			return false
 		}
 	}
 	return true

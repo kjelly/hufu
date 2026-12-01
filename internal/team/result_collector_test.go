@@ -678,3 +678,64 @@ func TestResultCollectionTextRequestCompatibility(t *testing.T) {
 		})
 	}
 }
+
+// Reproduce a location with only one field in the text collection channel.
+func TestResultCollectionTextRequestIncludesFieldDependencies(t *testing.T) {
+	const schema = `{
+		"type":"object","required":["observations"],
+		"properties":{"observations":{"type":"array","items":{
+			"type":"object","properties":{"position":{"type":"integer"},"version":{"type":"string"}},
+			"dependentRequired":{"position":["version"],"version":["position"]}
+		}}}
+	}`
+	const invalid = `{"status":"success","summary":"checked","structured_payload":{"observations":[{"version":"current"}]}}`
+	const corrected = `{"status":"success","summary":"checked","structured_payload":{"observations":[{},{"position":7,"version":"current"}]}}`
+
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			_, _ = fmt.Fprint(w, `{"model":"test","parameters":"num_ctx 131072","model_info":{"general.architecture":"qwen2","qwen2.context_length":131072},"capabilities":["completion"]}`)
+			return
+		}
+		var request map[string]any
+		if err := json.UnmarshalRead(r.Body, &request); err != nil {
+			t.Error(err)
+			http.Error(w, "invalid fixture request", http.StatusBadRequest)
+			return
+		}
+		messages := fmt.Sprint(request["messages"])
+		if !strings.Contains(messages, `"dependentRequired":{"position":["version"],"version":["position"]}`) {
+			t.Error("collector request omitted the field dependencies")
+		}
+		reply := invalid
+		if calls.Add(1) > 1 {
+			if !strings.Contains(messages, "format_diagnostic") || !strings.Contains(messages, "position") {
+				t.Error("collector repair request omitted the rejection")
+			}
+			reply = corrected
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprintf(w, "data: {\"id\":\"collection\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"test\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":%q},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", reply)
+	}))
+	t.Cleanup(server.Close)
+
+	compiled := compileFixtureJSONSchema(t, "paired-observations", schema)
+	ref := compiled.ref(true)
+	c, item, ctx, receipt := resultCollectionTaskFixture(t, server.URL+"/v1", true, func(spec *TodoSpec) {
+		spec.ResultContract = &ref
+	}, func(c *Coordinator) {
+		c.session.ResultContracts = map[string]*CompiledResultContract{compiled.ID: compiled}
+		c.session.Config.CollectorResponseChannel = agent.CollectorResponseTextJSON
+	})
+	if err := c.collectReturnedWork(ctx, c.session.Agents[item.Agent], receipt, "complete work report", "analyze the supplied evidence"); err != nil {
+		t.Fatal(err)
+	}
+	current := todoByID(t, c, item.ID)
+	checkpoint := current.ExecutionReceipt.ResultCollection
+	if calls.Load() != 2 || checkpoint.State != ResultCollectionCommitted || checkpoint.TurnsUsed != 2 {
+		t.Fatalf("expected one rejection and one accepted repair, calls=%d checkpoint=%+v", calls.Load(), checkpoint)
+	}
+	if err := c.collectWorkResult(ctx, c.session.Agents[item.Agent], checkpoint); err != nil || calls.Load() != 2 {
+		t.Fatalf("replaying the committed result called the model or failed: calls=%d err=%v", calls.Load(), err)
+	}
+}

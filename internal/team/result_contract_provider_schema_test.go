@@ -225,3 +225,25 @@ func TestProviderResultSchemaDoesNotClosePatternProperties(t *testing.T) {
 		t.Fatalf("projection narrowed a valid pattern-property input: %v", err)
 	}
 }
+
+func TestResultGuidanceKeepsDependenciesBetweenVisibleProperties(t *testing.T) {
+	t.Parallel()
+	const raw = `{
+		"type":"object",
+		"properties":{"position":{"type":"integer"},"version":{"type":"string"},"name":{"type":"string"}},
+		"dependentRequired":{"position":["version"],"version":["position","receipt"],"receipt":["name"]}
+	}`
+	schema, err := decodeResultContractJSON([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := schema.(map[string]any)
+	guidance := projectResultGuidanceSchema(root)
+	dependencies, err := json.Marshal(guidance["dependentRequired"])
+	if err != nil || string(dependencies) != `{"position":["version"]}` {
+		t.Fatalf("guidance dependencies = %s, err=%v", dependencies, err)
+	}
+	if projectProviderResultSchema(root)["dependentRequired"] != nil {
+		t.Fatal("field dependencies leaked into the portable schema")
+	}
+}
