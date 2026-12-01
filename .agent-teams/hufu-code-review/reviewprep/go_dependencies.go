@@ -13,8 +13,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-
-	"golang.org/x/mod/modfile"
 )
 
 func declaredGoSymbols(filename string, data []byte) map[string]struct{} {
@@ -509,18 +507,7 @@ func (s *reviewSourceSnapshot) addSnapshotRootReplacementPaths(selectedDirs, roo
 		if err != nil {
 			continue
 		}
-		var replacements []*modfile.Replace
-		if filepath.Base(filename) == "go.work" {
-			if file, err := modfile.ParseWork(filename, data, nil); err == nil {
-				replacements = file.Replace
-			}
-		} else if file, err := modfile.Parse(filename, data, nil); err == nil {
-			replacements = file.Replace
-		}
-		for _, replacement := range replacements {
-			if replacement.New.Version != "" {
-				continue
-			}
+		for _, replacement := range snapshotLocalGoReplacements(string(data)) {
 			destination, err := frozenGoPath(root, filepath.Dir(filename), replacement.New.Path)
 			if err != nil {
 				continue
@@ -531,6 +518,92 @@ func (s *reviewSourceSnapshot) addSnapshotRootReplacementPaths(selectedDirs, roo
 			}
 		}
 	}
+}
+
+// Read only local replacement directives for the candidate filter. The Go
+// command validates the configuration and resolves effective replacements.
+func snapshotLocalGoReplacements(data string) []goModuleReplacement {
+	var replacements []goModuleReplacement
+	var block string
+	for _, line := range strings.Split(data, "\n") {
+		fields := snapshotGoConfigFields(line)
+		switch {
+		case len(fields) == 0:
+			continue
+		case block != "":
+			if fields[0] == ")" {
+				block = ""
+				continue
+			}
+			if block != "replace" {
+				continue
+			}
+		case len(fields) == 2 && fields[1] == "(":
+			block = fields[0]
+			continue
+		case fields[0] == "replace":
+			fields = fields[1:]
+		default:
+			continue
+		}
+		// The old side can include a version. A version on the new side
+		// identifies a module replacement and cannot point into the snapshot.
+		if (len(fields) != 3 && len(fields) != 4) || fields[len(fields)-2] != "=>" {
+			continue
+		}
+		importPath := snapshotGoConfigValue(fields[0])
+		directory := snapshotGoConfigValue(fields[len(fields)-1])
+		slashPath := filepath.ToSlash(directory)
+		if importPath != "" && (filepath.IsAbs(directory) || slashPath == "." || slashPath == ".." ||
+			strings.HasPrefix(slashPath, "./") || strings.HasPrefix(slashPath, "../")) {
+			replacements = append(replacements, goModuleReplacement{
+				Old: goModuleVersion{Path: importPath},
+				New: goModuleVersion{Path: directory},
+			})
+		}
+	}
+	return replacements
+}
+
+func snapshotGoConfigFields(line string) []string {
+	var fields []string
+	for {
+		line = strings.TrimLeft(line, " \t\r")
+		if line == "" || strings.HasPrefix(line, "//") {
+			return fields
+		}
+		end := 1
+		switch line[0] {
+		case '"', '`':
+			quoted, err := strconv.QuotedPrefix(line)
+			if err != nil {
+				return nil
+			}
+			end = len(quoted)
+		case '(', ')', '[', ']', '{', '}', ',':
+		default:
+			end = len(line)
+			if next := strings.IndexAny(line, " \t\r\"`()[]{},"); next >= 0 {
+				end = next
+			}
+			if comment := strings.Index(line[:end], "//"); comment >= 0 {
+				end = comment
+			}
+		}
+		fields = append(fields, line[:end])
+		line = line[end:]
+	}
+}
+
+func snapshotGoConfigValue(field string) string {
+	if strings.HasPrefix(field, "\"") {
+		value, _ := strconv.Unquote(field)
+		return value
+	}
+	if strings.ContainsAny(field, "\"'`") {
+		return ""
+	}
+	return field
 }
 
 func mayImportSelectedPackage(imported string, suffixes, rootPaths map[string]bool) bool {
