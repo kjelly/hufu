@@ -114,6 +114,48 @@ func TestSnapshotGoTestsSelectActiveDirectImportersAcrossModules(t *testing.T) {
 	}
 }
 
+func TestSnapshotGoTestsSelectModuleRootImporters(t *testing.T) {
+	for _, mode := range []string{"workspace_member", "module_replacement", "workspace_replacement"} {
+		t.Run(mode, func(t *testing.T) {
+			root := t.TempDir()
+			writeFile(t, filepath.Join(root, "target/go.mod"), "module example.test/target\n\ngo 1.22\n")
+			writeFile(t, filepath.Join(root, "target/target.go"), "package target\nconst Value = 42\n")
+			callerMod := "module example.test/caller\n\ngo 1.22\n"
+			importPath := "example.test/target"
+			switch mode {
+			case "workspace_member":
+				writeFile(t, filepath.Join(root, "go.work"), "go 1.22\nuse (\n./target\n./caller\n)\n")
+			case "module_replacement", "workspace_replacement":
+				importPath = "example.test/alias"
+				callerMod += "require example.test/alias v0.0.0\n"
+				if mode == "module_replacement" {
+					callerMod += "replace example.test/alias => ../target\n"
+				} else {
+					writeFile(t, filepath.Join(root, "go.work"), "go 1.22\nuse ./caller\nreplace example.test/alias v0.0.0 => ./target\n")
+				}
+			}
+			writeFile(t, filepath.Join(root, "caller/go.mod"), callerMod)
+			writeFile(t, filepath.Join(root, "caller/caller.go"), "package caller\nimport \""+importPath+"\"\nconst Value = target.Value\n")
+			writeFile(t, filepath.Join(root, "unrelated/go.mod"), "module example.test/unrelated\n\ngo 1.22\nreplace example.test/other => ../decoy\n")
+			writeFile(t, filepath.Join(root, "unrelated/other.go"), "package unrelated\nimport (\n_ \"fmt\"\n_ \"example.test/other\"\n)\n")
+			writeFile(t, filepath.Join(root, "decoy/go.mod"), "module example.test/decoy\n\ngo 1.22\n")
+
+			snapshot := &reviewSourceSnapshot{root: root, identity: &repositorySnapshotManifest{}}
+			plan, err := snapshot.planSnapshotGoTests([]string{"target/target.go"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(plan.importers) != 1 || len(plan.importers["caller"]) != 1 || len(plan.importers["caller"][importPath]) != 1 {
+				t.Fatalf("expected only caller of %s as candidate, got %v", importPath, plan.importers)
+			}
+			got, err := runSnapshotGoTests(t.Context(), snapshot, snapshotGoTestTargets{plan: plan}, nil, filepath.Join(t.TempDir(), "full.log"), defaultGoTestLimits())
+			if err != nil || !got.Completed || !got.Passed || !slices.Equal(got.Packages, []string{"./caller", "./target"}) {
+				t.Fatalf("Go test verification = %+v, error = %v", got, err)
+			}
+		})
+	}
+}
+
 func TestSnapshotGoTestsKeepDirectImportersInStandaloneModulesWithSamePath(t *testing.T) {
 	root := t.TempDir()
 	for _, module := range []string{"first", "second"} {

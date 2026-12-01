@@ -7,6 +7,7 @@ import (
 	jsonv1 "encoding/json"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -393,6 +394,11 @@ func TestSnapshotCoverageLoadsVerifiedInventory(t *testing.T) {
 			valid := mode == "reference" || mode == "legacy"
 			if (err == nil) != valid {
 				t.Fatalf("coverage=%+v err=%v", coverage, err)
+			}
+			if mode == "traversal" {
+				if invalid, ok := errors.AsType[hex.InvalidByteError](err); !ok || invalid != '.' {
+					t.Fatalf("expected digest decoding to reject '.', got %v", err)
+				}
 			}
 			if valid && (len(coverage.Excluded) != 1 || len(coverage.Uncompleted) != 1 || len(coverage.Expected) != 1 || coverage.Uncompleted[0].Path != "code.go") {
 				t.Fatalf("inventory membership lost: %+v", coverage)

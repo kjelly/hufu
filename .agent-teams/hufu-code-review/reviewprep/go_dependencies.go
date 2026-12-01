@@ -13,6 +13,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"golang.org/x/mod/modfile"
 )
 
 func declaredGoSymbols(filename string, data []byte) map[string]struct{} {
@@ -284,6 +286,9 @@ func (s *reviewSourceSnapshot) ensureGoIndex() error {
 		if walkErr != nil {
 			return walkErr
 		}
+		if !entry.IsDir() && (entry.Name() == "go.mod" || entry.Name() == "go.work") {
+			s.goModuleConfigs = append(s.goModuleConfigs, current)
+		}
 		if entry.IsDir() || filepath.Ext(entry.Name()) != ".go" || entry.Type()&os.ModeSymlink != 0 {
 			return nil
 		}
@@ -407,11 +412,13 @@ func matchesSnapshotGoBuild(root string, entry goSnapshotIndexEntry) (bool, erro
 }
 
 func (s *reviewSourceSnapshot) snapshotDirectImportCandidates(selected, directories map[string]bool) (map[string]map[string][]goSnapshotIndexEntry, error) {
-	// Local replacements can change a frozen module's import prefix. The
-	// package suffix relative to that module is still stable.
-	suffixes, primary := make(map[string]bool), make(map[string]map[string]bool)
+	// A replacement preserves a non-root package's suffix. For module
+	// roots, use the declared module paths and the local replacement aliases.
+	suffixes := make(map[string]bool)
+	rootDirs, rootPaths := make(map[string]bool), make(map[string]bool)
+	primary := make(map[string]map[string]bool)
 	for dir := range selected {
-		root, _ := s.goModule(dir)
+		root, modulePath := s.goModule(dir)
 		if root == "" || !directories[dir] {
 			continue
 		}
@@ -422,7 +429,8 @@ func (s *reviewSourceSnapshot) snapshotDirectImportCandidates(selected, director
 			primary[root][owner] = true
 		}
 		if dir == root {
-			suffixes[""] = true
+			rootDirs[dir] = true
+			rootPaths[modulePath] = true
 		} else {
 			prefix := root + "/"
 			if root == "." {
@@ -430,6 +438,9 @@ func (s *reviewSourceSnapshot) snapshotDirectImportCandidates(selected, director
 			}
 			suffixes["/"+strings.TrimPrefix(dir, prefix)] = true
 		}
+	}
+	if len(rootPaths) > 0 {
+		s.addSnapshotRootReplacementPaths(rootDirs, rootPaths)
 	}
 	importers := make(map[string]map[string][]goSnapshotIndexEntry)
 	for _, entry := range s.goIndex {
@@ -452,7 +463,7 @@ func (s *reviewSourceSnapshot) snapshotDirectImportCandidates(selected, director
 				}
 				break
 			}
-			if !mayImportSelectedPackage(imported, suffixes) {
+			if !mayImportSelectedPackage(imported, suffixes, rootPaths) {
 				continue
 			}
 			// Ignore inactive files immediately. Report a constraint error
@@ -473,13 +484,65 @@ func isExcludedTestDirectory(dir string) bool {
 	return strings.Contains("/"+dir+"/", "/vendor/") || strings.Contains("/"+dir+"/", "/testdata/")
 }
 
-func mayImportSelectedPackage(imported string, suffixes map[string]bool) bool {
+// Collect possible aliases without starting Go or validating any workspace.
+// The frozen resolver checks which replacements actually apply to each caller.
+func (s *reviewSourceSnapshot) addSnapshotRootReplacementPaths(selectedDirs, rootPaths map[string]bool) {
+	root, err := filepath.EvalSymlinks(s.root)
+	if err != nil {
+		return
+	}
+	for _, filename := range s.goModuleConfigs {
+		rel, err := filepath.Rel(s.root, filename)
+		if err != nil {
+			continue
+		}
+		filename = filepath.Join(root, rel)
+		resolved, err := frozenGoPath(root, root, filename)
+		if err != nil {
+			continue
+		}
+		info, err := os.Stat(resolved)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		data, err := os.ReadFile(resolved)
+		if err != nil {
+			continue
+		}
+		var replacements []*modfile.Replace
+		if filepath.Base(filename) == "go.work" {
+			if file, err := modfile.ParseWork(filename, data, nil); err == nil {
+				replacements = file.Replace
+			}
+		} else if file, err := modfile.Parse(filename, data, nil); err == nil {
+			replacements = file.Replace
+		}
+		for _, replacement := range replacements {
+			if replacement.New.Version != "" {
+				continue
+			}
+			destination, err := frozenGoPath(root, filepath.Dir(filename), replacement.New.Path)
+			if err != nil {
+				continue
+			}
+			dir, err := filepath.Rel(root, destination)
+			if err == nil && selectedDirs[filepath.ToSlash(dir)] {
+				rootPaths[replacement.Old.Path] = true
+			}
+		}
+	}
+}
+
+func mayImportSelectedPackage(imported string, suffixes, rootPaths map[string]bool) bool {
 	switch imported {
 	case "C", "all", "cmd", "std", "tool":
 		return false
 	}
 	if strings.HasPrefix(imported, ".") || strings.Contains(imported, "...") {
 		return false
+	}
+	if rootPaths[imported] {
+		return true
 	}
 	for suffix := range suffixes {
 		if len(imported) > len(suffix) && strings.HasSuffix(imported, suffix) {

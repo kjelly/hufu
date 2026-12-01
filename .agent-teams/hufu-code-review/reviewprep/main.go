@@ -346,6 +346,7 @@ type reviewSourceSnapshot struct {
 	revision            string
 	baseRevision        string
 	goIndex             []goSnapshotIndexEntry
+	goModuleConfigs     []string
 	goIndexErr          error
 	goIndexReady        bool
 	goPackagePaths      map[string]string
