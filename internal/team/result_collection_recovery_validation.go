@@ -25,7 +25,7 @@ func (c *Coordinator) prepareRecoveryValidation() error {
 	if err != nil {
 		return err
 	}
-	c.controlDecisions, err = control.New(control.Merge(session.GlobalControlDecisions, session.Config.ControlDecisions).PolicyOnly(), utils.RedactSecrets, control.WithRuntimeConfig(shared), control.WithSidecarGenerator(resolver.generator))
+	c.controlDecisions, err = control.New(session.EffectiveControlDecisions(), utils.RedactSecrets, control.WithRuntimeConfig(shared), control.WithSidecarGenerator(resolver.generator), control.WithPointSidecarModel(control.GuardReviewer, c.guardModel))
 	if err != nil {
 		return err
 	}

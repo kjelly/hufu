@@ -24,8 +24,10 @@ decision-runtime:
     # api-key-env: SYSTEMONE_API_KEY
 ```
 
-按欄位解析：entry 明訂值 > team > project > global > 既有預設。System One
+按欄位解析：entry / point override > team > project > global > 既有預設。System One
 模型不可省略；endpoint 必須支援 System One 協定。模型名稱不決定 API 協定。
+若只填寫 `decision-runtime.systemone` 子區塊而省略 `backend`，會推論為 `systemone`；
+同時填寫 `systemone` 與 `sidecar` 子區塊且省略 `backend` 時會 fail closed。
 `backend: sidecar` 使用原有角色 sidecar 設定，不繼承 System One 欄位。
 一般生成、摘要與理由仍使用其原本模型設定。Sidecar 的 timeout 可獨立設定，
 不會套用 inactive System One timeout：
@@ -37,8 +39,37 @@ decision-runtime:
     timeout: 20s
 ```
 
-所有 `runtime_*` choice 都繼承共用 transport；新增名稱不需加入既有四種控制點
-的名稱映射。該映射只處理原有 mode／confidence 政策。
+所有 `runtime_*` choice（包含 `runtime_browser_page`、`runtime_judge`、
+`runtime_plan_review` 等）都繼承共用 `decision-runtime` transport；新增名稱不需加入既有四種控制點
+的名稱映射。該映射只處理原有 `mode`／`min-confidence` 及 per-point override 政策。
+
+### Per-point 覆寫與診斷
+
+需要為特定控制點指定不同連線設定時，可在 `control-decisions.points.<point>` 明確宣告
+`backend`、`model`、`endpoint`、`api-key-env` 或 `timeout`：
+
+```yaml
+decision-runtime:
+  backend: systemone
+  systemone:
+    model: ollama/clef:cloud
+    endpoint: http://127.0.0.1:11434/v1/systemone
+    timeout: 20s
+
+control-decisions:
+  mode: active
+  points:
+    agent-matcher:
+      backend: sidecar
+      timeout: 10s
+    guard-reviewer:
+      min-confidence: 0.99
+```
+
+- 有效 backend 為 `sidecar` 的控制點不得設定 `endpoint`、`api-key-env` 或 per-point `min-confidence`（載入／建構時直接拒絕）。
+- 即使 `mode` 為 `off`（預設），只要共用有效 backend 為 `systemone`，`points.<point>.min-confidence` 仍會套用並釘選進 policy snapshot。
+- **切勿將 `control-decisions.mode: active` 誤解為「所有 runtime 決策都會改用 systemone」**：`mode: active` 只影響四個 control points 的啟用與未設共用 backend 時的預設，其餘 `runtime_*` 決策仍遵循 `decision-runtime`。
+- 可透過 `--dry-run`（含 `--output json`）、`hufu team explain`、`hufu inspect control-decisions` 與 `--report` 檢視有效 `backend`、`model`、`timeout` 及各欄位 `sources`。
 
 ## 舊 control-decisions 相容性
 

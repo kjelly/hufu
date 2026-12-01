@@ -5,12 +5,17 @@ package team
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
 	"github.com/kjelly/hufu/internal/agent"
 	"github.com/kjelly/hufu/internal/config"
+	"github.com/kjelly/hufu/internal/decisionrt/catalog"
+	"github.com/kjelly/hufu/internal/decisionrt/control"
+	"github.com/kjelly/hufu/internal/decisionrt/settings"
 	"github.com/kjelly/hufu/internal/execution"
+	"github.com/kjelly/hufu/internal/utils"
 )
 
 type DryRunAgentInfo struct {
@@ -53,6 +58,29 @@ type DryRunResult struct {
 	// route, the worker default when the team sets one.
 	WorkerRoute           string
 	WorkerRouteCandidates []string
+	DecisionRuntime       *DryRunDecisionRuntime
+}
+
+// DryRunDecisionPoint describes one control point's resolved policy and transport.
+type DryRunDecisionPoint struct {
+	Point         control.Point      `json:"point"`
+	Mode          control.Mode       `json:"mode"`
+	MinConfidence *float64           `json:"min_confidence,omitempty"`
+	Transport     settings.Transport `json:"transport"`
+}
+
+// DryRunDecisionPrimitive describes one catalog decision primitive's resolved transport.
+type DryRunDecisionPrimitive struct {
+	Name      string             `json:"name"`
+	Transport settings.Transport `json:"transport"`
+}
+
+// DryRunDecisionRuntime projects effective shared, control-point, and primitive
+// decision transports for dry-run and diagnostic surfaces.
+type DryRunDecisionRuntime struct {
+	Shared     settings.Transport        `json:"shared"`
+	Points     []DryRunDecisionPoint     `json:"points,omitempty"`
+	Primitives []DryRunDecisionPrimitive `json:"primitives,omitempty"`
 }
 
 // DryRunCoordinatorParams is the resolved configuration a preview needs to
@@ -99,6 +127,23 @@ func NewDryRunCoordinator(params DryRunCoordinatorParams) (*Coordinator, error) 
 	}
 	c.executionRegistry = newExecutionRegistryFor(c)
 	c.SetExecutionProfile(params.Profile)
+	decisionSidecars := &decisionSidecarResolver{defaultModel: params.RoleModels.Sidecar}
+	decisionConfig, err := session.ResolveDecisionRuntime()
+	if err != nil {
+		return nil, fmt.Errorf("resolve decision runtime: %w", err)
+	}
+	primitiveService, err := catalog.New(session.Config.DecisionPrimitives, catalog.WithRuntimeConfig(decisionConfig), catalog.WithSidecarGenerator(decisionSidecars.generator))
+	if err != nil {
+		return nil, err
+	}
+	controlService, err := control.New(session.EffectiveControlDecisions(), utils.RedactSecrets, control.WithRuntimeConfig(decisionConfig), control.WithSidecarGenerator(decisionSidecars.generator), control.WithPointSidecarModel(control.GuardReviewer, params.RoleModels.Guard))
+	if err != nil {
+		return nil, err
+	}
+	c.decisionPrimitives = primitiveService
+	c.controlDecisions = controlService
+	c.decisionSidecars = decisionSidecars
+	decisionSidecars.bind(c)
 	// Routes are bound before the policy snapshot, which pins them.
 	if err := c.bindExecutionRoutes(); err != nil {
 		return nil, err
@@ -165,6 +210,11 @@ func (c *Coordinator) DryRun(ctx context.Context, userPrompt string) (*DryRunRes
 
 	if c.session != nil {
 		result.ContractFindings = LintTeamContracts(c.session)
+		decisionRuntime, err := c.BuildDecisionRuntimeSummary()
+		if err != nil {
+			return nil, err
+		}
+		result.DecisionRuntime = decisionRuntime
 	}
 
 	// Dry-run is LLM-free, so it lists available skills without pretending to
@@ -226,6 +276,188 @@ func (c *Coordinator) DryRun(ctx context.Context, userPrompt string) (*DryRunRes
 	c.report(c.newEvent("done").withAgent("coordinator").withMessage("dry-run complete (no LLM calls)").withTodoID(CoordTodoID))
 
 	return result, nil
+}
+
+// BuildDecisionRuntimeSummary resolves the effective shared, per-point, and
+// primitive decision transports without contacting any backend.
+func (c *Coordinator) BuildDecisionRuntimeSummary() (*DryRunDecisionRuntime, error) {
+	if c == nil || c.session == nil {
+		return nil, nil
+	}
+	return buildDecisionRuntimeSummary(c.session, c.sidecarModel, c.guardModel, c.controlDecisions, c.decisionPrimitives, false)
+}
+
+// ExplainDecisionRuntime projects the team's own decision-runtime,
+// control-decisions, and decision-primitives configuration for `hufu team explain`.
+func (s *TeamSession) ExplainDecisionRuntime() (*DryRunDecisionRuntime, error) {
+	if s == nil {
+		return nil, nil
+	}
+	return buildDecisionRuntimeSummary(s, s.Config.SidecarModel, s.Config.GuardModel, nil, nil, true)
+}
+
+func buildDecisionRuntimeSummary(session *TeamSession, sidecarModel, guardModel string, controlService *control.Service, primitiveService *catalog.Service, allowInherited bool) (*DryRunDecisionRuntime, error) {
+	if session == nil {
+		return nil, nil
+	}
+	sharedCfg, err := session.ResolveDecisionRuntime()
+	if err != nil {
+		return nil, err
+	}
+	mergedControl := session.EffectiveControlDecisions()
+	hasControl, hasPointOverride := detectControlPolicyPresence(mergedControl, controlService)
+	hasShared := sharedCfg.Backend != "" || sharedCfg.SystemOne != (settings.SystemOne{}) || sharedCfg.Sidecar != (settings.Sidecar{})
+	if !hasShared && !hasControl && !hasPointOverride && len(session.Config.DecisionPrimitives) == 0 {
+		return nil, nil
+	}
+	resolveShared := sharedCfg
+	if allowInherited {
+		resolveShared = withInheritedPlaceholderModel(resolveShared, false)
+	}
+	sharedTransport, err := settings.Resolve(resolveShared, settings.Transport{}, control.BackendSidecar)
+	if err != nil {
+		return nil, err
+	}
+	if sharedTransport.Backend == control.BackendSidecar && sharedTransport.Model == "" && sidecarModel != "" {
+		sharedTransport.Model = sidecarModel
+	}
+	summary := &DryRunDecisionRuntime{Shared: sharedTransport}
+	for _, point := range control.Points() {
+		entry, include, err := buildControlPointSummaryEntry(point, mergedControl, resolveShared, hasControl, allowInherited, sidecarModel, guardModel, controlService)
+		if err != nil {
+			return nil, err
+		}
+		if include {
+			summary.Points = append(summary.Points, entry)
+		}
+	}
+	summary.Primitives = buildPrimitiveSummaryEntries(session, sharedCfg, primitiveService, allowInherited)
+	return summary, nil
+}
+
+func detectControlPolicyPresence(mergedControl control.Config, controlService *control.Service) (hasControl, hasPointOverride bool) {
+	hasControl = (controlService != nil && controlService.Enabled()) || mergedControl.Mode != "" || mergedControl.MinConfidence != nil
+	for _, point := range control.Points() {
+		pointCfg := mergedControl.Points[point]
+		if pointCfg.Mode != "" || pointCfg.MinConfidence != nil || pointCfg.HasTransport() {
+			hasPointOverride = true
+			if pointCfg.Mode == control.ModeActive {
+				hasControl = true
+			}
+		}
+	}
+	return hasControl, hasPointOverride
+}
+
+func withInheritedPlaceholderModel(cfg settings.Config, forceSystemOne bool) settings.Config {
+	if cfg.SystemOne.Model != "" {
+		return cfg
+	}
+	backend, _, err := cfg.EffectiveBackend(control.BackendSidecar)
+	if err != nil {
+		return cfg
+	}
+	allowForce := forceSystemOne && cfg.Backend == "" && cfg.Sidecar == (settings.Sidecar{})
+	if backend != control.BackendSystemOne && !allowForce {
+		return cfg
+	}
+	cloned := cfg.Clone()
+	cloned.SystemOne.Model = "(inherited)"
+	if cloned.Sources == nil {
+		cloned.Sources = make(map[string]string)
+	}
+	cloned.Sources["systemone.model"] = "inherited"
+	return cloned
+}
+
+func buildControlPointSummaryEntry(point control.Point, mergedControl control.Config, resolveShared settings.Config, hasControl, allowInherited bool, sidecarModel, guardModel string, controlService *control.Service) (DryRunDecisionPoint, bool, error) {
+	pointCfg := mergedControl.Points[point]
+	mode := resolveControlPointMode(point, pointCfg, mergedControl, controlService)
+	if !hasControl && !pointCfg.HasTransport() && pointCfg.MinConfidence == nil && mode == control.ModeOff {
+		return DryRunDecisionPoint{}, false, nil
+	}
+	effectiveControl := mergedControl
+	if mode == control.ModeActive && pointCfg.Mode == "" {
+		pointCfg.Mode = control.ModeActive
+		effectiveControl.Points = maps.Clone(mergedControl.Points)
+		if effectiveControl.Points == nil {
+			effectiveControl.Points = make(map[control.Point]control.PointConfig)
+		}
+		effectiveControl.Points[point] = pointCfg
+	}
+	ptCfg := resolveShared
+	if allowInherited && pointCfg.Model == "" {
+		forceSystemOne := pointCfg.Backend == control.BackendSystemOne ||
+			(pointCfg.Backend == "" && (mode == control.ModeActive || pointCfg.Endpoint != "" || pointCfg.APIKeyEnv != "" || pointCfg.MinConfidence != nil))
+		ptCfg = withInheritedPlaceholderModel(ptCfg, forceSystemOne)
+	}
+	pt, err := effectiveControl.ResolvePointTransport(point, ptCfg)
+	if err != nil {
+		return DryRunDecisionPoint{}, false, err
+	}
+	if pt.Backend == control.BackendSidecar && pt.Model == "" {
+		if point == control.GuardReviewer && guardModel != "" {
+			pt.Model = guardModel
+		} else if sidecarModel != "" {
+			pt.Model = sidecarModel
+		}
+	}
+	entry := DryRunDecisionPoint{Point: point, Mode: mode, Transport: pt}
+	if pt.Backend == control.BackendSystemOne {
+		threshold := resolveControlPointMinConfidence(point, pointCfg, mergedControl, controlService)
+		entry.MinConfidence = &threshold
+	}
+	return entry, true, nil
+}
+
+func resolveControlPointMode(point control.Point, pointCfg control.PointConfig, mergedControl control.Config, controlService *control.Service) control.Mode {
+	if controlService != nil {
+		return controlService.Mode(point)
+	}
+	if pointCfg.Mode != "" {
+		return pointCfg.Mode
+	}
+	if mergedControl.Mode != "" {
+		return mergedControl.Mode
+	}
+	return control.ModeOff
+}
+
+func resolveControlPointMinConfidence(point control.Point, pointCfg control.PointConfig, mergedControl control.Config, controlService *control.Service) float64 {
+	if controlService != nil {
+		return controlService.MinConfidence(point)
+	}
+	if pointCfg.MinConfidence != nil {
+		return *pointCfg.MinConfidence
+	}
+	if mergedControl.MinConfidence != nil {
+		return *mergedControl.MinConfidence
+	}
+	return 0
+}
+
+func buildPrimitiveSummaryEntries(session *TeamSession, sharedCfg settings.Config, primitiveService *catalog.Service, allowInherited bool) []DryRunDecisionPrimitive {
+	if primitiveService == nil && len(session.Config.DecisionPrimitives) > 0 {
+		svcOpts := []catalog.ServiceOption{catalog.WithRuntimeConfig(sharedCfg), catalog.ValidationOnly()}
+		if allowInherited {
+			svcOpts = append(svcOpts, catalog.AllowInheritedTransport())
+		}
+		if svc, svcErr := catalog.New(session.Config.DecisionPrimitives, svcOpts...); svcErr == nil {
+			primitiveService = svc
+		}
+	}
+	if primitiveService == nil {
+		return nil
+	}
+	transports := primitiveService.Transports()
+	result := make([]DryRunDecisionPrimitive, 0, len(transports))
+	for _, name := range slices.Sorted(maps.Keys(transports)) {
+		result = append(result, DryRunDecisionPrimitive{
+			Name:      name,
+			Transport: transports[name],
+		})
+	}
+	return result
 }
 
 func (c *Coordinator) validateDryRunExecutionPolicy() error {

@@ -104,3 +104,70 @@ func TestTransportProvenanceSurvivesRedaction(t *testing.T) {
 		t.Fatal("transport provenance changed during journal redaction")
 	}
 }
+
+func TestEffectiveBackendImplicitSubblocksAndExplicitSources(t *testing.T) {
+	tests := []struct {
+		name        string
+		cfg         Config
+		explicit    Transport
+		wantBackend string
+		wantModel   string
+		wantSource  string
+		wantErr     bool
+	}{
+		{
+			name:        "implicit systemone model without backend",
+			cfg:         Config{SystemOne: SystemOne{Model: "clef"}}.WithSource("project"),
+			wantBackend: "systemone",
+			wantModel:   "clef",
+			wantSource:  "project",
+		},
+		{
+			name:    "implicit systemone timeout without model fails closed",
+			cfg:     Config{SystemOne: SystemOne{Timeout: 20 * time.Second}}.WithSource("project"),
+			wantErr: true,
+		},
+		{
+			name:        "implicit sidecar timeout without backend",
+			cfg:         Config{Sidecar: Sidecar{Timeout: 10 * time.Second}}.WithSource("team"),
+			wantBackend: "sidecar",
+			wantSource:  "team",
+		},
+		{
+			name:    "both systemone and sidecar without backend fails closed",
+			cfg:     Config{SystemOne: SystemOne{Model: "clef"}, Sidecar: Sidecar{Timeout: 10 * time.Second}},
+			wantErr: true,
+		},
+		{
+			name: "explicit transport preserves custom source labels",
+			cfg:  Config{Backend: "systemone", SystemOne: SystemOne{Model: "shared"}}.WithSource("global"),
+			explicit: Transport{
+				Backend: "sidecar",
+				Model:   "point-sidecar",
+				Timeout: 7 * time.Second,
+				Sources: map[string]string{
+					"backend": "team:control-decisions.points.agent-matcher.backend",
+					"model":   "team:control-decisions.points.agent-matcher.model",
+					"timeout": "team:control-decisions.points.agent-matcher.timeout",
+				},
+			},
+			wantBackend: "sidecar",
+			wantModel:   "point-sidecar",
+			wantSource:  "team:control-decisions.points.agent-matcher.backend",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := Resolve(tc.cfg, tc.explicit, "sidecar")
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("got=%+v err=%v wantErr=%v", got, err, tc.wantErr)
+			}
+			if err != nil {
+				return
+			}
+			if got.Backend != tc.wantBackend || got.Model != tc.wantModel || got.Sources["backend"] != tc.wantSource {
+				t.Fatalf("got=%+v want backend=%q model=%q source=%q", got, tc.wantBackend, tc.wantModel, tc.wantSource)
+			}
+		})
+	}
+}

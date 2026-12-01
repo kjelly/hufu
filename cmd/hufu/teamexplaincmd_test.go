@@ -168,3 +168,110 @@ func TestRunTeamExplain_PerformsNoModelCall(t *testing.T) {
 		t.Fatal("runTeamExplain() error = nil, want unknown-preset compile failure")
 	}
 }
+
+func TestRunTeamExplain_ShowsDecisionRuntimeAndDeprecatedTransportWarning(t *testing.T) {
+	dir := t.TempDir()
+	manifest := `name: explain-decision
+control-decisions:
+  model: legacy-clef
+  timeout: 15s
+  mode: active
+  points:
+    agent-matcher:
+      backend: sidecar
+      timeout: 7s
+`
+	writeExplainAgentFile(t, dir, "team.yaml", manifest)
+	writeExplainAgentFile(t, dir, "developer.md", "---\nrole: worker\n---\nWork.\n")
+
+	teamExplainFormat = "text"
+	textOut, err := runTeamExplainCaptured(t, []string{dir})
+	if err != nil {
+		t.Fatalf("text explain error = %v", err)
+	}
+	for _, want := range []string{
+		"Decision runtime",
+		"backend=systemone model=legacy-clef",
+		"point agent-matcher: mode=active backend=sidecar timeout=7s",
+		"control-decisions transport fields are deprecated",
+	} {
+		if !strings.Contains(textOut, want) {
+			t.Errorf("text output missing %q:\n%s", want, textOut)
+		}
+	}
+
+	teamExplainFormat = "json"
+	t.Cleanup(func() { teamExplainFormat = "text" })
+	jsonOut, err := runTeamExplainCaptured(t, []string{dir})
+	if err != nil {
+		t.Fatalf("json explain error = %v", err)
+	}
+	var projection explainOutput
+	if err := json.Unmarshal([]byte(jsonOut), &projection); err != nil {
+		t.Fatal(err)
+	}
+	if projection.DecisionRuntime == nil || projection.DecisionRuntime.Shared.Model != "legacy-clef" || len(projection.DecisionRuntime.Points) != 4 {
+		t.Fatalf("decision_runtime projection = %#v", projection.DecisionRuntime)
+	}
+	foundDeprecation := false
+	for _, d := range projection.Diagnostics {
+		if d.Code == "deprecated_control_decisions_transport" {
+			foundDeprecation = true
+		}
+	}
+	if !foundDeprecation {
+		t.Fatalf("diagnostics missing deprecated_control_decisions_transport: %+v", projection.Diagnostics)
+	}
+}
+
+func TestRunTeamExplain_InheritedSystemOneWithModeOffPointThreshold(t *testing.T) {
+	dir := t.TempDir()
+	manifest := `name: explain-mode-off-threshold
+control-decisions:
+  points:
+    guard-reviewer:
+      min-confidence: 0.99
+`
+	writeExplainAgentFile(t, dir, "team.yaml", manifest)
+	writeExplainAgentFile(t, dir, "developer.md", "---\nrole: worker\n---\nWork.\n")
+
+	teamExplainFormat = "text"
+	textOut, err := runTeamExplainCaptured(t, []string{dir})
+	if err != nil {
+		t.Fatalf("text explain error = %v", err)
+	}
+	if !strings.Contains(textOut, "point guard-reviewer: mode=off min-confidence=0.99 backend=systemone model=(inherited)") {
+		t.Fatalf("expected inherited systemone mode=off point summary, got:\n%s", textOut)
+	}
+
+	conflictDir := t.TempDir()
+	conflictManifest := `name: explain-conflict
+decision-runtime:
+  backend: sidecar
+control-decisions:
+  points:
+    guard-reviewer:
+      min-confidence: 0.99
+`
+	writeExplainAgentFile(t, conflictDir, "team.yaml", conflictManifest)
+	writeExplainAgentFile(t, conflictDir, "developer.md", "---\nrole: worker\n---\nWork.\n")
+	teamExplainFormat = "json"
+	t.Cleanup(func() { teamExplainFormat = "text" })
+	jsonOut, err := runTeamExplainCaptured(t, []string{conflictDir})
+	if err != nil {
+		t.Fatalf("conflict explain error = %v", err)
+	}
+	var projection explainOutput
+	if err := json.Unmarshal([]byte(jsonOut), &projection); err != nil {
+		t.Fatal(err)
+	}
+	foundRuntimeError := false
+	for _, d := range projection.Diagnostics {
+		if d.Field == "decision-runtime" {
+			foundRuntimeError = true
+		}
+	}
+	if !foundRuntimeError {
+		t.Fatalf("expected decision-runtime diagnostic on sidecar min-confidence conflict, got: %+v", projection.Diagnostics)
+	}
+}

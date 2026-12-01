@@ -56,16 +56,17 @@ type RequestAuthoringConfig struct {
 // DecisionAuthoringMetadata is read-only provenance for inspection output.
 // It is never consulted by runtime decision execution.
 type DecisionAuthoringMetadata struct {
-	ProfileSource      string
-	RoutingSource      string
-	RequestSource      string
-	RequestedProfile   string
-	ResolvedProfileRef string
-	UsedLegacyDefault  bool
-	UsedLegacyHints    bool
-	UsedLegacyContract bool
-	UsedErgonomicAlias bool
-	Deprecations       []string
+	ProfileSource              string
+	RoutingSource              string
+	RequestSource              string
+	RequestedProfile           string
+	ResolvedProfileRef         string
+	UsedLegacyDefault          bool
+	UsedLegacyHints            bool
+	UsedLegacyContract         bool
+	UsedErgonomicAlias         bool
+	DeprecatedControlTransport bool
+	Deprecations               []string
 }
 
 func (r *DecisionRoutingAuthoringConfig) UnmarshalYAML(node *yaml.Node) error {

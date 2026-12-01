@@ -94,18 +94,19 @@ type explainAgent struct {
 // not for reconstructing runtime state (that projection point is
 // EffectiveTeamSpec.RuntimeSession(), reserved for Go callers).
 type explainOutput struct {
-	Name            internalteam.ResolvedValue[string] `json:"name" yaml:"name"`
-	Description     internalteam.ResolvedValue[string] `json:"description,omitempty" yaml:"description,omitempty"`
-	Model           internalteam.ResolvedValue[string] `json:"model,omitempty" yaml:"model,omitempty"`
-	MaxRounds       internalteam.ResolvedValue[int]    `json:"max_rounds" yaml:"max_rounds"`
-	Timeout         internalteam.ResolvedValue[int64]  `json:"timeout" yaml:"timeout"`
-	MaxRetries      internalteam.ResolvedValue[int]    `json:"max_retries" yaml:"max_retries"`
-	Agents          []explainAgent                     `json:"agents" yaml:"agents"`
-	Decision        decisionProfileView                `json:"decision" yaml:"decision"`
-	PrimaryDecision explainPrimaryDecisionView         `json:"primary_decision" yaml:"primary_decision"`
-	Request         explainRequestView                 `json:"request" yaml:"request"`
-	Routing         explainRoutingView                 `json:"routing" yaml:"routing"`
-	Diagnostics     []internalteam.ContractFinding     `json:"diagnostics,omitempty" yaml:"diagnostics,omitempty"`
+	Name            internalteam.ResolvedValue[string]  `json:"name" yaml:"name"`
+	Description     internalteam.ResolvedValue[string]  `json:"description,omitempty" yaml:"description,omitempty"`
+	Model           internalteam.ResolvedValue[string]  `json:"model,omitempty" yaml:"model,omitempty"`
+	MaxRounds       internalteam.ResolvedValue[int]     `json:"max_rounds" yaml:"max_rounds"`
+	Timeout         internalteam.ResolvedValue[int64]   `json:"timeout" yaml:"timeout"`
+	MaxRetries      internalteam.ResolvedValue[int]     `json:"max_retries" yaml:"max_retries"`
+	Agents          []explainAgent                      `json:"agents" yaml:"agents"`
+	Decision        decisionProfileView                 `json:"decision" yaml:"decision"`
+	PrimaryDecision explainPrimaryDecisionView          `json:"primary_decision" yaml:"primary_decision"`
+	DecisionRuntime *internalteam.DryRunDecisionRuntime `json:"decision_runtime,omitempty" yaml:"decision_runtime,omitempty"`
+	Request         explainRequestView                  `json:"request" yaml:"request"`
+	Routing         explainRoutingView                  `json:"routing" yaml:"routing"`
+	Diagnostics     []internalteam.ContractFinding      `json:"diagnostics,omitempty" yaml:"diagnostics,omitempty"`
 }
 
 type explainPrimaryDecisionView struct {
@@ -171,6 +172,10 @@ func buildExplainOutput(spec *internalteam.EffectiveTeamSpec) explainOutput {
 	if spec.Decision.Plan != nil {
 		decision.Plan = decisionPlanViewFromPlan(*spec.Decision.Plan, spec.Decision.SelectedPolicy)
 	}
+	var decisionRuntime *internalteam.DryRunDecisionRuntime
+	if session := spec.RuntimeSession(); session != nil {
+		decisionRuntime, _ = session.ExplainDecisionRuntime()
+	}
 	return explainOutput{
 		Name:        spec.Name,
 		Description: spec.Description,
@@ -184,9 +189,10 @@ func buildExplainOutput(spec *internalteam.EffectiveTeamSpec) explainOutput {
 			Requested: spec.Decision.PrimaryRequestedProfile, ResolvedRef: spec.Decision.PrimaryResolvedProfile,
 			Origin: spec.Decision.PrimaryProfileOrigin, Constraints: spec.Decision.RoleConstraints,
 		},
-		Request:     explainRequestView{Source: spec.Decision.RequestSource, Enabled: spec.Decision.RequestEnabled},
-		Routing:     explainRoutingView{Source: spec.Decision.RoutingSource, HintCount: spec.Decision.RoutingHintCount},
-		Diagnostics: internalteam.ValidateEffectiveTeam(spec),
+		DecisionRuntime: decisionRuntime,
+		Request:         explainRequestView{Source: spec.Decision.RequestSource, Enabled: spec.Decision.RequestEnabled},
+		Routing:         explainRoutingView{Source: spec.Decision.RoutingSource, HintCount: spec.Decision.RoutingHintCount},
+		Diagnostics:     internalteam.ValidateEffectiveTeam(spec),
 	}
 }
 
@@ -228,6 +234,20 @@ func renderTeamExplainText(spec *internalteam.EffectiveTeamSpec) string {
 	if plan := projection.Decision.Plan; plan != nil {
 		fmt.Fprintln(&b, "\nDecision plan")
 		fmt.Fprintf(&b, "  proposal: %t\n  reference: %t\n  judges: %d\n  aggregation: %s\n  challenge: %d\n  revision: %t\n  premortem: %t\n  forecast: %t\n  finalization: %s\n", plan.Proposal, plan.Reference, plan.JudgeCount, plan.Aggregation, plan.ChallengeCount, plan.Revision, plan.Premortem, plan.Forecast, plan.Finalization)
+	}
+	if rt := projection.DecisionRuntime; rt != nil {
+		fmt.Fprintln(&b, "\nDecision runtime")
+		fmt.Fprintf(&b, "  shared: %s\n", formatDecisionTransportSummary(rt.Shared))
+		for _, point := range rt.Points {
+			conf := ""
+			if point.MinConfidence != nil {
+				conf = fmt.Sprintf(" min-confidence=%.2f", *point.MinConfidence)
+			}
+			fmt.Fprintf(&b, "  point %s: mode=%s%s %s\n", point.Point, point.Mode, conf, formatDecisionTransportSummary(point.Transport))
+		}
+		for _, primitive := range rt.Primitives {
+			fmt.Fprintf(&b, "  primitive %s: %s\n", primitive.Name, formatDecisionTransportSummary(primitive.Transport))
+		}
 	}
 	if session != nil {
 		cfg := session.Config

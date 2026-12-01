@@ -38,12 +38,21 @@ func NormalizeTransport(c settings.Config, legacy Config, source string) (settin
 			c.Sources[key] = source
 		}
 	}
+	if c.Backend == "" && c.SystemOne != (settings.SystemOne{}) && c.Sidecar != (settings.Sidecar{}) {
+		return settings.Config{}, fmt.Errorf("%s: decision-runtime.backend is required when both systemone and sidecar settings are configured", source)
+	}
 	if !legacy.HasTransport() {
 		return c, nil
 	}
 	backend, err := legacy.backend()
 	if err != nil {
 		return settings.Config{}, fmt.Errorf("%s: %w", source, err)
+	}
+	if c.Backend == "" && c.SystemOne != (settings.SystemOne{}) && backend == BackendSidecar {
+		return settings.Config{}, fmt.Errorf("%s: conflicting decision-runtime.systemone and control-decisions.backend", source)
+	}
+	if c.Backend == "" && c.Sidecar != (settings.Sidecar{}) && backend == BackendSystemOne {
+		return settings.Config{}, fmt.Errorf("%s: conflicting decision-runtime.sidecar and control-decisions.backend", source)
 	}
 	type transportField struct {
 		name  string

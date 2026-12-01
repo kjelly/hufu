@@ -236,7 +236,7 @@ hufu chat --agent-team my-team --ui chat  # full-screen chat-first TUI
 hufu workspace path                            # print the active managed control root
 hufu inspect run run-123                       # inspect persisted run facts
 hufu inspect cost run-123                      # inspect generation-cost projection
-hufu inspect control-decisions --all-branches  # shadow/active control decision statistics
+hufu inspect control-decisions --all-branches  # runtime control decision statistics and recorded transports
 hufu inspect semantic-retrieval run-123        # semantic memory routes, fallbacks, latency
 ```
 
@@ -519,26 +519,41 @@ backend/runtime failure, and `5` configuration/backend unavailable.
 
 ### Runtime control decisions
 
-Four of hufu's own runtime decisions can also ask a `systemone` decision
-model: the agent matcher, the unattended `ask_user` selector, the bash path
-reviewer, and the guard reviewer. Add a `control-decisions:` block to
-hufu.yaml or team.yaml:
+Hufu separates shared decision connection settings (`decision-runtime`) from
+per-point decision policy (`control-decisions`).
+
+Configure shared inference transport once under `decision-runtime:` in
+`hufu.yaml` or `team.yaml` so all `runtime_*` choices (including
+`runtime_browser_page`, `runtime_judge`, `runtime_plan_review`, and the four
+control points) inherit it automatically:
 
 ```yaml
+decision-runtime:
+  backend: systemone    # systemone | sidecar (defaults to sidecar unless systemone fields are set)
+  systemone:
+    endpoint: http://gpu-host:11434/v1/systemone
+    model: nimble
+    timeout: 20s
+
 control-decisions:
-  endpoint: http://gpu-host:11434/v1/systemone
-  model: nimble
-  mode: shadow          # off (default) | shadow | active
+  mode: active          # off (default) | active; applies only to the four control points
   points:
     path-reviewer: {mode: active, min-confidence: 0.95}
+    agent-matcher: {backend: sidecar, timeout: 10s}   # explicit per-point transport override
 ```
 
-`shadow` runs the model next to the existing sidecar path, always keeps the
-existing outcome, and records whether the two agreed. `active` applies a
-confident answer and takes a safe outcome on a low-confidence one, such as
-denying a guarded call. On any model failure it falls back to the existing
-path. Check the evidence with `hufu inspect control-decisions` or the report's
-Control Decisions section before switching a point to `active`. See
+Precedence resolves field by field as:
+`point / entry override > team.yaml > ./hufu.yaml > ~/.config/hufu/hufu.yaml > default`.
+`control-decisions.mode: active` applies **only** to the four control points
+(`agent-matcher`, `ask-user`, `path-reviewer`, `guard-reviewer`) — it does not
+switch other runtime decisions to `systemone` unless `decision-runtime` is
+configured. On `active`, failures take the safe outcome without running a
+second sidecar fallback inference (`shadow` is retired and rejected at load time).
+Legacy top-level `control-decisions` transport keys (`backend`, `model`,
+`endpoint`, `api-key-env`, `timeout`) are still normalized for compatibility
+with a deprecation warning; same-layer conflicts against `decision-runtime` fail
+closed. Inspect effective transports and sources with `--dry-run`,
+`hufu team explain`, `hufu inspect control-decisions`, or `--report`. See
 [Runtime control decisions](docs/reference/control-decisions.md).
 
 ### Semantic memory retrieval
@@ -1053,10 +1068,17 @@ guard-model: qwen3:8b            # Model for guard / review tasks
 judge-model: qwen3:1b            # Model for multi-model result selection (defaults to sidecar)
 plan-reviewer-model: qwen3:8b   # Model for plan review tasks
 
-# === Runtime control decisions (systemone decision model) ===
+# === Runtime decision transport and control-point policies ===
+decision-runtime:
+  backend: systemone              # systemone | sidecar (all runtime_* choices inherit this)
+  systemone:
+    model: nimble                 # endpoint defaults to http://127.0.0.1:11434/v1/systemone
+    timeout: 20s
+
 control-decisions:
-  model: nimble                  # endpoint defaults to http://127.0.0.1:11434/v1/systemone
-  mode: shadow                   # off (default) | shadow | active, per point under points:
+  mode: active                    # off (default) | active; applies only to control points
+  points:
+    path-reviewer: {mode: active, min-confidence: 0.95}
 
 # === Semantic memory retrieval (Ollama embeddings) ===
 semantic-retrieval:

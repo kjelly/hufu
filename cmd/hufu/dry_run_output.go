@@ -5,9 +5,13 @@ import (
 	json "encoding/json/v2"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
+	"strings"
 
 	"github.com/spf13/cobra"
 
+	"github.com/kjelly/hufu/internal/decisionrt/settings"
 	"github.com/kjelly/hufu/internal/team"
 )
 
@@ -59,7 +63,39 @@ func writeDryRunJSON(writer io.Writer, result *team.DryRunResult, sources []role
 	if result.ResolvedRunInputs != nil {
 		preview["resolved_run_inputs"] = result.ResolvedRunInputs.Inputs
 	}
+	if result.DecisionRuntime != nil {
+		preview["decision_runtime"] = result.DecisionRuntime
+	}
 	return writePreviewJSON(writer, preview)
+}
+
+func formatDecisionTransportSources(sources map[string]string) string {
+	if len(sources) == 0 {
+		return "-"
+	}
+	parts := make([]string, 0, len(sources))
+	for _, key := range slices.Sorted(maps.Keys(sources)) {
+		if sources[key] == "" {
+			continue
+		}
+		parts = append(parts, key+"="+sources[key])
+	}
+	if len(parts) == 0 {
+		return "-"
+	}
+	return strings.Join(parts, ", ")
+}
+
+func formatDecisionTransportSummary(t settings.Transport) string {
+	parts := []string{"backend=" + t.Backend}
+	if t.Model != "" {
+		parts = append(parts, "model="+t.Model)
+	}
+	if t.Endpoint != "" {
+		parts = append(parts, "endpoint="+t.Endpoint)
+	}
+	parts = append(parts, "timeout="+t.Timeout.String(), "sources="+formatDecisionTransportSources(t.Sources))
+	return strings.Join(parts, " ")
 }
 
 type dryRunRoleTarget struct{ key, name, target string }

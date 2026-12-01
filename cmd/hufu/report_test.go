@@ -9,6 +9,7 @@ import (
 
 	"github.com/kjelly/hufu/internal/agent"
 	"github.com/kjelly/hufu/internal/auditverify"
+	"github.com/kjelly/hufu/internal/decisionrt/settings"
 	"github.com/kjelly/hufu/internal/execution"
 	"github.com/kjelly/hufu/internal/modelprofile"
 	"github.com/kjelly/hufu/internal/team"
@@ -61,10 +62,11 @@ func TestBuildReportMDTracesPrimitiveFailureAndReuse(t *testing.T) {
 		Name: "runtime_route", Agent: "coordinator", TaskID: "1", Status: "error",
 		Backend: "systemone", Model: "fixture", EventID: "reuse-event", ReplayOf: "settled-event", Reused: true,
 		RequestDigest: "sha256:request", SnapshotHash: "source-hash", BindingDigest: "binding-hash", ErrorCode: "decision_timeout",
+		Transport: &settings.Transport{Backend: "systemone", Model: "fixture", Timeout: 20 * time.Second, Sources: map[string]string{"backend": "global", "model": "global"}},
 	}}}, "demo", "")
-	for _, want := range []string{"runtime_route", "systemone", "fixture", "reuse-event", "settled-event", "sha256:request", "source-hash", "binding-hash", "decision_timeout"} {
+	for _, want := range []string{"runtime_route", "systemone", "fixture", "reuse-event", "settled-event", "sha256:request", "source-hash", "binding-hash", "decision_timeout", "timeout `20s`", "sources `backend=global, model=global`"} {
 		if !strings.Contains(report, want) {
-			t.Errorf("report lacks decision trace %q", want)
+			t.Errorf("report lacks decision trace %q:\n%s", want, report)
 		}
 	}
 }

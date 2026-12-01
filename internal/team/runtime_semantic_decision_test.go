@@ -13,6 +13,7 @@ import (
 	"github.com/kjelly/hufu/internal/decisionrt/control"
 	"github.com/kjelly/hufu/internal/decisionrt/settings"
 	"github.com/kjelly/hufu/internal/sidecar"
+	"github.com/kjelly/hufu/internal/utils"
 )
 
 func TestRuntimeAgentSelectionReplaysLargeCandidateDomain(t *testing.T) {
@@ -178,3 +179,113 @@ func TestRuntimeDecisionLegacySharedTransport(t *testing.T) {
 		})
 	}
 }
+
+func TestRuntimeDecisionImplicitSystemOneAndJudgeFallback(t *testing.T) {
+	server := newControlModelServer(t, 200, controlChoice("o", 0, .99))
+	c, legacy := newControlTestCoordinator(t, control.PathReviewer, control.ModeOff, "", `{"token":"A1"}`)
+	c.session.GlobalDecisionRuntime = settings.Config{
+		SystemOne: settings.SystemOne{Model: "implicit-clef", Endpoint: server.URL, Timeout: 3 * time.Second},
+	}.WithSource("global")
+	c.judgeModel = ""
+	c.sidecarModel = ""
+	c.agentPool = &mockAgentPool{}
+
+	page, err := c.runRuntimeChoice(t.Context(), c.DecisionSidecar(), sidecar.DecisionInvocation{
+		Name: "runtime_browser_page", Question: "Classify page", Input: "page body",
+		Options: []catalog.Option{{ID: "readable"}, {ID: "blocked"}}, MaxCalls: 1,
+	})
+	if err != nil || page.Status != decisionrt.StatusDecided || page.Model != "implicit-clef" {
+		t.Fatalf("page=%+v err=%v", page, err)
+	}
+	won, err := c.judgeAgentResults(t.Context(), "goal", "task-1", []*agentResult{
+		{model: "worker-a", output: "alpha"},
+		{model: "worker-b", output: "beta"},
+	})
+	if err != nil || won != "alpha" {
+		t.Fatalf("judge won=%q err=%v", won, err)
+	}
+	if legacy.calls.Load() != 0 || server.calls.Load() != 2 {
+		t.Fatalf("calls legacy=%d server=%d, want 0 and 2", legacy.calls.Load(), server.calls.Load())
+	}
+}
+
+func TestRuntimeControlPerPointOverridesAndProvenance(t *testing.T) {
+	sharedServer := newControlModelServer(t, 200, controlChoice("o", 0, .99))
+	pointServer := newControlModelServer(t, 200, controlChoice("o", 1, .95))
+
+	// 1. Active control point without per-point overrides inherits backend provenance
+	// from decision-runtime (here "team"), not "entry"; an unconfigured point keeps "default".
+	cDefault, _ := newControlTestCoordinator(t, control.PathReviewer, control.ModeActive, sharedServer.URL, `{"token":"A1"}`)
+	cDefault.session.Config.ControlDecisions = control.Config{Points: map[control.Point]control.PointConfig{control.PathReviewer: {Mode: control.ModeActive}}}
+	cDefault.session.Config.DecisionRuntime = settings.Config{SystemOne: settings.SystemOne{Model: "shared-clef", Endpoint: sharedServer.URL}}.WithSource("team")
+	if _, err := cDefault.reviewPathAccess(t.Context(), "cat /tmp/a", "/tmp/a"); err != nil {
+		t.Fatalf("reviewPathAccess: %v", err)
+	}
+	records, err := cDefault.DecisionPrimitiveResults(t.Context())
+	if err != nil || len(records) != 1 || records[0].Transport == nil {
+		t.Fatalf("records=%+v err=%v", records, err)
+	}
+	if records[0].Transport.Sources["backend"] != "team" {
+		t.Fatalf("active control point backend source = %q, want \"team\"", records[0].Transport.Sources["backend"])
+	}
+	cUnset, _ := newControlTestCoordinator(t, control.PathReviewer, control.ModeOff, "", `{"token":"A1"}`)
+	if _, err := cUnset.reviewPathAccess(t.Context(), "cat /tmp/a", "/tmp/a"); err != nil {
+		t.Fatalf("reviewPathAccess unset: %v", err)
+	}
+	unsetRecords, err := cUnset.DecisionPrimitiveResults(t.Context())
+	if err != nil || len(unsetRecords) != 1 || unsetRecords[0].Transport == nil || unsetRecords[0].Transport.Sources["backend"] != "default" {
+		t.Fatalf("unset records=%+v err=%v", unsetRecords, err)
+	}
+
+	// 2. Shared systemone + per-point sidecar override for agent-matcher + per-point
+	// systemone override for guard-reviewer (plus ModeOff threshold check).
+	t.Setenv("POINT_GUARD_SECRET_KEY", "secret-guard-token-value")
+	cMixed, sidecarGen := newControlTestCoordinator(t, control.PathReviewer, control.ModeOff, "", `{"token":"A1"}`)
+	cMixed.session.GlobalDecisionRuntime = settings.Config{
+		Backend:   "systemone",
+		SystemOne: settings.SystemOne{Model: "shared-clef", Endpoint: sharedServer.URL, Timeout: 5 * time.Second},
+	}.WithSource("global")
+	cMixed.session.Config.ControlDecisions = control.Config{
+		Mode: control.ModeActive,
+		Points: map[control.Point]control.PointConfig{
+			control.AgentMatcher: {Backend: control.BackendSidecar, Timeout: 4 * time.Second},
+			control.GuardReviewer: {
+				Backend:       control.BackendSystemOne,
+				Model:         "guard-clef",
+				Endpoint:      pointServer.URL,
+				APIKeyEnv:     "POINT_GUARD_SECRET_KEY",
+				Timeout:       9 * time.Second,
+				MinConfidence: new(0.99),
+			},
+		},
+	}.WithSource("team")
+	RegisterProviderSecretsGlobally(cMixed.session, "")
+	ctrlService, err := control.New(cMixed.session.EffectiveControlDecisions(), utils.RedactSecrets, control.WithRuntimeConfig(cMixed.session.GlobalDecisionRuntime), control.WithSidecarGenerator((&decisionSidecarResolver{defaultModel: "sidecar-model"}).generator))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cMixed.controlDecisions = ctrlService
+
+	picked, err := cMixed.selectAgentForGoal(t.Context(), "pick worker")
+	if err != nil || picked != "coder" || sidecarGen.calls.Load() != 1 {
+		t.Fatalf("selectAgentForGoal picked=%q err=%v sidecarCalls=%d", picked, err, sidecarGen.calls.Load())
+	}
+	approved, _, err := cMixed.reviewGuardCall(t.Context(), "bash", "ls", []string{"allow"})
+	if err == nil || !strings.Contains(err.Error(), "abstained") || approved || pointServer.calls.Load() != 1 {
+		t.Fatalf("reviewGuardCall approved=%v err=%v pointCalls=%d (want abstained at 0.95 < 0.99)", approved, err, pointServer.calls.Load())
+	}
+	mixedRecords, err := cMixed.DecisionPrimitiveResults(t.Context())
+	if err != nil || len(mixedRecords) != 2 {
+		t.Fatalf("mixedRecords=%+v err=%v", mixedRecords, err)
+	}
+	if mixedRecords[0].Transport.Backend != "sidecar" || mixedRecords[0].Transport.Timeout != 4*time.Second || !strings.Contains(mixedRecords[0].Transport.Sources["backend"], "points.agent-matcher.backend") {
+		t.Fatalf("agent-matcher transport = %+v", mixedRecords[0].Transport)
+	}
+	if mixedRecords[1].Transport.Backend != "systemone" || mixedRecords[1].Transport.Model != "guard-clef" || mixedRecords[1].Transport.Timeout != 9*time.Second || !strings.Contains(mixedRecords[1].Transport.Sources["authentication"], "points.guard-reviewer.api-key-env") {
+		t.Fatalf("guard-reviewer transport = %+v", mixedRecords[1].Transport)
+	}
+	if got := utils.RedactSecrets("token=secret-guard-token-value"); strings.Contains(got, "secret-guard-token-value") {
+		t.Fatalf("per-point api-key-env secret was not registered for redaction: %q", got)
+	}
+}
+

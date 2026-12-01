@@ -117,6 +117,55 @@ type Transport struct {
 	Sources   map[string]string `json:"sources"`
 }
 
+// EffectiveBackend returns the backend implied by c or defaultBackend when c
+// does not declare any backend-specific transport.
+func (c Config) EffectiveBackend(defaultBackend string) (string, string, error) {
+	if c.Backend != "" {
+		return c.Backend, c.Sources["backend"], nil
+	}
+	hasSystemOne := c.SystemOne != (SystemOne{})
+	hasSidecar := c.Sidecar != (Sidecar{})
+	if hasSystemOne && hasSidecar {
+		return "", "", fmt.Errorf("decision-runtime.backend is required when both systemone and sidecar settings are configured")
+	}
+	if hasSystemOne {
+		return "systemone", c.firstConfiguredSystemOneSource(), nil
+	}
+	if hasSidecar {
+		if c.Sidecar.Timeout != 0 && c.Sources["sidecar.timeout"] != "" {
+			return "sidecar", c.Sources["sidecar.timeout"], nil
+		}
+		return "sidecar", c.Sources["backend"], nil
+	}
+	return defaultBackend, "default", nil
+}
+
+func (c Config) firstConfiguredSystemOneSource() string {
+	for _, field := range []struct {
+		set bool
+		key string
+	}{
+		{c.SystemOne.Model != "", "systemone.model"},
+		{c.SystemOne.Endpoint != "", "systemone.endpoint"},
+		{c.SystemOne.Timeout != 0, "systemone.timeout"},
+		{c.SystemOne.APIKeyEnv != "", "systemone.api-key-env"},
+	} {
+		if field.set && c.Sources[field.key] != "" {
+			return c.Sources[field.key]
+		}
+	}
+	return c.Sources["backend"]
+}
+
+func explicitSource(sources map[string]string, keys ...string) string {
+	for _, key := range keys {
+		if sources[key] != "" {
+			return sources[key]
+		}
+	}
+	return "entry"
+}
+
 // Resolve applies explicit entry/legacy values before defaults. defaultBackend
 // is supplied by the owning entrypoint to preserve its historical behavior.
 func Resolve(c Config, explicit Transport, defaultBackend string) (Transport, error) {
@@ -126,14 +175,14 @@ func Resolve(c Config, explicit Transport, defaultBackend string) (Transport, er
 	r := explicit
 	r.Sources = make(map[string]string)
 	if r.Backend == "" {
-		r.Backend = c.Backend
-		r.Sources["backend"] = c.Sources["backend"]
+		backend, source, err := c.EffectiveBackend(defaultBackend)
+		if err != nil {
+			return Transport{}, err
+		}
+		r.Backend = backend
+		r.Sources["backend"] = source
 	} else {
-		r.Sources["backend"] = "entry"
-	}
-	if r.Backend == "" {
-		r.Backend = defaultBackend
-		r.Sources["backend"] = "default"
+		r.Sources["backend"] = explicitSource(explicit.Sources, "backend")
 	}
 	if r.Backend != "sidecar" && r.Backend != "systemone" && r.Backend != "rule" {
 		return Transport{}, fmt.Errorf("invalid decision backend")
@@ -154,14 +203,14 @@ func Resolve(c Config, explicit Transport, defaultBackend string) (Transport, er
 			sourceKey = "authentication"
 		}
 		if *f.dst != "" {
-			r.Sources[sourceKey] = "entry"
+			r.Sources[sourceKey] = explicitSource(explicit.Sources, sourceKey, f.key)
 		} else if r.Backend == "systemone" && f.value != "" {
 			*f.dst = f.value
 			r.Sources[sourceKey] = c.Sources["systemone."+f.key]
 		}
 	}
 	if r.Timeout != 0 {
-		r.Sources["timeout"] = "entry"
+		r.Sources["timeout"] = explicitSource(explicit.Sources, "timeout")
 	} else if r.Backend == "systemone" {
 		r.Timeout = c.SystemOne.Timeout
 		r.Sources["timeout"] = c.Sources["systemone.timeout"]

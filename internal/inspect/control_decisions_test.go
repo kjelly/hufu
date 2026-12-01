@@ -3,6 +3,7 @@ package inspect
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -93,5 +94,59 @@ func TestInspectControlDecisionsAllBranches(t *testing.T) {
 		if err := query.Validate(kind); !errors.Is(err, ErrInvalidQuery) {
 			t.Errorf("%s: Validate = %v, want ErrInvalidQuery", name, err)
 		}
+	}
+}
+
+func TestInspectControlDecisionsProjectsPrimitiveTransportsAcrossBranches(t *testing.T) {
+	workspace := t.TempDir()
+	store, err := team.NewEventStore(workspace, "run-1", "session-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest64 := strings.Repeat("a", 64)
+	reqDigest := "sha256:" + strings.Repeat("b", 64)
+	for _, step := range []struct {
+		branch, runID, model string
+	}{
+		{branch: "main", runID: "run-1", model: "clef-main"},
+		{branch: "other", runID: "run-2", model: "clef-other"},
+	} {
+		store.SetBranchID(step.branch)
+		if _, err := store.AppendPersisted(team.RunEvent{Type: "run_started", RunID: step.runID, Actor: "coordinator", Payload: []byte(`{"goal":"g"}`)}); err != nil {
+			t.Fatal(err)
+		}
+		transport := map[string]any{
+			"backend": "systemone", "model": step.model, "timeout": int64(20 * time.Second),
+			"sources": map[string]string{"backend": "global", "model": "global", "timeout": "global"},
+		}
+		startPayload, _ := json.Marshal(map[string]any{
+			"version": 1, "name": "runtime_browser_page", "scope": digest64, "catalog_hash": digest64,
+			"request_digest": reqDigest, "call_id": "call-1", "transport": transport,
+		})
+		settledPayload, _ := json.Marshal(map[string]any{
+			"version": 1, "name": "runtime_browser_page", "scope": digest64, "catalog_hash": digest64,
+			"request_digest": reqDigest, "call_id": "call-1", "transport": transport,
+			"result":  map[string]any{"status": "decided", "backend": "systemone", "model": step.model, "value": map[string]any{"choice": "readable"}, "confidence": 0.99, "confidence_semantics": "raw"},
+			"receipt": map[string]any{"schema_version": 1, "purpose": "runtime_browser_page", "spec_id": "runtime_browser_page", "spec_version": "1", "request_digest": reqDigest, "backend": "systemone", "model": step.model, "status": "decided"},
+		})
+		for _, event := range []team.RunEvent{
+			{Type: string(team.EventDecisionPrimitiveStarted), RunID: step.runID, Actor: "coder", TaskID: "1", Attempt: 1, Payload: startPayload},
+			{Type: string(team.EventDecisionPrimitiveSettled), RunID: step.runID, Actor: "coder", TaskID: "1", Attempt: 1, Payload: settledPayload},
+		} {
+			if _, err := store.AppendPersisted(event); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	envelope, err := InspectControlDecisions(t.Context(), InspectQuery{Workspace: workspace, AllBranches: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := envelope.Data.(ControlDecisionsData)
+	if len(data.Decisions) != 2 || data.Decisions[0].Transport == nil || data.Decisions[0].Transport.Model != "clef-main" || data.Decisions[1].Transport.Model != "clef-other" {
+		t.Fatalf("decisions = %#v", data.Decisions)
 	}
 }

@@ -556,6 +556,12 @@ func buildReportMD(data *reportData, teamName string, finalResult string) string
 			if record.ErrorCode != "" {
 				fmt.Fprintf(&b, ", failure `%s`", reportSafeMetadata(record.ErrorCode, 160))
 			}
+			if record.Transport != nil {
+				fmt.Fprintf(&b, ", timeout `%s`", reportSafeMetadata(record.Transport.Timeout.String(), 80))
+				if len(record.Transport.Sources) > 0 {
+					fmt.Fprintf(&b, ", sources `%s`", reportSafeMetadata(formatDecisionTransportSources(record.Transport.Sources), 240))
+				}
+			}
 			b.WriteString("\n")
 		}
 		b.WriteString("\n")

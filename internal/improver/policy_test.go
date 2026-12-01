@@ -12,10 +12,12 @@ import (
 
 	"github.com/kjelly/hufu/internal/agent"
 	"github.com/kjelly/hufu/internal/config"
+	"github.com/kjelly/hufu/internal/decisionrt/control"
 	"github.com/kjelly/hufu/internal/decisionrt/settings"
 	"github.com/kjelly/hufu/internal/improve/paired"
 	"github.com/kjelly/hufu/internal/media"
 	"github.com/kjelly/hufu/internal/team"
+	"github.com/kjelly/hufu/internal/utils"
 )
 
 func TestPolicyProtocolIsFixedDuringComparison(t *testing.T) {
@@ -264,5 +266,43 @@ func TestPolicyDecisionTimeoutIsFixedDuringComparison(t *testing.T) {
 			t.Fatal("comparison erased the decision timeout change")
 		}
 		previous = projection.ComparisonDigest
+	}
+}
+
+func TestPolicyControlPointOverrideIsFixedDuringComparison(t *testing.T) {
+	project := t.TempDir()
+	roots, err := RegisterRoots(map[string]string{"subject_root": project})
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared := settings.Config{Backend: "systemone", SystemOne: settings.SystemOne{Model: "shared-clef", Timeout: 5 * time.Second}}
+	var digests []string
+	for _, cfg := range []control.Config{
+		{Points: map[control.Point]control.PointConfig{control.GuardReviewer: {MinConfidence: new(0.95)}}},
+		{Points: map[control.Point]control.PointConfig{control.GuardReviewer: {MinConfidence: new(0.99)}}},
+		{Points: map[control.Point]control.PointConfig{control.GuardReviewer: {Model: "point-clef", Timeout: 12 * time.Second, MinConfidence: new(0.99)}}},
+	} {
+		svc, err := control.New(cfg, utils.RedactSecrets, control.WithRuntimeConfig(shared))
+		if err != nil {
+			t.Fatal(err)
+		}
+		policy := testPolicy(t, project, "model")
+		policy.ControlDecisionHash = svc.Hash()
+		policy.ConfigurationHash = ""
+		raw, err := json.Marshal(policy, json.FormatNilSliceAsNull(true), json.FormatNilMapAsNull(true))
+		if err != nil {
+			t.Fatal(err)
+		}
+		policy.ConfigurationHash = paired.BytesDigest(raw)
+		projection, err := ProjectPolicy(policy, roots)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, seen := range digests {
+			if projection.ComparisonDigest == seen {
+				t.Fatalf("comparison erased control point override change: %+v", cfg)
+			}
+		}
+		digests = append(digests, projection.ComparisonDigest)
 	}
 }

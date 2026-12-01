@@ -201,7 +201,11 @@ func buildSelectionSidecar(ctx context.Context) *preflightSidecarHandle {
 	if err != nil {
 		return nil
 	}
-	if model == "" && shared.Backend != "systemone" {
+	decisionBackend, _, err := shared.EffectiveBackend("sidecar")
+	if err != nil {
+		return nil
+	}
+	if model == "" && decisionBackend != "systemone" {
 		return nil
 	}
 	url := config.ResolveProviderURL(opts.providerURL, "", "")
