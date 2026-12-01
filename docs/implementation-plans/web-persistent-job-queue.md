@@ -1,7 +1,10 @@
 # Hufu Web 持久化任務佇列與配額冷卻續行實作規格
 
-> Status: ready-for-implementation
-> Authority: implementation-spec
+> Status: active
+> Authority: reference
+> Verified-Commit: `a5d4bbf76e938f268cc36d4bd07598cb14d4c3c0`（規格基準）
+> Supersedes: —
+> Superseded-By: —
 > 日期：2026-12-01
 > Repository：`kjelly/hufu`
 > Reviewed baseline：`a5d4bbf76e938f268cc36d4bd07598cb14d4c3c0`（= `origin/main` @ 2026-12-01）
@@ -602,3 +605,12 @@ export HUFU_WEB_PASSWORD="$(openssl rand -hex 16)"
    - 失敗且在本規格範圍內：修正後 push。
    - 失敗但超出範圍：回報。
    - 最後回報 PR URL 與 CI 狀態。
+
+## 本機驗證紀錄
+
+在基線 `a5d4bbf7`，開放本機 TCP 與 Unix socket 後重跑全套測試，
+`internal/team` 達到 30 分鐘套件上限，其餘套件通過。
+
+WP0–WP3 的程式碼 `76070f30` 通過 §6.2 的全部檢查，包含 F01–F13、Web race、
+JavaScript 語法檢查、`mise run test`、`mise run vet` 與 `mise run lint`。
+最終全套測試重用未變更的 `internal/team` 套件結果，該套件先前以 1,774.603 秒通過。

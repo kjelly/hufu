@@ -11,6 +11,10 @@ let submitting = false;
 let submission;
 let cursor = "";
 let historyRequest = 0;
+let jobsRequest = 0;
+const pendingCancellations = new Set();
+const cancellable = new Set(["queued", "waiting", "running"]);
+const writeJobHeaders = {"Content-Type": "application/json", "X-Hufu-Request": "web"};
 
 async function request(path, init) {
   const response = await fetch(path, init);
@@ -37,7 +41,9 @@ function action(label, handler) {
 }
 
 function disableSubmit() {
-  submit.disabled = submitting || !team.value || jobs.some((job) => job.state === "running");
+  const paused = jobs.some((job) => job.state === "interrupted" && !job.acknowledged);
+  submit.disabled = submitting || !team.value || paused;
+  byID("queue-paused").hidden = !paused;
 }
 
 function date(value) {
@@ -90,6 +96,25 @@ function renderRows(target, rows) {
   }
 }
 
+async function cancelJob(id) {
+  if (pendingCancellations.has(id)) return;
+  pendingCancellations.add(id);
+  const message = byID("cancel-message");
+  message.textContent = "";
+  try {
+    await request(`/api/jobs/${encodeURIComponent(id)}/cancel`, {
+      method: "POST", headers: writeJobHeaders, body: "{}",
+    });
+    await refreshJobs();
+  } catch (error) {
+    message.textContent = error.message;
+  } finally {
+    pendingCancellations.delete(id);
+    const button = byID(`cancel-${id}`);
+    if (button) button.disabled = false;
+  }
+}
+
 function renderJobs() {
   const target = byID("jobs");
   const open = new Set(Array.from(target.querySelectorAll("details[open]"), (node) => node.parentElement.id));
@@ -98,10 +123,27 @@ function renderJobs() {
   for (const job of jobs) {
     const article = element("article");
     article.id = `job-${job.id}`;
-    const link = element("a", [job.team, job.outcome || job.state, date(job.started_at)].join(" · "));
+    const state = job.state === "waiting" && job.not_before
+      ? `waiting (until ${date(job.not_before)})`
+      : job.state;
+    const link = element("a", job.team);
     link.href = `#${article.id}`;
-    article.append(link, element("p", job.prompt));
-    if (job.progress && !job.result) article.append(element("p", job.progress));
+    const status = element("span", state);
+    status.className = "job-state";
+    const heading = element("h3");
+    heading.append(link, status);
+    const metadata = [job.outcome && `Outcome: ${job.outcome}`, date(job.started_at || job.created_at)];
+    const line = metadata.filter(Boolean).join(" · ");
+    article.append(heading);
+    if (line) article.append(element("p", line));
+    article.append(element("p", job.prompt));
+    if (job.progress) article.append(element("p", job.progress));
+    if (cancellable.has(job.state)) {
+      const cancel = action("Cancel", () => cancelJob(job.id));
+      cancel.id = `cancel-${job.id}`;
+      cancel.disabled = pendingCancellations.has(job.id);
+      article.append(cancel);
+    }
     if (job.result) {
       const details = element("details");
       details.open = open.has(article.id) || location.hash === link.hash;
@@ -124,15 +166,19 @@ function renderJobs() {
 }
 
 async function refreshJobs() {
+  const requestID = ++jobsRequest;
   try {
     const next = await request("/api/jobs");
+    if (requestID !== jobsRequest) return;
     byID("job-message").textContent = "";
     if (JSON.stringify(next) !== JSON.stringify(jobs) || !byID("jobs").hasChildNodes()) {
       jobs = next;
       renderJobs();
     }
     disableSubmit();
-  } catch (error) { byID("job-message").textContent = error.message; }
+  } catch (error) {
+    if (requestID === jobsRequest) byID("job-message").textContent = error.message;
+  }
 }
 
 async function refreshHistory(append = false) {
@@ -162,7 +208,7 @@ async function refreshHistory(append = false) {
 
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
-  if (submitting) return;
+  if (submit.disabled) return;
   const message = byID("submit-message");
   submitting = true;
   disableSubmit();
@@ -173,7 +219,7 @@ form.addEventListener("submit", async (event) => {
     }
     const job = await request("/api/jobs", {
       method: "POST",
-      headers: {"Content-Type": "application/json", "X-Hufu-Request": "web"},
+      headers: writeJobHeaders,
       body: JSON.stringify(submission),
     });
     submission = undefined;

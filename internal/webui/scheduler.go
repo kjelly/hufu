@@ -252,7 +252,7 @@ func (q *jobQueue) settle(active *activeJob, completed jobCompletion) error {
 		return err
 	}
 	if !applied {
-		return errors.New("Web job changed during completion")
+		return errors.New("web job changed during completion")
 	}
 	q.active = nil
 	return nil

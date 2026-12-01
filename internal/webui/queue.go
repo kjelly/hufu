@@ -16,8 +16,8 @@ import (
 var (
 	errDuplicateID = errors.New("task ID was used for another request")
 	errQueuePaused = errors.New("previous Web task may still be running; see the hufu serve recovery instructions")
-	errQueueFull   = errors.New("Web task queue is full")
-	errJobNotFound = errors.New("Web task not found")
+	errQueueFull   = errors.New("web task queue is full")
+	errJobNotFound = errors.New("web task not found")
 )
 
 type jobQueue struct {
@@ -39,7 +39,7 @@ type jobQueue struct {
 
 func newJobQueue(ctx context.Context, opts Options) (*jobQueue, error) {
 	if opts.StateDir == "" || opts.ProjectRoot == "" || opts.Commands.Executor == nil {
-		return nil, errors.New("Web jobs require a state directory, project root and executor")
+		return nil, errors.New("web jobs require a state directory, project root and executor")
 	}
 	if opts.Clock == nil {
 		opts.Clock = utcClock{}
@@ -53,7 +53,7 @@ func newJobQueue(ctx context.Context, opts Options) (*jobQueue, error) {
 	}
 	if opts.Limits.MaxPendingJobs < 0 || opts.Limits.MaxTerminalJobs < 0 ||
 		opts.Limits.MaxQuotaWaitsPerJob < 0 || opts.Limits.MaxTotalQuotaWait < 0 || opts.Limits.LeaseRetryInterval < 0 {
-		return nil, errors.New("Web job limits must be nonnegative")
+		return nil, errors.New("web job limits must be nonnegative")
 	}
 	store, err := openJobStore(ctx, opts)
 	if err != nil {
@@ -201,7 +201,7 @@ func (q *jobQueue) cancel(ctx context.Context, id string) (Job, bool, error) {
 		return Job{}, false, err
 	}
 	if !applied {
-		return Job{}, false, errors.New("Web job changed before cancellation")
+		return Job{}, false, errors.New("web job changed before cancellation")
 	}
 	if previous == running && q.active != nil && q.active.seq == entry.seq {
 		q.active.cancel()
