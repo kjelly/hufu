@@ -44,12 +44,20 @@ type target struct {
 	Number     int    `json:"number"`
 }
 
+func validRepository(repository string) bool {
+	_, name, _ := strings.Cut(repository, "/")
+	return repositoryName.MatchString(repository) && name != "." && name != ".."
+}
+
 func (t target) validate() error {
-	_, name, _ := strings.Cut(t.Repository, "/")
-	if !repositoryName.MatchString(t.Repository) || name == "." || name == ".." || t.Number < 1 || t.Number > 2147483647 {
+	if !validRepository(t.Repository) || t.Number < 1 || t.Number > 2147483647 {
 		return fmt.Errorf("provide a GitHub PR URL or owner/repo#number")
 	}
-	switch t.Action {
+	return validateAction(t.Action)
+}
+
+func validateAction(action string) error {
+	switch action {
 	case operationReview, operationSummary, operationCI, operationReadiness:
 	default:
 		return fmt.Errorf("choose one read-only action: review, summarize, triage_ci, or assess_readiness")
@@ -63,6 +71,8 @@ type request struct {
 	ResolverID     string          `json:"resolver_id"`
 	CandidateValue json.RawMessage `json:"candidate_value"`
 	ExplicitValue  json.RawMessage `json:"explicit_value"`
+	InvocationDir  string          `json:"invocation_dir"`
+	Preview        bool            `json:"preview"`
 	Payload        string          `json:"payload"`
 }
 
@@ -71,38 +81,7 @@ type resolverResult struct {
 	Version    string          `json:"resolver_version"`
 	Value      json.RawMessage `json:"value,omitempty"`
 	Diagnostic string          `json:"diagnostic,omitempty"`
-}
-
-func resolve(req request) resolverResult {
-	result := resolverResult{Status: "no_match", Version: "1"}
-	if req.InputName != "pr.target" || req.ResolverID != "github-pr-v2" {
-		result.Status = "invalid"
-		result.Diagnostic = "unsupported PR resolver request"
-		return result
-	}
-	for _, value := range []json.RawMessage{req.ExplicitValue, req.CandidateValue} {
-		if len(value) == 0 || string(value) == "null" {
-			continue
-		}
-		var pr target
-		decoder := json.NewDecoder(bytes.NewReader(value))
-		decoder.DisallowUnknownFields()
-		if !json.Valid(value) || decoder.Decode(&pr) != nil {
-			result.Status = "invalid"
-			result.Diagnostic = "provide a GitHub PR URL or owner/repo#number"
-			return result
-		}
-		if err := pr.validate(); err != nil {
-			result.Status = "invalid"
-			result.Diagnostic = err.Error()
-			return result
-		}
-	}
-	if len(req.CandidateValue) > 0 && string(req.CandidateValue) != "null" {
-		result.Status = "matched"
-		result.Value = req.CandidateValue
-	}
-	return result
+	Choices    []lookupChoice  `json:"choices,omitempty"`
 }
 
 type pullRequest struct {
@@ -223,7 +202,7 @@ func Run(ctx context.Context, in io.Reader, out io.Writer) error {
 		return fmt.Errorf("invalid PR adapter request")
 	}
 	if req.Type == "resolve_run_input" {
-		return json.NewEncoder(out).Encode(resolve(req))
+		return json.NewEncoder(out).Encode(resolve(ctx, req, runGitHub))
 	}
 	if req.Type != "fetch_github_pr" {
 		return fmt.Errorf("unsupported PR adapter action")

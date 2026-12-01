@@ -36,6 +36,9 @@ const (
 	maxRunInputResolverOutputBytes     = 128 * 1024
 	maxRunInputResolverDiagnosticBytes = 8 * 1024
 	maxRunInputResolverGuidanceBytes   = 16 * 1024
+	maxRunInputLookupChoices           = 10
+	maxRunInputChoiceLabelBytes        = 512
+	maxRunInputChoiceDescriptionBytes  = 2048
 )
 
 var runInputNamePattern = regexp.MustCompile(`^[a-z][a-z0-9_.-]{0,127}$`)
@@ -77,18 +80,24 @@ type runInputDefinitionYAML struct {
 	runInputSchemaYAML `yaml:",inline"`
 	Required           bool                  `yaml:"required,omitempty"`
 	Default            any                   `yaml:"default,omitempty"`
-	Resolver           *RunInputResolverSpec `yaml:"resolver,omitempty"`
+	Resolver           *runInputResolverYAML `yaml:"resolver,omitempty"`
+}
+
+type runInputResolverYAML struct {
+	RunInputResolverSpec `yaml:",inline"`
+	LookupSchema         *runInputSchemaYAML `yaml:"lookup-schema,omitempty"`
 }
 
 type RunInputResolverSpec struct {
-	ID               string `json:"id" yaml:"id"`
-	Capability       string `json:"capability" yaml:"capability"`
-	Type             string `json:"type" yaml:"type"`
-	Mode             string `json:"mode,omitempty" yaml:"mode,omitempty"`
-	Source           string `json:"source" yaml:"source"`
-	SideEffect       string `json:"side_effect" yaml:"side_effect"`
-	Timeout          int    `json:"timeout" yaml:"timeout"`
-	SemanticGuidance string `json:"semantic_guidance,omitempty" yaml:"semantic-guidance,omitempty"`
+	ID               string          `json:"id" yaml:"id"`
+	Capability       string          `json:"capability" yaml:"capability"`
+	Type             string          `json:"type" yaml:"type"`
+	Mode             string          `json:"mode,omitempty" yaml:"mode,omitempty"`
+	Source           string          `json:"source" yaml:"source"`
+	SideEffect       string          `json:"side_effect" yaml:"side_effect"`
+	Timeout          int             `json:"timeout" yaml:"timeout"`
+	SemanticGuidance string          `json:"semantic_guidance,omitempty" yaml:"semantic-guidance,omitempty"`
+	LookupSchema     *RunInputSchema `json:"lookup_schema,omitempty" yaml:"-"`
 }
 
 type RunInputDefinition struct {
@@ -164,6 +173,8 @@ type RunInputResolverRequest struct {
 	CandidateValue json.RawMessage `json:"candidate_value,omitempty"`
 	SchemaHash     string          `json:"schema_hash"`
 	ResolverID     string          `json:"resolver_id"`
+	InvocationDir  string          `json:"invocation_dir,omitempty"`
+	Preview        bool            `json:"preview,omitzero"`
 }
 
 type RunInputResolverEvidence struct {
@@ -173,7 +184,14 @@ type RunInputResolverEvidence struct {
 	Kind   string `json:"kind,omitempty"`
 }
 
+type RunInputLookupChoice struct {
+	Value       json.RawMessage `json:"value"`
+	Label       string          `json:"label"`
+	Description string          `json:"description,omitempty"`
+}
+
 type RunInputResolverResponse struct {
+	Choices         []RunInputLookupChoice     `json:"choices,omitempty"`
 	Status          string                     `json:"status"`
 	Value           json.RawMessage            `json:"value,omitempty"`
 	Evidence        []RunInputResolverEvidence `json:"evidence,omitempty"`
@@ -200,7 +218,17 @@ func normalizeRunInputDefinitions(raw map[string]runInputDefinitionYAML) ([]RunI
 		if err != nil {
 			return nil, fmt.Errorf("inputs.%s: %w", name, err)
 		}
-		definition := RunInputDefinition{Name: name, Schema: schema, Required: authored.Required, Resolver: normalizeRunInputResolver(authored.Resolver)}
+		definition := RunInputDefinition{Name: name, Schema: schema, Required: authored.Required}
+		if authored.Resolver != nil {
+			definition.Resolver = normalizeRunInputResolver(&authored.Resolver.RunInputResolverSpec)
+			if authored.Resolver.LookupSchema != nil {
+				lookupSchema, err := normalizeRunInputSchema(*authored.Resolver.LookupSchema, 1)
+				if err != nil {
+					return nil, fmt.Errorf("inputs.%s.resolver.lookup-schema: %w", name, err)
+				}
+				definition.Resolver.LookupSchema = &lookupSchema
+			}
+		}
 		if authored.Default != nil {
 			encoded, err := canonicalJSONValue(authored.Default)
 			if err != nil {
@@ -355,11 +383,28 @@ func validateRunInputResolver(resolver *RunInputResolverSpec) error {
 	if resolver.Mode != runInputResolverModeSemanticJSON && strings.TrimSpace(resolver.SemanticGuidance) != "" {
 		return errors.New("semantic-guidance requires mode semantic_json")
 	}
+	if resolver.LookupSchema != nil && resolver.Mode != runInputResolverModeSemanticJSON {
+		return errors.New("lookup-schema requires mode semantic_json")
+	}
 	return nil
 }
 
 func validateRunInputResolverResponse(response RunInputResolverResponse) error {
+	if response.Status != "choices" && len(response.Choices) != 0 {
+		return errors.New("input_resolver_failed: unexpected lookup choices")
+	}
 	switch response.Status {
+	case "choices":
+		if len(response.Value) != 0 || len(response.Evidence) != 0 || strings.TrimSpace(response.ResolverVersion) == "" ||
+			len(response.Choices) == 0 || len(response.Choices) > maxRunInputLookupChoices {
+			return errors.New("input_resolver_failed: invalid lookup choices envelope")
+		}
+		for _, choice := range response.Choices {
+			if !json.Valid(choice.Value) || strings.TrimSpace(choice.Label) == "" ||
+				len(choice.Label) > maxRunInputChoiceLabelBytes || len(choice.Description) > maxRunInputChoiceDescriptionBytes {
+				return errors.New("input_resolver_failed: invalid lookup choice")
+			}
+		}
 	case "matched":
 		if len(response.Value) == 0 || !json.Valid(response.Value) {
 			return errors.New("input_resolver_failed: matched response requires one valid JSON value")
@@ -1056,6 +1101,9 @@ func cloneRunInputResolver(src *RunInputResolverSpec) *RunInputResolverSpec {
 		return nil
 	}
 	clone := *src
+	if src.LookupSchema != nil {
+		clone.LookupSchema = new(cloneRunInputSchema(*src.LookupSchema))
+	}
 	return &clone
 }
 

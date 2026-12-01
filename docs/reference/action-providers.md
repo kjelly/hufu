@@ -443,6 +443,28 @@ intentional fail-closed consistency check, not an override precedence rule. The
 error shows both canonical values, redacted and bounded, so a misread prompt can
 be told apart from an ambiguous one.
 
+### Lookups with bounded semantic selection
+
+A semantic resolver can declare `lookup-schema` under its resolver settings
+when the model's initial intent and the final input have different shapes.
+Hufu validates the initial candidate against that schema before calling the
+resolver. The request includes `invocation_dir` when supplied by the caller
+and `preview: true` for dry runs. Providers should avoid external calls in
+preview mode.
+
+The provider can return `matched` with a final value or `choices` with up to
+ten records. Each choice has a final-schema `value`, a `label` for display and
+selection, and an optional `description` for selection. Hufu validates each
+value, rejects duplicates, and presents indexed labels and descriptions as
+untrusted data to a second semantic call. Only an index from that response
+can select a value. An unresolved selection reports the available labels.
+The final value then uses the ordinary frozen input snapshot and action
+bindings.
+
+With `lookup-schema`, a structured explicit input skips semantic translation
+and passes through the provider for validation. The provider may return the
+same value or an error. On resume, Hufu uses the frozen input snapshot.
+
 ## Runtime environment
 
 Hufu adds invocation identity to the adapter environment when available:

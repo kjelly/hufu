@@ -24,28 +24,42 @@ inputs:
     required-properties: [action, repository, number]
     additional-properties: false
     resolver:
-      id: github-pr-v2
+      id: github-pr-v3
       capability: read-github-pr
       type: resolve_github_pr
       mode: semantic_json
       source: invocation_prompt
       side_effect: none
       timeout: 10
+      lookup-schema:
+        type: object
+        properties:
+          action: {type: string, enum: [summarize, triage_ci, review, assess_readiness]}
+          repository: {type: string, min-length: 3, max-length: 140}
+          number: {type: integer, minimum: 1, maximum: 2147483647}
+          search_terms:
+            type: array
+            min-items: 1
+            max-items: 5
+            items: {type: string, min-length: 1, max-length: 40}
+        required-properties: [action]
+        additional-properties: false
       semantic-guidance: |
-        Resolve exactly one GitHub.com pull request and one read-only action.
-        Return repository as owner/repo, number as a positive integer, and action.
-        A https://github.com/owner/repo/pull/123 URL or owner/repo#123 is sufficient.
-        A PR number plus an explicitly named owner/repo is also sufficient.
-        Use summarize for a PR overview, triage_ci for investigating failed CI,
-        review for code review, and assess_readiness for evaluating whether the
-        PR can merge. A qualified PR given without a requested action defaults
-        to review. An explicit structured input supplies the action when the
-        prompt does not specify one.
-        Return null for multiple requested actions or a request to change a PR,
-        post a comment, approve, push, rerun CI, or merge.
-        A bare number, multiple pull requests, another host, an issue URL, a branch,
-        a revision, or a local path is insufficient. Return null for ambiguous or
-        absent targets. Never infer a repository from the working directory.
+        Identify one GitHub.com pull request and one read-only action.
+        Use summarize for an overview, triage_ci for investigating failed CI,
+        review for code review, and assess_readiness for merge readiness.
+        An unambiguous PR reference without an action defaults to review.
+        Use the explicitly named owner/repo where present, including from a
+        GitHub.com PR URL or owner/repo#123. Otherwise omit repository.
+        If the user supplies a PR number, return number and omit search_terms.
+        For a title fragment or a description, omit number and return a short
+        list of distinctive search_terms. Each term is a single word, allowing
+        an internal hyphen or underscore. GitHub matches these terms against
+        both PR titles and bodies. Prefer words likely to appear verbatim.
+        Translate descriptions into likely repository terminology where needed.
+        Return null for an absent target, multiple requested pull requests or
+        actions, an issue URL, a branch or revision, another host, or a
+        request to change a PR, comment, approve, push, rerun CI, or merge.
 
 workflow:
   phases: [prepare, verify]

@@ -82,26 +82,26 @@ esac
 	}
 }
 
-func TestResolvePullRequestTarget(t *testing.T) {
-	for _, tc := range []struct {
-		name, candidate, want string
-	}{
-		{"qualified target", `{"action":"review","repository":"kjelly/hufu","number":53}`, "matched"},
-		{"ambiguous target", "null", "no_match"},
-		{"write action", `{"action":"merge","repository":"kjelly/hufu","number":53}`, "invalid"},
-		{"missing repository", `{"number":53}`, "invalid"},
-		{"unknown target member", `{"action":"review","repository":"kjelly/hufu","number":53,"unexpected":true}`, "invalid"},
-		{"arbitrary host", `{"action":"review","repository":"evil.example/kjelly/hufu","number":53}`, "invalid"},
-		{"path traversal", `{"action":"review","repository":"kjelly/..","number":53}`, "invalid"},
-		{"flag-shaped owner", `{"action":"review","repository":"--help/hufu","number":53}`, "invalid"},
-		{"invalid PR number", `{"action":"review","repository":"kjelly/hufu","number":0}`, "invalid"},
+func TestResolveRejectsInvalidSelectors(t *testing.T) {
+	for _, candidate := range []string{
+		`{"action":"merge","repository":"kjelly/hufu","number":53}`,
+		`{"action":"review","repository":"kjelly/hufu","number":53,"unexpected":true}`,
+		`{"action":"review","repository":"evil.example/kjelly/hufu","number":53}`,
+		`{"action":"review","repository":"kjelly/..","number":53}`,
+		`{"action":"review","repository":"--help/hufu","number":53}`,
+		`{"action":"review","repository":"kjelly/hufu","number":0}`,
+		`{"action":"review","repository":"kjelly/hufu","number":53,"search_terms":["build"]}`,
+		`{"action":"review","repository":"kjelly/hufu","search_terms":["repo:other/project"]}`,
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got := resolve(request{InputName: "pr.target", ResolverID: "github-pr-v2", CandidateValue: json.RawMessage(tc.candidate)})
-			if got.Status != tc.want || got.Status == "matched" && string(got.Value) != tc.candidate {
-				t.Fatalf("resolve = %+v", got)
-			}
+		got := resolve(t.Context(), request{
+			InputName: "pr.target", ResolverID: "github-pr-v3", CandidateValue: json.RawMessage(candidate),
+		}, func(context.Context, string, []string) ([]byte, error) {
+			t.Fatal("invalid selector reached GitHub")
+			return nil, nil
 		})
+		if got.Status != "invalid" {
+			t.Errorf("resolve(%s) = %+v", candidate, got)
+		}
 	}
 }
 
