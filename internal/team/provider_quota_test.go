@@ -137,6 +137,12 @@ func TestProviderQuotaJournalRestoresLatestDeadlineAcrossRuns(t *testing.T) {
 	if len(events) != 2 || !IsKnownEventType(events[0].Type) {
 		t.Fatalf("events=%v", eventTypes(events))
 	}
+	for index, deadline := range []time.Time{until, {}} {
+		identity, got, err := ProviderQuotaCooldownFromEvent(events[index])
+		if err != nil || identity != "account-digest" || !got.Equal(deadline) {
+			t.Fatalf("decode cooldown event %d = %q, %v, %v", index, identity, got, err)
+		}
+	}
 	var payload map[string]any
 	if err := json.Unmarshal(events[0].Payload, &payload); err != nil {
 		t.Fatal(err)

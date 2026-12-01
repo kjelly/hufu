@@ -1,10 +1,7 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,20 +9,15 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"slices"
 	"strconv"
-	"strings"
 	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/kjelly/hufu/internal/fsutil"
-	"github.com/kjelly/hufu/internal/processutil"
-	"github.com/kjelly/hufu/internal/utils"
 	"github.com/kjelly/hufu/internal/webui"
 	"github.com/kjelly/hufu/internal/workspace"
 )
@@ -84,8 +76,10 @@ func serveWeb(ctx context.Context, diagnostics io.Writer, host string, port int,
 		return err
 	}
 	commands := webCLI{executable: executable, project: project}
-	path := filepath.Join(dir, fmt.Sprintf("%x.json", sha256.Sum256([]byte(project))))
-	handler, err := webui.New(ctx, path, password, webui.Commands{Teams: commands.teams, Results: commands.results, Run: commands.run}, acknowledge)
+	handler, err := webui.New(ctx, webui.Options{
+		StateDir: dir, ProjectRoot: project, Password: password, Acknowledge: acknowledge,
+		Commands: webui.Commands{Teams: commands.teams, Results: commands.results, Executor: commands},
+	})
 	if err != nil {
 		return err
 	}
@@ -123,137 +117,4 @@ func webListenAddress(host string, port int) (network, address string, err error
 		network = "tcp4"
 	}
 	return network, net.JoinHostPort(ip.String(), strconv.Itoa(port)), nil
-}
-
-type webCLI struct {
-	executable string
-	project    string
-}
-
-func (c webCLI) command(ctx context.Context, args []string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, c.executable, args...)
-	cmd.Dir = c.project
-	cmd.Env = slices.DeleteFunc(os.Environ(), func(entry string) bool {
-		key, _, _ := strings.Cut(entry, "=")
-		return strings.EqualFold(key, webPasswordEnv)
-	})
-	return cmd
-}
-
-func (c webCLI) teams(ctx context.Context) ([]string, error) {
-	data, err := c.results(ctx, []string{"list", "--output", "json"})
-	if err != nil {
-		return nil, err
-	}
-	var teams []struct{ Name string }
-	if err = json.Unmarshal(data, &teams); err != nil {
-		return nil, err
-	}
-	names := make([]string, 0, len(teams))
-	for _, team := range teams {
-		names = append(names, team.Name)
-	}
-	return names, nil
-}
-
-func (c webCLI) results(ctx context.Context, args []string) (json.RawMessage, error) {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	cmd := c.command(ctx, args)
-	stdout := webOutput{limit: 32 << 20}
-	stderr := webOutput{limit: 4 << 10}
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := processutil.RunContextCommand(cmd, 2*time.Second); err != nil {
-		return nil, webCommandError(err, stderr.buffer.String())
-	}
-	// The list command emits no stdout if discovery finds zero teams.
-	if stdout.buffer.Len() == 0 && args[0] == "list" {
-		return json.RawMessage("[]"), nil
-	}
-	if stdout.truncated || !json.Valid(stdout.buffer.Bytes()) {
-		return nil, errors.New("received an oversized or invalid JSON response from hufu")
-	}
-	return stdout.buffer.Bytes(), nil
-}
-
-func (c webCLI) run(ctx context.Context, job webui.Job, update func(webui.Update)) (webui.RunResult, error) {
-	cmd := c.command(ctx, []string{"run", "--team=" + job.Team, "--unattended", "--output=json",
-		"--event-format=jsonl", "--max-duration=3600", "--", job.Prompt})
-	stdout := webOutput{limit: 16 << 20}
-	stderr := webProgress{update: update}
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := processutil.RunContextCommand(cmd, 2*time.Second)
-	var output jsonRunOutput
-	if !stdout.truncated && json.Unmarshal(stdout.buffer.Bytes(), &output) == nil && output.Outcome != "" {
-		result := utils.RedactSecrets(output.Result)
-		if len(result) > 64<<10 {
-			result = "The saved response is available in History."
-		}
-		return webui.RunResult{InvocationID: output.InvocationID, Outcome: output.Outcome, Result: result}, nil
-	}
-	if err == nil {
-		err = errors.New("hufu exited without a valid run outcome")
-	}
-	return webui.RunResult{}, webCommandError(err, stderr.last)
-}
-
-func webCommandError(err error, detail string) error {
-	detail = strings.TrimSpace(utils.RedactSecrets(detail))
-	if detail == "" {
-		return err
-	}
-	return fmt.Errorf("%w: %s", err, detail)
-}
-
-type webOutput struct {
-	buffer    bytes.Buffer
-	limit     int
-	truncated bool
-}
-
-func (b *webOutput) Write(p []byte) (int, error) {
-	length := min(len(p), b.limit-b.buffer.Len())
-	_, _ = b.buffer.Write(p[:length])
-	b.truncated = b.truncated || length < len(p)
-	return len(p), nil
-}
-
-type webProgress struct {
-	line   []byte
-	skip   bool
-	last   string
-	update func(webui.Update)
-}
-
-func (p *webProgress) Write(data []byte) (int, error) {
-	size := len(data)
-	for len(data) > 0 {
-		line, rest, newline := bytes.Cut(data, []byte{'\n'})
-		if !p.skip && len(p.line)+len(line) <= 64<<10 {
-			p.line = append(p.line, line...)
-		} else {
-			p.skip = true
-		}
-		if newline {
-			p.consume()
-		}
-		data = rest
-	}
-	return size, nil
-}
-
-func (p *webProgress) consume() {
-	defer func() { p.line, p.skip = p.line[:0], false }()
-	if p.skip {
-		return
-	}
-	var event jsonStatusEvent
-	if json.Unmarshal(p.line, &event) != nil || event.Type == "" {
-		return
-	}
-	if event.Message != "" && len(event.Message) <= 4096 {
-		p.last = utils.RedactSecrets(event.Message)
-	}
-	progress := strings.TrimSpace(strings.Join([]string{event.Type, event.Agent, event.TodoID}, " "))
-	p.update(webui.Update{InvocationID: event.InvocationID, Progress: progress})
 }

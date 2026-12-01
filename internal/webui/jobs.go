@@ -39,18 +39,11 @@ type Update struct {
 	Progress     string
 }
 
-type RunResult struct {
-	InvocationID string
-	Outcome      string
-	Result       string
-}
-
-type Runner func(context.Context, Job, func(Update)) (RunResult, error)
-
 type jobs struct {
 	mu      sync.Mutex
 	path    string
-	runner  Runner
+	runner  func(context.Context, Job, func(Update)) (RunResult, error)
+	clock   Clock
 	ctx     context.Context
 	items   []Job
 	done    chan struct{}
@@ -92,8 +85,8 @@ func readJobsFile(path string) ([]Job, error) {
 	return items, nil
 }
 
-func openJobs(ctx context.Context, path string, runner Runner, acknowledge bool) (*jobs, error) {
-	store := &jobs{ctx: ctx, path: path, runner: runner, items: []Job{}}
+func openJobs(ctx context.Context, path string, runner func(context.Context, Job, func(Update)) (RunResult, error), acknowledge bool) (*jobs, error) {
+	store := &jobs{ctx: ctx, path: path, runner: runner, clock: utcClock{}, items: []Job{}}
 	items, err := readJobsFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return store, nil
@@ -152,7 +145,7 @@ func (j *jobs) start(job Job) (Job, error) {
 		return Job{}, errBusy
 	}
 	job.State = "running"
-	job.StartedAt = time.Now().UTC()
+	job.StartedAt = j.clock.Now().UTC()
 	items := append([]Job{job}, j.items...)
 	items = items[:min(len(items), maxJobs)]
 	if err := j.save(items); err != nil {

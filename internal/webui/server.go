@@ -12,9 +12,11 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/kjelly/hufu/internal/utils"
 )
@@ -25,9 +27,9 @@ var assets embed.FS
 var taskID = regexp.MustCompile(`^[a-f0-9-]{36}$`)
 
 type Commands struct {
-	Teams   func(context.Context) ([]string, error)
-	Results func(context.Context, []string) (json.RawMessage, error)
-	Run     Runner
+	Teams    func(context.Context) ([]string, error)
+	Results  func(context.Context, []string) (json.RawMessage, error)
+	Executor Executor
 }
 
 type Server struct {
@@ -37,15 +39,45 @@ type Server struct {
 	password [32]byte
 }
 
-func New(ctx context.Context, path, password string, commands Commands, acknowledge bool) (*Server, error) {
+type Options struct {
+	StateDir    string
+	ProjectRoot string
+	Password    string
+	Commands    Commands
+	Acknowledge bool
+	Clock       Clock
+	Limits      Limits
+}
+
+type Limits struct {
+	MaxPendingJobs      int
+	MaxTerminalJobs     int
+	MaxQuotaWaitsPerJob int
+	MaxTotalQuotaWait   time.Duration
+	LeaseRetryInterval  time.Duration
+}
+
+func New(ctx context.Context, opts Options) (*Server, error) {
+	if opts.Clock == nil {
+		opts.Clock = utcClock{}
+	}
+	path := filepath.Join(opts.StateDir, fmt.Sprintf("%x.json", sha256.Sum256([]byte(opts.ProjectRoot))))
 	if err := checkOtherProjects(path); err != nil {
 		return nil, err
 	}
-	store, err := openJobs(ctx, path, commands.Run, acknowledge)
+	var run func(context.Context, Job, func(Update)) (RunResult, error)
+	if opts.Commands.Executor != nil {
+		run = opts.Commands.Executor.RunInitial
+	}
+	store, err := openJobs(ctx, path, run, opts.Acknowledge)
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{mux: http.NewServeMux(), jobs: store, commands: commands, password: sha256.Sum256([]byte(password))}
+	store.clock = opts.Clock
+	s := &Server{
+		mux: http.NewServeMux(), jobs: store, commands: opts.Commands,
+		password: sha256.Sum256([]byte(opts.Password)),
+	}
 	fileServer := http.FileServerFS(assets)
 	s.mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		http.ServeFileFS(w, r, assets, "static/index.html")

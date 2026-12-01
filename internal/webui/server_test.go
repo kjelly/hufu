@@ -2,7 +2,9 @@ package webui
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -20,10 +22,10 @@ const (
 func TestPersonalWebTaskLifecycle(t *testing.T) {
 	started := make(chan struct{})
 	finish := make(chan struct{})
-	path := filepath.Join(t.TempDir(), "jobs.json")
-	server, err := New(t.Context(), path, testPassword, Commands{
+	dir, project := t.TempDir(), t.TempDir()
+	server, err := New(t.Context(), Options{StateDir: dir, ProjectRoot: project, Password: testPassword, Commands: Commands{
 		Teams: func(context.Context) ([]string, error) { return []string{"alpha", "beta"}, nil },
-		Run: func(ctx context.Context, _ Job, update func(Update)) (RunResult, error) {
+		Executor: testExecutor{initial: func(ctx context.Context, _ Job, update func(Update)) (RunResult, error) {
 			update(Update{InvocationID: "invocation", Progress: "verifying"})
 			close(started)
 			select {
@@ -32,8 +34,8 @@ func TestPersonalWebTaskLifecycle(t *testing.T) {
 			case <-ctx.Done():
 				return RunResult{}, ctx.Err()
 			}
-		},
-	}, false)
+		}},
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +63,7 @@ func TestPersonalWebTaskLifecycle(t *testing.T) {
 
 	close(finish)
 	server.Wait()
-	reopened, err := New(t.Context(), path, testPassword, Commands{}, false)
+	reopened, err := New(t.Context(), Options{StateDir: dir, ProjectRoot: project, Password: testPassword})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,12 +75,12 @@ func TestPersonalWebTaskLifecycle(t *testing.T) {
 
 func TestPersonalWebHistoryAndRequestGuards(t *testing.T) {
 	var arguments []string
-	server, err := New(t.Context(), filepath.Join(t.TempDir(), "jobs.json"), testPassword, Commands{
+	server, err := New(t.Context(), Options{StateDir: t.TempDir(), ProjectRoot: t.TempDir(), Password: testPassword, Commands: Commands{
 		Results: func(_ context.Context, args []string) (json.RawMessage, error) {
 			arguments = args
 			return json.RawMessage(`{"results":[{"team":"alpha"},{"team":"beta"}]}`), nil
 		},
-	}, false)
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,8 +168,8 @@ func readJobs(t *testing.T, server http.Handler) []Job {
 
 func TestInterruptedJobBlocksOtherProjects(t *testing.T) {
 	dir := t.TempDir()
-	firstPath := filepath.Join(dir, strings.Repeat("a", 64)+".json")
-	secondPath := filepath.Join(dir, strings.Repeat("b", 64)+".json")
+	firstProject, secondProject := t.TempDir(), t.TempDir()
+	firstPath := filepath.Join(dir, fmt.Sprintf("%x.json", sha256.Sum256([]byte(firstProject))))
 	stored, err := openJobs(t.Context(), firstPath, nil, false)
 	if err != nil {
 		t.Fatal(err)
@@ -175,17 +177,37 @@ func TestInterruptedJobBlocksOtherProjects(t *testing.T) {
 	if err := stored.save([]Job{{ID: firstJob, State: "running"}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := New(t.Context(), secondPath, testPassword, Commands{}, true); err == nil || !strings.Contains(err.Error(), "another project") {
+	if _, err := New(t.Context(), Options{StateDir: dir, ProjectRoot: secondProject, Password: testPassword, Acknowledge: true}); err == nil || !strings.Contains(err.Error(), "another project") {
 		t.Fatalf("starting in another project must reject an unacknowledged run, got %v", err)
 	}
-	recovered, err := New(t.Context(), firstPath, testPassword, Commands{}, true)
+	recovered, err := New(t.Context(), Options{StateDir: dir, ProjectRoot: firstProject, Password: testPassword, Acknowledge: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if items := readJobs(t, recovered); len(items) != 1 || items[0].State != "interrupted" {
 		t.Fatalf("acknowledged jobs = %+v", items)
 	}
-	if _, err := New(t.Context(), secondPath, testPassword, Commands{}, false); err != nil {
+	if _, err := New(t.Context(), Options{StateDir: dir, ProjectRoot: secondProject, Password: testPassword}); err != nil {
 		t.Fatalf("starting another project after acknowledgment: %v", err)
 	}
+}
+
+type testExecutor struct {
+	initial func(context.Context, Job, func(Update)) (RunResult, error)
+}
+
+func (e testExecutor) RunInitial(ctx context.Context, job Job, update func(Update)) (RunResult, error) {
+	return e.initial(ctx, job, update)
+}
+
+func (testExecutor) PreflightResume(context.Context, ResumeTarget) error {
+	return nil
+}
+
+func (testExecutor) RunResume(context.Context, ResumeTarget, func(Update)) (RunResult, error) {
+	return RunResult{}, nil
+}
+
+func (testExecutor) InspectInvocation(context.Context, string, string) (InvocationStatus, error) {
+	return InvocationStatus{State: InvocationNotFound}, nil
 }
