@@ -1,0 +1,32 @@
+name: Draft PR on CI failure
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  draft:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.path == '.github/workflows/ci.yml' &&
+      github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: write
+    steps:
+      # This SHA is the default-branch revision of this workflow, not the CI head.
+      - name: Checkout trusted automation
+        uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Convert the affected PR to draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/draft_on_ci_failure.py
