@@ -20,5 +20,5 @@ description: 修正 kjelly/hufu 的單一既有 Draft PR，處理已證實的 re
 
 - 仍是同一個 open Draft。獨立 review 與必要本機驗證對應當前 head／live base，完整涵蓋驗收，沒有已確認的阻擋缺陷或未解決實質 thread。單純等待 Ready 後才適用的人工核准可進入 review，已要求的實質修正需先處理。若規則另有明確的 Ready 前置條件則依規則。
 - 當前候選的 `ci-success`、適用的必要 jobs 與 branches 規則要求的 checks 結果通過，無未處理 conflict。CI 缺失、未知、失敗或尚未結束時保留 Draft。若必要 CI 只能在 Ready 後執行，回報具體依賴。
-- 操作前重新讀取 head、live base、Draft 狀態、reviews／threads、checks 與 rules。符合條件才用對應 connector 或 `gh pr ready <number> --repo kjelly/hufu`。讀回證實同一個 open PR、`isDraft=false`、head/base 一致。若轉 Ready 觸發新 checks，等結果並在回報說明。發現新的確認阻擋項且獲授權時，依同樣的遠端核對方式轉回 Draft 再處理。
+- 操作前重新讀取 head、live base、Draft 狀態、reviews／threads、checks 與 rules。符合條件才用對應 connector 或 `gh pr ready <number> --repo kjelly/hufu`。讀回證實同一個 open PR、`isDraft=false`、head/base 一致。若轉 Ready 觸發新 checks，等結果並重讀 PR。若 CI 自動轉回 Draft，記錄失敗的 run、依修復流程處理，且必須等同版本的必要 checks 通過後才再次轉 Ready。發現新的確認阻擋項時先重讀狀態，仍是 Ready 且獲授權時才轉 Draft。
 - 回報 `READY`、`DRAFT-BLOCKED` 或實際遠端狀態、候選 SHA、checks 與阻礙。此步驟結束於 Ready，人工核准與合併由下一階段判定。

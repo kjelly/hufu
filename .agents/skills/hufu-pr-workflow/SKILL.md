@@ -29,6 +29,7 @@ description: Hufu Issue 和 PR skills 的共用規範。隨所選流程載入，
 
 - 每輪用獨立於實作者的 reviewer 唯讀審查，提供固定的 head／live base SHA、完整 diff、驗收條件、既有 findings 與逐項反證、測試限制。reviewer 回報審查範圍、SHA、證據、可達失敗情境、檔案／行號、影響、阻擋性、修正方向及未涵蓋範圍。重大 finding 先找 guard、caller 前提及測試反證。Issue 建立 Draft 後可沿用同一候選版本及範圍的審查；新 PR 資訊造成的缺口須補審。無獨立 reviewer 或必要 coverage 時可完成其餘工作，最終結果保留為等待審查。
 - 讀 `.github/workflows/`、live rules 與 check run 詳情。核對此 PR／head 的 `ci-success`、它依賴的必要 jobs，以及 live rules 或專案規範要求的其他 checks（適用時含 `fix-evidence-current`）。GitHub 用測試合併 commit 觸發 workflow 時，核對該 run 對應的 PR、head 與 base。不要用其他分支、舊 run、空清單、取消或未被規則接受的 skipped 當通過。Check 尚未出現或仍 pending 時，有界等待；需要人工或取不到證據時，記錄具體阻礙。
+- `Draft PR on CI failure` 會在目前 PR 版本的 `CI` 失敗後嘗試將 Ready PR 轉 Draft，且可晚於失敗結果出現；獨立的 `Fix evidence` workflow 不在此觸發範圍。看到 CI 失敗或 PR 狀態異動時，重讀 PR 與對應 CI run。需要判斷是否由自動化轉換時，核對 PR timeline 和後續 workflow 結果。Draft 上仍可執行 CI，修復且通過後依 `pr-ready` 重新送審。
 - `gh pr view` 可取得 `headRefOid`，live base SHA 另讀指定 base repo 的分支 ref。收集 reviewDecision、所有未解決 review threads（GraphQL 分頁）、checks、是否已排隊或啟用 auto-merge、有效 classic protection 與 rulesets。PR 狀態、HEAD、live base 或判定所依據的 reviews／checks／rules 有異動時重跑相關 gate。
 - 操作前重讀遠端，核對本次判定的版本與狀態。Draft／Ready 的 GitHub 操作沒有相同的 HEAD 比對保證，操作後立刻核對 head、base 與新狀態；不一致即回到驗證並報告已實際發生的操作。合併必須使用伺服器端 expected-head guard。
 - 精確回報 Issue／PR URL、狀態、head／live base SHA（若已取得）、實際測試與 CI、主要 findings、已驗證的遠端操作及待辦條件。留言含證據與判定 SHA，重跑前查同 SHA、相同原因是否已張貼。唯讀要求只允許查詢與本機審查。建立或編輯 skill 本身不授權操作 GitHub。
