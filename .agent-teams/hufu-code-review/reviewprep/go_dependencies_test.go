@@ -159,3 +159,55 @@ func TestGoModulePathDoesNotGuessAmbiguousOwnership(t *testing.T) {
 		})
 	}
 }
+
+func TestSnapshotLocalGoReplacements(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		config string
+		want   []goModuleReplacement
+	}{
+		{
+			name: "go.mod quoted local directory",
+			config: `module example.test/caller
+
+replace example.test/alias => "../target directory" // local copy
+`,
+			want: []goModuleReplacement{{
+				Old: goModuleVersion{Path: "example.test/alias"},
+				New: goModuleVersion{Path: "../target directory"},
+			}},
+		},
+		{
+			name: "go.work mixed replacement block",
+			config: `go 1.27
+
+use (
+	./caller
+)
+
+replace (
+	example.test/remote => example.test/fork v1.2.3
+	example.test/alias v1.2.3 => "./target directory"
+)
+`,
+			want: []goModuleReplacement{{
+				Old: goModuleVersion{Path: "example.test/alias"},
+				New: goModuleVersion{Path: "./target directory"},
+			}},
+		},
+		{
+			name:   "ignore version on the replacement side",
+			config: "replace example.test/alias v1.2.3 => example.test/fork v1.2.4\n",
+		},
+		{
+			name:   "ignore unterminated quote",
+			config: "replace example.test/alias => \"../target\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := snapshotLocalGoReplacements(tc.config); !slices.Equal(got, tc.want) {
+				t.Fatalf("local replacements = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
