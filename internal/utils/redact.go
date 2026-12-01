@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 )
 
 // SecretRedactor is the process-memory redaction boundary used by
@@ -291,7 +292,7 @@ var safeSecretMetadataValues = map[string]map[string]struct{}{
 // value recognized once must stay redacted everywhere it appears afterwards.
 var learnedSecrets struct {
 	sync.RWMutex
-	values map[string]*regexp.Regexp
+	values map[string]credentialMatch
 	order  []string
 }
 
@@ -320,43 +321,36 @@ const (
 	minLearnedSecretPrefixLen = 12
 )
 
-// learnedSecretPattern matches a credential value, or a prefix of it that is
-// within learnedSecretPrefixSlack characters of the whole value. The optional
-// tail is greedy, so the fullest occurrence present is what gets replaced.
-func learnedSecretPattern(value string) *regexp.Regexp {
-	exact := regexp.MustCompile(regexp.QuoteMeta(value))
+// learnedSecretMatch masks near-complete echoes of an already learned value.
+// Only the full value must pass the classifier when it is first learned.
+func learnedSecretMatch(value string) credentialMatch {
+	probe := value
+	alternatives := []string{regexp.QuoteMeta(value)}
 	runes := []rune(value)
-	if len(runes) > maxLearnedSecretPrefixLen {
-		return exact
-	}
 	mandatory := len(runes) - learnedSecretPrefixSlack
-	if mandatory < minLearnedSecretPrefixLen {
-		// Too short for a prefix match to be distinguishable from ordinary
-		// text; the exact value is all that can be matched safely.
-		return exact
+	if len(runes) <= maxLearnedSecretPrefixLen && mandatory >= minLearnedSecretPrefixLen {
+		for size := len(runes) - 1; size >= mandatory; size-- {
+			probe = string(runes[:size])
+			alternatives = append(alternatives, regexp.QuoteMeta(probe))
+		}
 	}
-	tail := ""
-	for i := len(runes) - 1; i >= mandatory; i-- {
-		tail = "(?:" + regexp.QuoteMeta(string(runes[i])) + tail + ")?"
-	}
-	compiled, err := regexp.Compile(regexp.QuoteMeta(string(runes[:mandatory])) + tail)
-	if err != nil {
-		return exact
-	}
-	return compiled
+	return credentialMatch{probe: probe, pattern: regexp.MustCompile(strings.Join(alternatives, "|"))}
 }
 
 // learnableSecretValue filters candidates for value-based redaction.
 // A false positive can rewrite unrelated diagnostics.
 func learnableSecretValue(raw string) string {
-	// Model prose quotes code with Markdown backticks, so `install.go` or
-	// `1048576` arrives with a backtick stuck to one end. No credential
-	// starts or ends with one, and leaving it on hides the value's shape.
-	value := strings.Trim(unquoteSecretValue(raw), "`")
+	value := credentialCandidateValue(raw)
 	if !isLearnableSecret(value) {
 		return ""
 	}
 	return value
+}
+
+func credentialCandidateValue(raw string) string {
+	// Model prose quotes code with Markdown backticks, so a source token can
+	// arrive with a backtick on one or both ends.
+	return strings.Trim(unquoteSecretValue(raw), "`")
 }
 
 func learnSecretValue(raw string) {
@@ -370,9 +364,9 @@ func learnSecretValue(raw string) {
 		return
 	}
 	if learnedSecrets.values == nil {
-		learnedSecrets.values = make(map[string]*regexp.Regexp)
+		learnedSecrets.values = make(map[string]credentialMatch)
 	}
-	learnedSecrets.values[value] = learnedSecretPattern(value)
+	learnedSecrets.values[value] = learnedSecretMatch(value)
 	learnedSecrets.order = append(learnedSecrets.order, value)
 	for len(learnedSecrets.order) > maxLearnedSecrets {
 		delete(learnedSecrets.values, learnedSecrets.order[0])
@@ -437,11 +431,15 @@ func isLearnableSecret(value string) bool {
 	}
 	// A filesystem path or URL names a location, not a credential; redacting
 	// one would destroy exactly the evidence a failed run is read for.
-	if strings.HasPrefix(value, "/") || strings.HasPrefix(value, "./") || strings.HasPrefix(value, "../") || strings.HasPrefix(value, "~/") ||
-		strings.Contains(value, "://") || fileReferenceRe.MatchString(value) {
+	if hasSourcePathPrefix(value) || strings.Contains(value, "://") || fileReferenceRe.MatchString(value) {
 		return false
 	}
 	return !looksLikeSourceText(value)
+}
+
+func hasSourcePathPrefix(value string) bool {
+	return strings.HasPrefix(value, "/") || strings.HasPrefix(value, "./") ||
+		strings.HasPrefix(value, "../") || strings.HasPrefix(value, "~/")
 }
 
 var (
@@ -458,6 +456,31 @@ var (
 	// keeps a JWT, whose base64 segments carry digits, learnable.
 	selectorChainRe = regexp.MustCompile(`^[A-Za-z_]+(?:\.[A-Za-z_]+)+$`)
 )
+
+// isSourceAfterProseLabel recognizes a source token after a weak colon label.
+// Markdown code spans are presentation syntax here. Literal quotes and
+// assignments already establish a value boundary for their punctuation.
+func isSourceAfterProseLabel(prefix, value string) bool {
+	if !strings.HasSuffix(strings.TrimSpace(prefix), ":") ||
+		unquoteSecretValue(value) != value && !strings.HasPrefix(value, "`") {
+		return false
+	}
+	stem := proseSourceCandidate(value)
+	return stem != value && learnableSecretValue(stem) == ""
+}
+
+func proseSourceCandidate(value string) string {
+	isFraming := func(r rune) bool { return unicode.IsPunct(r) || unicode.IsSymbol(r) }
+	stem := strings.TrimRightFunc(value, isFraming)
+	for offset, r := range stem {
+		// Once exposed, a path prefix belongs to the source token. Preserve
+		// it so the same path rule applies to both bare and wrapped values.
+		if !isFraming(r) || hasSourcePathPrefix(stem[offset:]) {
+			return stem[offset:]
+		}
+	}
+	return ""
+}
 
 // looksLikeSourceText reports a value whose shape says it is a word or a
 // piece of code that merely sits beside a credential-named key. Reviewing
@@ -537,6 +560,9 @@ func scanTextCredentialValues(content string, record func(string)) {
 					safeSecretMetadataValue(secretKeyFromPrefix(match[1]), unquoteSecretValue(match[2])) {
 					continue
 				}
+				if re == secretKeyValueRe && isSourceAfterProseLabel(match[1], match[2]) {
+					continue
+				}
 				// Authorization's value group captures the trailing quote
 				// when the header is wrapped (`Authorization: Bearer
 				// FAKEtoken'`); trim it so the learned value matches the
@@ -555,36 +581,20 @@ func scanTextCredentialValues(content string, record func(string)) {
 // appears and whether or not it still has a key beside it.
 func redactLearnedSecrets(content string) string {
 	learnedSecrets.RLock()
-	patterns := make([]*regexp.Regexp, 0, len(learnedSecrets.order))
-	prefixes := make([]string, 0, len(learnedSecrets.order))
+	matches := make([]credentialMatch, 0, len(learnedSecrets.order))
 	for _, value := range learnedSecrets.order {
-		if pattern := learnedSecrets.values[value]; pattern != nil {
-			patterns = append(patterns, pattern)
-			prefixes = append(prefixes, learnedSecretProbe(value))
-		}
+		matches = append(matches, learnedSecrets.values[value])
 	}
 	learnedSecrets.RUnlock()
-	for i, pattern := range patterns {
+	for _, match := range matches {
 		// The literal probe is a cheap reject: scanning for a fixed substring
 		// is far cheaper than running the prefix-chain regex over content that
 		// cannot contain the secret at all.
-		if !strings.Contains(content, prefixes[i]) {
-			continue
+		if strings.Contains(content, match.probe) {
+			content = match.pattern.ReplaceAllString(content, redactedSecret)
 		}
-		content = pattern.ReplaceAllString(content, redactedSecret)
 	}
 	return content
-}
-
-// learnedSecretProbe is the shortest literal that any match of the value's
-// pattern must contain, used as a cheap reject before running the pattern.
-func learnedSecretProbe(value string) string {
-	runes := []rune(value)
-	mandatory := len(runes) - learnedSecretPrefixSlack
-	if len(runes) > maxLearnedSecretPrefixLen || mandatory < minLearnedSecretPrefixLen {
-		return value
-	}
-	return string(runes[:mandatory])
 }
 
 // RedactSecrets removes recognizable credential values before content is
@@ -697,9 +707,15 @@ func RedactJSON(data []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	return json.MarshalIndent(RedactDecodedJSON(value), "", "  ")
+}
+
+// RedactDecodedJSON applies the process redaction policy to a JSON value
+// decoded with UseNumber. It mutates object and array values in place and
+// returns the redacted value, which may replace a top-level scalar.
+func RedactDecodedJSON(value any) any {
 	discoverJSONSecrets(value, "", learnSecretValue)
-	value = redactJSONValue(value, "", nil)
-	return json.MarshalIndent(value, "", "  ")
+	return redactJSONValue(value, "", nil)
 }
 
 // RedactJSONCompact is RedactJSON re-marshaled compactly. It is intended for
@@ -717,10 +733,9 @@ func redactJSONCompact(data []byte, scope *SecretRedactionScope) ([]byte, error)
 		return nil, err
 	}
 	if scope == nil {
-		discoverJSONSecrets(value, "", learnSecretValue)
+		return json.Marshal(RedactDecodedJSON(value))
 	}
-	value = redactJSONValue(value, "", scope)
-	return json.Marshal(value)
+	return json.Marshal(redactJSONValue(value, "", scope))
 }
 
 func decodeRedactionJSON(data []byte) (any, error) {

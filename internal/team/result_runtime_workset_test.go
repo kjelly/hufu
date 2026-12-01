@@ -1,14 +1,26 @@
 package team
 
 import (
+	"context"
 	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 const runtimeWorksetSchema = `{"type":"object","properties":{"record":{"$ref":"#/$defs/record"}},"required":["record"],"$defs":{"record":{"type":"object","properties":{"scope":{"type":"string"},"judgment":{"type":"string"}},"required":["scope","judgment"],"additionalProperties":false}},"x-hufu-runtime-inputs":[{"target":"/record/scope","source_kind":"workset_binding","output":"label"}]}`
 
 func runtimeWorksetFixture(t *testing.T) (*Coordinator, *TodoItem, *CompiledResultContract) {
+	t.Helper()
+	c, children, compiled := runtimeWorksetChildrenFixture(t, 1)
+	return c, children[0], compiled
+}
+
+func runtimeWorksetChildrenFixture(t *testing.T, count int) (*Coordinator, []*TodoItem, *CompiledResultContract) {
 	t.Helper()
 	c := newTestCoordinator(t)
 	compiled, err := CompileResultContractDocument("workset-result.json", []byte(runtimeWorksetSchema))
@@ -21,7 +33,22 @@ func runtimeWorksetFixture(t *testing.T) (*Coordinator, *TodoItem, *CompiledResu
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := json.Marshal(WorksetManifest{SchemaVersion: WorksetSchemaVersion, Items: []WorksetItem{{Key: "item-a", Bindings: map[string]string{"label": "frozen-value"}}}})
+	var inputs []ArtifactRef
+	workset := WorksetManifest{SchemaVersion: WorksetSchemaVersion}
+	for i := range count {
+		key := fmt.Sprintf("item-%d", i)
+		row := WorksetItem{Key: key, Bindings: map[string]string{"label": "frozen-value"}}
+		if count > 1 {
+			input, err := store.Put(t.Context(), PutArtifactRequest{Kind: "input", Path: key + ".txt", Content: []byte(key), RunID: c.executionRunID, TaskID: producer.ID, Attempt: 1, Agent: producer.Agent})
+			if err != nil {
+				t.Fatal(err)
+			}
+			inputs = append(inputs, input.ArtifactRef)
+			row.Inputs = []ArtifactRef{input.ArtifactRef}
+		}
+		workset.Items = append(workset.Items, row)
+	}
+	data, err := json.Marshal(workset)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,7 +56,7 @@ func runtimeWorksetFixture(t *testing.T) (*Coordinator, *TodoItem, *CompiledResu
 	if err != nil {
 		t.Fatal(err)
 	}
-	result := &TaskResult{TaskID: producer.ID, Agent: producer.Agent, Attempt: 1, Status: TaskResultStatusSuccess, Source: "runtime", Artifacts: []ArtifactRef{source.ArtifactRef}}
+	result := &TaskResult{TaskID: producer.ID, Agent: producer.Agent, Attempt: 1, Status: TaskResultStatusSuccess, Source: "runtime", Artifacts: append([]ArtifactRef{source.ArtifactRef}, inputs...)}
 	c.storeSubmittedTaskResult(producer.ID, result)
 	c.taskTracker.TodoList().UpdateStatus(producer.ID, TaskDone, "prepared")
 	ref := compiled.ref(true)
@@ -37,15 +64,169 @@ func runtimeWorksetFixture(t *testing.T) (*Coordinator, *TodoItem, *CompiledResu
 	if err != nil {
 		t.Fatal(err)
 	}
-	ids := c.taskTracker.TodoList().ReserveIDs(1)
+	ids := c.taskTracker.TodoList().ReserveIDs(len(children))
 	receipts, err := buildWorksetReceipts(children, ids, c.executionRunID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	child := todoItemFromSpec(TodoSpec{Agent: "worker", WorksetBinding: children[0].WorksetBinding, ResultContract: &ref}, ids[0])
-	child.WorksetReceipt = receipts[child.WorksetBinding.WorksetID]
-	c.taskTracker.TodoList().AddReserved([]*TodoItem{child})
-	return c, child, compiled
+	items := make([]*TodoItem, 0, len(children))
+	for i, child := range children {
+		item := todoItemFromSpec(TodoSpec{Agent: "worker", WorksetBinding: child.WorksetBinding, ResultContract: &ref}, ids[i])
+		if i == 0 {
+			item.WorksetReceipt = receipts[item.WorksetBinding.WorksetID]
+		}
+		items = append(items, item)
+	}
+	c.taskTracker.TodoList().AddReserved(items)
+	return c, items, compiled
+}
+
+func TestResumePreflightSharesVerifiedWorksetManifest(t *testing.T) {
+	t.Parallel()
+	c, children, _ := runtimeWorksetChildrenFixture(t, 32)
+	store, err := NewEventStore(c.session.Workspace, c.executionRunID, c.session.Config.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.eventStore = store
+	ctx := c.withWorksetManifestValidation(t.Context())
+	validation := c.worksetManifestValidation(ctx)
+	id := children[0].WorksetBinding.WorksetID
+	var original *WorksetExpansionReceipt
+	for _, child := range children {
+		binding, err := c.verifiedResultWorksetBinding(ctx, child.ID)
+		if err != nil || !sameCanonicalEvidence(binding, child.WorksetBinding) {
+			t.Fatalf("child %s lost its original verified binding: %v", child.ID, err)
+		}
+		proof := validation.manifests[id]
+		if original == nil {
+			original = proof.receipt
+		}
+		if len(validation.manifests) != 1 || len(proof.rows) != len(children) || proof.receipt != original {
+			t.Fatal("siblings did not share one complete manifest proof")
+		}
+	}
+}
+
+func TestResumePreflightWorksetProbeHonorsCancellation(t *testing.T) {
+	t.Parallel()
+	c := newTestCoordinator(t)
+	store, err := NewEventStore(c.session.Workspace, c.executionRunID, c.session.Config.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.eventStore = store
+	warmed := c.withWorksetManifestValidation(t.Context())
+	if c.worksetManifestValidation(warmed) == nil {
+		t.Fatal("fixture failed to establish a reusable proof scope")
+	}
+	for _, name := range []string{"create", "reuse"} {
+		t.Run(name, func(t *testing.T) {
+			store.lock()
+			defer store.release()
+			ctx, cancel := context.WithCancel(warmed)
+			defer cancel()
+			started := make(chan struct{})
+			done := make(chan bool, 1)
+			go func() {
+				close(started)
+				if name == "create" {
+					ctx = c.withWorksetManifestValidation(ctx)
+				}
+				done <- c.worksetManifestValidation(ctx) != nil
+			}()
+			<-started
+			cancel()
+			select {
+			case reusable := <-done:
+				if reusable {
+					t.Fatal("cancelled validation retained a reusable proof")
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("cancelled validation waited on the journal lock")
+			}
+		})
+	}
+}
+
+func TestResumePreflightWorksetReuseRejectsChangedEvidence(t *testing.T) {
+	t.Parallel()
+	for _, scenario := range []string{"assigned_bytes", "assigned_metadata", "uncached_sibling_bytes", "fresh_sibling_bytes", "changed_head", "substituted_child", "changed_origin", "cancelled", "cycle", "bounded_read"} {
+		t.Run(scenario, func(t *testing.T) {
+			c, children, _ := runtimeWorksetChildrenFixture(t, 2)
+			store, err := NewEventStore(c.session.Workspace, c.executionRunID, c.session.Config.Name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.eventStore = store
+			ctx := c.withWorksetManifestValidation(t.Context())
+			if scenario != "uncached_sibling_bytes" {
+				if _, err := c.verifiedResultWorksetBinding(ctx, children[0].ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			child := children[1]
+			tamper := func(dir, name string) {
+				t.Helper()
+				path := filepath.Join(c.session.Workspace, logsDir, "artifacts", dir, name)
+				if err := os.WriteFile(path, []byte("tampered"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var failureClass error
+			inputID := child.WorksetBinding.Inputs[0].ID
+			switch scenario {
+			case "assigned_bytes":
+				tamper("data", inputID)
+			case "assigned_metadata":
+				tamper("meta", inputID+".json")
+			case "uncached_sibling_bytes", "fresh_sibling_bytes", "changed_head":
+				tamper("data", inputID)
+				child = children[0]
+				if scenario == "fresh_sibling_bytes" {
+					ctx = c.withWorksetManifestValidation(t.Context())
+				}
+				if scenario == "changed_head" {
+					appendBranchEvent(t, store, RunEvent{Type: "validation_fixture", Actor: "runtime"})
+					if c.worksetManifestValidation(ctx) != nil || c.recoveryEvidenceReplay(ctx) != nil {
+						t.Fatal("changed journal head retained the earlier source proof")
+					}
+				}
+			case "substituted_child":
+				list := c.taskTracker.TodoList()
+				list.mu.Lock()
+				list.items[2].WorksetBinding.Inputs[0] = children[0].WorksetBinding.Inputs[0]
+				list.mu.Unlock()
+			case "changed_origin":
+				producerID := child.WorksetBinding.SourceArtifact.TaskID
+				producer := c.occurrenceController(producerID)
+				producer.mu.Lock()
+				result := producer.result
+				result.Attempt++
+				for i := range result.Artifacts {
+					result.Artifacts[i].Attempt++
+				}
+				producer.mu.Unlock()
+			case "cancelled":
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				cancel()
+				failureClass = context.Canceled
+			case "cycle":
+				ctx = context.WithValue(ctx, worksetSourceVerificationKey{}, &worksetSourceVerification{taskID: child.ID})
+			case "bounded_read":
+				ctx, _ = WithArtifactReadBudget(ctx, 1)
+				failureClass = ErrReadLimit
+				if c.worksetManifestValidation(ctx) != nil {
+					t.Fatal("bounded check used the admission cache")
+				}
+			}
+			_, err = c.verifiedResultWorksetBinding(ctx, child.ID)
+			if err == nil || failureClass != nil && !errors.Is(err, failureClass) {
+				t.Fatalf("workset check accepted changed evidence or lost its failure class: %v", err)
+			}
+		})
+	}
 }
 
 func TestRuntimeResultInputsBindFrozenWorksetValues(t *testing.T) {
@@ -183,12 +364,15 @@ func TestRuntimeResultInputsRecoveredWorksetValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	values, err := c.resultRuntimeInputValues(compiled, "2")
-	if err != nil || values["/record/scope"] != "frozen-value" {
-		t.Fatalf("recovered values=%v err=%v", values, err)
+	ctx := c.withWorksetManifestValidation(t.Context())
+	for _, child := range []string{"2", "3"} {
+		values, err := c.resultRuntimeInputValuesWithContext(ctx, compiled, child)
+		if err != nil || values["/record/scope"] != "frozen-value" {
+			t.Fatalf("recovered child %s values=%v err=%v", child, values, err)
+		}
 	}
 	c.executionRunID = "unadmitted-invocation"
-	if _, err := c.resultRuntimeInputValues(compiled, "2"); err == nil {
+	if _, err := c.resultRuntimeInputValuesWithContext(ctx, compiled, "2"); err == nil {
 		t.Fatal("unadmitted invocation borrowed a historical workset")
 	}
 }

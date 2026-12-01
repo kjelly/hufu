@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/kjelly/hufu/internal/utils"
@@ -168,20 +169,7 @@ func redactJSONPreservingRuntimeOutputs(data []byte) ([]byte, error) {
 	preserved := make([]any, 0)
 	maskCanonicalRuntimeMedia(document, &preserved)
 	maskCanonicalRuntimeOutputs(document, &preserved)
-	masked, err := json.Marshal(document)
-	if err != nil {
-		return nil, err
-	}
-	redacted, err := utils.RedactJSON(masked)
-	if err != nil {
-		return nil, err
-	}
-	decoder = json.NewDecoder(bytes.NewReader(redacted))
-	decoder.UseNumber()
-	if err := decoder.Decode(&document); err != nil {
-		return nil, err
-	}
-	document, err = restoreCanonicalRuntimeOutputs(document, preserved)
+	document, err := restoreCanonicalRuntimeOutputs(utils.RedactDecodedJSON(document), preserved)
 	if err != nil {
 		return nil, err
 	}
@@ -207,7 +195,7 @@ func maskCanonicalRuntimeMedia(value any, preserved *[]any) {
 				typed["task_id"] == projection.TaskID && typed["agent"] == projection.Agent {
 				index := len(*preserved)
 				*preserved = append(*preserved, raw)
-				typed["runtime_media"] = map[string]any{preservedRuntimeOutputsKey: index}
+				typed["runtime_media"] = map[string]any{preservedRuntimeOutputsKey: json.Number(strconv.Itoa(index))}
 			}
 		}
 		for key, child := range typed {
@@ -230,7 +218,7 @@ func maskCanonicalRuntimeOutputs(value any, preserved *[]any) {
 		if typed["source"] == "runtime" && typed["runtime_outputs"] != nil {
 			index := len(*preserved)
 			*preserved = append(*preserved, typed["runtime_outputs"])
-			typed["runtime_outputs"] = map[string]any{preservedRuntimeOutputsKey: index}
+			typed["runtime_outputs"] = map[string]any{preservedRuntimeOutputsKey: json.Number(strconv.Itoa(index))}
 		}
 		for key, child := range typed {
 			if key != "runtime_outputs" {

@@ -10,9 +10,9 @@ import (
 //
 // The no-progress budget bounds a run that keeps consuming tokens, coordinator
 // turns, or tasks without any objective progress. "Objective progress" means
-// a criterion transitioning fail→pass (the existing resetAfterCriterionProgress
-// path) or an objective verifier transitioning fail→pass; task `done` does NOT
-// reset the counters.
+// a criterion transitioning fail→pass, an objective verifier transitioning
+// fail→pass, or the first verified completion of a receipt-bound item. Task
+// `done` alone does not reset the counters.
 //
 // The enforcement decision is a pure function of the three counters and their
 // configured limits — no coordinator state, no I/O — so it is trivially
@@ -152,7 +152,7 @@ func (c *Coordinator) recordNoProgressTaskBatch(tasks []TaskDef) {
 			worksets[task.WorksetBinding.WorksetID] = struct{}{}
 			continue
 		}
-		if isExpandedInventoryTask(task) {
+		if isExpandedInventoryTask(task) || (task.EvidenceInventory.isGrouped() && task.EvidenceInventoryBinding != nil) {
 			inventories[task.ContractID] = struct{}{}
 			continue
 		}
@@ -196,25 +196,48 @@ func (c *Coordinator) noteObjectiveVerifierResult(todoID string, passed bool) {
 	if previous == nil || isVerifySuccess(previous) {
 		return
 	}
+	progressedAt := time.Now().UTC().Format(time.RFC3339Nano)
+	c.resetNoProgressAt(progressedAt)
+	_ = c.emitEvent("objective_verifier_progress", "coordinator", todoID, map[string]any{"passed": true, "previous_exit_code": previous.ExitCode, "progressed_at": progressedAt})
+}
 
-	// This is objective progress independent of acceptance-criterion links.
-	// Keep the reset under metricsMu so concurrent worker completions cannot
-	// observe a partially reset budget.
+func (c *Coordinator) resetNoProgressAt(progressedAt string) {
 	c.metricsMu.Lock()
 	c.tokensSinceCriterionProgress = 0
 	c.turnsSinceCriterionProgress = 0
 	c.tasksSinceCriterionProgress = 0
 	c.noProgressReplanTripped = false
 	c.noProgressStopTripped = false
-	c.reliabilityUsageByAttempt = make(map[string]int)
 	c.metricsMu.Unlock()
+	c.sessionMu.Lock()
 	if c.sessionData != nil {
-		c.sessionData.LastCriterionProgressAt = time.Now().UTC().Format(time.RFC3339Nano)
+		c.sessionData.LastCriterionProgressAt = progressedAt
 	}
-	_ = c.emitEvent("objective_verifier_progress", "coordinator", todoID, map[string]interface{}{
-		"previous_exit_code": previous.ExitCode,
-		"passed":             true,
-	})
+	c.sessionMu.Unlock()
+}
+
+// This runs at the terminal commit boundary, after deliverable verification,
+// acceptance and any skeptic checks. Count the result only once per durable
+// occurrence and only with its matching structured execution receipt.
+func verifiedBoundProgressReceipt(before, after *TodoItem) *ExecutionReceipt {
+	if before.Status == TaskDone || before.VerifiedBoundProgressAt != "" || after.Status != TaskDone || !isVerifySuccess(after.VerifyResult) {
+		return nil
+	}
+	workset := after.WorksetBinding
+	inventory := after.EvidenceInventoryBinding
+	boundWorkset := workset != nil && workset.WorksetID != "" && workset.ItemKey != "" && workset.SourceArtifactID != "" && workset.SourceSHA256 != ""
+	boundInventory := inventory != nil && inventory.Group != "" && inventory.InventoryTaskID != "" && inventory.InvocationID != "" && inventory.OutputsHash != ""
+	if !boundWorkset && !boundInventory {
+		return nil
+	}
+	result, receipt := after.TypedResult, after.ExecutionReceipt
+	if result == nil || result.TaskID != after.ID || result.StructuredPayload == nil || !taskResultStatusIsSuccessful(result.Status) ||
+		receipt == nil || receipt.RunID == "" || receipt.TaskID != after.ID || receipt.Attempt < 1 || receipt.Attempt != result.Attempt ||
+		!receipt.Succeeded() || receipt.TranscriptRef == "" || receipt.ResultValidation != ResultValidationValid ||
+		result.StructuredPayload.SHA256 != sha256HexBytes(result.StructuredPayload.Value) || !receiptMatchesResultPayload(receipt, result.StructuredPayload) {
+		return nil
+	}
+	return receipt
 }
 
 // llmUsageNeedsDirectNoProgressAccounting reports whether an LLM stream has

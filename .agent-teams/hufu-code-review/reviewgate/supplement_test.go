@@ -5,11 +5,85 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/kjelly/hufu/internal/team"
 )
+
+func TestSupplementRequestArtifactPreservesLargeInventory(t *testing.T) {
+	fixture := gateFixture(t)
+	fixture.Tasks = nil
+	const count = 220
+	for index := range count {
+		id := fmt.Sprint(index + 1)
+		review := record{Kind: "review", Revision: "frozen-head", Key: "unit-" + id, Lens: "general", Gaps: []json.RawMessage{raw(t, sourceGap{
+			Kind: "missing_dependency", Description: strings.Repeat("dependency absent from assigned excerpt. ", 24), MissingEvidence: "Caller source",
+			RequestedEvidence: []requestedEvidence{{Path: "caller.go", Ranges: []evidenceRange{}}}, Limitations: []sourceLimitation{},
+		})}}
+		fixture.Tasks = append(fixture.Tasks, fixtureTask(t, id, "review-primary-workset", "completed_with_gaps", payload{Record: raw(t, review)}, review, nil))
+	}
+	current, err := projectedFixture(fixture, "run-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	workspace := t.TempDir()
+	t.Setenv("HUFU_WORKSPACE", workspace)
+	output, err := supplementRequestsAction(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs, ok := output["artifacts"].([]snapshotInventoryReference)
+	if !ok || len(refs) != 1 || len(raw(t, output)) > 4096 {
+		t.Fatalf("large request output did not become a compact receipt")
+	}
+	data, err := os.ReadFile(filepath.Join(workspace, refs[0].Path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var requests supplementRequests
+	if err := json.Unmarshal(data, &requests); err != nil || len(requests.Requests) != count || requests.Requests[count-1].SourceTaskID != "220" {
+		t.Fatalf("retained request artifact changed coverage: count=%d error=%v", len(requests.Requests), err)
+	}
+}
+
+func TestSupplementRequestsSpanVerifiedPages(t *testing.T) {
+	const count = 3880
+	requests := supplementRequests{Round: 1, SnapshotID: "frozen"}
+	description := strings.Repeat("d", 5000)
+	missing := strings.Repeat("m", 5000)
+	for index := range count {
+		requests.Requests = append(requests.Requests, supplementRequest{SourceTaskID: fmt.Sprint(index/2 + 1), GapIndex: index % 2, Description: description, MissingEvidence: missing, Kind: "missing_dependency"})
+	}
+	workspace := t.TempDir()
+	output, err := publishSupplementRequests(workspace, requests)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs := output["artifacts"].([]snapshotInventoryReference)
+	if len(refs) < 2 {
+		t.Fatal("an inventory over 32 MiB was not split into multiple artifacts")
+	}
+	for _, ref := range refs {
+		if err := os.Rename(filepath.Join(workspace, ref.Path), filepath.Join(workspace, ref.ID)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	receipt := raw(t, output["outputs"].(map[string]any)["review_supplement_requests"])
+	if err := verifySupplementRequests(workspace, receipt, requests); err != nil {
+		t.Fatalf("paged artifact omitted accepted gaps: %v", err)
+	}
+	if err := os.Remove(filepath.Join(workspace, refs[1].ID)); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifySupplementRequests(workspace, receipt, requests); err == nil {
+		t.Fatal("missing page was accepted")
+	}
+}
 
 func supplementGateFixture(t *testing.T) session {
 	return supplementGateFixtureWithRequest(t, false)
@@ -302,5 +376,19 @@ func TestSupplementActionUsesRuntimeReceiptFormat(t *testing.T) {
 				t.Fatalf("runtime receipt verification: %v", err)
 			}
 		})
+	}
+}
+
+func TestSupplementCapacityUsesWholeReviewBound(t *testing.T) {
+	for _, tc := range []struct {
+		originals, supplements int
+		want                   bool
+	}{
+		{25, 8, true}, {32, 8, true}, {33, 8, true}, {32, 9, false},
+		{1995, 5, true}, {1995, 6, false}, {2000, 0, true}, {2000, 1, false},
+	} {
+		if err := verifySupplementCapacity(tc.originals, tc.supplements); (err == nil) != tc.want {
+			t.Errorf("original reviews=%d supplements=%d want valid=%t: %v", tc.originals, tc.supplements, tc.want, err)
+		}
 	}
 }

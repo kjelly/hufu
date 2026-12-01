@@ -639,10 +639,11 @@ func runSnapshotGoTests(ctx context.Context, snapshot *reviewSourceSnapshot, tar
 	}
 	runCtx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	file, err := os.OpenFile(outputPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	file, err := os.CreateTemp("", "hufu-review-test-output-*")
 	if err != nil {
-		return goTestVerification{}, fmt.Errorf("create complete Go test output: %w", err)
+		return goTestVerification{}, fmt.Errorf("create Go test output capture: %w", err)
 	}
+	defer func() { _ = os.Remove(file.Name()) }()
 	output := &goTestOutput{file: file, digest: sha256.New(), cancel: cancel, limit: limits.OutputBytes}
 	packages := targets.packages
 	if targets.plan.selected != nil {
@@ -670,9 +671,33 @@ func runSnapshotGoTests(ctx context.Context, snapshot *reviewSourceSnapshot, tar
 	syncErr := file.Sync()
 	closeErr := file.Close()
 	if output.err != nil || syncErr != nil || closeErr != nil {
-		return goTestVerification{}, fmt.Errorf("preserve complete Go test output: %w", errors.Join(output.err, syncErr, closeErr))
+		return goTestVerification{}, fmt.Errorf("capture complete Go test output: %w", errors.Join(output.err, syncErr, closeErr))
+	}
+	// Package output can arrive minutes apart. Open the artifact destination
+	// only when the bounded capture is complete and can be written at once.
+	if err := publishGoTestOutput(file.Name(), outputPath); err != nil {
+		return goTestVerification{}, fmt.Errorf("publish complete Go test output: %w", err)
 	}
 	return summarizeSnapshotGoTests(ctx, runCtx, snapshot, packages, commands, executed, output, runErr), nil
+}
+
+func publishGoTestOutput(capturePath, outputPath string) error {
+	capture, err := os.Open(capturePath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = capture.Close() }()
+	output, err := os.OpenFile(outputPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(output, capture)
+	syncErr := output.Sync()
+	closeErr := output.Close()
+	if err := errors.Join(copyErr, syncErr, closeErr); err != nil {
+		return errors.Join(err, os.Remove(outputPath))
+	}
+	return nil
 }
 
 func summarizeSnapshotGoTests(ctx, runCtx context.Context, snapshot *reviewSourceSnapshot, packages []string, commands, executed [][]string, output *goTestOutput, runErr error) goTestVerification {

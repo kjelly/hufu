@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +15,31 @@ import (
 	"github.com/kjelly/hufu/internal/team"
 	"github.com/kjelly/hufu/internal/tools"
 )
+
+func TestSupplementOutcomeArtifactPreservesEveryUnmaterializedRequest(t *testing.T) {
+	const count = 220
+	requests := frozenSupplementRequests{Round: 1, SnapshotID: "snapshot-1"}
+	for index := range count {
+		requests.Requests = append(requests.Requests, frozenSupplementRequest{SourceTaskID: fmt.Sprint(index + 1), Kind: "missing_dependency", Limitations: []supplementLimitation{{Kind: "out_of_scope", Detail: strings.Repeat("outside frozen scope. ", 25)}}})
+	}
+	workspace := t.TempDir()
+	result, err := materializeReviewSupplement(t.Context(), workspace, "", scopeAttestation{}, requests, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref, ok := result.Outputs["supplement_outcomes_artifact"].(artifact)
+	if !ok || result.Outputs["supplement_outcomes"] != nil || len(result.Artifacts) != 1 {
+		t.Fatal("oversized outcomes were not published through a compact receipt")
+	}
+	data, err := os.ReadFile(filepath.Join(workspace, ref.Path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var outcomes []supplementOutcome
+	if err := json.Unmarshal(data, &outcomes); err != nil || len(outcomes) != count || len(outcomes[count-1].Limitations) != 2 || sha256Hex(data) != ref.SHA256 {
+		t.Fatalf("artifact did not preserve every typed limitation: count=%d error=%v", len(outcomes), err)
+	}
+}
 
 func frozenSupplementFixture(t *testing.T) (string, frozenSupplementRequest) {
 	t.Helper()
@@ -242,7 +268,30 @@ func testEmbeddedSupplementUsesReceiptBoundFrozenRequests(t *testing.T, kind str
 		return map[string]any{"ID": id, "Status": "done", "contract_id": contract, "run_input_snapshot_id": "inputs", "execution_receipt": map[string]any{"run_id": "run-1", "task_id": id, "attempt": 1, "action_invocation_id": action, "runtime_outputs_hash": digest, "producer_id": "reviewer", "model_execution_id": "model-execution", "transcript_ref": "transcript"}, "VerifyResult": map[string]any{"exit_code": 0, "fingerprint": "verified"}, "typed_result": map[string]any{"status": "success", "runtime_outputs": canonical, "runtime_outputs_hash": digest}}
 	}
 	original := actionTask("1", "produce-workset", "original", map[string]any{"scope": scope, "wide_counter": json.Number("9007199254740993")})
-	inventory := actionTask("2", "inventory-review-supplement-requests", "inventory", map[string]any{"review_supplement_requests": requests})
+	var issued any = requests
+	if kind == "valid" {
+		store := filepath.Join(runtimestore.ArtifactRoot(root), "data")
+		if err := os.MkdirAll(store, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		var pages []artifact
+		for index, row := range requests.Requests {
+			page := requests
+			page.Requests = []frozenSupplementRequest{row}
+			body, err := json.Marshal(page)
+			if err != nil {
+				t.Fatal(err)
+			}
+			hash := sha256Hex(body)
+			ref := artifact{ID: "sha256-" + hash, SHA256: hash, Path: fmt.Sprintf("requests-%d.json", index+1), Bytes: int64(len(body)), Kind: "review_supplement_requests"}
+			if err := os.WriteFile(filepath.Join(store, ref.ID), body, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			pages = append(pages, ref)
+		}
+		issued = map[string]any{"round": requests.Round, "run_input_snapshot_id": requests.SnapshotID, "request_count": len(requests.Requests), "pages": pages}
+	}
+	inventory := actionTask("2", "inventory-review-supplement-requests", "inventory", map[string]any{"review_supplement_requests": issued})
 	sourceTask := actionTask("3", "review-primary-workset", "", nil)
 	sourceTask["run_input_snapshot_id"] = ""
 	sourceTask["workset_binding"] = map[string]any{"bindings": request.Bindings}
@@ -388,4 +437,14 @@ func canonicalSupplementJSON(data []byte) ([]byte, error) {
 		return nil, err
 	}
 	return json.Marshal(value)
+}
+
+func TestRemainingSupplementSlotsUseWholeReviewCapacity(t *testing.T) {
+	for _, tc := range []struct{ originals, want int }{
+		{25, 8}, {32, 8}, {33, 8}, {1995, 5}, {2000, 0},
+	} {
+		if got := remainingSupplementSlots(tc.originals); got != tc.want {
+			t.Errorf("original reviews=%d supplement slots=%d, want %d", tc.originals, got, tc.want)
+		}
+	}
 }

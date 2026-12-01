@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -75,6 +76,124 @@ func TestExternalStandaloneWorksetInputsRequireVerifiedOccurrence(t *testing.T) 
 	check(t, true)
 	child.WorksetReceipt.Children[child.WorksetBinding.ItemKey] = "different-child"
 	check(t, false)
+}
+
+func TestWorksetCollectionMissingEmptyArrayUsesSchemaRepair(t *testing.T) {
+	t.Parallel()
+	const schema = `{
+		"type":"object","required":["record"],
+		"properties":{"record":{"$ref":"#/$defs/record"},"references":{"type":"array"}},
+		"$defs":{"record":{"type":"object","required":["judgment","assignments"],
+			"properties":{"judgment":{"type":"boolean"},"assignments":{"type":"array","minItems":%d}}}},
+		"x-hufu-workset-inputs":{"items_pointer":"/record/assignments","item_id_pointer":"/id","binding":"assigned"},
+		"x-hufu-evidence-references":{"items_pointer":"/references","task_id_pointer":"/producer","references_pointer":"/paths"}
+	}`
+	for _, test := range []struct {
+		name, assigned, payload string
+		turns, minItems         int
+		collection, stale       bool
+		repairable              bool
+	}{
+		{"absent empty with original correction available", `[]`, `{"record":{},"references":[]}`, 1, 0, true, false, true},
+		{"empty assignment rejected by schema", `[]`, `{"record":{},"references":[]}`, 1, 1, true, false, false},
+		{"absent assigned IDs", `["assigned"]`, `{"record":{},"references":[]}`, 1, 0, true, false, false},
+		{"absent parent", `[]`, `{"references":[]}`, 1, 0, true, false, false},
+		{"present null", `[]`, `{"record":{"assignments":null},"references":[]}`, 1, 0, true, false, false},
+		{"present wrong type", `[]`, `{"record":{"assignments":{}},"references":[]}`, 1, 0, true, false, false},
+		{"present foreign ID", `[]`, `{"record":{"assignments":[{"id":"foreign"}]},"references":[]}`, 1, 0, true, false, false},
+		{"absent with stale workset", `[]`, `{"record":{},"references":[]}`, 1, 0, true, true, false},
+		{"absent with unauthorized evidence producer", `[]`, `{"record":{},"references":[{"producer":"outside","paths":["source.go"]}]}`, 1, 0, true, false, false},
+		{"absent with exhausted correction", `[]`, `{"record":{},"references":[]}`, 2, 0, true, false, false},
+		{"absent outside collector", `[]`, `{"record":{},"references":[]}`, 1, 0, false, false, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			coordinator, _, child, _ := runtimeWorksetInputFixtureWithSchema(t, fmt.Sprintf(schema, test.minItems), map[string]string{"identity": "fixture", "assigned": test.assigned})
+			if test.stale {
+				child.WorksetReceipt.Children[child.WorksetBinding.ItemKey] = "different-child"
+			}
+			ctx := t.Context()
+			if test.collection {
+				checkpoint := &ResultCollectionCheckpoint{TaskID: child.ID, State: ResultCollectionReceived, TurnsUsed: test.turns, TurnLimit: resultCollectionDefaultTurns}
+				ctx = context.WithValue(ctx, resultCollectionAdmissionKey{}, checkpoint)
+			}
+			payload, err, repairable := coordinator.validateStructuredPayloadClaims(ctx, child.ID, []byte(test.payload), false)
+			if payload != nil || err == nil || repairable != test.repairable {
+				t.Fatalf("payload=%v repairable=%t (want %t) error=%v", payload, repairable, test.repairable, err)
+			}
+		})
+	}
+}
+
+func TestWorksetCollectionReopensHistoricalOmissionForOneCorrection(t *testing.T) {
+	t.Parallel()
+	const incomplete = `{"status":"success","summary":"reviewed","structured_payload":{"record":{}}}`
+	const corrected = `{"status":"success","summary":"reviewed","structured_payload":{"record":{"assignments":[],"judgment":true}}}`
+	coordinator, item, ctx, receipt, snapshot := worksetArrayCollectionFixture(t, `[]`)
+	checkpoint, err := coordinator.beginResultCollection(ctx, item.ID, receipt, "original completed work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkpoint, err = coordinator.reserveResultCollection(ctx, checkpoint, "original-collection", []byte(`{"tools":[]}`))
+	if err == nil {
+		checkpoint, err = coordinator.recordCollectionResponse(ctx, checkpoint, []byte(incomplete))
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := coordinator.prepareCollectionClaims(ctx, checkpoint); localResultRejectionReason(err) != RepairFailureInvalidSchema {
+		t.Fatalf("first response should permit the original correction: %v", err)
+	}
+	checkpoint, err = coordinator.blockResultCollection(ctx, checkpoint, RepairFailureSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	coordinator.recordCollectionStopReceipt(item.ID, &resultCollectionFailure{Reason: RepairFailureSource, Checkpoint: checkpoint})
+	coordinator.PersistFailureWithClassAndStatusAndOutput(item.Agent, item.Goal, item.ID, "historical collection rejection", NeedsHuman, FailureProtocol, TaskBlocked, "")
+	coordinator = reopenRecoveryCoordinator(t, coordinator)
+	assessment, err := coordinator.AssessResultCollectionRecovery(t.Context(), item.ID)
+	if err != nil || assessment.OriginalReason != RepairFailureSource || assessment.Disposition != RecoveryRepairClaims ||
+		assessment.TurnsUsed != 1 || assessment.RemainingTurns != 1 || assessment.AdditionalTurns != 0 || validateRecoveryAssessment(assessment) != nil {
+		t.Fatalf("historical correction assessment=%+v error=%v", assessment, err)
+	}
+	coordinator.executionRunID = "collection-schema-recovery"
+	repair := WithResultOnlyRepair(WithSessionResume(t.Context()), item.ID)
+	selectWorksetRestorationInputs(t, coordinator, repair, snapshot)
+	if err := coordinator.authorizeOperatorResultRepair(repair); err != nil {
+		t.Fatal(err)
+	}
+	coordinator = reopenRecoveryCoordinator(t, coordinator)
+	coordinator.executionRunID = "collection-schema-recovery"
+	selectWorksetRestorationInputs(t, coordinator, repair, snapshot)
+	granted := currentResultCollection(coordinator.todoItemByID(item.ID))
+	if granted.State != ResultCollectionReceived || !sameCollectionResponse(granted, checkpoint) || granted.Work != checkpoint.Work ||
+		granted.TurnsUsed != 1 || granted.TurnLimit != resultCollectionDefaultTurns {
+		t.Fatalf("reopened collection changed original response, work or budget: %+v", granted)
+	}
+	ctx, err = coordinator.restoreCollectionContext(repair, granted)
+	if err == nil {
+		granted, err = coordinator.reserveResultCollection(ctx, granted, "corrected-collection", []byte(`{"tools":[]}`))
+	}
+	if err == nil {
+		_, err = coordinator.recordCollectionResponse(ctx, granted, []byte(corrected))
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	coordinator = reopenRecoveryCoordinator(t, coordinator)
+	coordinator.executionRunID = "collection-schema-recovery"
+	selectWorksetRestorationInputs(t, coordinator, repair, snapshot)
+	worker := scriptWorker(textTurn("must never repeat original work"))
+	coordinator.workerAgentOverride = worker
+	if _, err := coordinator.executeTask(WithSessionResume(t.Context()), taskDefFromTodoItem(coordinator.todoItemByID(item.ID)), item.ID); err != nil {
+		t.Fatal(err)
+	}
+	done := coordinator.todoItemByID(item.ID)
+	committed := currentResultCollection(done)
+	if done.Status != TaskDone || !isVerifySuccess(done.VerifyResult) || worker.Calls() != 0 ||
+		committed.State != ResultCollectionCommitted || committed.Work != checkpoint.Work ||
+		committed.TurnsUsed != resultCollectionDefaultTurns || committed.TurnLimit != resultCollectionDefaultTurns {
+		t.Fatalf("correction did not verify or changed work or budget: %+v", done)
+	}
 }
 
 func TestWorksetSubmissionSharesReadBudgetThroughOccurrenceCommit(t *testing.T) {

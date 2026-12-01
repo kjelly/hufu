@@ -99,6 +99,34 @@ func TestResultReferenceOwnershipAndReads(t *testing.T) {
 	}
 }
 
+func TestResultReferenceChecksOriginalRowWhenSourceCarriesLink(t *testing.T) {
+	c, source, audit, value := referenceBindingFixture(t)
+	spec := c.session.ResultContracts[audit.ResultContract.ID].evidenceReferences
+	spec.SourceLink = &resultReferenceLink{Pointer: "/supplement_origin", Fields: map[string]string{"task_id": "/reported_task_id", "gap_index": "/gap_index"}}
+	data := []byte(`{"category":"original_document","supplement_origin":{"task_id":"source-3","gap_index":"0"}}`)
+	sources := c.dependencyResultsForTask(audit.ID)
+	for i := range sources {
+		if sources[i].TaskID == source.ID {
+			sources[i].StructuredPayload = &ResultPayload{Value: data, SHA256: sha256HexBytes(data)}
+		}
+	}
+	entry := value["reviews"].([]any)[0].(map[string]any)
+	entry["reported_task_id"], entry["gap_index"] = "source-3", 0
+	reads := []FileRef{{Path: "opaque-source"}}
+	if err := validateResultEvidenceReferences(value, spec, audit.EvidenceFrom, sources, &reads); err != nil {
+		t.Fatalf("exact bound source row rejected: %v", err)
+	}
+	for _, row := range []struct {
+		task string
+		gap  int
+	}{{"source-2", 0}, {"source-3", 1}} {
+		entry["reported_task_id"], entry["gap_index"] = row.task, row.gap
+		if err := validateResultEvidenceReferences(value, spec, audit.EvidenceFrom, sources, &reads); err == nil {
+			t.Fatalf("cross-source supplement was accepted: %+v", row)
+		}
+	}
+}
+
 func TestResultReferenceRejectedSubmissionCanBeCorrected(t *testing.T) {
 	t.Parallel()
 	for _, route := range []string{"local", "external"} {

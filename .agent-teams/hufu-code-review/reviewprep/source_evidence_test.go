@@ -201,6 +201,21 @@ func TestLargePrimarySourcePartitionsPreserveCompleteCoverageAndDependencies(t *
 	}
 }
 
+func TestFrozenGoSyntaxDoesNotReusePositionsForDifferentBytes(t *testing.T) {
+	snapshot := &reviewSourceSnapshot{}
+	const path = "source.go"
+	first := []byte("package sample\n\nfunc first() {\n}\n")
+	second := []byte("package sample\n\n\n\nfunc second() {\n}\n")
+	lines := snapshot.primaryGoSyntax(path, sha256Hex(first), first)
+	if !slices.Equal(lines, snapshot.primaryGoSyntax(path, sha256Hex(first), first)) {
+		t.Fatal("repeated immutable source changed syntax coordinates")
+	}
+	updated := snapshot.primaryGoSyntax(path, sha256Hex(second), second)
+	if slices.Equal(lines, updated) || !slices.Equal(updated, goSyntaxLines(path, second)) {
+		t.Fatal("changed source bytes reused stale syntax coordinates")
+	}
+}
+
 func TestSourcePartitionRecordsSyntaxFromCompleteGoFile(t *testing.T) {
 	root := t.TempDir()
 	const name = "nested.go"

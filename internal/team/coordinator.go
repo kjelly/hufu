@@ -801,11 +801,14 @@ type Coordinator struct {
 	// coordinator instance, including a run whose terminal projection later
 	// fails. CLI callers snapshot the length before dispatch and publish the
 	// newly allocated IDs so operators can inspect every attempted invocation.
-	executionRunHistoryMu  sync.RWMutex
-	executionRunHistory    []string
-	wrapUpMu               sync.Mutex
-	runInputAssignments    []RunInputAssignment
-	runInputSelectionRunID string
+	executionRunHistoryMu       sync.RWMutex
+	executionRunHistory         []string
+	wrapUpMu                    sync.Mutex
+	workflowBudgetDrainReason   string
+	parkedWorksetCollections    []submitResultRuntimeIdentity
+	parkedWorksetCollectionsRun string
+	runInputAssignments         []RunInputAssignment
+	runInputSelectionRunID      string
 	// executionCompatibilityObserver contains only a read-only, content-free
 	// preflight summary. It is flushed after a public invocation has allocated
 	// its durable run/branch identities; failures are telemetry gaps only.
@@ -2074,17 +2077,15 @@ func (c *Coordinator) enrichStatusExecutionIdentity(event *StatusEvent) {
 	if c == nil || event == nil || event.TodoID == "" || c.taskTracker == nil || c.taskTracker.TodoList() == nil {
 		return
 	}
-	for _, item := range c.taskTracker.TodoList().Items() {
-		if item == nil || item.ID != event.TodoID || item.ExecutionTarget.IsZero() {
-			continue
-		}
-		event.ExecutionTarget = item.ExecutionTarget.String()
-		event.Backend = item.ExecutionTarget.Backend
-		event.Model = item.ExecutionTarget.Model
-		if backend, err := c.ExecutionRegistry().ResolveBackend(item.ExecutionTarget.Backend); err == nil {
-			event.BackendKind = string(backend.Kind())
-		}
+	item := c.todoItemByID(event.TodoID)
+	if item == nil || item.ExecutionTarget.IsZero() {
 		return
+	}
+	event.ExecutionTarget = item.ExecutionTarget.String()
+	event.Backend = item.ExecutionTarget.Backend
+	event.Model = item.ExecutionTarget.Model
+	if backend, err := c.ExecutionRegistry().ResolveBackend(item.ExecutionTarget.Backend); err == nil {
+		event.BackendKind = string(backend.Kind())
 	}
 }
 

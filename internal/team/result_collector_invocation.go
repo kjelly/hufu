@@ -264,6 +264,9 @@ func (c *Coordinator) executeFrozenCollectionTurn(ctx, invocation context.Contex
 	if err != nil {
 		return nil, c.collectionFailure(ctx, prior, RepairFailureSource, err)
 	}
+	if err := c.checkCollectorQuotaDuringDrain(invocation, request.Model); err != nil {
+		return nil, &resultCollectionFailure{Reason: RepairFailureCommit, Checkpoint: prior, Cause: err}
+	}
 	checkpoint, err := c.reserveResultCollection(ctx, prior, id, encoded)
 	if err != nil {
 		return nil, c.collectionFailure(ctx, prior, localResultRejectionReason(rejectNormalizationRecoveryRead(err)), err)
@@ -280,6 +283,12 @@ func (c *Coordinator) executeFrozenCollectionTurn(ctx, invocation context.Contex
 		err = nil
 	}
 	if err != nil {
+		if errors.Is(err, errProviderRecoveryWallClock) {
+			// The exact reserved turn remains indeterminate on replay. Keep both
+			// the sealed work and its reservation; ordinary collection recovery
+			// retains the original turn budget.
+			return nil, &resultCollectionFailure{Reason: RepairFailureCommit, Checkpoint: checkpoint, Cause: err}
+		}
 		return nil, c.collectionFailure(ctx, checkpoint, repairFailureCollectionUnavailable, err)
 	}
 	received, err := c.recordCollectionResponseUsage(ctx, checkpoint, []byte(response), usage, responseIssue)

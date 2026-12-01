@@ -257,6 +257,10 @@ func (c *Coordinator) assessRecoveryClaims(ctx context.Context, item *TodoItem, 
 		c.assessNormalizedRecoveryClaims(ctx, a, work, compiled, *refContract, blob, probe, sourceFieldDiagnostic, check)
 		return
 	}
+	if compiled != nil && compiled.worksetInputs != nil && eligibleCollectionWorksetArrayRestoration(cp) &&
+		c.assessCollectionArrayRestoration(ctx, a, work, compiled, blob, compiled.worksetInputs, check) {
+		return
+	}
 	resolved, err := c.resolveResultEvidenceKeys(ctx, taskID, probe)
 	if err != nil {
 		c.assessRecoveryEvidenceKeyRejection(ctx, a, work, compiled, probe, resolved, sourceFieldDiagnostic, err, check)
@@ -274,6 +278,8 @@ func (c *Coordinator) assessRecoveryClaims(ctx context.Context, item *TodoItem, 
 	err = c.validateRecoveryCanonicalClaims(ctx, cp, claims, blob.ResponseIssue, nil, nil)
 	if err == nil {
 		a.Disposition = RecoveryCommitLocal
+	} else if localResultRejectionReason(err) == RepairFailureInvalidSchema && c.assessCollectionArrayRestoration(ctx, a, work, compiled, blob, nil, check) {
+		return
 	} else {
 		// The sealed context and independent claims above already establish
 		// source integrity without requiring an active submission lease.

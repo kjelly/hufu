@@ -8,8 +8,10 @@ import (
 	jsonv1 "encoding/json"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -225,7 +227,7 @@ func TestProjectSourcesRetainsVerifiedHistoricalNormalization(t *testing.T) {
 }
 
 func TestActionSourcesUsesRuntimeInvocationIdentity(t *testing.T) {
-	for _, mode := range []string{"valid", "recovered", "missing_grant", "forged_checkpoint_grant", "malformed_grant", "oversized_grant", "wrong_workspace", "wrong_task", "wrong_snapshot", "wrong_status", "canceled"} {
+	for _, mode := range []string{"valid", "recovered", "staged_grant", "staged_wrong_origin", "staged_wrong_digest", "staged_stale_invocation", "staged_duplicate_task", "missing_grant", "forged_checkpoint_grant", "malformed_grant", "oversized_grant", "wrong_workspace", "wrong_task", "wrong_snapshot", "wrong_status", "canceled"} {
 		t.Run(mode, func(t *testing.T) {
 			root := t.TempDir()
 			workspace := filepath.Join(root, "runtime", "runs", "run", "actions", "action")
@@ -253,6 +255,10 @@ func TestActionSourcesUsesRuntimeInvocationIdentity(t *testing.T) {
 			case "wrong_status":
 				current["tasks"].([]any)[1].(map[string]any)["Status"] = "done"
 			}
+			if strings.HasPrefix(mode, "staged_") {
+				item["execution_receipt"].(map[string]any)["run_id"] = "parent"
+				origins = stageActionSourceTestGrant(t, workspace, mode)
+			}
 			data, err := jsonv1.Marshal(current)
 			if err != nil {
 				t.Fatal(err)
@@ -276,7 +282,8 @@ func TestActionSourcesUsesRuntimeInvocationIdentity(t *testing.T) {
 				cancel()
 			}
 			projected, err := ActionSources(ctx)
-			wantsError := mode != "valid" && mode != "recovered" && mode != "missing_grant" && mode != "forged_checkpoint_grant"
+			wantsVerified := mode == "valid" || mode == "recovered" || mode == "staged_grant"
+			wantsError := !wantsVerified && mode != "missing_grant" && mode != "forged_checkpoint_grant" && mode != "staged_wrong_origin"
 			if (err != nil) != wantsError {
 				t.Fatalf("error=%v projection=%s", err, projected)
 			}
@@ -291,7 +298,7 @@ func TestActionSourcesUsesRuntimeInvocationIdentity(t *testing.T) {
 				if err := json.Unmarshal(projected, &view); err != nil {
 					t.Fatal(err)
 				}
-				if view.Tasks[0].VerifiedResult != (mode == "valid" || mode == "recovered") {
+				if view.Tasks[0].VerifiedResult != wantsVerified {
 					t.Fatalf("unauthorized source projection: %s", projected)
 				}
 				if view.ArtifactDataDirectory != filepath.Join(runtimestore.ArtifactRoot(root), "data") {
@@ -304,6 +311,51 @@ func TestActionSourcesUsesRuntimeInvocationIdentity(t *testing.T) {
 			}
 		})
 	}
+}
+
+func stageActionSourceTestGrant(t *testing.T, workspace, mode string) string {
+	t.Helper()
+	actionID := "action"
+	if mode == "staged_stale_invocation" {
+		actionID = "old-action"
+		workspace = filepath.Join(filepath.Dir(workspace), actionID)
+	}
+	if err := os.MkdirAll(workspace, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if mode == "staged_duplicate_task" {
+		data := []byte(`{"source":"other","source":"parent"}`)
+		grant, cleanup, err := stageRecoveryOrigins(workspace, "run", actionID, data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(cleanup)
+		return grant
+	}
+	origins := map[string]string{"source": "parent"}
+	for i := range 1940 {
+		origins[strconv.Itoa(i)] = fmt.Sprintf("run-20261125T184434.753866367Z-92d8a5878e6%d", i%2)
+	}
+	if mode == "staged_wrong_origin" {
+		origins["source"] = "unrelated"
+	}
+	if _, _, err := PrepareRecoveryOrigins(workspace, "run", actionID, origins, false); err == nil {
+		t.Fatal("large inline grant was accepted for a command adapter")
+	}
+	grant, cleanup, err := PrepareRecoveryOrigins(workspace, "run", actionID, origins, true)
+	if err != nil || !strings.HasPrefix(grant, "sha256:") {
+		t.Fatalf("staged recovery grant=%q err=%v", grant, err)
+	}
+	t.Cleanup(func() {
+		cleanup()
+		if _, err := os.Lstat(filepath.Join(workspace, recoveryOriginsFile)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("staged recovery grant not cleaned up: %v", err)
+		}
+	})
+	if mode == "staged_wrong_digest" {
+		grant = "sha256:" + strings.Repeat("a", 64)
+	}
+	return grant
 }
 
 func TestActionCheckpointRootRejectsUnboundPaths(t *testing.T) {

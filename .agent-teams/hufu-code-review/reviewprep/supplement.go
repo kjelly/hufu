@@ -14,8 +14,10 @@ import (
 )
 
 const maxSupplementItems = 8
+const maxSupplementSourceReviews = 2000
 const maxSupplementBytes = 2 * 1024 * 1024
 const maxSupplementSourceReadBytes = 2 * 1024 * 1024
+const maxInlineSupplementEvidence = 64 * 1024
 
 type supplementEvidence struct {
 	Path   string                    `json:"path"`
@@ -54,6 +56,56 @@ type frozenSupplementRequests struct {
 	SnapshotID string                    `json:"run_input_snapshot_id"`
 	Requests   []frozenSupplementRequest `json:"requests"`
 }
+
+func loadSupplementRequests(raw json.RawMessage, artifactDirectory string) (frozenSupplementRequests, error) {
+	var requests frozenSupplementRequests
+	var receipt struct {
+		Round      int        `json:"round"`
+		SnapshotID string     `json:"run_input_snapshot_id"`
+		Count      int        `json:"request_count"`
+		Artifact   *artifact  `json:"artifact"`
+		Pages      []artifact `json:"pages"`
+	}
+	if err := json.Unmarshal(raw, &receipt); err != nil {
+		return requests, err
+	}
+	if receipt.Artifact != nil || receipt.Pages != nil {
+		if err := decodeStrictJSON(raw, &receipt); err != nil {
+			return requests, err
+		}
+		pages := receipt.Pages
+		if receipt.Artifact != nil {
+			if pages != nil {
+				return requests, fmt.Errorf("conflicting supplement request artifact declarations")
+			}
+			pages = []artifact{*receipt.Artifact}
+		}
+		requests.Round, requests.SnapshotID = receipt.Round, receipt.SnapshotID
+		for _, page := range pages {
+			data, err := readVerifiedReviewArtifact(artifactDirectory, &page, "review_supplement_requests")
+			if err != nil {
+				return requests, err
+			}
+			var part frozenSupplementRequests
+			if err := decodeStrictJSON(data, &part); err != nil {
+				return requests, err
+			}
+			if part.Round != receipt.Round || part.SnapshotID != receipt.SnapshotID || len(part.Requests) == 0 {
+				return requests, fmt.Errorf("supplement request page differs from its receipt")
+			}
+			requests.Requests = append(requests.Requests, part.Requests...)
+		}
+		if len(requests.Requests) != receipt.Count || receipt.Count == 0 {
+			return requests, fmt.Errorf("supplement request count differs from its receipt")
+		}
+		return requests, nil
+	}
+	if err := decodeStrictJSON(raw, &requests); err != nil {
+		return requests, err
+	}
+	return requests, nil
+}
+
 type supplementOutcome struct {
 	SourceTaskID string                 `json:"source_task_id"`
 	GapIndex     int                    `json:"gap_index"`
@@ -101,9 +153,10 @@ func PrepareReviewSupplement(ctx context.Context, payload string) (actionResult,
 		return actionResult{}, err
 	}
 	var current struct {
-		Version    int              `json:"version"`
-		SnapshotID string           `json:"input_id"`
-		Tasks      []supplementTask `json:"tasks"`
+		Version           int              `json:"version"`
+		SnapshotID        string           `json:"input_id"`
+		Tasks             []supplementTask `json:"tasks"`
+		ArtifactDirectory string           `json:"artifact_data_directory"`
 	}
 	if err := json.Unmarshal(data, &current); err != nil {
 		return actionResult{}, err
@@ -122,8 +175,8 @@ func PrepareReviewSupplement(ctx context.Context, payload string) (actionResult,
 	if scope.Requested != arguments.Scope || !scope.Satisfied || scope.RequestedInputHash != scopeInputDigest(arguments.Scope) {
 		return actionResult{}, fmt.Errorf("supplement scope differs from frozen producer")
 	}
-	var requests frozenSupplementRequests
-	if err := decodeStrictJSON(requestTask.Result.Outputs["review_supplement_requests"], &requests); err != nil {
+	requests, err := loadSupplementRequests(requestTask.Result.Outputs["review_supplement_requests"], current.ArtifactDirectory)
+	if err != nil {
 		return actionResult{}, err
 	}
 	if requests.Round != 1 || requests.SnapshotID != current.SnapshotID {
@@ -143,15 +196,19 @@ func PrepareReviewSupplement(ctx context.Context, payload string) (actionResult,
 			originals++
 		}
 	}
+	return materializeReviewSupplement(ctx, workspace, producerRoot, scope, requests, remainingSupplementSlots(originals))
+}
+
+func remainingSupplementSlots(originals int) int {
 	// Keep the interpreted adapter compatible with Yaegi's built-in subset.
-	remaining := 32 - originals
+	remaining := maxSupplementSourceReviews - originals
 	if remaining < 0 {
 		remaining = 0
 	}
 	if remaining > maxSupplementItems {
 		remaining = maxSupplementItems
 	}
-	return materializeReviewSupplement(ctx, workspace, producerRoot, scope, requests, remaining)
+	return remaining
 }
 
 func materializeReviewSupplement(ctx context.Context, artifactRoot, producerRoot string, scope scopeAttestation, requests frozenSupplementRequests, maxItems int) (actionResult, error) {
@@ -179,7 +236,7 @@ func materializeReviewSupplement(ctx context.Context, artifactRoot, producerRoot
 		seen[identity] = true
 		outcome := supplementOutcome{SourceTaskID: request.SourceTaskID, GapIndex: request.GapIndex, Kind: request.Kind, Limitations: append([]supplementLimitation{}, request.Limitations...)}
 		if len(items) >= maxItems {
-			outcome.Limitations = append(outcome.Limitations, supplementLimitation{Kind: "budget_exhausted", Detail: "The single supplement round permits at most eight items and 32 total review sources"})
+			outcome.Limitations = append(outcome.Limitations, supplementLimitation{Kind: "budget_exhausted", Detail: "The single supplement round reached its allowance within the frozen review scope"})
 			outcomes = append(outcomes, outcome)
 			continue
 		}
@@ -231,6 +288,23 @@ func materializeReviewSupplement(ctx context.Context, artifactRoot, producerRoot
 		outcomes = append(outcomes, outcome)
 	}
 	result := actionResult{Outputs: map[string]any{"supplement_prepared": true, "supplement_round": 1, "supplement_outcomes": outcomes, "item_count": len(items), "scope": scope}, Artifacts: artifacts}
+	outcomeData, err := json.Marshal(outcomes)
+	if err != nil {
+		return actionResult{}, err
+	}
+	if len(outcomeData) > maxInlineSupplementEvidence {
+		refs, err := writeSupplementOutcomes(artifactRoot, outputDir, outcomes, outcomeData)
+		if err != nil {
+			return actionResult{}, err
+		}
+		delete(result.Outputs, "supplement_outcomes")
+		if len(refs) == 1 {
+			result.Outputs["supplement_outcomes_artifact"] = refs[0]
+		} else {
+			result.Outputs["supplement_outcomes_pages"] = refs
+		}
+		result.Artifacts = append(result.Artifacts, refs...)
+	}
 	// An unmaterialized request remains typed audit evidence, not executable
 	// work. Runtime projects every declared workset before action acceptance,
 	// even when the coordinator would subsequently skip empty fan-out.
@@ -253,6 +327,45 @@ func materializeReviewSupplement(ctx context.Context, artifactRoot, producerRoot
 	manifestArtifact.Description = "supplemental review workset manifest"
 	result.Artifacts = append(result.Artifacts, manifestArtifact)
 	return result, nil
+}
+
+func writeSupplementOutcomes(root, directory string, outcomes []supplementOutcome, data []byte) ([]artifact, error) {
+	var refs []artifact
+	for start := 0; start < len(outcomes); {
+		end := len(outcomes)
+		page := data
+		if len(data) > maxSnapshotInventoryBytes {
+			var size int
+			end = start
+			for end < len(outcomes) && size < maxSnapshotInventoryBytes/2 {
+				row, err := json.Marshal(outcomes[end])
+				if err != nil {
+					return nil, err
+				}
+				size += len(row) + 1
+				end++
+			}
+			var err error
+			page, err = json.Marshal(outcomes[start:end])
+			if err != nil {
+				return nil, err
+			}
+		}
+		if len(page) > maxSnapshotInventoryBytes {
+			return nil, fmt.Errorf("supplement outcome page exceeds %d bytes", maxSnapshotInventoryBytes)
+		}
+		name := filepath.Join(directory, fmt.Sprintf("outcomes-%04d.json", len(refs)+1))
+		if err := os.WriteFile(name, page, 0o600); err != nil {
+			return nil, err
+		}
+		ref, err := fileArtifact(root, name, "review_supplement_outcomes")
+		if err != nil {
+			return nil, err
+		}
+		refs = append(refs, ref)
+		start = end
+	}
+	return refs, nil
 }
 
 func prepareSupplementBatch(producerRoot string, request frozenSupplementRequest, remaining int) (*batch, *reviewSourceSnapshot, *supplementLimitation) {
@@ -387,47 +500,52 @@ func materializeSupplementBatch(sourceRoot, resolvedRoot string, frozen frozenSo
 }
 
 func validateSupplementSources(tasks []supplementTask, requests frozenSupplementRequests, scope scopeAttestation) error {
+	byID := make(map[string]supplementTask, len(tasks))
+	for _, task := range tasks {
+		byID[task.ID] = task
+	}
+	type reviewEvidence struct {
+		Revision string            `json:"review_revision"`
+		Gaps     []json.RawMessage `json:"gaps"`
+	}
+	accepted := make(map[string]reviewEvidence)
 	for _, request := range requests.Requests {
-		found := false
-		for _, task := range tasks {
-			if task.ID != request.SourceTaskID {
-				continue
-			}
-			if !task.VerifiedResult || task.Result == nil || task.Result.Payload == nil || task.Binding == nil || task.Result.Payload.Hash != request.SourceHash {
-				return fmt.Errorf("supplement source receipt mismatch")
-			}
+		task, found := byID[request.SourceTaskID]
+		if !found {
+			return fmt.Errorf("supplement source task missing")
+		}
+		if !task.VerifiedResult || task.Result == nil || task.Result.Payload == nil || task.Binding == nil || task.Result.Payload.Hash != request.SourceHash {
+			return fmt.Errorf("supplement source receipt mismatch")
+		}
+		value, parsed := accepted[request.SourceTaskID]
+		if !parsed {
 			switch task.ContractID {
 			case "review-primary-workset", "review-documentation-workset", "review-documentation-escalation":
 			default:
 				return fmt.Errorf("supplement source is not an original review")
 			}
-			var value struct {
-				Record struct {
-					Revision string            `json:"review_revision"`
-					Gaps     []json.RawMessage `json:"gaps"`
-				} `json:"record"`
+			var payload struct {
+				Record reviewEvidence `json:"record"`
 			}
-			if err := json.Unmarshal(task.Result.Payload.Value, &value); err != nil {
+			if err := json.Unmarshal(task.Result.Payload.Value, &payload); err != nil {
 				return err
 			}
-			if value.Record.Revision != request.ReviewRevision || request.ReviewRevision != scope.Resolved.Head || request.GapIndex < 0 || request.GapIndex >= len(value.Record.Gaps) {
-				return fmt.Errorf("supplement source gap identity mismatch")
-			}
-			var gap supplementGap
-			if err := decodeStrictJSON(value.Record.Gaps[request.GapIndex], &gap); err != nil {
-				return err
-			}
-			a, _ := json.Marshal(gap)
-			b, _ := json.Marshal(request.gap())
-			c, _ := json.Marshal(task.Binding.Bindings)
-			d, _ := json.Marshal(request.Bindings)
-			if string(a) != string(b) || string(c) != string(d) {
-				return fmt.Errorf("supplement substituted accepted gap or frozen source grant")
-			}
-			found = true
+			value = payload.Record
+			accepted[request.SourceTaskID] = value
 		}
-		if !found {
-			return fmt.Errorf("supplement source task missing")
+		if value.Revision != request.ReviewRevision || request.ReviewRevision != scope.Resolved.Head || request.GapIndex < 0 || request.GapIndex >= len(value.Gaps) {
+			return fmt.Errorf("supplement source gap identity mismatch")
+		}
+		var gap supplementGap
+		if err := decodeStrictJSON(value.Gaps[request.GapIndex], &gap); err != nil {
+			return err
+		}
+		a, _ := json.Marshal(gap)
+		b, _ := json.Marshal(request.gap())
+		c, _ := json.Marshal(task.Binding.Bindings)
+		d, _ := json.Marshal(request.Bindings)
+		if string(a) != string(b) || string(c) != string(d) {
+			return fmt.Errorf("supplement substituted accepted gap or frozen source grant")
 		}
 	}
 	return nil

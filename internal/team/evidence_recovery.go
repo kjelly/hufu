@@ -28,12 +28,16 @@ type recoveryEvidenceReplay struct {
 }
 
 func (c *Coordinator) withRecoveryEvidenceReplay(ctx context.Context) context.Context {
-	if c.eventStore == nil || c.recoveryEvidenceReplay(ctx) != nil {
+	if c.eventStore == nil || artifactReadContextError(ctx) != nil || c.recoveryEvidenceReplay(ctx) != nil {
+		return ctx
+	}
+	head, valid := c.eventStore.validatedHead(ctx)
+	if !valid {
 		return ctx
 	}
 	snapshot, _ := c.terminalRunInputs(c.executionRunID)
 	replay := &recoveryEvidenceReplay{
-		owner: c, store: c.eventStore, branch: c.eventStore.BranchID(), recoveryBranch: c.recoveryBranch,
+		owner: c, store: c.eventStore, branch: head.branch, recoveryBranch: c.recoveryBranch,
 		collection: c.collectionOriginValidation, runID: c.executionRunID, workspace: c.artifactStoreRootPath(), snapshot: snapshot,
 	}
 	replay.producerTasks = sync.OnceValues(func() (map[string]*TodoItem, error) {
@@ -47,8 +51,15 @@ func (c *Coordinator) withRecoveryEvidenceReplay(ctx context.Context) context.Co
 
 func (c *Coordinator) recoveryEvidenceReplay(ctx context.Context) *recoveryEvidenceReplay {
 	replay, _ := ctx.Value(recoveryEvidenceReplayKey{}).(*recoveryEvidenceReplay)
-	if replay == nil || replay.owner != c || replay.store != c.eventStore || replay.branch != c.eventStore.BranchID() ||
+	if replay == nil || replay.owner != c || replay.store != c.eventStore ||
 		replay.recoveryBranch != c.recoveryBranch || replay.collection != c.collectionOriginValidation || replay.runID != c.executionRunID {
+		return nil
+	}
+	head, valid := replay.store.validatedHead(ctx)
+	if !valid || replay.branch != head.branch {
+		return nil
+	}
+	if validation, _ := ctx.Value(worksetManifestValidationKey{}).(*worksetManifestValidation); validation != nil && validation.replay == replay && !validation.matches(c, head) {
 		return nil
 	}
 	return replay

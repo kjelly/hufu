@@ -30,10 +30,13 @@ func TestHufuCodeReviewCompletesReportFromAcceptedInventory(t *testing.T) {
 	// Two critiques distinguish charging once per batch from charging per task.
 	t.Run("accepted report under the default task budget", func(t *testing.T) { runOfflineReviewReport(t, "", 2) })
 	t.Run("blocked report", func(t *testing.T) { runOfflineReviewReport(t, "The assigned snapshot evidence is incomplete.", 1) })
+	t.Run("accepted report over a single evidence inventory", func(t *testing.T) { runOfflineReviewReport(t, "", 31) })
 }
 
 func runOfflineReviewReport(t *testing.T, blocker string, primaryCount int) {
 	t.Helper()
+	grouped := primaryCount+2 > 32
+	groupCount := (primaryCount + 2 + 31) / 32
 	session := loadHufuCodeReviewTeam(t)
 	session.Workspace = t.TempDir()
 	if err := session.SetCompatibilityWorkspaceScope(t.TempDir()); err != nil {
@@ -47,8 +50,10 @@ func runOfflineReviewReport(t *testing.T, blocker string, primaryCount int) {
 	for _, def := range session.Agents {
 		def.ExecutionRoute, def.Generation.Model = "", "ollama/test"
 	}
-	session.Agents["synthesizer"].Generation.ContextWindow = 131072
-	session.Agents["synthesizer"].Generation.MaxTokens = "2048"
+	for _, role := range []string{"synthesizer", "batch-synthesizer"} {
+		session.Agents[role].Generation.ContextWindow = 131072
+		session.Agents[role].Generation.MaxTokens = "2048"
+	}
 	// Produce fixed offline handoffs. The report and critique keep their
 	// production transports. Preparation and source review use local fixtures.
 	for _, role := range []string{"reviewer", "documentation-reviewer"} {
@@ -79,6 +84,11 @@ func runOfflineReviewReport(t *testing.T, blocker string, primaryCount int) {
 		arguments := `{"result":{"structured_payload":{"gap_resolutions":{}}}}`
 		if blocker != "" {
 			arguments = fmt.Sprintf(`{"result":{"status":"blocked","summary":%q}}`, blocker)
+		} else if grouped {
+			arguments = `{"result":{"status":"success","summary":"Reconciled the bound review batch.","structured_payload":{"gap_resolutions":{}}}}`
+			if !strings.Contains(fmt.Sprint(request["tools"]), "gap_resolutions") {
+				arguments = `{"result":{"structured_payload":{}}}`
+			}
 		} else if turn == 1 {
 			arguments = `{"result":{"structured_payload":{"audit_complete":true,"gap_resolutions":{}}}}`
 		}
@@ -86,7 +96,11 @@ func runOfflineReviewReport(t *testing.T, blocker string, primaryCount int) {
 	}))
 	t.Cleanup(server.Close)
 
-	c, err := NewCoordinator(session, server.URL+"/v1", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false)
+	concurrency := 1
+	if grouped {
+		concurrency = 2
+	}
+	c, err := NewCoordinator(session, server.URL+"/v1", "", nil, nil, RoleModels{}, concurrency, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +131,7 @@ func runOfflineReviewReport(t *testing.T, blocker string, primaryCount int) {
 		t.Fatal(err)
 	}
 	c.workerAgentOverride = scriptWorker(scriptedTurn{stream: func(ctx context.Context, _ fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
-		return returnOfflineReviewWork(ctx, c)
+		return returnOfflineReviewWork(ctx, c, grouped)
 	}})
 	requests := func(ids []string) []TaskDef {
 		request := make([]TaskDef, 0, len(ids))
@@ -162,8 +176,11 @@ func runOfflineReviewReport(t *testing.T, blocker string, primaryCount int) {
 		for _, id := range ids {
 			items := inventoryWorkflowOccurrences(c, id)
 			count := 1
-			if id == "review-primary-workset" {
+			switch id {
+			case "review-primary-workset", "critic-review-batched":
 				count = primaryCount
+			case "synthesize-review-batched":
+				count = groupCount
 			}
 			if len(items) != count {
 				t.Fatalf("%s produced %d tasks, want %d", id, len(items), count)
@@ -178,6 +195,50 @@ func runOfflineReviewReport(t *testing.T, blocker string, primaryCount int) {
 	mustDispatch("produce-workset", "verify-targeted-go-tests")
 	mustDispatch("review-primary-workset", "review-documentation-workset", "review-documentation-escalation")
 	mustDispatch("inventory-review-handoffs")
+	if grouped {
+		if response, err := delegate("synthesize-review-batched"); err != nil || !response.IsError ||
+			!strings.Contains(response.Content, "has no accepted critic-review-batched child") {
+			t.Fatalf("grouped dispatch without required critiques: %s (%v)", response.Content, err)
+		}
+		if response, err := delegate("critic-review-batched"); err != nil || response.IsError {
+			t.Fatalf("required grouped critiques: %s (%v)", response.Content, err)
+		}
+		mustDispatch("synthesize-review-batched")
+		mustDispatch("verify-batched-review-report", "synthesize-large-review")
+		mustDispatch("verify-review-completion")
+		acceptance, err := c.runTeamAcceptance(ctx)
+		if err != nil || acceptance == nil || !acceptance.Passed {
+			t.Fatalf("grouped audit did not satisfy blocking acceptance: %+v, %v", acceptance, err)
+		}
+		audit := inventoryWorkflowOccurrences(c, "verify-batched-review-report")[0]
+		path, ok := audit.TypedResult.RuntimeOutputs["report_path"].(string)
+		if !ok {
+			t.Fatal("the grouped audit did not publish a report path")
+		}
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var complete struct {
+			Inputs []json.RawMessage `json:"input_review"`
+		}
+		if err := json.Unmarshal(body, &complete); err != nil || len(complete.Inputs) != primaryCount+4 {
+			t.Fatalf("the grouped report did not preserve every review and accepted critique: %d (%v)", len(complete.Inputs), err)
+		}
+		rendered, configured, err := c.renderedContractFinalReport(ctx)
+		if err != nil || !configured || !strings.Contains(rendered, path) {
+			t.Fatalf("grouped terminal report did not render its verified artifact: %s (%v)", rendered, err)
+		}
+		for _, contract := range []string{"synthesize-review-batched", "synthesize-large-review"} {
+			for _, result := range inventoryWorkflowOccurrences(c, contract) {
+				checkpoint := currentResultCollection(result)
+				if checkpoint == nil || checkpoint.State != ResultCollectionCommitted || checkpoint.TurnsUsed < 1 || checkpoint.TurnsUsed > 2 || len(result.EvidenceFrom) > 64 {
+					t.Fatalf("%s did not preserve the bounded synthesis contract: %+v", contract, checkpoint)
+				}
+			}
+		}
+		return
+	}
 	reportBatch := []string{"derive-review-report", "synthesize-review", "verify-review-report"}
 	if response, err := delegate(reportBatch...); err != nil || !response.IsError ||
 		!strings.Contains(response.Content, "has no accepted critic-review child") || !c.coordinatorPolicyRepairPending.Load() {
@@ -218,6 +279,7 @@ func runOfflineReviewReport(t *testing.T, blocker string, primaryCount int) {
 		return
 	}
 	mustDispatch(reportBatch...)
+	mustDispatch("verify-review-completion")
 	acceptance, err := c.runTeamAcceptance(ctx)
 	if err != nil || !acceptance.Passed {
 		t.Fatalf("production audit did not satisfy blocking acceptance: %+v, %v", acceptance, err)
@@ -323,7 +385,11 @@ func (p offlineReviewPreparation) Execute(ctx context.Context, action Action) (a
 		}
 		hash := fmt.Sprintf("%x", sha256.Sum256(evidence.data))
 		artifacts = append(artifacts, ArtifactRef{Path: evidence.path, Kind: evidence.kind})
-		inputs = append(inputs, ArtifactRef{ID: "sha256-" + hash, SHA256: hash, Path: evidence.path, Kind: evidence.kind, ByteSize: int64(len(evidence.data))})
+		ref := ArtifactRef{ID: "sha256-" + hash, SHA256: hash, ByteSize: int64(len(evidence.data))}
+		if p.primaryCount+2 <= 32 {
+			ref.Path, ref.Kind = evidence.path, evidence.kind
+		}
+		inputs = append(inputs, ref)
 	}
 	for index, name := range []string{"primary review workset manifest", "documentation review workset manifest", "documentation escalation workset manifest"} {
 		count, base, lens := 1, p.primaryCount+index-1, "documentation-risk"
@@ -357,10 +423,13 @@ func offlineReviewActionResult(outputs map[string]any, artifacts []ArtifactRef) 
 	return ActionResult{Outputs: outputs, Artifacts: artifacts}, err
 }
 
-func returnOfflineReviewWork(ctx context.Context, c *Coordinator) (*fantasy.AgentResult, error) {
+func returnOfflineReviewWork(ctx context.Context, c *Coordinator, limitFixtureFindings bool) (*fantasy.AgentResult, error) {
 	item, _ := ctx.Value(todoIDKey{}).(string)
 	todo := c.todoItemByID(item)
 	ctx = tools.SetToolsAllowed(ctx, []string{"view", decisionPrimitiveToolName, submitResultToolName})
+	if todo.ContractID == "synthesize-large-review" {
+		return textAgentResult("The native audit verified the complete artifact."), nil
+	}
 	refs := todo.WorksetBinding
 	if refs == nil {
 		for _, id := range todo.EvidenceFrom {
@@ -384,11 +453,11 @@ func returnOfflineReviewWork(ctx context.Context, c *Coordinator) (*fantasy.Agen
 			return nil, fmt.Errorf("view %s: %s (%v)", todo.ContractID, response.Content, err)
 		}
 	}
-	if todo.ContractID == "synthesize-review" {
+	if todo.ContractID == "synthesize-review" || todo.ContractID == "synthesize-review-batched" {
 		return textAgentResult("Reviewed the source records and the confirmed finding. There are no source gaps to resolve."), nil
 	}
 	var record map[string]any
-	if todo.ContractID == "critic-review" {
+	if todo.ContractID == "critic-review" || todo.ContractID == "critic-review-batched" {
 		plans, err := c.fixedCollectionPlans(item)
 		if err != nil || len(plans) != 1 || len(plans[0].rows) != 1 {
 			return nil, fmt.Errorf("expected one critique slot: %v", err)
@@ -404,7 +473,8 @@ func returnOfflineReviewWork(ctx context.Context, c *Coordinator) (*fantasy.Agen
 		}}}
 	} else {
 		findings := []any{}
-		if todo.ContractID == "review-primary-workset" {
+		if todo.ContractID == "review-primary-workset" &&
+			(!limitFixtureFindings || todo.WorksetBinding.ItemKey == "unit-0000" || todo.WorksetBinding.ItemKey == "unit-0001") {
 			side, excerpt, location := "head", "return nil", " ./fixture.go: 3 "
 			if todo.WorksetBinding.ItemKey == "unit-0001" {
 				side, excerpt, location = "old", "return err", "/checkout/fixture.go:2"

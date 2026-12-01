@@ -66,3 +66,42 @@ func TestSecretRedactionScopeMasksMatchingJSONScalars(t *testing.T) {
 		t.Fatal("scalar redaction changed unrelated values or leaked a credential")
 	}
 }
+
+func TestSecretRedactionScopePreservesPunctuatedSourceIdentifiers(t *testing.T) {
+	const diagnostic = `{"source":"stableCredentialDiscoveryCounter, (stableCredentialDiscoveryCounter), “stableCredentialDiscoveryCounter” and **stableCredentialDiscoveryCounter** are documented spellings"}`
+	const identifier = "stableCredentialDiscoveryCounter"
+	for _, suffix := range []string{"", ".", "...", "…", ";", ":", ")", "。", "!", "?"} {
+		for _, token := range []string{
+			identifier + suffix,
+			"`" + identifier + "`" + suffix,
+			"`" + identifier + suffix + "`.",
+			"(" + identifier + ")" + suffix,
+			"“" + identifier + "”" + suffix,
+			"**" + identifier + "**" + suffix,
+			"“(`" + identifier + suffix + "`)”" + suffix,
+		} {
+			var scope SecretRedactionScope
+			scope.DiscoverText("api_key: " + token)
+			got, err := scope.RedactJSONCompact([]byte(diagnostic))
+			if err != nil || string(got) != diagnostic {
+				t.Errorf("source token %q changed a later diagnostic: %v", token, err)
+			}
+		}
+	}
+	for _, path := range []string{"/etc/secrets", "../review-output", "~/workspace", "./scratch-output"} {
+		later := "source path " + path + " (" + path + ") “`" + path + "`”"
+		for _, token := range []string{path + ".", "(" + path + ").", "“`" + path + "`”。"} {
+			var scope SecretRedactionScope
+			scope.DiscoverText("api_key: " + token)
+			if got := scope.RedactText(later); got != later {
+				t.Errorf("source path token %q changed a later diagnostic", token)
+			}
+		}
+	}
+
+	var scope SecretRedactionScope
+	scope.DiscoverText(`password: "ScopedHarborFixture?"`)
+	if got := scope.RedactText("echo ScopedHarborFixture end"); got != "echo [REDACTED] end" {
+		t.Error("scoped credential discovery lost the quoted value's near-prefix mask")
+	}
+}

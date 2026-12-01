@@ -646,7 +646,11 @@ func TestResultCollectionResolvesViewedEvidenceKeys(t *testing.T) {
 					return ExecutionStepResult{}, err
 				}
 				source = artifact.ArtifactRef
-				manifest, err := json.Marshal(WorksetManifest{SchemaVersion: 1, Items: []WorksetItem{{Key: itemKey, Bindings: map[string]string{"name": "one", "key": itemKey, "review_revision": "frozen-head", "lens": lens, "reference_candidate_ids": "[]"}, Inputs: []ArtifactRef{source}, TouchedPaths: []string{sourcePath}}}})
+				bindings := map[string]string{"name": "one", "key": itemKey, "review_revision": "frozen-head", "lens": lens, "reference_candidate_ids": "[]"}
+				if reviewSchema == "schemas/supplement-review-v2.json" {
+					bindings["source_task_id"], bindings["source_gap_index"] = "original-review", "0"
+				}
+				manifest, err := json.Marshal(WorksetManifest{SchemaVersion: 1, Items: []WorksetItem{{Key: itemKey, Bindings: bindings, Inputs: []ArtifactRef{source}, TouchedPaths: []string{sourcePath}}}})
 				if err != nil {
 					return ExecutionStepResult{}, err
 				}

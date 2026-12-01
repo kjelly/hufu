@@ -489,21 +489,32 @@ func snapshotSelectedTestPaths(frozen, observed *repositorySnapshotManifest) ([]
 	if frozen.ID != observed.ID || frozen.ContentSHA256 != observed.ContentSHA256 || frozen.Revision != observed.Revision {
 		return nil, fmt.Errorf("snapshot_mismatch: verifier source differs from workset source")
 	}
-	ref := frozen.Inventory
-	if frozen.artifactDataDirectory == "" || ref == nil || ref.Kind != "repository_snapshot_inventory" ||
+	data, err := readVerifiedReviewArtifact(frozen.artifactDataDirectory, frozen.Inventory, "repository_snapshot_inventory")
+	if err != nil {
+		return nil, err
+	}
+	var full repositorySnapshotManifest
+	if err := json.Unmarshal(data, &full); err != nil {
+		return nil, err
+	}
+	return selectVerifiedSnapshotPaths(frozen, observed, &full)
+}
+
+func readVerifiedReviewArtifact(directory string, ref *artifact, kind string) ([]byte, error) {
+	if directory == "" || ref == nil || ref.Kind != kind ||
 		ref.ID != "sha256-"+ref.SHA256 || len(ref.SHA256) != 64 || ref.Bytes < 1 || ref.Bytes > maxSnapshotInventoryBytes {
-		return nil, fmt.Errorf("invalid verified snapshot inventory reference")
+		return nil, fmt.Errorf("invalid verified review artifact reference for %s", kind)
 	}
 	if _, err := hex.DecodeString(ref.SHA256); err != nil {
-		return nil, fmt.Errorf("invalid verified snapshot inventory digest: %w", err)
+		return nil, fmt.Errorf("invalid verified review artifact digest: %w", err)
 	}
-	name := filepath.Join(frozen.artifactDataDirectory, ref.ID)
+	name := filepath.Join(directory, ref.ID)
 	info, err := os.Lstat(name)
 	if err != nil {
 		return nil, err
 	}
 	if !info.Mode().IsRegular() || info.Size() != ref.Bytes {
-		return nil, fmt.Errorf("invalid verified snapshot inventory file")
+		return nil, fmt.Errorf("invalid verified review artifact file")
 	}
 	file, err := os.Open(name)
 	if err != nil {
@@ -515,13 +526,9 @@ func snapshotSelectedTestPaths(frozen, observed *repositorySnapshotManifest) ([]
 		return nil, err
 	}
 	if int64(len(data)) != ref.Bytes || sha256Hex(data) != ref.SHA256 {
-		return nil, fmt.Errorf("verified snapshot inventory size or digest mismatch")
+		return nil, fmt.Errorf("verified review artifact size or digest mismatch")
 	}
-	var full repositorySnapshotManifest
-	if err := json.Unmarshal(data, &full); err != nil {
-		return nil, err
-	}
-	return selectVerifiedSnapshotPaths(frozen, observed, &full)
+	return data, nil
 }
 
 func selectVerifiedSnapshotPaths(frozen, observed, full *repositorySnapshotManifest) ([]string, error) {

@@ -49,7 +49,7 @@ func TestPermitActionRetryRespectsReplaySafety(t *testing.T) {
 			w := executePhaseWorkflow(t, workflowTestSession(t))
 			task := TaskDef{Agent: "executor", MaxRetries: 2, Action: &Action{Capability: "structured-actions", Type: "apply"}}
 			tt.setup(&task)
-			if got := w.permitActionRetry(task, transient); got != tt.want {
+			if got := w.permitActionRetry(task, 0, transient); got != tt.want {
 				t.Fatalf("permitActionRetry() = %v, want %v", got, tt.want)
 			}
 			_, _, _, retryState := w.snapshot()
@@ -118,5 +118,46 @@ func TestDAGSchedulerTransientActionRetryRequiresReplaySafety(t *testing.T) {
 			case <-time.After(2 * time.Second):
 			}
 		})
+	}
+}
+
+func TestDAGSchedulerGracefulWrapUpPreservesSettledActionFailure(t *testing.T) {
+	c := newTestCoordinator(t)
+	c.session = workflowTestSession(t)
+	c.phaseWorkflow = executePhaseWorkflow(t, c.session)
+	action := &Action{Capability: "structured-actions", Type: "apply"}
+	tasks := []TaskDef{
+		{Agent: "executor", Goal: "active action", Phase: PhaseExecute, Action: action, MaxRetries: 1, SideEffect: SideEffectNone, Recovery: RecoveryRetry},
+		{Agent: "executor", Goal: "queued sibling", Phase: PhaseExecute},
+		{Agent: "executor", Goal: "dependent", Phase: PhaseExecute, DependsOn: []int{0}},
+	}
+	items := c.taskTracker.TodoList().AddBatch([]TodoSpec{
+		{Agent: "executor", Desc: tasks[0].Goal, Phase: PhaseExecute, Action: action},
+		{Agent: "executor", Desc: tasks[1].Goal, Phase: PhaseExecute},
+		{Agent: "executor", Desc: tasks[2].Goal, Phase: PhaseExecute},
+	})
+	s := mustNewDAGScheduler(t, c, tasks, items, nil)
+	s.inProgress = 1
+	s.states[0] = TaskInProgress
+	c.taskTracker.TodoList().UpdateStatus(items[0].ID, TaskInProgress, "running action")
+	c.SetWrapUp()
+	err := ActionProviderError{Capability: action.Capability, Cause: fmt.Errorf("write action output: bad file descriptor")}
+	c.PersistFailureWithClassAndStatus(tasks[0].Agent, tasks[0].Goal, items[0].ID, err.Error(), RetryNone, FailureExecution, TaskError)
+	before := c.todoItemByID(items[0].ID).FailureEvent
+	s.handleEvent(t.Context(), agentTaskResult{idx: 0, todoID: items[0].ID, agentName: tasks[0].Agent, err: err})
+	s.launchReady(t.Context())
+	s.markStranded()
+	got := c.todoItemByID(items[0].ID)
+	if s.inProgress != 0 || s.retries[0] != 0 || got.Status != TaskError || before == nil || got.FailureEvent == nil || got.FailureEvent.Summary != before.Summary {
+		t.Fatalf("graceful stop rerouted or changed the settled failure: %+v", got)
+	}
+	for _, item := range items[1:] {
+		settled := c.todoItemByID(item.ID)
+		if settled.Status != TaskPending || settled.FailureEvent != nil {
+			t.Fatalf("unstarted task lost its resumable admission: %+v", settled)
+		}
+	}
+	if !c.workflowWrapUpReady() {
+		t.Fatal("gracefully drained workflow did not reach the terminal boundary")
 	}
 }

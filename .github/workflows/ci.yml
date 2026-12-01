@@ -138,7 +138,7 @@ jobs:
           TEST_SHARD_INDEX: ${{ matrix.shard-index }}
           TEST_SHARD_COUNT: ${{ matrix.shard-count }}
         # Discovery preserves all four existing package groups. The integration
-        # job below runs every whole-test short guard without -short.
+        # matrix below runs every whole-test short guard without -short.
         run: |
           set -o pipefail
           mkdir -p work/ci-tests
@@ -186,16 +186,22 @@ jobs:
           retention-days: 14
 
   integration:
-    name: integration (race, process/PTY, persistence, architecture)
+    name: integration-${{ matrix.shard-index }} (race, process/PTY, persistence, architecture)
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: ${{ matrix.shard-index == 'review-scale' && 60 || 40 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard-index: [0, 1, 2, review-scale]
     env:
       GOMAXPROCS: "2"
       GOTOOLCHAIN: local
-      # The 100k-row SQLite fixture can take about 19m with the race detector;
-      # leave room for the remaining integration tests in the same package.
-      PACKAGE_TIMEOUT: 30m
-      GOCACHE: ${{ github.workspace }}/.cache/go-race-integration
+      PACKAGE_TIMEOUT: ${{ matrix.shard-index == 'review-scale' && '45m' || '30m' }}
+      TEST_SHARD_INDEX: ${{ matrix.shard-index }}
+      TEST_SHARD_COUNT: "3"
+      REVIEW_PACKAGE: github.com/kjelly/hufu/internal/team
+      REVIEW_CASE: TestHufuCodeReviewCompletesReportFromAcceptedInventory/accepted_report_over_a_single_evidence_inventory
+      GOCACHE: ${{ github.workspace }}/.cache/go-race-integration-${{ matrix.shard-index }}
     steps:
       - name: Checkout
         uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
@@ -212,11 +218,37 @@ jobs:
           set -o pipefail
           mkdir -p work/ci-tests
           go run ./scripts/testlayers -list > work/ci-tests/inventory.json
+          parent="${REVIEW_CASE%%/*}"
+          case_filter=$(printf '^%s$/^%s$' "$parent" "${REVIEW_CASE#*/}")
           du -sk "$(go env GOCACHE)" > work/ci-tests/cache-before.txt
-          /usr/bin/time -f 'wall_seconds=%e\nuser_seconds=%U\nsystem_seconds=%S' \
-            -o work/ci-tests/time.txt \
-            go run ./scripts/testlayers -layer integration -- -race -json -timeout "$PACKAGE_TIMEOUT" \
-            | tee work/ci-tests/tests.jsonl
+          timer=(/usr/bin/time -f 'wall_seconds=%e\nuser_seconds=%U\nsystem_seconds=%S' -o work/ci-tests/time.txt)
+          expected=0
+          siblings=false
+          if [[ "$TEST_SHARD_INDEX" == review-scale ]]; then
+            expected=1
+            jq -n --arg package "$REVIEW_PACKAGE" --arg test "$REVIEW_CASE" \
+              '[{package: $package, short: [], integration: [$test]}]' > work/ci-tests/shard-inventory.json
+            "${timer[@]}" go test -p 2 -count=1 -race -json -timeout "$PACKAGE_TIMEOUT" -run "$case_filter" ./internal/team \
+              | tee work/ci-tests/tests.jsonl
+          else
+            go run ./scripts/testlayers -shard-index "$TEST_SHARD_INDEX" -shard-count "$TEST_SHARD_COUNT" -list > work/ci-tests/shard-inventory.json
+            siblings=$(jq --arg package "$REVIEW_PACKAGE" --arg parent "$parent" \
+              'any(.[]; .package == $package and ((.integration // []) | index($parent) != null))' work/ci-tests/shard-inventory.json)
+            "${timer[@]}" go run ./scripts/testlayers -layer integration -shard-index "$TEST_SHARD_INDEX" -shard-count "$TEST_SHARD_COUNT" -- -race -json -timeout "$PACKAGE_TIMEOUT" -skip "$case_filter" \
+              | tee work/ci-tests/tests.jsonl
+          fi
+          # Go can pass a matched parent without finding its requested child.
+          jq -es --arg package "$REVIEW_PACKAGE" --arg test "$REVIEW_CASE" --arg parent "$parent" \
+            --argjson expected "$expected" --argjson siblings "$siblings" '
+            def events($name; $action):
+              map(select(.Package == $package and .Test == $name and .Action == $action)) | length;
+            . as $events
+              | events($test; "run") == $expected and events($test; "pass") == $expected
+              and (if $siblings then
+                all(["accepted_report_under_the_default_task_budget", "blocked_report"][];
+                  . as $child | $events | events($parent + "/" + $child; "pass") == 1)
+              else true end)
+            ' work/ci-tests/tests.jsonl
 
       - name: Record timing and cache cost
         if: always()
@@ -249,7 +281,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: integration
+          name: integration-${{ matrix.shard-index }}
           path: work/ci-tests/
           retention-days: 14
 
@@ -310,7 +342,8 @@ jobs:
         run: CGO_ENABLED=0 go build -v ./cmd/hufu
 
       - name: CGO_ENABLED=0 test
-        run: CGO_ENABLED=0 go test ./... ./.agent-teams/hufu-dev/diagnostic-pilot/... ./.agent-teams/hufu-pr/evidence ./.agent-teams/web-research/tests
+        # Match the full-suite package budget in mise run test.
+        run: CGO_ENABLED=0 go test -timeout 30m ./... ./.agent-teams/hufu-dev/diagnostic-pilot/... ./.agent-teams/hufu-pr/evidence ./.agent-teams/web-research/tests
 
   # Offline deterministic workflow regression harness. All ten critical
   # semantic cases plus the core lifecycle baseline are implemented, so this

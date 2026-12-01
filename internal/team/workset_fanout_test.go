@@ -3,11 +3,16 @@ package team
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"charm.land/fantasy"
 	"github.com/kjelly/hufu/internal/agent"
 )
 
@@ -20,6 +25,389 @@ func writeWorksetManifest(t *testing.T, workspace string, content string) string
 		t.Fatal(err)
 	}
 	return path
+}
+
+func TestWorksetBudgetStopResumesPendingOccurrences(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		pauseError  error
+		resumeError error
+		maxRetries  int
+	}{
+		{"unstarted leaves", nil, nil, 0},
+		{"quota wait and concurrent queue", errProviderRecoveryWallClock, nil, 0},
+		{"retryable failure and concurrent queue", errors.New("read-only work failed transiently"), nil, 0},
+		{"remaining retry budget", errors.New("read-only work failed transiently"), errors.New("second independent worker failure"), 1},
+		{"repeated failure fingerprint", errors.New("read-only work failed transiently"), errors.New("read-only work failed transiently"), 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testWorksetBudgetStopResumesPendingOccurrences(t, tc.pauseError, tc.resumeError, tc.maxRetries)
+		})
+	}
+}
+
+func testWorksetBudgetStopResumesPendingOccurrences(t *testing.T, pauseError, resumeError error, maxRetries int) {
+	t.Helper()
+	const concurrency, leafCount = 3, 7
+	c, store := newDrainedWorkflow(t, concurrency, true)
+	if maxRetries > 0 {
+		c.session.Agents["worker"].MaxRetries = maxRetries
+	}
+	c.wrapUp.Store(0)
+	c.reportStatus = func(StatusEvent) {}
+	c.sessionTime = time.Now().Add(-2 * time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	manifest := WorksetManifest{SchemaVersion: WorksetSchemaVersion}
+	for i := range leafCount {
+		key := fmt.Sprint(i + 1)
+		manifest.Items = append(manifest.Items, WorksetItem{Key: key, Bindings: map[string]string{"key": key}})
+	}
+	data, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeWorksetManifest(t, c.session.Workspace, string(data))
+	var paused atomic.Bool
+	first := concurrentWorksetTestWorker(concurrency, func() { c.SetBudget(1, 0) }, func(ctx context.Context) error {
+		model, _ := ctx.Value(modelKey{}).(string)
+		if !c.ownsWorksetQuotaDrain(ctx, model) || c.hasProviderRecoveryBudget() {
+			return errors.New("already dispatched worker lost its exact workset drain admission")
+		}
+		if pauseError != nil && paused.CompareAndSwap(false, true) {
+			return pauseError
+		}
+		return nil
+	})
+	c.workerAgentOverride = first
+	_, err = c.ExecuteTasks(ctx, []TaskDef{{
+		Agent: "worker", ID: "verify", ContractID: "verify", Goal: "verify inputs", Phase: PhaseVerify,
+		SideEffect: SideEffectNone, Recovery: RecoveryRetry,
+		FanOut: &FanOutSpec{Source: "manifest.json", GoalTemplate: "verify inputs {key}"},
+	}})
+	if err != nil || first.Calls() != concurrency {
+		t.Fatalf("budgeted workset executed %d leaves: %v", first.Calls(), err)
+	}
+	if _, ok := c.finalizeWorkflowWrapUp(ctx); !ok || c.LastRunResult().StopReason != StopReasonBudgetExceeded {
+		t.Fatal("budget did not seal an unfinished workflow")
+	}
+	c.FinalizeRun(ctx, c.LastRunResult(), nil)
+	before := mustReadEvents(t, store)
+	sealed := ReduceToSessionData(before)
+	if sealed.WorkflowState != PhaseVerify || len(sealed.Tasks) != leafCount+1 || sealed.RunResult.Outcome != RunOutcomePartial {
+		t.Fatalf("sealed budget outcome=%+v phase=%s tasks=%d", sealed.RunResult, sealed.WorkflowState, len(sealed.Tasks))
+	}
+	var pending []*TodoItem
+	var pausedLeaf *TodoItem
+	for _, item := range sealed.Tasks[1:] {
+		if item.Status == TaskPending {
+			pending = append(pending, item)
+		} else if item.Status == TaskPaused && pauseError != nil && pausedLeaf == nil {
+			pausedLeaf = item
+		} else if item.Status != TaskDone {
+			t.Fatalf("budget terminalized unstarted task %s as %s", item.ID, item.Status)
+		}
+	}
+	if len(pending) != leafCount-concurrency {
+		t.Fatalf("budget left %d pending leaves, want %d", len(pending), leafCount-concurrency)
+	}
+	if pauseError != nil {
+		if pausedLeaf == nil || pausedLeaf.ExecutionReceipt == nil || pausedLeaf.ExecutionReceipt.Succeeded() {
+			t.Fatal("paused work did not retain a failed attempt receipt")
+		}
+		if resumeError != nil {
+			testFailedWorksetRetryStaysTerminal(t, ctx, c, before, pausedLeaf, pauseError, resumeError)
+		} else {
+			testMixedWorksetSecondCutoff(t, ctx, c, before, pausedLeaf, pending)
+		}
+		return
+	}
+	rejected, idleWorker := resumeWorksetTestCoordinator(t, c, ReduceToSessionData(before), concurrency, "rejected-workset-resume")
+	brokenList := rejected.taskTracker.TodoList()
+	brokenList.mu.Lock()
+	for _, item := range brokenList.items {
+		if item.ID == pending[len(pending)-1].ID {
+			item.Goal += " (changed after original admission)"
+		}
+	}
+	brokenList.mu.Unlock()
+	if _, stopped, resumeErr := rejected.resumeInvocationTasks(WithSessionResume(ctx), "review workset", false); !stopped || !errors.Is(resumeErr, errCoordinatorFatal) || idleWorker.Calls() != 0 {
+		t.Fatalf("invalid final queue admission reached model boundary: stopped=%t calls=%d err=%v", stopped, idleWorker.Calls(), resumeErr)
+	}
+	for _, item := range pending {
+		if current := todoByID(t, rejected, item.ID); current.Status != TaskPending || current.OccurrenceRevision != item.OccurrenceRevision {
+			t.Fatalf("refused resume mutated queued occurrence %s", item.ID)
+		}
+	}
+	resumed, worker := resumeWorksetTestCoordinator(t, c, ReduceToSessionData(before), concurrency, "resumed-workset")
+	if count, resumeErr := resumed.ResumeInterruptedTasks(WithSessionResume(ctx)); resumeErr != nil || count != len(pending) || worker.Calls() != len(pending) {
+		t.Fatalf("resume counted %d leaves, model called %d times: %v", count, worker.Calls(), resumeErr)
+	}
+	for _, item := range sealed.Tasks {
+		current := todoByID(t, resumed, item.ID)
+		if current.Status != TaskDone || (item.Status == TaskDone && !sameCanonicalEvidence(current.ExecutionReceipt, item.ExecutionReceipt)) {
+			t.Fatalf("resume changed accepted evidence or left task %s unfinished: %s", item.ID, current.Status)
+		}
+	}
+	after := mustReadEvents(t, resumed.eventStore)
+	originalEvents := make(map[string]bool, len(before))
+	for _, event := range before {
+		originalEvents[event.ID] = true
+	}
+	for _, event := range after {
+		if originalEvents[event.ID] {
+			continue
+		}
+		if event.Type == string(EventTaskCreated) || event.Type == agent.EventDecisionAdmitted {
+			t.Fatalf("resume appended %s for task %s attempt %d in run %s, event %s", event.Type, event.TaskID, event.Attempt, event.RunID, event.ID)
+		}
+	}
+}
+
+func testFailedWorksetRetryStaysTerminal(t *testing.T, ctx context.Context, initial *Coordinator, history []RunEvent, paused *TodoItem, pauseError, resumeError error) {
+	t.Helper()
+	if paused.FailureEvent == nil || !strings.Contains(paused.Detail, pauseError.Error()) ||
+		paused.ExecutionReceipt.WorksetRetryPause.AttemptsUsed != 1 || paused.ExecutionReceipt.WorksetRetryPause.Fingerprint == "" {
+		t.Fatalf("pause lost canonical failed-attempt evidence: detail=%q receipt=%+v", paused.Detail, paused.ExecutionReceipt.WorksetRetryPause)
+	}
+	sealed := ReduceToSessionData(history)
+	resumed, _ := resumeWorksetTestCoordinator(t, initial, sealed, 3, "resumed-failed-workset")
+	resumed.sessionTime = time.Now().Add(-2 * time.Second)
+	var attempts atomic.Int32
+	resumed.workerAgentOverride = scriptWorker(scriptedTurn{stream: func(ctx context.Context, _ fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
+		if id, _ := ctx.Value(todoIDKey{}).(string); id == paused.ID {
+			resumed.SetBudget(1, 0)
+			attempts.Add(1)
+			return nil, resumeError
+		}
+		return textAgentResult("reviewed"), nil
+	}})
+	_, _ = resumed.ResumeInterruptedTasks(WithSessionResume(ctx))
+	current := todoByID(t, resumed, paused.ID)
+	if attempts.Load() != 1 || current.Status != TaskError && current.Status != TaskBlocked ||
+		current.FailureEvent == nil || !strings.Contains(current.Detail, resumeError.Error()) {
+		t.Fatalf("resumed failure did not become terminal: calls=%d status=%s detail=%s", attempts.Load(), current.Status, current.Detail)
+	}
+	oldReceipt := latestExecutionReceiptWithTranscript(current, paused.ExecutionReceipt.RunID)
+	if oldReceipt == nil || !sameCanonicalEvidence(oldReceipt, paused.ExecutionReceipt) ||
+		current.ExecutionReceipt == nil || current.ExecutionReceipt.Succeeded() || current.ExecutionReceipt.RunID != resumed.executionRunID {
+		t.Fatal("resume lost either failed-attempt receipt")
+	}
+	for _, item := range sealed.Tasks {
+		if item.Status == TaskDone && !sameCanonicalEvidence(item.ExecutionReceipt, todoByID(t, resumed, item.ID).ExecutionReceipt) {
+			t.Fatalf("resume reopened an accepted sibling %s", item.ID)
+		}
+	}
+}
+
+func testMixedWorksetSecondCutoff(t *testing.T, ctx context.Context, initial *Coordinator, history []RunEvent, paused *TodoItem, pending []*TodoItem) {
+	t.Helper()
+	const concurrency = 3
+	resumed, _ := resumeWorksetTestCoordinator(t, initial, ReduceToSessionData(history), concurrency, "resumed-mixed-workset")
+	resumed.sessionTime = time.Now().Add(-2 * time.Second)
+	resumed.terminalLifecycleRunID = resumed.executionRunID
+	wave := concurrentWorksetTestWorker(concurrency, func() { resumed.SetBudget(1, 0) }, nil)
+	worker := scriptWorker(scriptedTurn{stream: func(ctx context.Context, call fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
+		taskID, _ := ctx.Value(todoIDKey{}).(string)
+		if taskID == paused.ID {
+			model, _ := ctx.Value(modelKey{}).(string)
+			if !resumed.ownsWorksetQuotaDrain(ctx, model) {
+				return nil, errors.New("cold resumed worker lost quota drain admission")
+			}
+			return textAgentResult("reviewed after checkpoint"), nil
+		}
+		return wave.Stream(ctx, call)
+	}})
+	resumed.workerAgentOverride = worker
+	_, stopped, err := resumed.resumeInvocationTasks(WithSessionResume(ctx), "same workset", false)
+	result := resumed.LastRunResult()
+	if !stopped || result == nil || result.Outcome != RunOutcomePartial || result.StopReason != StopReasonBudgetExceeded || wave.Calls() != concurrency || worker.Calls() != concurrency+1 {
+		t.Fatalf("second cutoff: stopped=%t result=%+v wave=%d total=%d err=%v", stopped, result, wave.Calls(), worker.Calls(), err)
+	}
+	if current := todoByID(t, resumed, paused.ID); current.Status != TaskDone || latestExecutionReceiptWithTranscript(current, paused.ExecutionReceipt.RunID) == nil {
+		t.Fatal("resume lost the original quota-paused attempt receipt")
+	}
+	stillPending := 0
+	for _, item := range pending {
+		if todoByID(t, resumed, item.ID).Status == TaskPending {
+			stillPending++
+		}
+	}
+	if stillPending != len(pending)-concurrency {
+		t.Fatalf("second cutoff left %d pending leaves out of %d", stillPending, len(pending))
+	}
+}
+
+func concurrentWorksetTestWorker(concurrency int, ready func(), settle func(context.Context) error) *scriptedWorker {
+	var started atomic.Int32
+	allStarted := make(chan struct{})
+	return scriptWorker(scriptedTurn{stream: func(ctx context.Context, _ fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
+		if int(started.Add(1)) == concurrency {
+			ready()
+			close(allStarted)
+		}
+		select {
+		case <-allStarted:
+			if settle != nil {
+				if err := settle(ctx); err != nil {
+					return nil, err
+				}
+			}
+			return textAgentResult("reviewed the assigned item"), nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}})
+}
+
+func resumeWorksetTestCoordinator(t *testing.T, original *Coordinator, sealed *SessionData, concurrency int, runID string) (*Coordinator, *scriptedWorker) {
+	t.Helper()
+	resumed := newTestCoordinator(t, withCoordinatorWorkspace(original.session.Workspace))
+	resumed.executionRunID = runID
+	resumed.session = original.session
+	resumed.projectDir = original.projectDir
+	resumed.maxConcurrent = concurrency
+	resumed.SetExecutionRegistry(original.executionRegistry)
+	store, err := NewEventStore(resumed.session.Workspace, resumed.executionRunID, "session-graceful-workflow")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumed.eventStore = store
+	store.SetBranchID(original.activeBranchID())
+	resumed.hydrateEmittedEventKeys(original.activeBranchID())
+	resumed.phaseWorkflow, err = newRuntimeWorkflow(resumed.session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumed.SetSessionData(sealed)
+	if err := resumed.resolveRunInputsForInvocation(WithSessionResume(t.Context()), "resume the same workset"); err != nil {
+		t.Fatal(err)
+	}
+	worker := concurrentWorksetTestWorker(concurrency, func() {}, nil)
+	resumed.workerAgentOverride = worker
+	return resumed, worker
+}
+
+func TestWorksetQueueResumeHonorsResolvedRecoveryPolicy(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		profile  ExecutionProfileName
+		policy   RecoveryPolicy
+		eligible bool
+		requeued bool
+	}{
+		{name: "explicit retry", profile: ProfileStrictVerification, policy: RecoveryRetry, eligible: true},
+		{name: "released first dispatch", profile: ProfileStrictVerification, policy: RecoveryRetry, eligible: true, requeued: true},
+		{name: "released with manual recovery", profile: ProfileStrictVerification, policy: RecoveryManual, requeued: true},
+		{name: "reconcile default", profile: ProfileStrictVerification},
+		{name: "explicit reconcile", profile: ProfileDefault, policy: RecoveryReconcile},
+		{name: "manual", profile: ProfileDefault, policy: RecoveryManual},
+		{name: "never", profile: ProfileDefault, policy: RecoveryNever},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newTestCoordinator(t)
+			c.SetExecutionProfile(builtinProfile(t, tc.profile))
+			item := &TodoItem{Status: TaskPending, SideEffect: SideEffectNone, Recovery: tc.policy,
+				WorksetBinding: &WorksetBinding{}, ResourceScopeSnapshot: &TaskResourceScopeSnapshot{}}
+			if tc.requeued {
+				item.OccurrenceRevision = 2
+				item.Detail, item.RecoveryState = collectionDispatchResumeDetail, RecoveryStateNotStarted
+			}
+			if got := c.pendingWorksetLeaf(item); got != tc.eligible {
+				t.Fatalf("parallel resume eligibility = %t, want %t", got, tc.eligible)
+			}
+		})
+	}
+}
+
+func TestStructuredFanOutPublishesWorksetWithOneCheckpoint(t *testing.T) {
+	for _, fail := range []bool{true, false} {
+		name := "complete batch"
+		if fail {
+			name = "failed append leaves no prefix"
+		}
+		t.Run(name, func(t *testing.T) {
+			c := newTestCoordinator(t)
+			manager, err := agent.NewProviderManager("http://127.0.0.1:1/v1", "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.providerManager = manager
+			c.eventStore, err = NewEventStore(c.session.Workspace, c.executionRunID, "workset-batch")
+			if err != nil {
+				t.Fatal(err)
+			}
+			journal := &worksetCreationJournal{AtomicEventJournal: c.EventJournal().(AtomicEventJournal)}
+			refused := errors.New("fixture interrupted workset creation")
+			if fail {
+				journal.failure = refused
+			}
+			c.SetEventJournal(journal)
+			const count = 80
+			manifest := WorksetManifest{SchemaVersion: WorksetSchemaVersion}
+			for n := range count {
+				manifest.Items = append(manifest.Items, WorksetItem{Key: fmt.Sprint(n + 1)})
+			}
+			body, err := json.Marshal(manifest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeWorksetManifest(t, c.session.Workspace, string(body))
+			checkpoints := 0
+			c.taskTracker.TodoList().onChange = func() { checkpoints++ }
+			// Stop at the pre-scheduler status projection to inspect the same
+			// creation boundary after either a failed or a committed append.
+			const created = "workset published before scheduler"
+			c.reportStatus = func(event StatusEvent) {
+				if event.Type == "todos_updated" && len(c.taskTracker.TodoList().Items()) == count {
+					panic(created)
+				}
+			}
+			var stopped any
+			func() {
+				defer func() { stopped = recover() }()
+				_, err = c.ExecuteTasks(t.Context(), []TaskDef{{
+					Agent: "worker", Goal: "inspect each assigned item", SideEffect: SideEffectNone,
+					FanOut: &FanOutSpec{Source: "manifest.json", GoalTemplate: "inspect the assigned item"},
+				}})
+			}()
+			if journal.batches != 1 || journal.members != count {
+				t.Fatalf("creation batches=%d members=%d, want one batch of %d (dispatch: %v)", journal.batches, journal.members, count, err)
+			}
+			if fail {
+				if !errors.Is(err, refused) || stopped != nil || checkpoints != 0 || len(c.taskTracker.TodoList().Items()) != 0 {
+					t.Fatalf("failed commit exposed a workset prefix: %v, stop=%v, checkpoints=%d", err, stopped, checkpoints)
+				}
+				return
+			}
+			if stopped != created || checkpoints != 1 {
+				t.Fatalf("successful commit must publish all members together: stop=%v checkpoints=%d", stopped, checkpoints)
+			}
+			states := c.WorksetGroupStates()
+			if len(states) != 1 || states[0].Expected != count || states[0].Pending != count || states[0].Failed != 0 {
+				t.Fatalf("workset projection lost receipt membership: %+v", states)
+			}
+		})
+	}
+}
+
+type worksetCreationJournal struct {
+	AtomicEventJournal
+	batches int
+	members int
+	failure error
+}
+
+func (j *worksetCreationJournal) AppendBatchAtHead(ctx context.Context, events []RunEvent, head string) ([]RunEvent, error) {
+	if len(events) != 0 && events[0].Type == string(EventTaskCreated) {
+		j.batches++
+		j.members += len(events)
+		if j.failure != nil {
+			return nil, j.failure
+		}
+	}
+	return j.AtomicEventJournal.AppendBatchAtHead(ctx, events, head)
 }
 
 func TestStructuredFanOutUsesValidatedManifestBindings(t *testing.T) {

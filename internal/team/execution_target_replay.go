@@ -58,6 +58,9 @@ func ReplayTodoList(events []RunEvent) ([]*TodoItem, error) {
 		return nil, err
 	}
 	replay := reduceToTodoList(events)
+	if replay.projectionError != nil {
+		return nil, replay.projectionError
+	}
 	if err := todoReplayWorksetConflictError(replay.worksetConflicts); err != nil {
 		return nil, err
 	}

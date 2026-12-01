@@ -29,7 +29,8 @@ func (c *Coordinator) prepareInvocationInputs(ctx context.Context, prompt string
 	if err := c.ValidateHistoricalResultCycleSources(ctx); err != nil {
 		return err
 	}
-	if c.semanticRuntime != nil {
+	localCommit := localCollectionCommitOnly(ctx)
+	if c.semanticRuntime != nil && !localCommit {
 		c.semanticRuntime.start()
 	}
 	if err := c.startSemanticRunInputBoundary(ctx); err != nil {
@@ -38,8 +39,11 @@ func (c *Coordinator) prepareInvocationInputs(ctx context.Context, prompt string
 	if err := c.resolveRunInputsForInvocation(ctx, prompt); err != nil {
 		return err
 	}
-	if err := c.admitResumeSources(ctx, true); err != nil {
+	if err := c.admitResumeSources(ctx, !localCommit); err != nil {
 		return err
+	}
+	if localCommit {
+		return nil
 	}
 	return c.startProviderExecutionBoundary(ctx)
 }

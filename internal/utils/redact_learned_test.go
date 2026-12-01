@@ -72,6 +72,30 @@ func TestLearnedSecretRedactsProgressiveEcho(t *testing.T) {
 	}
 }
 
+func TestLearnedSecretRedactsNearCompleteIdentifierEcho(t *testing.T) {
+	resetLearnedSecrets(t)
+	for _, tc := range []struct{ keyed, credential string }{
+		{"password=QuasarHarborFixture1!", "QuasarHarborFixture1!"},
+		{"password=PlutoHarborFixture!", "PlutoHarborFixture!"},
+		{"password=SaturnHarborFixture?", "SaturnHarborFixture?"},
+		{"password=MercuryHarborFixture.", "MercuryHarborFixture."},
+		{`password: "JupiterHarborFixture?"`, "JupiterHarborFixture?"},
+		{`password: "SiriusHarborFixture;)".`, "SiriusHarborFixture;)"},
+		{`password: \"VenusHarborFixture?\"`, "VenusHarborFixture?"},
+		{`{"password":"RigelHarborFixture。"}`, "RigelHarborFixture。"},
+		{"password=^NadirHarborFixture?", "^NadirHarborFixture?"},
+		{`password: "(CanopusHarborFixture)"`, "(CanopusHarborFixture)"},
+	} {
+		RedactSecrets(tc.keyed)
+		credential := []rune(tc.credential)
+		for _, echo := range []string{tc.credential, string(credential[:len(credential)-1]), string(credential[:len(credential)-2])} {
+			if got := RedactSecrets("echo " + echo + " end"); got != "echo [REDACTED] end" {
+				t.Error("the previously learned credential echo was not fully redacted")
+			}
+		}
+	}
+}
+
 // TestLearnedSecretDoesNotRedactAnOrdinaryWordPrefix is the regression for a
 // false positive this feature caused on its first pass: a credential value of
 // "protocol-secret" was matched by its first eight characters, so the word
@@ -136,10 +160,13 @@ func TestLearnedSecretsDoNotRewriteEnvironmentVariableReferences(t *testing.T) {
 	resetLearnedSecrets(t)
 	for _, source := range []string{
 		"api_key: SERVICE_API_KEY", "credential=provider_api_key", "api_key: `SERVICE_API_KEY`",
+		"api_key: defaultMaxReviewInputTokens.", "api_key: cfg.ProviderAPIKey.",
+		"api_key: defaultMaxReviewInputTokens;)", "api_key: cfg.ProviderAPIKey!",
+		"api_key: defaultMaxReviewInputTokens...",
 	} {
 		RedactSecrets(source)
 	}
-	const later = "SERVICE_API_KEY, `SERVICE_API_KEY`, and provider_api_key are documented configuration identifiers"
+	const later = "SERVICE_API_KEY, `SERVICE_API_KEY`, provider_api_key, defaultMaxReviewInputTokens, and cfg.ProviderAPIKey are documented configuration identifiers"
 	if got := RedactSecrets(later); got != later {
 		t.Fatalf("source identifiers changed after learning: %q", got)
 	}
@@ -148,6 +175,33 @@ func TestLearnedSecretsDoNotRewriteEnvironmentVariableReferences(t *testing.T) {
 	if got := RedactSecrets("api_key: SERVICE_API_KEY"); strings.Contains(got, "SERVICE_API_KEY") {
 		t.Fatalf("keyed credential value escaped redaction: %q", got)
 	}
+	const identifier = "sourceCredentialDiscoveryValue"
+	for _, suffix := range []string{"", ".", "...", "…", ";", ":", ")", "。", "!", "?"} {
+		for _, token := range []string{
+			identifier + suffix,
+			"`" + identifier + "`" + suffix,
+			"`" + identifier + suffix + "`.",
+			"(" + identifier + ")" + suffix,
+			"“" + identifier + "”" + suffix,
+			"**" + identifier + "**" + suffix,
+			"“(`" + identifier + suffix + "`)”" + suffix,
+		} {
+			RedactSecrets("api_key: " + token)
+			const laterIdentifier = "sourceCredentialDiscoveryValue, (sourceCredentialDiscoveryValue), “sourceCredentialDiscoveryValue” and **sourceCredentialDiscoveryValue** are public spellings"
+			if got := RedactSecrets(laterIdentifier); got != laterIdentifier {
+				t.Errorf("source token %q changed a later diagnostic", token)
+			}
+		}
+	}
+	for _, path := range []string{"/etc/secrets", "../review-output", "~/workspace", "./scratch-output"} {
+		later := "source path " + path + " (" + path + ") “`" + path + "`”"
+		for _, token := range []string{path + ".", "(" + path + ").", "“`" + path + "`”。"} {
+			RedactSecrets("api_key: " + token)
+			if got := RedactSecrets(later); got != later {
+				t.Errorf("source path token %q changed a later diagnostic", token)
+			}
+		}
+	}
 	RedactSecrets("api_key: ActualCredential123!")
 	if got := RedactSecrets("value was ActualCredential123!"); strings.Contains(got, "ActualCredential123!") {
 		t.Fatalf("actual learned credential escaped redaction: %q", got)
@@ -155,6 +209,10 @@ func TestLearnedSecretsDoNotRewriteEnvironmentVariableReferences(t *testing.T) {
 	RedactSecrets("api_key: `MarkdownCredential123!`")
 	if got := RedactSecrets("value was MarkdownCredential123!"); strings.Contains(got, "MarkdownCredential123!") {
 		t.Fatalf("markdown-quoted credential escaped redaction: %q", got)
+	}
+	RedactSecrets("api_key: SyntheticCredential42.")
+	if got := RedactSecrets("echo SyntheticCredential42 end"); got != "echo [REDACTED] end" {
+		t.Error("a credential ending in a period lost its near-prefix protection")
 	}
 }
 

@@ -222,12 +222,17 @@ func TestTerminalCommitClearsOnlyMatchingPendingWrapUp(t *testing.T) {
 		t.Fatalf("matching pending wrap-up was not cleared: %#v", c.sessionData.PendingWrapUp)
 	}
 
-	c.sessionData.PendingWrapUp = &PendingWrapUp{RunID: "older-run", BranchID: "main", RequestedAt: time.Now().UTC().Format(time.RFC3339Nano), EventDurable: true}
-	c.clearTerminalRecoveryAfterCommit(result, &PendingTerminalCommit{
-		RunID: "run-wrap", BranchID: "main", IdempotencyKey: terminalFinishedIdempotencyKey("run-wrap"),
-	})
-	if c.sessionData.PendingWrapUp == nil || c.sessionData.PendingWrapUp.RunID != "older-run" {
-		t.Fatalf("unrelated pending wrap-up was cleared: %#v", c.sessionData.PendingWrapUp)
+	for _, pending := range []PendingWrapUp{
+		{RunID: "older-run", BranchID: "main", EventDurable: true},
+		{RunID: "run-wrap", BranchID: "another-branch", EventDurable: true},
+	} {
+		c.sessionData.PendingWrapUp = &pending
+		c.clearTerminalRecoveryAfterCommit(result, &PendingTerminalCommit{
+			RunID: "run-wrap", BranchID: "main", IdempotencyKey: terminalFinishedIdempotencyKey("run-wrap"),
+		})
+		if c.sessionData.PendingWrapUp != &pending {
+			t.Fatalf("unrelated pending wrap-up was cleared: %+v", pending)
+		}
 	}
 }
 

@@ -361,13 +361,12 @@ prevent delegation. Successful recovery never erases the earlier failure
 receipt or bypasses the final acceptance checks.
 
 An explicit graceful wrap-up request lets active workers finish their result,
-receipt, and verification steps. Once they are terminal, an unfinished phase
-is recorded as `CANCELLED` and the workflow enters `FAILED`; the run preserves
-completed task evidence and ends as `cancelled` without another coordinator
-model turn or an acceptance command for the incomplete workflow. A completed
-VERIFY phase still follows the normal finish and acceptance gates. Budget and
-task-derived stops retain their own dispositions. A cancelled workflow remains
-terminal when its checkpoint is resumed; it cannot silently restart work.
+receipt, and verification steps. An unfinished run ends as `cancelled` and
+preserves completed task evidence. Undispatched pending work keeps its phase
+open for same-session resume. An unfinished phase with no pending work records
+`CANCELLED` and enters `FAILED`. A completed VERIFY phase follows the normal
+finish and acceptance gates. Budget and task-derived stops retain their own
+dispositions.
 
 Argument errors retain the rejected field's full path. When a full tool
 example exceeds 2 KiB, feedback uses the rejected schema's allowed fields and
@@ -804,6 +803,20 @@ Old policies without `launch` stay unchanged and still require matching original
 settings: a hash-only historical setting cannot be reconstructed from today's
 defaults. No launch snapshot is backfilled into an old event or checkpoint.
 
+An admitted batch of independent, read-only workset tasks can stop dispatching
+when the invocation wall-clock budget is exhausted. Active tasks settle through their
+normal verification and receipt paths. The invocation records a partial
+outcome and preserves the workflow phase and unstarted task IDs.
+An active read-only occurrence can finish model steps through an already loaded,
+ready Ollama account. The same dispatch, model, task timeout, and provider
+admission checks still apply. A cooldown or resend cannot wait past the
+invocation limit. An interrupted read-only attempt keeps its receipt for
+normal resume. If the worker already returned, resume retains its sealed work
+and the original collection turn accounting.
+Ordinary resume validates the frozen batch and schedules eligible pending tasks
+under the saved concurrency policy. Started attempts, dependency edges, and
+other recovery policies continue through the existing recovery checks.
+
 Legacy bound tasks can omit `invariant_verification` in their original event
 projection even when the static contract hash covered it. Checkpoint loading,
 canonical projection replacement, and resume preflight restore this field only
@@ -884,6 +897,8 @@ replay acceptance against the verified recovery bindings as well.
 Local native adapters receive `HUFU_RECOVERED_TASK_RUNS`, a bounded runtime-owned
 task-to-origin-run map. Adapters can validate retained source receipts against
 that map and the selected snapshot while preserving the original identities.
+Trusted Go adapters read maps larger than 64 KiB through `ActionSources`, which
+verifies the digest of a bounded file in the current action's staging root.
 The runtime replaces inherited grants; checkpoint or model fields cannot supply
 the authority.
 
@@ -1352,6 +1367,52 @@ unchanged. The submission decoder still accepts only a JSON object; ambiguous
 frames, invalid claims, forged receipts and unauthorized evidence do not gain
 acceptance through normalization.
 
+An exhausted two-turn collection can also qualify for a local commit when
+the saved correction dropped required arrays and the preceding response
+explicitly supplied empty arrays at those paths. The runtime restores up to
+16 fields together and checks that their containing array matches the
+preceding response in order. The preview verifies both saved requests and
+responses, the correction feedback, and the source and result contracts. Its
+`array_restoration` proof records the exact pointers and prepared-claims
+digest. The journal retains both original responses and the consumed turn
+count.
+
+When a verified workset assigns zero IDs, the schema permits an empty input
+array, and the first collector response omits that required field, the runtime
+checks all other source bindings and reports the omission as a schema error.
+A result-only continuation of a historical rejection can use the remaining
+original correction turn after the recovery preview verifies the saved
+response, work, and sources.
+
+Recovery assessment revision 23 records matching `dispatch_deferred` peers
+when a workflow phase is still open. After the related collection repairs
+commit, Hufu checks the original repair heads, task occurrences, and rebuilt
+reliability policy before returning those never-started peers to `pending`.
+Ordinary resume can finish an interrupted release before dispatching the
+remaining queue. Result-only repair preserves pending work without starting it.
+
+When the first response explicitly supplied an empty workset-input array,
+local recovery can restore that exact array if its absence is the correction's
+sole schema error. The proof binds the field to the verified workset, and the
+restored result must pass all ordinary source and receipt checks. The original
+source rejection remains in the journal.
+
+An accepted result can be reconciled when a later completion snapshot masked
+an identifier from its verified public source. Use `hufu session reconcile
+--restore-result-payload` with the exact workspace, team, run, branch, task,
+and attempt. `--public-source` attests an `artifact-id:start:end` byte range
+from the original required reads. Run with `--dry-run` to check the sealed
+accepted result, source bytes, and retained results. Apply with the returned
+`--plan-hash` while holding the active managed workspace lease. The transaction
+records the reconciliation and updates the accepted payload in the session
+checkpoint. The original events, receipt, verification, and other task data
+remain available for audit.
+
+This repair runs the selected task's existing local verification, then
+stops. An interrupted commit can be resumed with the same
+`--repair-result` command using its durable grant. Ordinary session resume
+owns workflow reconciliation, any remaining tasks, and final acceptance.
+
 Execution recomputes the assessment and atomically appends it with the grant and
 submission-only transition, fenced against the journal head. A competing writer
 must reassess rather than use stale authority. Valid durable claims receive no
@@ -1574,6 +1635,9 @@ deadlines, the run's total duration/cost/token budgets and cancellation remain
 authoritative; absent those limits, waiting continues until service recovers
 or the operator cancels. Existing conservative cost settlement still applies
 when a rejected invocation reports no usage.
+A confirmed rejection at the duration limit records its cooldown without
+starting another balance query. A quota probe granted before cutoff can record
+its outcome after cutoff within the parent invocation's settlement window.
 
 The branch-scoped `provider_quota_cooldown` journal event stores only an opaque
 account digest and the next check time. Restarted execution restores that

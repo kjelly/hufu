@@ -333,6 +333,8 @@ func (c *Coordinator) persistFailureRecord(agentName, taskDesc, todoID, detail s
 	// Refs: docs/archive/implementation-plans/generic-task-reliability.md §5.3, WP-05
 	cancelled := IsCancelledClass(class)
 	deferred := class == FailurePolicy && rawDetail == dispatchDeferredDetail && collectionUndispatched(item)
+	retryPause := forcedStatus != nil && *forcedStatus == TaskPaused
+	enforceReliability := forcedStatus == nil || retryPause
 	var repeated, limited, systemic bool
 	var hypothesisInvalid bool
 	priorStrategy := RecoveryStrategy("")
@@ -365,7 +367,7 @@ func (c *Coordinator) persistFailureRecord(agentName, taskDesc, todoID, detail s
 				kind = "anti_thrashing_limit_reached"
 			}
 			_ = c.emitEvent(kind, "coordinator", todoID, map[string]interface{}{"fingerprint": fp, "repeated": repeated, "limited": limited, "warning": true})
-			if forcedStatus == nil && limited && c.reliabilityConfig().HardEnforcement && item != nil {
+			if enforceReliability && limited && c.reliabilityConfig().HardEnforcement && item != nil {
 				persistedDetail += " | anti-thrashing limit reached; strategy change or human review required"
 			}
 		}
@@ -452,10 +454,13 @@ func (c *Coordinator) persistFailureRecord(agentName, taskDesc, todoID, detail s
 		if isPermissionBlockedFailureDetail(persistedDetail) {
 			status = TaskBlocked
 		}
-		if disposition == NeedsHuman && forcedStatus == nil {
+		if disposition == NeedsHuman && enforceReliability || retryPause && disposition == ReconcileOnly {
 			status = TaskBlocked
 		}
-		if forcedStatus == nil && (limited || hypothesisInvalid || systemic) && c.reliabilityConfig().HardEnforcement {
+		if retryPause && disposition == ReplanRequired {
+			status = TaskError
+		}
+		if enforceReliability && (limited || hypothesisInvalid || systemic) && c.reliabilityConfig().HardEnforcement {
 			status = TaskBlocked
 		}
 		// A blocked worker is a terminal safety decision, not an invitation for

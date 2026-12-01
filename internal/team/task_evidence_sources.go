@@ -32,6 +32,11 @@ func evidenceSourceLimit(contract ExecutionContract) (int, error) {
 // logs and ended without a result.
 func (c *Coordinator) bindEvidenceSources(ctx context.Context, tasks []TaskDef) ([]TaskDef, error) {
 	bound := append([]TaskDef(nil), tasks...)
+	var progress *runtimeValidationProgress
+	if c.worksetManifestValidation(ctx) != nil && slices.ContainsFunc(bound, func(task TaskDef) bool { return len(task.EvidenceFrom) > 0 }) {
+		progress = c.beginRuntimeValidation("evidence_sources", "")
+		defer progress.close()
+	}
 	for index := range bound {
 		task := &bound[index]
 		limit, err := evidenceSourceLimit(task.Execution)
@@ -57,6 +62,9 @@ func (c *Coordinator) bindEvidenceSources(ctx context.Context, tasks []TaskDef) 
 			}
 			if err := c.validateAcceptedDependencyPayloadWithContext(ctx, source); err != nil {
 				return nil, fmt.Errorf("tasks[%d] evidence_from %q: %w", index, id, err)
+			}
+			if progress != nil {
+				progress.checked("task " + id)
 			}
 		}
 		if task.Execution.RequiresEvidence && len(ids) == 0 {

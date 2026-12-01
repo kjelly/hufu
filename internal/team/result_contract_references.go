@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	jsonv1 "encoding/json"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"math/big"
 	"slices"
 	"strconv"
 	"sync"
@@ -24,12 +26,18 @@ type resultEvidenceReferencesSpec struct {
 	ExcludeTaskIDPointer string                `json:"exclude_task_id_pointer,omitempty"`
 	When                 *resultReferenceMatch `json:"when,omitempty"`
 	SourceMatch          *resultReferenceMatch `json:"source_match,omitempty"`
+	SourceLink           *resultReferenceLink  `json:"source_link,omitempty"`
 	conditionRoot        *jsonschema.Schema
 }
 
 type resultReferenceMatch struct {
 	Pointer string `json:"pointer"`
 	Value   string `json:"value"`
+}
+
+type resultReferenceLink struct {
+	Pointer string            `json:"pointer"`
+	Fields  map[string]string `json:"fields"`
 }
 
 type resultEvidenceReferenceShapeError struct{ error }
@@ -111,6 +119,22 @@ func compileResultEvidenceReferences(root map[string]any) (*resultEvidenceRefere
 		}
 		if err := validateJSONPointer(match.Pointer); err != nil {
 			return nil, err
+		}
+	}
+	if link := spec.SourceLink; link != nil {
+		if link.Pointer == "" || len(link.Fields) == 0 || len(link.Fields) > 8 {
+			return nil, fmt.Errorf("reference source link requires a pointer and 1..8 declared fields")
+		}
+		if err := validateJSONPointer(link.Pointer); err != nil {
+			return nil, err
+		}
+		for name, pointer := range link.Fields {
+			if name == "" || pointer == "" {
+				return nil, fmt.Errorf("reference source link requires a field name and entry pointer")
+			}
+			if err := validateJSONPointer(pointer); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return spec, nil
@@ -254,17 +278,68 @@ func verifiedResultReferenceSource(entry any, location, id string, spec *resultE
 	if payload.SHA256 != hex.EncodeToString(digest[:]) {
 		return TaskResult{}, fmt.Errorf("reference task %q payload hash does not match accepted evidence", id)
 	}
-	if spec.SourceMatch != nil {
+	if spec.SourceMatch != nil || spec.SourceLink != nil {
 		value, err := decodeResultContractJSON(payload.Value)
 		if err != nil {
 			return TaskResult{}, err
 		}
-		match, err := resolveJSONPointer(value, spec.SourceMatch.Pointer)
-		if err != nil || match != spec.SourceMatch.Value {
-			return TaskResult{}, fmt.Errorf("reference task %q does not satisfy the declared source condition", id)
+		if spec.SourceMatch != nil {
+			match, err := resolveJSONPointer(value, spec.SourceMatch.Pointer)
+			if err != nil || match != spec.SourceMatch.Value {
+				return TaskResult{}, fmt.Errorf("reference task %q does not satisfy the declared source condition", id)
+			}
+		}
+		if spec.SourceLink != nil && !resultReferenceLinkMatches(value, entry, spec.SourceLink) {
+			return TaskResult{}, fmt.Errorf("reference task %q belongs to a different origin than the cited row", id)
 		}
 	}
 	return source, nil
+}
+
+func resultReferenceLinkMatches(source, entry any, link *resultReferenceLink) bool {
+	raw, err := resolveJSONPointer(source, link.Pointer)
+	if err != nil {
+		return true // The source's own result contract decides whether it carries a link.
+	}
+	fields, ok := raw.(map[string]any)
+	if !ok {
+		return false
+	}
+	present := 0
+	for name, pointer := range link.Fields {
+		raw, exists := fields[name]
+		if !exists {
+			continue
+		}
+		present++
+		bound, ok := raw.(string)
+		value, err := resolveJSONPointer(entry, pointer)
+		if !ok || bound == "" || err != nil {
+			return false
+		}
+		switch value := value.(type) {
+		case string:
+			if value != bound {
+				return false
+			}
+		case float64:
+			if !canonicalResultInteger(bound) || strconv.FormatFloat(value, 'f', -1, 64) != bound {
+				return false
+			}
+		case int:
+			if strconv.Itoa(value) != bound {
+				return false
+			}
+		case jsonv1.Number:
+			number, ok := new(big.Rat).SetString(string(value))
+			if !ok || !number.IsInt() || number.Num().String() != bound {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return present == 0 || present == len(link.Fields)
 }
 
 func validateReferenceRead(location, path string, source TaskResult, ids []string, results []TaskResult, reads *[]FileRef) error {

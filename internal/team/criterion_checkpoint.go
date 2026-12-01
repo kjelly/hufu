@@ -186,7 +186,6 @@ func (c *Coordinator) revalidateRecoveryCriteria(ctx context.Context, item *Todo
 		c.tasksSinceCriterionProgress = 0
 		c.noProgressReplanTripped = false
 		c.noProgressStopTripped = false
-		c.reliabilityUsageByAttempt = make(map[string]int)
 		c.metricsMu.Unlock()
 		c.releaseRecoveredTaskWrapUp()
 		c.sessionMu.Lock()

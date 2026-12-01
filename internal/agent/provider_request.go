@@ -28,10 +28,12 @@ type ProviderRequest struct {
 	// TransientRetries counts resends of this model step, not worker attempts.
 	// It is recovery metadata and is never serialized into the provider body.
 	TransientRetries int
-	Call             *fantasy.Call
-	ObjectCall       *fantasy.ObjectCall
-	Messages         []fantasy.Message
-	Tools            []fantasy.AgentTool
+	// Resending also covers quota resends, which have a separate counter.
+	Resending  bool
+	Call       *fantasy.Call
+	ObjectCall *fantasy.ObjectCall
+	Messages   []fantasy.Message
+	Tools      []fantasy.AgentTool
 	// AdmissionContext is copied into each provider request by the admitted
 	// language-model wrapper. A zero context preserves legacy direct
 	// constructors, which use the compatibility registry in the consumer.
@@ -633,6 +635,7 @@ func (m *admittedLanguageModel) recover[T any](ctx context.Context, request Prov
 	recovery, _ := m.admission.(ProviderRequestRecovery)
 	for {
 		request.TransientRetries = state.transientRetries
+		request.Resending = state.resending
 		var zero T
 		if err := ctx.Err(); err != nil {
 			return zero, err

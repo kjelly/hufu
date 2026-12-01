@@ -149,7 +149,10 @@ func (c *Coordinator) finalizeRunPrepared(ctx context.Context, result *RunResult
 	}
 	if activeLifecycle {
 		// Prepare optional report content before starting the durability window.
-		sections := c.renderRunReportSections(ctx, result)
+		var sections []RunReportSection
+		if !c.activeLocalCollectionCommit(ctx) {
+			sections = c.renderRunReportSections(ctx, result)
+		}
 		c.terminalLifecycleMu.Lock()
 		c.terminalReportSections = sections
 		c.terminalLifecycleMu.Unlock()
@@ -544,7 +547,7 @@ func (c *Coordinator) appendTerminalCandidate(ctx context.Context, candidate *Ru
 					IdempotencyKey: idempotencyKey, Payload: payload,
 				}
 				if snapshot.RunInputOriginRunID != "" {
-					err = c.validateTerminalInputOriginForAppend(event)
+					err = c.validateTerminalInputOriginForAppend(ctx, event)
 				}
 				if err == nil {
 					_, err = c.eventStore.AppendPersistedBoundedContext(ctx, event)

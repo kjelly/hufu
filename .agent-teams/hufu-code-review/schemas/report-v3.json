@@ -2355,6 +2355,8 @@
         "kind": {
           "const": "review"
         },
+        "supplement_origin_task_id": {"type": "string", "minLength": 1, "maxLength": 8192},
+        "supplement_origin_gap_index": {"type": "string", "pattern": "^([0-9]|[12][0-9]|3[01])$"},
         "review_revision": {
           "type": "string",
           "minLength": 1,

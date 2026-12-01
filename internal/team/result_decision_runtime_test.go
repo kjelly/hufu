@@ -27,6 +27,50 @@ type boundDecisionFixture struct {
 	calls   atomic.Int32
 }
 
+func TestBoundDecisionQuotaPreservesGroupAcrossContinuation(t *testing.T) {
+	const name, catalogHash = "classify", "catalog"
+	var events []RunEvent
+	appendEvent := func(kind EventType, taskID, branch string, value any) {
+		t.Helper()
+		data, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		events = append(events, RunEvent{Type: string(kind), TaskID: taskID, BranchID: branch, Payload: data})
+	}
+	var quota EvidenceInventoryBinding
+	var target string
+	for group := range 3 {
+		for source := range 32 {
+			id := fmt.Sprintf("%d-%d", group, source)
+			binding := EvidenceInventoryBinding{InventoryTaskID: "inventory", InvocationID: "invocation", OutputsHash: "hash", Group: fmt.Sprint(group), SourceTaskID: "source-" + id, SourceHash: "source-hash-" + id}
+			appendEvent(EventTaskCreated, id, "original", map[string]any{"evidence_inventory_binding": binding, "evidence_from": []string{binding.SourceTaskID}})
+			start := decisionPrimitivePayload{Name: name, CatalogHash: catalogHash, Binding: &resultDecisionBinding{SourceTask: binding.SourceTaskID, SourceHash: binding.SourceHash}}
+			for decision := range 32 {
+				branch := "original"
+				if decision == 31 {
+					branch = "continued"
+				}
+				appendEvent(EventDecisionPrimitiveStarted, id, branch, start)
+			}
+			quota, target = binding, id
+		}
+	}
+	appendEvent(EventTaskCreated, target, "continued", map[string]any{"evidence_inventory_binding": quota, "evidence_from": []string{quota.SourceTaskID}, "reset_for_retry": true})
+	appendEvent(EventDecisionPrimitiveStarted, target, "continued", decisionPrimitivePayload{Name: name, CatalogHash: catalogHash, Binding: &resultDecisionBinding{SourceTask: quota.SourceTaskID, SourceHash: quota.SourceHash}})
+	appendEvent(EventTaskCreated, target, "continued", map[string]any{"evidence_inventory_binding": quota, "evidence_from": []string{quota.SourceTaskID}, "reset_for_resume": true})
+	if got, err := countBoundDecisionStarts(events, target, name, catalogHash, &quota); err != nil || got != 1025 {
+		t.Fatalf("continued group counted %d starts, want 1025: %v", got, err)
+	}
+	if got, err := countBoundDecisionStarts(events, target, name, catalogHash, nil); err != nil || got != 3073 {
+		t.Fatalf("ungrouped quota counted %d lineage starts, want 3073: %v", got, err)
+	}
+	appendEvent(EventDecisionPrimitiveStarted, target, "continued", decisionPrimitivePayload{Name: name, CatalogHash: catalogHash, Binding: &resultDecisionBinding{SourceTask: "unexpected", SourceHash: quota.SourceHash}})
+	if _, err := countBoundDecisionStarts(events, target, name, catalogHash, &quota); err == nil {
+		t.Fatal("changed source binding avoided the group quota")
+	}
+}
+
 func newBoundDecisionFixture(t *testing.T, count int, amendments ...func(map[string]any)) *boundDecisionFixture {
 	t.Helper()
 	c, sources, item, _ := fixedCollectionFixture(t, count)

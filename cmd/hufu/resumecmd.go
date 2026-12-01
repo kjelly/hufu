@@ -164,6 +164,7 @@ func runResumeCommand(cmd *cobra.Command, _ []string) (runErr error) {
 	finishIdentity := beginCLIInvocation(os.Stderr, func() map[string]*teamContext { return loadedTeams })
 	defer finishIdentity()
 	activationCtx := withResumeActivation(withResumeLaunchPolicy(commandContext(cmd), source), source)
+	activationCtx = resumeResultRepairContext(activationCtx)
 	tc, err := loadTeamByNameWithWorkspaceBinding(activationCtx, teamName, binding, registry, opts.providerURL, opts.providerAPIKey, newPathConsent(), vars, opts.forcedSkills, opts.planMode, opts.autoSkills)
 	if err != nil {
 		return team.ResumeSourceError(workspace, fmt.Errorf("failed to load team %q: %w", teamName, err))
@@ -182,11 +183,7 @@ func runResumeCommand(cmd *cobra.Command, _ []string) (runErr error) {
 	if resumeRetryAcceptance {
 		ctx = team.WithFinalAcceptanceRetry(ctx, resumeRun, resumeAcceptanceTimeout)
 	}
-	if resumeRepairResult != "" {
-		ctx = team.WithResultOnlyRepair(resumeReferenceContext(ctx), resumeRepairResult)
-		ctx = team.WithResultRepairModel(ctx, resumeRepairModel)
-		ctx = team.WithResultRepairMaxOutput(ctx, resumeRepairMaxTokens)
-	}
+	ctx = resumeResultRepairContext(ctx)
 	injector := newPromptInjector(nil)
 	activeCoord := new(activeCoordinator)
 	defer setupPromptSignals(injector)()
@@ -205,6 +202,16 @@ func runResumeCommand(cmd *cobra.Command, _ []string) (runErr error) {
 		Content: resumeInstruction(tc.sessionData),
 	}}
 	return executeAndReport(ctx, cancel, "", "", segments, registry, loadedTeams, injector, activeCoord, nil, vars, RouteDecision{Route: RouteTeam, Team: teamName})
+}
+
+func resumeResultRepairContext(ctx context.Context) context.Context {
+	if resumeRepairResult == "" {
+		return ctx
+	}
+	ctx = team.WithSessionResume(ctx)
+	ctx = team.WithResultOnlyRepair(resumeReferenceContext(ctx), resumeRepairResult)
+	ctx = team.WithResultRepairModel(ctx, resumeRepairModel)
+	return team.WithResultRepairMaxOutput(ctx, resumeRepairMaxTokens)
 }
 
 func resumeInstruction(session *team.SessionData) string {

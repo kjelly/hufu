@@ -25,6 +25,7 @@ type TaskTransitionEventPayload struct {
 	Status                  string             `json:"status"`
 	ResultRepairGrant       *ResultRepairGrant `json:"result_repair_grant,omitempty"`
 	ExecutionReceipt        *ExecutionReceipt  `json:"execution_receipt,omitempty"`
+	WorksetBinding          *WorksetBinding    `json:"workset_binding,omitempty"`
 	ReleaseDeferredDispatch bool               `json:"release_deferred_dispatch,omitempty"`
 }
 
@@ -170,6 +171,9 @@ func validateNonMediaEventPayload(event RunEvent) error {
 		return validateResultCandidateEvent(event)
 	case EventTaskResultCollectionCheckpointed:
 		return validateResultCollectionEvent(event)
+	case EventTaskResultPayloadReconciled:
+		_, err := decodeResultPayloadReconciliation(event)
+		return err
 	case EventTaskCreated, EventTaskPlanned, EventTaskStarted, EventTaskVerifying, EventTaskPaused, EventTaskCompleted, EventTaskFailed, EventTaskBlocked, EventTaskSkipped, EventTaskProtocolIncomplete, EventTaskCancelled, EventTaskRemoved, EventTaskResolution:
 		return validateTaskTransitionEventPayload(event)
 	case EventRunFinished:
@@ -233,7 +237,7 @@ func validateTaskTransitionEventPayload(event RunEvent) error {
 		return fmt.Errorf("decode %s payload: %w", event.Type, err)
 	}
 	if grant := payload.ResultRepairGrant; grant != nil && grant.Recovery != nil {
-		if err := validateCollectionRecoveryGrantEvent(event, grant, payload.ExecutionReceipt); err != nil {
+		if err := validateCollectionRecoveryGrantEvent(event, grant, payload.ExecutionReceipt, payload.WorksetBinding); err != nil {
 			return err
 		}
 	}

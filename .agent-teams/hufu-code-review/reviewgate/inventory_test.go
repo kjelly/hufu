@@ -4,11 +4,81 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/kjelly/hufu/internal/team"
 )
+
+func TestInventoryBatchesKeepMatchingSupplementAndCritique(t *testing.T) {
+	var sources []handoffSource
+	for index := range 70 {
+		id := strconv.Itoa(index + 1)
+		sources = append(sources, handoffSource{TaskID: id, ContractID: "review-primary-workset", PayloadHash: "hash-" + id, RequiresCritique: index == 31})
+	}
+	sources = append(sources, handoffSource{TaskID: "71", ContractID: "review-supplement-workset", PayloadHash: "hash-71", RequiresCritique: true})
+	var supplemental sourceTask
+	if err := json.Unmarshal([]byte(`{"ID":"71","contract_id":"review-supplement-workset","workset_binding":{"bindings":{"source_task_id":"32"}}}`), &supplemental); err != nil {
+		t.Fatal(err)
+	}
+	batches, err := batchReviewHandoffs(sourceSession{Tasks: []sourceTask{supplemental}}, sources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(batches) != 3 || len(batches[0].SourceTaskIDs) != 31 ||
+		!slices.Equal(batches[1].SourceTaskIDs[:2], []string{"32", "71"}) ||
+		!slices.Equal(batches[1].RequiredCriticSources, []string{"32", "71"}) {
+		t.Fatalf("unexpected review and supplement membership: %v", batches)
+	}
+	hashes := make(map[string]string)
+	for _, batch := range batches {
+		if len(batch.SourceTaskIDs) > reviewHandoffBatchSize || len(batch.SourceTaskIDs) != len(batch.Hashes) {
+			t.Fatalf("unbounded or inconsistent handoff batch: %v", batch)
+		}
+		for _, id := range batch.SourceTaskIDs {
+			if hashes[id] != "" || batch.Hashes[id] == "" {
+				t.Fatalf("duplicated or substituted review source %q", id)
+			}
+			hashes[id] = batch.Hashes[id]
+		}
+	}
+	for _, source := range sources {
+		if hashes[source.TaskID] != source.PayloadHash {
+			t.Fatalf("missing bound source %s", source.TaskID)
+		}
+	}
+	if _, err := batchReviewHandoffs(sourceSession{}, sources); err == nil {
+		t.Fatal("supplement with no verified origin was assigned")
+	}
+}
+
+func TestGroupedInventoryFitsTheNativeOutputLimit(t *testing.T) {
+	inventory := handoffInventory{Passed: true}
+	for index := range 2000 {
+		inventory.Sources = append(inventory.Sources, handoffSource{
+			TaskID: strconv.Itoa(index + 1), ContractID: "review-primary-workset",
+			PayloadHash: strings.Repeat("f", 64), RequiresCritique: true, GapCount: 1,
+		})
+	}
+	var err error
+	inventory.Batches, err = batchReviewHandoffs(sourceSession{}, inventory.Sources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := handoffInventoryReceipt(inventory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := raw(t, map[string]any{"review_handoff_inventory": receipt, "review_handoff_batch_count": len(inventory.Batches)})
+	var outputs map[string]any
+	if err := json.Unmarshal(data, &outputs); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := team.CanonicalizeRuntimeOutputs(outputs); err != nil {
+		t.Fatalf("the full bounded handoff cannot cross the native output contract: %v", err)
+	}
+}
 
 func TestInventoryIncludesDocumentationReviewPerformedByCritic(t *testing.T) {
 	fixture := gateFixture(t)

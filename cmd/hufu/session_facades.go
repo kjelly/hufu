@@ -87,6 +87,7 @@ func newSessionResumeCommand() *cobra.Command {
 
 func newSessionRecoveryCommand(action team.TargetedRecoveryAction) *cobra.Command {
 	options := new(sessionFacadeOptions)
+	payload := new(sessionPayloadReconciliationOptions)
 	use := string(action)
 	command := &cobra.Command{
 		Use:               use,
@@ -97,6 +98,12 @@ func newSessionRecoveryCommand(action team.TargetedRecoveryAction) *cobra.Comman
 			format, err := resolveSessionOutput(command, options.output)
 			if err != nil {
 				return err
+			}
+			if payload.enabled {
+				return runSessionPayloadReconciliation(command, options, payload, format)
+			}
+			if payload.preview || payload.publicSource != "" || payload.planHash != "" || payload.searchPath != "" {
+				return fmt.Errorf("payload reconciliation flags require --restore-result-payload")
 			}
 			target, err := bindActiveMutationTarget(command.Context(), getSessionWorkspaceForTeam(options.team), options, true)
 			if err != nil {
@@ -130,6 +137,9 @@ func newSessionRecoveryCommand(action team.TargetedRecoveryAction) *cobra.Comman
 		},
 	}
 	addSessionScopeFlags(command, options, true)
+	if action == team.TargetedRecoveryReconcile {
+		addSessionPayloadReconciliationFlags(command, payload)
+	}
 	command.Flags().StringVar(&options.output, "output", "", "Output format: text or json")
 	registerStaticFlagCompletion(command, "output", []string{"text", "json"})
 	return command

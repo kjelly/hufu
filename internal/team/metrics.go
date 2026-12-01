@@ -82,11 +82,13 @@ func (c *Coordinator) Metrics() RunMetrics {
 	if metrics.TasksWithVerifier > 0 {
 		metrics.TypedVerifierAdoptionRate = float64(metrics.TypedVerifiers) / float64(metrics.TasksWithVerifier)
 	}
+	c.sessionMu.RLock()
 	if c.sessionData != nil && c.sessionData.LastCriterionProgressAt != "" {
 		if last, err := time.Parse(time.RFC3339Nano, c.sessionData.LastCriterionProgressAt); err == nil && !last.IsZero() {
 			metrics.TimeSinceCriterionProgressSeconds = int64(time.Since(last).Seconds())
 		}
 	}
+	c.sessionMu.RUnlock()
 	return metrics
 }
 

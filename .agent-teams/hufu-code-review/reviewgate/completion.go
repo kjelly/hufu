@@ -29,9 +29,11 @@ func collectReportSources(current sourceSession) (map[string]sourceTask, map[str
 	records := make(map[string]record)
 	for _, item := range current.Tasks {
 		switch item.ContractID {
-		case "review-primary-workset", "review-documentation-workset", "review-documentation-escalation", "review-supplement-workset", "critic-review":
+		case "review-primary-workset", "review-documentation-workset", "review-documentation-escalation", "review-supplement-workset":
 		default:
-			continue
+			if !isReviewCriticContract(item.ContractID) {
+				continue
+			}
 		}
 		if _, duplicate := tasks[item.ID]; duplicate {
 			return nil, nil, nil, &sourceReviewError{cause: fmt.Errorf("duplicate task ID %s", item.ID)}
@@ -68,7 +70,7 @@ func deriveReportCompletion(tasks map[string]sourceTask, values map[string]paylo
 	for _, id := range ids {
 		r := records[id]
 		item := tasks[id]
-		if item.ContractID != "critic-review" {
+		if !isReviewCriticContract(item.ContractID) {
 			completion.Counts.Sources++
 			completion.Counts.Findings += len(r.Findings)
 			completion.Counts.Gaps += len(r.Gaps)

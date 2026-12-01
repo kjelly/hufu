@@ -150,7 +150,11 @@ func TestCatalogInvocationIDEnvironment(t *testing.T) {
 		id   string
 		want bool
 	}{{"tai_abc", true}, {"", false}} {
-		env := actionCommandEnvironment(WithActionEnvironment(context.Background(), ActionEnvironment{CatalogInvocationID: tt.id}))
+		env, cleanup, err := actionCommandEnvironment(WithActionEnvironment(t.Context(), ActionEnvironment{CatalogInvocationID: tt.id}), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cleanup()
 		got := slices.ContainsFunc(env, func(value string) bool { return strings.HasPrefix(value, "HUFU_CATALOG_INVOCATION_ID=") })
 		if got != tt.want || (tt.want && !slices.Contains(env, "HUFU_CATALOG_INVOCATION_ID="+tt.id)) {
 			t.Fatalf("id %q: HUFU_CATALOG_INVOCATION_ID present = %v, want %v", tt.id, got, tt.want)

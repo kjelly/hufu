@@ -38,12 +38,24 @@ class PackageBudgetTests(unittest.TestCase):
         self.assertIn('.cache/go-race-${{ matrix.partition }}', test_job)
         self.assertIn('-shard-count "$TEST_SHARD_COUNT" -list > work/ci-tests/shard-inventory.json', test_job)
         self.assertIn('-layer short -scope "$TEST_SCOPE" -shard-index "$TEST_SHARD_INDEX" -shard-count "$TEST_SHARD_COUNT" -- -race -json -timeout "$PACKAGE_TIMEOUT"', test_job)
-        self.assertIn('-layer integration -- -race -json -timeout "$PACKAGE_TIMEOUT"', integration)
+        self.assertIn('shard-index: [0, 1, 2, review-scale]', integration)
+        self.assertIn('TEST_SHARD_INDEX: ${{ matrix.shard-index }}', integration)
+        self.assertIn('TEST_SHARD_COUNT: "3"', integration)
+        self.assertIn("matrix.shard-index == 'review-scale' && '45m' || '30m'", integration)
+        self.assertIn("matrix.shard-index == 'review-scale' && 60 || 40", integration)
+        self.assertIn('name: integration-${{ matrix.shard-index }}', integration)
+        self.assertIn('.cache/go-race-integration-${{ matrix.shard-index }}', integration)
+        self.assertIn('-shard-count "$TEST_SHARD_COUNT" -list > work/ci-tests/shard-inventory.json', integration)
+        self.assertIn('REVIEW_CASE: TestHufuCodeReviewCompletesReportFromAcceptedInventory/accepted_report_over_a_single_evidence_inventory', integration)
+        self.assertIn('go test -p 2 -count=1 -race -json -timeout "$PACKAGE_TIMEOUT" -run "$case_filter" ./internal/team', integration)
+        self.assertIn('-layer integration -shard-index "$TEST_SHARD_INDEX" -shard-count "$TEST_SHARD_COUNT" -- -race -json -timeout "$PACKAGE_TIMEOUT" -skip "$case_filter"', integration)
+        self.assertIn('events($test; "run") == $expected and events($test; "pass") == $expected', integration)
         for job in [test_job, integration]:
             self.assertIn('if: always()\n        env:\n          GO_CACHE_HIT:', job)
             self.assertIn('scripts/test-package-budget.py --timeout "$PACKAGE_TIMEOUT"', job)
             self.assertIn('path: work/ci-tests/', job)
-        self.assertIn('CGO_ENABLED=0 go test ./... ./.agent-teams/hufu-dev/diagnostic-pilot/...', workflow)
+        cgo_free = workflow.split('\n  cgo-free:\n', 1)[1].split('\n  eval-core:\n', 1)[0]
+        self.assertIn('CGO_ENABLED=0 go test -timeout 30m ./... ./.agent-teams/hufu-dev/diagnostic-pilot/...', cgo_free)
         self.assertIn('needs: [lint, vet, test, integration, build, cgo-free, docs, eval-core, contracts]', workflow)
 
     def test_package_elapsed_not_sum_of_test_or_command_elapsed(self):

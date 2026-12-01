@@ -679,10 +679,12 @@ func (m EvidenceManifest) Verify(ctx context.Context, store ArtifactStore) error
 	if hex.EncodeToString(h[:]) != m.ManifestHash {
 		return fmt.Errorf("evidence manifest hash mismatch")
 	}
+	refsByID := make(map[string][]ArtifactRef, len(m.ArtifactRefs))
 	for _, ref := range m.ArtifactRefs {
 		if err := store.Verify(ctx, ref); err != nil {
 			return err
 		}
+		refsByID[ref.ID] = append(refsByID[ref.ID], ref)
 	}
 	primaryRequirements := 0
 	primaryProofs := 0
@@ -700,7 +702,7 @@ func (m EvidenceManifest) Verify(ctx context.Context, store ArtifactStore) error
 			}
 		}
 		if strings.HasPrefix(result.RequirementID, "task:") && strings.EqualFold(result.Status, "passed") {
-			if err := verifyEvidenceBinding(m, result); err != nil {
+			if err := verifyEvidenceBinding(m, result, refsByID); err != nil {
 				return err
 			}
 		}

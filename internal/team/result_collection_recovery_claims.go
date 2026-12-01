@@ -232,6 +232,7 @@ func (c *Coordinator) validateCollectionAssumptionsAreInert(ctx context.Context,
 // outside the selected repair's direct dependency set. Preview must not promise
 // reuse or workflow continuation while an unrelated accepted source is invalid.
 func (c *Coordinator) assessRecoveryAcceptedSources(ctx context.Context, snapshot *RunInputSnapshot, a *ResultCollectionRecoveryAssessment, check func(string, error) bool) bool {
+	ctx = c.withWorksetManifestValidation(ctx)
 	count := 0
 	for _, source := range c.taskTracker.TodoList().Items() {
 		if source == nil || IsPrimaryOccurrence(source) || source.Status != TaskDone {

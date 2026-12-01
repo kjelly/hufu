@@ -294,10 +294,5 @@ func (c *Coordinator) todoItemByID(todoID string) *TodoItem {
 	if c == nil || c.taskTracker == nil || c.taskTracker.TodoList() == nil {
 		return nil
 	}
-	for _, item := range c.taskTracker.TodoList().Items() {
-		if item != nil && item.ID == todoID {
-			return item
-		}
-	}
-	return nil
+	return c.taskTracker.TodoList().itemSnapshot(todoID)
 }

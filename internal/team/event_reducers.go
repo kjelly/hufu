@@ -30,6 +30,7 @@ type todoReplayResult struct {
 	tasks            []*TodoItem
 	worksetReceipts  map[string]*WorksetExpansionReceipt
 	worksetConflicts todoReplayWorksetConflicts
+	projectionError  error
 }
 
 func newTodoReplayResult() todoReplayResult {
@@ -80,6 +81,22 @@ func ReduceToSessionData(events []RunEvent) *SessionData {
 			session.UpdatedAt = e.Timestamp
 		}
 		switch e.Type {
+		case string(EventTaskCompleted), "objective_verifier_progress":
+			var payload struct {
+				VerifiedBoundProgressAt string `json:"verified_bound_progress_at"`
+				ProgressedAt            string `json:"progressed_at"`
+			}
+			if json.Unmarshal(e.Payload, &payload) == nil {
+				at := payload.VerifiedBoundProgressAt
+				if e.Type == "objective_verifier_progress" {
+					at = payload.ProgressedAt
+				}
+				progress, err := time.Parse(time.RFC3339Nano, at)
+				previous, _ := time.Parse(time.RFC3339Nano, session.LastCriterionProgressAt)
+				if err == nil && progress.After(previous) {
+					session.LastCriterionProgressAt = at
+				}
+			}
 		case string(EventTaskRemoved):
 			var removed struct {
 				TaskIDFloor int `json:"task_id_floor"`
@@ -488,6 +505,7 @@ func reduceTodoEventStream(events iter.Seq[RunEvent]) todoReplayResult {
 	receiptObservations := make(map[string]*WorksetExpansionReceipt)
 	activeActions := make(map[string]string)
 	collectionOrigins := make(map[string]*collectionOriginalEvent)
+	payloadOrigins := make(map[string]payloadReconciliationEvents)
 	// Only task_created establishes a durable occurrence contract. Older
 	// snapshot-only histories begin with lifecycle events such as
 	// task_completed; those events must retain their latest snapshot semantics
@@ -525,6 +543,7 @@ func reduceTodoEventStream(events iter.Seq[RunEvent]) todoReplayResult {
 			frozenContracts = make(map[string]bool)
 			activeActions = make(map[string]string)
 			collectionOrigins = make(map[string]*collectionOriginalEvent)
+			payloadOrigins = make(map[string]payloadReconciliationEvents)
 			continue
 		}
 		if e.Type == "action_started" && e.TaskID != "" {
@@ -554,6 +573,19 @@ func reduceTodoEventStream(events iter.Seq[RunEvent]) todoReplayResult {
 		if e.Type == string(EventTaskResultCollectionCheckpointed) {
 			if payload, err := decodeResultCollectionEvent(e); err == nil {
 				applyResultCollectionEvent(taskMap[e.TaskID], payload)
+				if payload.Result != nil && payload.Result.StructuredPayload != nil {
+					payloadOrigins[e.TaskID] = payloadReconciliationEvents{accepted: e}
+				}
+			}
+			continue
+		}
+		if e.Type == string(EventTaskResultPayloadReconciled) {
+			plan, err := decodeResultPayloadReconciliation(e)
+			if err == nil {
+				err = restoreReconciledPayload(taskMap[e.TaskID], payloadOrigins[e.TaskID], plan)
+			}
+			if err != nil && result.projectionError == nil {
+				result.projectionError = fmt.Errorf("replay accepted payload reconciliation %s: %w", e.ID, err)
 			}
 			continue
 		}
@@ -878,6 +910,7 @@ func reduceTodoEventStream(events iter.Seq[RunEvent]) todoReplayResult {
 			ExpectedStateChange           string                      `json:"expected_state_change"`
 			Progress                      TaskProgress                `json:"progress"`
 			ProgressCriteria              []string                    `json:"progress_criteria"`
+			VerifiedBoundProgressAt       string                      `json:"verified_bound_progress_at"`
 			FailureFingerprints           []FailureFingerprint        `json:"failure_fingerprints"`
 			Execution                     ExecutionContract           `json:"execution"`
 			Optional                      bool                        `json:"optional"`
@@ -1010,6 +1043,7 @@ func reduceTodoEventStream(events iter.Seq[RunEvent]) todoReplayResult {
 				ExpectedStateChange:           payload.ExpectedStateChange,
 				Progress:                      payload.Progress,
 				ProgressCriteria:              append([]string(nil), payload.ProgressCriteria...),
+				VerifiedBoundProgressAt:       payload.VerifiedBoundProgressAt,
 				FailureFingerprints:           append([]FailureFingerprint(nil), payload.FailureFingerprints...),
 				Execution:                     cloneExecutionContract(payload.Execution),
 				Optional:                      payload.Optional,
@@ -1175,6 +1209,9 @@ func reduceTodoEventStream(events iter.Seq[RunEvent]) todoReplayResult {
 		if payload.Progress != "" {
 			item.Progress = payload.Progress
 			item.ProgressCriteria = append([]string(nil), payload.ProgressCriteria...)
+		}
+		if payload.VerifiedBoundProgressAt != "" {
+			item.VerifiedBoundProgressAt = payload.VerifiedBoundProgressAt
 		}
 		if payload.MaxRetries != 0 {
 			item.MaxRetries = payload.MaxRetries
@@ -1439,6 +1476,10 @@ func reduceTodoEventStream(events iter.Seq[RunEvent]) todoReplayResult {
 		}
 		restoreRedundantFailureOutput(legacyOutput, item)
 		if e.Type == string(EventTaskCompleted) {
+			if history, ok := payloadOrigins[e.TaskID]; ok {
+				history.completed = e
+				payloadOrigins[e.TaskID] = history
+			}
 			if _, record, err := collectionOriginalCompletion(e, item); err == nil {
 				collectionOrigins[e.ID] = record
 			}

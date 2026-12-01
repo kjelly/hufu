@@ -27,6 +27,10 @@ func submissionSchema(info fantasy.ToolInfo) map[string]any {
 }
 
 func resultSubmissionIssues(raw string, info fantasy.ToolInfo) ([]ResultSubmissionIssue, bool, error) {
+	return resultSubmissionIssuesForSchema(raw, submissionSchema(info))
+}
+
+func resultSubmissionIssuesForSchema(raw string, sourceSchema map[string]any) ([]ResultSubmissionIssue, bool, error) {
 	if _, err := decodeUniqueJSON([]byte(raw)); err != nil {
 		return []ResultSubmissionIssue{{Code: "invalid_json", Pointer: ""}}, false, nil
 	}
@@ -38,7 +42,7 @@ func resultSubmissionIssues(raw string, info fantasy.ToolInfo) ([]ResultSubmissi
 	compiler.DefaultDraft(jsonschema.Draft2020)
 	compiler.UseLoader(denyResultContractLoader{})
 	const url = "hufu-submission:///arguments"
-	encoded, err := json.Marshal(submissionSchema(info))
+	encoded, err := json.Marshal(sourceSchema)
 	if err != nil {
 		return nil, false, err
 	}

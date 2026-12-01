@@ -603,7 +603,9 @@ Schema 可選用下列通用 runtime 擴充（都包含在 schema hash 中）：
   每個 artifact 都必須列在來源與提交者的 `files_read`。可用
   `when: {pointer, value}` 限定適用項目、`source_match: {pointer, value}`
   檢查來源 structured payload 類型，及 `exclude_task_id_pointer` 禁止
-  將引用歸給項目自身的來源。欄位與 vocabulary 由 schema 定義；runtime
+  將引用歸給項目自身的來源。來源合約可以用 `source_link.pointer` 指定
+  原始身分物件，再用 `source_link.fields` 將欄位對應到目前項目的 JSON
+  Pointer。有任何連結欄位時，每個宣告欄位都必須存在且相符。欄位與 vocabulary 由 schema 定義；runtime
   不猜測 task/workset 編號。local/external 提交、commit、重播完成檢查
   與最終報告皆驗證引用；提交拒絕後可在原 attempt 的 step budget 內修正。
 - `x-hufu-workset-inputs`：用 `items_pointer` 選擇結果陣列，
@@ -1455,6 +1457,15 @@ MCP native action 的圖片成果可選擇 `source_kind: "runtime_media"`，並�
 聚合契約用 `from-fan-out` 指向同一收據來源的展開契約。它的
 `ids-pointer` 選擇完整來源清單，runtime 另加每個必要來源唯一一份已接受
 的子任務結果。協調器只需請求靜態契約，`evidence_from` 由 runtime 組裝。
+
+兩個契約可用同一個 `groups-pointer` 選擇收據輸出中的分組物件。物件以
+穩定的群組鍵對應各自的來源清單及雜湊，`ids-pointer` 和 `hashes-pointer`
+相對於單一群組解析。分組的 `hashes-pointer` 指向以來源任務 ID 為鍵、
+SHA-256 為值的物件。每個群組沿用 `max-sources` 上限，同一來源只屬於
+一個群組。展開和聚合各自單獨請求，runtime 保留群組鍵及收據識別，續跑
+時重用已接受的任務。聚合任務只承接同群組的來源及必要子任務，整體驗收
+仍需證明所有預定的群組都通過。展開子任務的受約束決策配額依收據群組
+計算，同一群組跨續跑及重試共用上限。每次已開始的決策都計入配額。
 
 結構錯誤會附上 `code`、`pointer`、`expected` 診斷。Pointer 相對於完整
 `submit_result` 參數，例如 `/structured_payload/findings/0/verdict`。

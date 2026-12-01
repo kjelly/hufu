@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"fmt"
 	"maps"
 	"os"
@@ -20,6 +21,9 @@ func contractSchema(t *testing.T, name string) (*jsonschema.Schema, map[string]a
 	data, err := os.ReadFile(filepath.Join("..", "schemas", name))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !jsontext.Value(data).IsValid() {
+		t.Fatalf("%s must be JSON without duplicate object names", name)
 	}
 	var document map[string]any
 	if err := json.Unmarshal(data, &document); err != nil {
@@ -163,9 +167,16 @@ func schemaFixture() (map[string]any, map[string]any, map[string]any) {
 }
 
 func TestReviewSchemasPreserveBoundedSupplementIdentities(t *testing.T) {
-	for _, filename := range []string{"review-v1.json", "documentation-review-v1.json", "critique-v1.json", "critique-v2.json", "report-v1.json", "report-v2.json"} {
-		t.Run(filename, func(t *testing.T) {
-			_, document := contractSchema(t, filename)
+	for _, tc := range []struct {
+		filename     string
+		largeWorkset bool
+	}{
+		{"review-v1.json", false}, {"documentation-review-v1.json", false}, {"critique-v1.json", false},
+		{"critique-v2.json", false}, {"report-v1.json", false}, {"report-v2.json", false},
+		{"review-v2.json", true}, {"documentation-review-v2.json", true}, {"critique-v3.json", true}, {"supplement-review-v2.json", true},
+	} {
+		t.Run(tc.filename, func(t *testing.T) {
+			_, document := contractSchema(t, tc.filename)
 			definition := document["$defs"].(map[string]any)["review"]
 			compiler := jsonschema.NewCompiler()
 			if err := compiler.AddResource("https://hufu.invalid/review", definition); err != nil {
@@ -175,13 +186,18 @@ func TestReviewSchemasPreserveBoundedSupplementIdentities(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, key := range []string{"unit-0000", "unit-0031", "supplement-0000", "supplement-0007", "unit-0032", "supplement-0008", "supplement-00000", "workset-0000"} {
+			for _, key := range []string{"unit-0000", "unit-0031", "supplement-0000", "supplement-0007", "unit-0032", "unit-1999", "unit-2000", "supplement-0008", "supplement-00000", "workset-0000"} {
 				review, _, _ := schemaFixture()
 				review["workset_key"] = key
-				if filename == "documentation-review-v1.json" {
+				if strings.HasPrefix(tc.filename, "documentation-review-") {
 					review["lens"] = "documentation"
 				}
-				valid := key == "unit-0000" || key == "unit-0031" || key == "supplement-0000" || key == "supplement-0007"
+				if tc.filename == "supplement-review-v2.json" {
+					review["supplement_origin_task_id"] = "4"
+					review["supplement_origin_gap_index"] = "0"
+				}
+				valid := key == "unit-0000" || key == "unit-0031" || key == "supplement-0000" || key == "supplement-0007" ||
+					tc.largeWorkset && (key == "unit-0032" || key == "unit-1999")
 				if err := schema.Validate(review); (err == nil) != valid {
 					t.Fatalf("key %s valid=%v: %v", key, valid, err)
 				}

@@ -10,8 +10,15 @@ func (c *Coordinator) WorksetGroupStates() []WorksetGroupState {
 	}
 	items := c.taskTracker.TodoList().Items()
 	visible := make([]*WorksetExpansionReceipt, 0, len(items))
+	byID := make(map[string]*TodoItem, len(items))
 	for _, item := range items {
-		if item != nil && item.WorksetReceipt != nil {
+		if item == nil {
+			continue
+		}
+		if byID[item.ID] == nil {
+			byID[item.ID] = item
+		}
+		if item.WorksetReceipt != nil {
 			visible = append(visible, item.WorksetReceipt)
 		}
 	}
@@ -41,7 +48,7 @@ func (c *Coordinator) WorksetGroupStates() []WorksetGroupState {
 		childIDs := make(map[string]struct{}, len(receipt.Children))
 		for key, childID := range receipt.Children {
 			childIDs[childID] = struct{}{}
-			item := findTodoItem(items, childID)
+			item := byID[childID]
 			if item == nil || item.WorksetBinding == nil || item.WorksetBinding.WorksetID != receipt.WorksetID || item.WorksetBinding.ItemKey != key {
 				state.Failed++
 				continue

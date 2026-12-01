@@ -27,6 +27,12 @@ func TestReviewProgressContractsAndBudgets(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, criterion := range c.acceptanceSpec.Criteria {
+		if criterion.ID == "single-report-evidence-verified" {
+			if criterion.Required || criterion.Verify.WorksetSourceTask != "verify-review-report" {
+				t.Fatal("single-batch audit must advance progress without being required by the grouped route")
+			}
+			continue
+		}
 		if !criterion.Required {
 			t.Fatalf("milestone %q must remain required", criterion.ID)
 		}
@@ -61,9 +67,8 @@ func TestReviewProgressContractsAndBudgets(t *testing.T) {
 	if !rc.HardEnforcement || rc.MaxTokensPerAttempt <= 0 {
 		t.Fatal("review circuit breakers must stay enabled")
 	}
-	// The producer permits 32 reviews; every one can require a separate critic.
-	// The longest interval is 32 guarded attempts plus coordinator overhead,
-	// synthesis, and the final native audit after the inventory milestone.
+	// In the single-batch route, up to 32 reviews can each require a critic.
+	// Account for those guarded attempts, synthesis, and coordinator overhead.
 	interval := NoProgressCounters{Tokens: 33*int64(rc.MaxTokensPerAttempt) + 1_000_000, Tasks: 34, Turns: 1}
 	if got, reason := decideNoProgress(interval, c.noProgressLimits(), rc.HardEnforcement); got != NoProgressContinue {
 		t.Fatalf("maximum declared review interval trips the budget: %s (%s)", got, reason)

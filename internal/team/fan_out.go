@@ -32,7 +32,7 @@ func (c *Coordinator) expandFanOutTasks(ctx context.Context, tasks []TaskDef) ([
 	}
 	hasFanOut := false
 	for _, t := range tasks {
-		if t.FanOut != nil || t.EvidenceInventory.isExpansion() {
+		if t.FanOut != nil || t.EvidenceInventory.isExpansion() || t.EvidenceInventory.isGrouped() {
 			hasFanOut = true
 			break
 		}
@@ -48,11 +48,17 @@ func (c *Coordinator) expandFanOutTasks(ctx context.Context, tasks []TaskDef) ([
 	offsets := make([]int, len(tasks)+1)
 	for i, t := range tasks {
 		offsets[i] = len(expanded)
-		if t.EvidenceInventory.isExpansion() {
+		if t.EvidenceInventory.isExpansion() || t.EvidenceInventory.isGrouped() {
 			if len(tasks) != 1 || len(t.EvidenceFrom) != 0 || len(t.DependsOn) != 0 || t.Pipeline || t.OnFailure != nil {
 				return nil, fmt.Errorf("contract %q owns its fan-out and evidence_from; dispatch it alone without scheduling inputs", t.ContractID)
 			}
-			rows, err := c.expandEvidenceInventory(ctx, t)
+			var rows []TaskDef
+			var err error
+			if t.EvidenceInventory.isExpansion() {
+				rows, err = c.expandEvidenceInventory(ctx, t)
+			} else {
+				rows, err = c.expandInventoryFanInGroups(ctx, t)
+			}
 			if err != nil {
 				return nil, fmt.Errorf("tasks[%d].evidence-inventory: %w", i, err)
 			}

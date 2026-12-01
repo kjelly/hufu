@@ -42,6 +42,67 @@ func TestProviderQuotaWaitHonorsTotalDurationWithoutConsumingModelTimeout(t *tes
 	})
 }
 
+func TestWorksetQuotaDrainRequiresCurrentReadyOccurrence(t *testing.T) {
+	t.Setenv("OLLAMA_API_KEY", "")
+	c := newTestCoordinator(t)
+	manager, err := agent.NewProviderManager("http://localhost:11434/v1", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.providerManager = manager
+	item, err := c.CommitTaskCreation(t.Context(), []TodoSpec{{Agent: "worker", Desc: "read assigned evidence"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := submitResultRuntimeIdentity{RunID: c.executionRunID, TaskID: item[0].ID, Attempt: 1, Agent: "worker", OccurrenceRevision: 1, DispatchID: "original-dispatch"}
+	if err := c.activateTaskDispatch(identity); err != nil {
+		t.Fatal(err)
+	}
+	request := agent.ProviderRequest{ModelID: "ollama/glm:cloud"}
+	admission := providerRequestAdmission{c}
+	c.SetBudget(1, 0)
+	synctest.Test(t, func(t *testing.T) {
+		c.sessionTime = time.Now()
+		base := withInvocationMetadata(t.Context(), InvocationMetadata{RunID: identity.RunID, TaskID: identity.TaskID, AgentName: identity.Agent, Attempt: 1, Purpose: "task_execution"})
+		admitted := c.withAdmittedWorksetBudgetTask(base, identity.TaskID)
+		if finish, err := admission.WaitProviderRequest(admitted, request); err != nil || finish != nil {
+			t.Fatalf("healthy initial request: %v", err)
+		}
+		time.Sleep(2 * time.Second)
+		// Frozen-source validation can finish after a scheduler admission.
+		worker := c.bindWorksetQuotaDrain(admitted, identity, request.ModelID)
+		if finish, err := admission.WaitProviderRequest(worker, request); err != nil || finish != nil {
+			t.Fatalf("healthy in-flight workset request: %v", err)
+		}
+		if _, err := admission.WaitProviderRequest(base, request); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("unadmitted work crossed the cutoff: %v", err)
+		}
+		resend := request
+		resend.Resending = true
+		if _, err := admission.WaitProviderRequest(worker, resend); !errors.Is(err, errProviderRecoveryWallClock) {
+			t.Fatalf("resend crossed the cutoff: %v", err)
+		}
+		cancelled, cancel := context.WithCancel(worker)
+		cancel()
+		if _, err := admission.WaitProviderRequest(cancelled, request); !errors.Is(err, context.Canceled) {
+			t.Fatalf("parent cancellation lost: %v", err)
+		}
+		if retry, err := admission.RecoverProviderRequest(worker, request, &fantasy.ProviderError{StatusCode: 429}); retry || !errors.Is(err, errProviderRecoveryWallClock) {
+			t.Fatalf("post-cutoff rejection recovery: retry=%t error=%v", retry, err)
+		}
+		if _, err := admission.WaitProviderRequest(worker, request); !errors.Is(err, errProviderRecoveryWallClock) {
+			t.Fatalf("cooldown escaped the cutoff: %v", err)
+		}
+		identity.DispatchID = "newer-dispatch"
+		if err := c.activateTaskDispatch(identity); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := admission.WaitProviderRequest(worker, request); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("superseded lease crossed the cutoff: %v", err)
+		}
+	})
+}
+
 func TestProviderQuotaJournalRestoresLatestDeadlineAcrossRuns(t *testing.T) {
 	c := newTestCoordinator(t)
 	store, err := NewEventStore(c.session.Workspace, "run-quota", "session-quota")

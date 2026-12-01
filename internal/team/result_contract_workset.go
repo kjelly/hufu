@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -110,4 +111,36 @@ func matchResultWorksetInputs(value any, spec *resultWorksetInputsSpec, ids []st
 		}
 	}
 	return nil
+}
+
+// The current collector may correct an absent required array using its
+// remaining original turn after every independent source check passes.
+type resultWorksetArrayShapeError struct{ error }
+
+func missingEmptyCollectorWorksetArray(ctx context.Context, taskID string, compiled *CompiledResultContract, value any, ids []string) bool {
+	checkpoint, _ := ctx.Value(resultCollectionAdmissionKey{}).(*ResultCollectionCheckpoint)
+	if checkpoint == nil || checkpoint.TaskID != taskID || checkpoint.FanoutLeaf || len(ids) != 0 ||
+		checkpoint.TurnsUsed != resultCollectionDefaultTurns-1 || checkpoint.TurnLimit != resultCollectionDefaultTurns {
+		return false
+	}
+	pointer := compiled.worksetInputs.ItemsPointer
+	parent, _, _ := strings.CutLast(pointer, "/")
+	tokens := fixedCollectionPointerTokens(pointer)
+	field := tokens[len(tokens)-1]
+	owner, err := resolveJSONPointer(value, parent)
+	members, object := owner.(map[string]any)
+	if err != nil || !object {
+		return false
+	}
+	if _, present := members[field]; present {
+		return false
+	}
+	ownerSchema := resultReferenceSchemaAt(compiled.schema, tokens[:len(tokens)-1], 0)
+	if ownerSchema == nil || !slices.Contains(ownerSchema.Required, field) {
+		return false
+	}
+	property := ownerSchema.Properties[field]
+	array := resultReferenceSchemaAt(property, nil, 0)
+	return array != nil && array.Types != nil && slices.Contains(array.Types.ToStrings(), "array") &&
+		property.Validate([]any{}) == nil
 }

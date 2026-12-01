@@ -67,7 +67,7 @@ func TestCatalogOutputSchemaMismatchFailsWithoutRetry(t *testing.T) {
 	if got := c.taskTracker.TodoList().Items()[0]; got.Status == TaskDone || got.TypedResult != nil {
 		t.Fatalf("output-invalid task = status %s result %#v", got.Status, got.TypedResult)
 	}
-	if (&runtimeWorkflow{actionsEnabled: true, retryState: NewRetryState()}).permitActionRetry(TaskDef{Action: task.Action, MaxRetries: 3}, err) {
+	if (&runtimeWorkflow{actionsEnabled: true, retryState: NewRetryState()}).permitActionRetry(TaskDef{Action: task.Action, MaxRetries: 3}, 0, err) {
 		t.Fatal("an output validation failure was retryable")
 	}
 	receipt := readRuntimeActionReceipt(t, c.session.Workspace)

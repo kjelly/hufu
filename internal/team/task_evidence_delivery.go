@@ -315,7 +315,9 @@ func (c *Coordinator) validateRequiredEvidenceDeliveryForResult(ctx context.Cont
 }
 
 func (c *Coordinator) validateCompletedEvidenceDeliveries(ctx context.Context) error {
-	ctx = c.withRecoveryEvidenceReplay(ctx)
+	ctx = c.withWorksetManifestValidation(ctx)
+	progress := c.beginRuntimeValidation("completed_evidence_delivery", "")
+	defer progress.close()
 	for _, item := range c.taskTracker.TodoList().Items() {
 		if err := artifactReadContextError(ctx); err != nil {
 			return err
@@ -328,6 +330,7 @@ func (c *Coordinator) validateCompletedEvidenceDeliveries(ctx context.Context) e
 			if err := c.validateRequiredEvidenceDelivery(ctx, item.ID, attempt); err != nil {
 				return err
 			}
+			progress.checked("task " + item.ID)
 		}
 	}
 	return artifactReadContextError(ctx)

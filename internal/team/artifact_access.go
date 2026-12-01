@@ -320,6 +320,10 @@ func (c *Coordinator) buildArtifactAccessScope(ctx context.Context, todoID strin
 	// the task's dependency results and workset receipts.
 	owner := c.dependencyViewOwner(todoID)
 	authorizer := owner.newArtifactInputAuthorizer(ctx, owner.taskTracker.TodoList().Items())
+	return c.buildArtifactAccessScopeFromSnapshot(authorizer, todoID, attempt, goals...)
+}
+
+func (c *Coordinator) buildArtifactAccessScopeFromSnapshot(authorizer *artifactInputAuthorizer, todoID string, attempt int, goals ...string) (*ArtifactAccessScope, error) {
 	item := authorizer.tasks[todoID]
 	if item == nil {
 		return nil, fmt.Errorf("artifact scope task %q does not exist", todoID)
@@ -381,7 +385,7 @@ func (c *Coordinator) buildArtifactAccessScope(ctx context.Context, todoID strin
 				addUnique(&scope.AuthorizedRefs, ref)
 			}
 		}
-		if err := context.Cause(ctx); err != nil {
+		if err := context.Cause(authorizer.ctx); err != nil {
 			return nil, err
 		}
 		progress.checked("dependency " + dependencyID)
@@ -526,8 +530,8 @@ func (c *Coordinator) authorizedWorksetInput(ctx context.Context, consumer *Todo
 	return ref, producerID, err == nil
 }
 
-// artifactInputAuthorizer is scoped to one synchronous capability projection.
-// Task snapshots, canonical lineage and proven origins never cross calls.
+// artifactInputAuthorizer stays within one synchronous capability projection
+// or admission over a single detached task snapshot.
 type artifactInputAuthorizer struct {
 	coordinator *Coordinator
 	ctx         context.Context

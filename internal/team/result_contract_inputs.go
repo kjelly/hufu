@@ -195,13 +195,17 @@ func hasResultSourceBindings(compiled *CompiledResultContract) bool {
 // payload. Accepted collections resolve their recorded decision events.
 func (c *Coordinator) validateResultSourceBindings(ctx context.Context, item *TodoItem, compiled *CompiledResultContract, payload *ResultPayload, value any, reads *[]FileRef, accepted bool) error {
 	todoID := item.ID
+	var worksetOmission error
 	if compiled.worksetInputs != nil {
 		ids, err := c.verifiedResultWorksetInputIDs(ctx, todoID, compiled.worksetInputs)
 		if err != nil {
 			return err
 		}
 		if err := matchResultWorksetInputs(value, compiled.worksetInputs, ids); err != nil {
-			return err
+			if accepted || item.ResultContract.Normalizer != "" || !missingEmptyCollectorWorksetArray(ctx, todoID, compiled, value, ids) {
+				return err
+			}
+			worksetOmission = &resultWorksetArrayShapeError{err}
 		}
 	}
 	runtimeInputs, err := c.resultRuntimeInputValuesWithContext(ctx, compiled, todoID)
@@ -233,7 +237,10 @@ func (c *Coordinator) validateResultSourceBindings(ctx context.Context, item *To
 	if err := validateResultEvidenceInputs(value, compiled.evidenceInputs, item.EvidenceFrom, results); err != nil {
 		return err
 	}
-	return c.validatePayloadReferenceSources(ctx, todoID, compiled, value, item.EvidenceFrom, results, reads)
+	if err := c.validatePayloadReferenceSources(ctx, todoID, compiled, value, item.EvidenceFrom, results, reads); err != nil {
+		return err
+	}
+	return worksetOmission
 }
 
 // A rejected model representation can still carry independent source claims.

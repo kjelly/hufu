@@ -69,6 +69,11 @@ func (c *Coordinator) AssessResumeSource(ctx context.Context, source *ResumeSour
 			return nil, fmt.Errorf("workflow is failed; use an eligible explicit result-only repair or targeted reconciliation")
 		}
 		released = proof.deferred
+	} else {
+		released, err = c.completedOpenCollectionDispatchProof(ctx)
+		if err != nil {
+			return nil, err
+		}
 	}
 	assessment := &ResumePreflightAssessment{Branch: source.BranchID, PolicySHA256: source.Session.ExecutionPolicySnapshot.ConfigurationHash}
 	for _, item := range c.taskTracker.TodoList().Items() {

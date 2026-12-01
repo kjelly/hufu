@@ -46,10 +46,8 @@ spec:
   max-duration: 86400
   max-total-tokens: 0
   # Progress is receipt-backed acceptance advancement, not task narration.
-  # One interval may contain 32 reviews or 32 sequential critics. Allow
-  # 32 x the 500,000-token attempt guard plus 2,000,000 tokens for synthesis
-  # and coordinator overhead;
-  # allow 32 critics, synthesis, and the report audit before the next milestone.
+  # Count verified workset and inventory dispatches as bounded units.
+  # A newly verified inventory group's synthesis advances objective progress.
   reliability:
     hard-enforcement: true
     max-tokens-without-progress: 18000000
@@ -247,7 +245,7 @@ spec:
       runtime: golang
       source: ./reviewprep
       mode: trusted-static
-      timeout: 300
+      timeout: 900
     # reviewprep: 15m/package, 20m command; 5m for snapshot setup and sealing.
     verify-review-tests:
       runtime: golang
@@ -277,7 +275,7 @@ spec:
   delegation:
     bind-task-goal-contracts: true
     forbid-context-files: true
-    allowed-workers: [reviewer, documentation-reviewer, critic, synthesizer]
+    allowed-workers: [reviewer, documentation-reviewer, critic, synthesizer, batch-synthesizer]
     # Reviewer handles primary and supplemental worksets; critic handles
     # documentation escalation and independent critiques of distinct sources.
     # Immutable workset receipts prevent redispatch of accepted worksets.
@@ -289,7 +287,7 @@ spec:
     verifications:
       - &review-report-audited
         type: task_output_assert
-        source-task: verify-review-report
+        source-task: verify-review-completion
         output: review_report_verification
         assertions:
           - { pointer: /passed, op: equals, value: true }
@@ -386,6 +384,14 @@ spec:
         required: true
         depends-on: [review-handoffs-inventoried, test-scope-attested, targeted-go-tests-executed]
         verify: *review-report-audited
+      - id: single-report-evidence-verified
+        required: false
+        verify:
+          type: task_output_assert
+          source-task: verify-review-report
+          output: review_report_verification
+          assertions:
+            - { pointer: /passed, op: equals, value: true }
 
   # Test execution is mandatory; failing tests are review evidence, not a
   # reason to prevent reviewing defective code. Launch/timeout/truncation
@@ -404,7 +410,7 @@ spec:
         capability: produce-workset
         type: prepare_review_workset
         payload: >-
-          {"scope":{"kind":"last_n","count":10,"history":"first_parent","head":"HEAD"},"routing":"documentation","max_total_diff_bytes":2097152,"max_total_diff_lines":30000,"max_changed_paths":256,"max_workset_items":32,"max_diff_bytes":96000,"max_diff_lines":2000,"max_paths":32,"max_source_snapshot_bytes":393216,"max_review_input_tokens":16000}
+          {"scope":{"kind":"last_n","count":10,"history":"first_parent","head":"HEAD"},"routing":"documentation","max_total_diff_bytes":6291456,"max_total_diff_lines":110000,"max_changed_paths":512,"max_workset_items":2000,"max_diff_bytes":96000,"max_diff_lines":2000,"max_paths":32,"max_source_snapshot_bytes":393216,"max_review_input_tokens":16000}
         input-bindings:
           - input: review.scope
             target: /scope
@@ -738,7 +744,7 @@ spec:
 
     - id: verify-review-report
       kind: outcome
-      advances: [review-report-audited]
+      advances: [single-report-evidence-verified]
       agent: reviewer
       phase: verify
       optional: true
@@ -758,6 +764,121 @@ spec:
         input-bindings:
           - input: review.scope
             target: /scope
+      verify-spec:
+        type: task_result_assert
+        task-result-assertions:
+          - { pointer: /runtime_outputs/review_report_verification/passed, op: equals, value: true }
+
+    - id: critic-review-batched
+      kind: outcome
+      advances: [review-report-audited]
+      agent: critic
+      phase: verify
+      optional: true
+      result-contract: { schema: schemas/critique-v3.json, require-structured: true }
+      evidence-inventory:
+        task-id: inventory-review-handoffs
+        output: review_handoff_inventory
+        groups-pointer: /groups
+        ids-pointer: /required_critic_source_task_ids
+        hashes-pointer: /source_hashes
+        max-sources: 32
+        goal: Audit every finding in source review task {source_task_id}. Submit one decision per runtime-issued finding key.
+      execution:
+        requires-result: true
+        requires-grounded-result: true
+        requires-evidence: true
+        max-evidence-sources: 1
+      verify-spec:
+        type: task_result_assert
+        task-result-assertions:
+          - { pointer: /summary, op: non_empty }
+
+    - id: synthesize-review-batched
+      kind: outcome
+      advances: [review-report-audited]
+      agent: batch-synthesizer
+      phase: verify
+      optional: true
+      side_effect: none
+      recovery: retry
+      max_retries: 1
+      result-contract: { schema: schemas/report-batch-v1.json, require-structured: true }
+      evidence-inventory:
+        task-id: inventory-review-handoffs
+        output: review_handoff_inventory
+        groups-pointer: /groups
+        ids-pointer: /source_task_ids
+        hashes-pointer: /source_hashes
+        max-sources: 32
+        from-fan-out: critic-review-batched
+      constraints: |-
+        Decide the gaps in this bound batch only. Use the runtime-issued Fixed Collections keys and cross-workset evidence from this batch.
+        When the batch reconciliation completes, submit status success and a short summary.
+        Submit gap_resolutions, omitting input_review and audit_complete. An empty gap inventory requires {}.
+      execution:
+        requires-result: true
+        requires-grounded-result: true
+        requires-evidence: true
+        max-evidence-sources: 64
+        forbid-artifacts: true
+      verify-spec:
+        type: task_result_assert
+        task-result-assertions:
+          - { pointer: /summary, op: non_empty }
+
+    - id: verify-batched-review-report
+      kind: outcome
+      advances: [review-report-audited]
+      agent: reviewer
+      phase: verify
+      optional: true
+      side_effect: none
+      recovery: retry
+      action:
+        capability: verify-review-report
+        type: verify_batched_review_report
+        payload: '{"scope":{"kind":"last_n","count":10,"history":"first_parent","head":"HEAD"}}'
+        input-bindings:
+          - { input: review.scope, target: /scope }
+      verify-spec:
+        type: task_result_assert
+        task-result-assertions:
+          - { pointer: /runtime_outputs/review_report_verification/passed, op: equals, value: true }
+
+    - id: synthesize-large-review
+      kind: outcome
+      advances: [review-report-audited]
+      agent: synthesizer
+      phase: verify
+      optional: true
+      side_effect: none
+      recovery: retry
+      depends-on-contracts: [verify-batched-review-report]
+      result-contract: { schema: schemas/report-batched-v1.json, require-structured: true }
+      constraints: Submit an empty structured_payload object. The completed batch audit supplies every result field.
+      execution:
+        requires-result: true
+        forbid-artifacts: true
+      verify-spec:
+        type: task_result_assert
+        task-result-assertions:
+          - { pointer: /summary, op: non_empty }
+
+    - id: verify-review-completion
+      kind: outcome
+      advances: [review-report-audited]
+      agent: reviewer
+      phase: verify
+      optional: true
+      side_effect: none
+      recovery: retry
+      action:
+        capability: verify-review-report
+        type: verify_review_completion
+        payload: '{"scope":{"kind":"last_n","count":10,"history":"first_parent","head":"HEAD"}}'
+        input-bindings:
+          - { input: review.scope, target: /scope }
       verify-spec:
         type: task_result_assert
         task-result-assertions:

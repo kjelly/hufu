@@ -142,7 +142,7 @@ func contractCollectionFixture(t *testing.T, response string, effect SideEffectC
 		c.SetSessionData(&SessionData{RunInputSnapshots: []RunInputSnapshot{*snapshot}, ActiveRunInputSnapshotID: snapshot.ID})
 		c.session.WorkspaceVersion = WorkspaceVersionContext{Mode: versionstore.ModeOff, WorkspaceID: "metadata", ProjectID: "project", TeamName: "test", ControlRoot: c.session.Workspace, SubjectRoot: c.projectDir, StateDir: t.TempDir()}
 		if fixture.FrozenPaths != nil {
-			frozenBinding = collectionFrozenPathProducer(t, c, snapshot, &observedSource, fixture.FrozenPaths, fixture.FrozenLineSpans)
+			frozenBinding = collectionFrozenPathProducer(t, c, snapshot, &observedSource, fixture.FrozenPaths, fixture.FrozenLineSpans, map[string]string{"identity": "frozen-sample"})
 		}
 	})
 	if fixture.FrozenPaths == nil {

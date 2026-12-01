@@ -39,16 +39,16 @@ func startTeamCoordinator(ctx context.Context, coordinator *team.Coordinator, se
 	if err := completeManagedFreshSession(ctx, session); err != nil {
 		return fmt.Errorf("complete rebound workspace fresh-session checkpoint: %w", err)
 	}
-	// Warm provider-bound profiles after the coordinator owns the exact
-	// ProviderManager used for invocation. This covers configured agents,
-	// extra models, model-list candidates, and all auxiliary role models.
-	coordinator.WarmModelProfiles(ctx, models, session.Config.Generation.ContextWindow)
-	modelCapabilityValidation := coordinator.ValidateModelCapabilities(ctx)
-	for _, warning := range modelCapabilityValidation.Warnings {
-		stderrLog("%s %s\n", errStyle.Render("⚠"), warning)
-	}
-	if err := modelCapabilityValidation.Err(); err != nil {
-		return err
+	if !coordinator.ResultRepairRequiresLocalCommit(ctx) {
+		// Warm the exact provider manager used by invocations that can generate.
+		coordinator.WarmModelProfiles(ctx, models, session.Config.Generation.ContextWindow)
+		modelCapabilityValidation := coordinator.ValidateModelCapabilities(ctx)
+		for _, warning := range modelCapabilityValidation.Warnings {
+			stderrLog("%s %s\n", errStyle.Render("⚠"), warning)
+		}
+		if err := modelCapabilityValidation.Err(); err != nil {
+			return err
+		}
 	}
 
 	if stallThreshold := cfg.ResolveStallThreshold(session.Config.StallThreshold); stallThreshold > 0 {

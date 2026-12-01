@@ -541,6 +541,10 @@ func TestHufuCodeReviewContractSourcesReachCritiqueAndReport(t *testing.T) {
 					t.Fatal(err)
 				}
 				sources := map[string]any{"/record/kind": "review", "/record/review_revision": "head", "/record/workset_key": key, "/record/lens": lens}
+				if task.ID == "review-supplement-workset" {
+					sources["/record/supplement_origin_task_id"] = "original-review"
+					sources["/record/supplement_origin_gap_index"] = "0"
+				}
 				raw, err = assembleResultRuntimeInputs(raw, schema.runtimeInputs, sources)
 				if err != nil {
 					t.Fatal(err)

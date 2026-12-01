@@ -17,6 +17,14 @@ func validateResumeCheckpointProjection(source *ResumeSource) error {
 		return nil
 	}
 	replayed := ReduceToSessionData(source.lineage)
+	if pending := checkpoint.PendingTerminalCommit; pending != nil {
+		if checkpoint.RecoveryRequired && !terminalCommitRecoveryReason(checkpoint.RecoveryReason) {
+			return fmt.Errorf("resume preflight requires checkpoint recovery: %s", checkpoint.RecoveryReason)
+		}
+		if err := previewReconciledTerminal(checkpoint, source, replayed); err != nil {
+			return fmt.Errorf("resume preflight requires checkpoint recovery: %w", err)
+		}
+	}
 	comparisonErr := CompareCanonicalProjection(checkpoint, source.lineage)
 	if checkpoint.RecoveryRequired {
 		if comparisonErr != nil ||
@@ -32,5 +40,21 @@ func validateResumeCheckpointProjection(source *ResumeSource) error {
 		!isProjectionPrefixOrRecoverable(checkpoint, replayed, source.Session.Tasks) {
 		return fmt.Errorf("resume preflight checkpoint projection mismatch: %w", comparisonErr)
 	}
+	return nil
+}
+
+func previewReconciledTerminal(checkpoint *SessionData, source *ResumeSource, replayed *SessionData) error {
+	pending := checkpoint.PendingTerminalCommit
+	match, err := findPendingTerminalEvent(source.lineage, pending, source.BranchID)
+	if err != nil {
+		return err
+	}
+	if match < 0 {
+		return fmt.Errorf("pending terminal commit has no matching run_finished event")
+	}
+	if replayed.RunResult == nil || replayed.RunResult.RunID != pending.RunID {
+		return fmt.Errorf("pending terminal commit run_finished result identity is invalid")
+	}
+	projectReconciledTerminal(checkpoint, pending, replayed.RunResult)
 	return nil
 }

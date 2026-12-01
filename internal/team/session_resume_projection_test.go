@@ -14,7 +14,7 @@ func TestResumePreflightChecksActiveCheckpointProjection(t *testing.T) {
 		t.Skip("integration: mise run test-integration")
 	}
 	t.Parallel()
-	for _, name := range []string{"matched", "empty", "prefix", "progress_mismatch", "result_mismatch", "recorded_resolved", "unrecorded", "wrong_reason", "unrelated_barrier", "pending_terminal", "inactive_branch"} {
+	for _, name := range []string{"matched", "empty", "prefix", "progress_mismatch", "result_mismatch", "recorded_resolved", "unrecorded", "wrong_reason", "unrelated_barrier", "pending_terminal", "committed_terminal", "unrelated_terminal_barrier", "inactive_branch"} {
 		t.Run(name, func(t *testing.T) {
 			c, f, source := metadataContractRecoveryFixture(t)
 			ctx := WithMetadataOnlyContractRecovery(t.Context())
@@ -57,6 +57,19 @@ func TestResumePreflightChecksActiveCheckpointProjection(t *testing.T) {
 			case "result_mismatch":
 				checkpoint.Tasks[0].TypedResult.Summary = "different accepted work"
 				wantError = true
+			case "committed_terminal", "unrelated_terminal_barrier":
+				const run = "run-preview-terminal"
+				pending := &PendingTerminalCommit{RunID: run, BranchID: branch, IdempotencyKey: terminalFinishedIdempotencyKey(run)}
+				f.events.SetBranchID(branch)
+				if _, err := f.events.AppendPersisted(RunEvent{Type: "run_finished", RunID: run, Actor: "coordinator", IdempotencyKey: pending.IdempotencyKey, Payload: []byte(`{"outcome":"partial","stop_reason":"budget_exceeded"}`)}); err != nil {
+					t.Fatal(err)
+				}
+				checkpoint.PendingTerminalCommit = pending
+				checkpoint.RecoveryRequired, checkpoint.RecoveryReason = true, "terminal persistence failure: event durability unknown"
+				if name == "unrelated_terminal_barrier" {
+					checkpoint.RecoveryReason = "cost ledger replay failed"
+					wantError = true
+				}
 			case "recorded_resolved", "unrecorded", "wrong_reason", "unrelated_barrier", "pending_terminal":
 				checkpoint.RecoveryRequired, checkpoint.RecoveryReason = true, reason
 				if name != "unrecorded" {

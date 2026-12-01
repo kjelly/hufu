@@ -252,17 +252,13 @@ func (c *Coordinator) runBoundDecision(ctx context.Context, metadata InvocationM
 	if err != nil {
 		return reject(err)
 	}
-	calls := 0
-	for _, event := range events {
-		if event.Type == string(EventDecisionPrimitiveStarted) {
-			var p decisionPrimitivePayload
-			if err := json.Unmarshal(event.Payload, &p); err != nil {
-				return fantasy.ToolResponse{}, err
-			}
-			if p.Name == group.CatalogEntry && p.CatalogHash == c.decisionPrimitives.Hash() {
-				calls++
-			}
-		}
+	quota, err := c.boundDecisionQuota(metadata.TaskID, binding)
+	if err != nil {
+		return reject(err)
+	}
+	calls, err := countBoundDecisionStarts(events, metadata.TaskID, group.CatalogEntry, c.decisionPrimitives.Hash(), quota)
+	if err != nil {
+		return fantasy.ToolResponse{}, err
 	}
 	if calls >= limit {
 		return reject(fmt.Errorf("decision_call_limit"))
@@ -293,6 +289,80 @@ func (c *Coordinator) runBoundDecision(ctx context.Context, metadata InvocationM
 		return fantasy.ToolResponse{}, ctx.Err()
 	}
 	return boundDecisionResponse(payload)
+}
+
+func (c *Coordinator) boundDecisionQuota(taskID string, slot resultDecisionBinding) (*EvidenceInventoryBinding, error) {
+	item := c.todoItemByID(taskID)
+	if item == nil {
+		return nil, nil
+	}
+	spec := c.inventoryContract(item.ContractID).EvidenceInventory
+	if !spec.isExpansion() || !spec.isGrouped() {
+		return nil, nil
+	}
+	quota := item.EvidenceInventoryBinding
+	if quota == nil || quota.Group == "" || quota.SourceTaskID != slot.SourceTask || quota.SourceHash != slot.SourceHash {
+		return nil, fmt.Errorf("decision_inventory_binding_invalid")
+	}
+	return quota, nil
+}
+
+// Count every started inference, even if it failed or never settled. A native
+// grouped expansion has a separate quota per frozen inventory group. Its
+// creation events carry the binding across retries, continuation and forks.
+func countBoundDecisionStarts(events []RunEvent, taskID, name, catalogHash string, quota *EvidenceInventoryBinding) (int, error) {
+	var children map[string]EvidenceInventoryBinding
+	if quota != nil {
+		children = make(map[string]EvidenceInventoryBinding)
+	}
+	count := 0
+	for _, event := range events {
+		if event.Type == string(EventTaskCreated) && quota != nil {
+			var row struct {
+				Binding        *EvidenceInventoryBinding `json:"evidence_inventory_binding"`
+				EvidenceFrom   []string                  `json:"evidence_from"`
+				ResetForRetry  bool                      `json:"reset_for_retry"`
+				ResetForResume bool                      `json:"reset_for_resume"`
+			}
+			if err := json.Unmarshal(event.Payload, &row); err != nil {
+				return 0, err
+			}
+			if row.Binding == nil || row.Binding.Group == "" || row.Binding.SourceTaskID == "" {
+				continue
+			}
+			before, existed := children[event.TaskID]
+			reset := row.ResetForRetry || row.ResetForResume
+			if !slices.Equal(row.EvidenceFrom, []string{row.Binding.SourceTaskID}) || reset != existed || (existed && before != *row.Binding) {
+				return 0, fmt.Errorf("decision inventory task %s has conflicting creation bindings", event.TaskID)
+			}
+			children[event.TaskID] = *row.Binding
+			continue
+		}
+		if event.Type != string(EventDecisionPrimitiveStarted) {
+			continue
+		}
+		var start decisionPrimitivePayload
+		if err := json.Unmarshal(event.Payload, &start); err != nil {
+			return 0, err
+		}
+		if start.Name != name || start.CatalogHash != catalogHash {
+			continue
+		}
+		if quota != nil {
+			row := children[event.TaskID]
+			if row.InventoryTaskID != quota.InventoryTaskID || row.InvocationID != quota.InvocationID || row.OutputsHash != quota.OutputsHash || row.Group != quota.Group {
+				continue
+			}
+			if start.Binding == nil || start.Binding.SourceTask != row.SourceTaskID || start.Binding.SourceHash != row.SourceHash {
+				return 0, fmt.Errorf("decision inventory task %s started with a different source binding", event.TaskID)
+			}
+		}
+		count++
+	}
+	if quota != nil && children[taskID] != *quota {
+		return 0, fmt.Errorf("decision inventory task %s lacks its canonical creation binding", taskID)
+	}
+	return count, nil
 }
 
 func boundDecisionSlot(plans []resultFixedCollectionPlan, collection, key, groupID string) (*resultFixedCollectionPlan, *resultFixedCollectionRow, *resultDecisionGroup) {

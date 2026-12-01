@@ -1042,6 +1042,11 @@ func (c *Coordinator) ResumeInterruptedTasks(ctx context.Context) (int, error) {
 	if err := c.authorizeOperatorResultRepair(ctx); err != nil {
 		return 0, err
 	}
+	if _, restricted := ctx.Value(resultOnlyRepairKey{}).(string); !restricted {
+		if err := c.reconcileOpenCollectionDispatches(ctx); err != nil {
+			return 0, err
+		}
+	}
 	for _, item := range c.taskTracker.TodoList().Items() {
 		if err := validatePrimaryOccurrenceForExecution(item); err != nil {
 			return 0, err
@@ -1058,20 +1063,55 @@ func (c *Coordinator) ResumeInterruptedTasks(ctx context.Context) (int, error) {
 		interrupted = selected
 	}
 	if len(interrupted) == 0 {
+		if localCollectionCommitOnly(ctx) {
+			return 0, nil
+		}
 		return 0, c.reconcileRecoveredWorkflow(ctx)
 	}
 	isUnattended := (c.session != nil && c.session.Config.Unattended) || c.unattended
 	c.report(c.newEvent("step").withMessage(fmt.Sprintf("resuming %d interrupted task(s) from checkpoint", len(interrupted))))
 	c.report(c.newEvent("todos_updated").withTodos(c.taskTracker.TodoList().Items()))
+	var pendingWorkset *dagScheduler
+	var mixedWorkset bool
+	if _, restricted := ctx.Value(resultOnlyRepairKey{}).(string); !restricted {
+		if count, scheduled, err := c.resumePendingWorksetQueue(ctx, interrupted); scheduled {
+			if errors.Is(err, errCoordinatorFatal) {
+				return count, err
+			}
+			c.rebuildAntiThrashingState()
+			return count, errors.Join(err, c.reconcileRecoveredWorkflow(ctx))
+		}
+		if started, pending, split := c.splitInterruptedWorksetQueue(interrupted); split {
+			interrupted, mixedWorkset = started, true
+			if len(pending) > 0 {
+				var err error
+				pendingWorkset, err = c.preparePendingWorksetScheduler(ctx, pending)
+				if err != nil {
+					return 0, markCoordinatorFatal(ResumeSourceError(c.session.Workspace, err))
+				}
+			}
+		}
+	}
 
 	var firstErr error
 	count := 0
-	for _, it := range interrupted {
+	for index, it := range interrupted {
+		ctx := ctx
 		if ctx.Err() != nil {
 			if firstErr == nil {
 				firstErr = ctx.Err()
 			}
 			break
+		}
+		if mixedWorkset {
+			if c.workflowDispatchDraining() || !c.hasProviderRecoveryBudget() {
+				c.startWorkflowBudgetDrain(errProviderRecoveryWallClock.Error())
+				if err := c.parkUnenteredWorksetCollections(ctx, interrupted[index:]); err != nil {
+					return count, err
+				}
+				break
+			}
+			ctx = c.withAdmittedWorksetBudgetTask(ctx, it.ID)
 		}
 		if err := c.checkInterruptedDependencies(it); err != nil {
 			if firstErr == nil {
@@ -1146,7 +1186,7 @@ func (c *Coordinator) ResumeInterruptedTasks(ctx context.Context) (int, error) {
 			return nil, false
 		}
 		if _, handled, err := c.resumeReturnedCollectionTask(ctx, task, it); handled {
-			if err != nil {
+			if err != nil && !c.worksetBudgetStopped(it.ID, err) {
 				if localResultRejectionReason(err) == RepairFailureCommit {
 					return count + 1, err
 				}
@@ -1255,7 +1295,7 @@ func (c *Coordinator) ResumeInterruptedTasks(ctx context.Context) (int, error) {
 				"decision":    "retry",
 			})
 			c.report(c.newEvent("todos_updated").withTodos(c.taskTracker.TodoList().Items()))
-			if _, err := c.executeTask(ctx, task, it.ID); err != nil && firstErr == nil {
+			if _, err := c.executeTask(ctx, task, it.ID); err != nil && firstErr == nil && !c.worksetBudgetStopped(it.ID, err) {
 				firstErr = err
 			}
 			count++
@@ -1407,10 +1447,24 @@ func (c *Coordinator) ResumeInterruptedTasks(ctx context.Context) (int, error) {
 			c.emitEvent("recovery_decision", "coordinator", it.ID, map[string]interface{}{"policy": string(pol), "decision": "unknown_policy_blocked"})
 		}
 	}
+	if pendingWorkset != nil && ctx.Err() == nil && !c.workflowDispatchDraining() {
+		queued, err := c.runResumedWorksetScheduler(ctx, pendingWorkset)
+		count += queued
+		if errors.Is(err, errCoordinatorFatal) {
+			return count, err
+		}
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
 	// A resumed task that completed no longer counts as failing.
 	c.rebuildAntiThrashingState()
-	if err := c.reconcileRecoveredWorkflow(ctx); firstErr == nil {
-		firstErr = err
+	if !localCollectionCommitOnly(ctx) {
+		if err := c.reconcileRecoveredWorkflow(ctx); firstErr == nil {
+			firstErr = err
+		} else if errors.Is(err, errCoordinatorFatal) {
+			firstErr = errors.Join(firstErr, err)
+		}
 	}
 	return count, firstErr
 }

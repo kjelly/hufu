@@ -25,6 +25,9 @@ func applyCollectionRepairGrant(projected, current *TodoItem, grant *ResultRepai
 		case RecoveryRepairClaims:
 			checkpoint.State, checkpoint.Prepared, checkpoint.FailureReason = ResultCollectionReceived, nil, RepairFailureInvalidSchema
 		case RecoveryCommitLocal:
+			if proof := recovery.ArrayRestoration; proof != nil {
+				checkpoint.Prepared = new(proof.Prepared)
+			}
 			if checkpoint.Prepared != nil {
 				checkpoint.State = ResultCollectionPrepared
 			} else {
