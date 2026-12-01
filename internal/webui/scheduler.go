@@ -92,23 +92,35 @@ func (q *jobQueue) tryStartHead(retry *leaseRetry) (time.Duration, error) {
 	if err != nil {
 		return 0, err
 	}
-	if job.State != queued {
+	if job.State != queued && job.State != waiting {
 		return -1, nil
+	}
+	if delay := job.NotBefore.Sub(q.clock.Now()); job.State == waiting && delay > 0 {
+		return delay, nil
 	}
 	if retry.seq == job.seq {
 		if delay := retry.deadline.Sub(q.clock.Now()); delay > 0 {
 			return delay, nil
 		}
 	}
-	status, err := q.executor.InspectInvocation(q.ctx, job.Team, "")
-	if err != nil || status.State != InvocationNotFound {
-		progress := "waiting for team workspace lock"
-		if err != nil {
-			progress = fmt.Sprintf("inspect team workspace lock: %v", err)
-		}
+	if progress := q.headLeaseStatus(job.Team); progress != "" {
 		return q.deferForLease(job, retry, progress)
 	}
+	if job.State == waiting {
+		return q.wakeWaiting(job, retry)
+	}
 	return 0, q.launch(job)
+}
+
+func (q *jobQueue) headLeaseStatus(team string) string {
+	status, err := q.executor.InspectInvocation(q.ctx, team, "")
+	if err != nil {
+		return fmt.Sprintf("inspect team workspace lock: %v", err)
+	}
+	if status.State != InvocationNotFound {
+		return "waiting for team workspace lock"
+	}
+	return ""
 }
 
 func (q *jobQueue) deferForLease(job storedJob, retry *leaseRetry, progress string) (time.Duration, error) {
@@ -135,6 +147,17 @@ func (q *jobQueue) launch(job storedJob) error {
 		return nil
 	}
 	previous := job.State
+	target := resumeTarget(job)
+	if previous == waiting {
+		if job.NotBefore.After(q.clock.Now()) {
+			return nil
+		}
+		// A crash before the next invocation is identified must never
+		// reconcile against the prior run as if it were the new attempt.
+		job.InvocationID, job.NotBefore = "", time.Time{}
+		job.RunID, job.BranchID = "", ""
+		job.Outcome, job.Result = "", ""
+	}
 	job.State, job.Progress = running, ""
 	if job.StartedAt.IsZero() {
 		job.StartedAt = q.clock.Now().UTC()
@@ -147,7 +170,14 @@ func (q *jobQueue) launch(job storedJob) error {
 	active := &activeJob{seq: job.seq, cancel: cancel, completion: make(chan jobCompletion, 1)}
 	q.active = active
 	go func() {
-		result, err := q.executor.RunInitial(ctx, job.Job, func(update Update) { q.update(active, update) })
+		update := func(update Update) { q.update(active, update) }
+		var result RunResult
+		var err error
+		if previous == waiting {
+			result, err = q.executor.RunResume(ctx, target, update)
+		} else {
+			result, err = q.executor.RunInitial(ctx, job.Job, update)
+		}
 		active.completion <- jobCompletion{result: result, err: err}
 	}()
 	return nil
@@ -184,17 +214,39 @@ func (q *jobQueue) settle(active *activeJob, completed jobCompletion) error {
 	job.InvocationID = cmp.Or(completed.result.InvocationID, job.InvocationID)
 	job.InitialInvocationID = cmp.Or(job.InitialInvocationID, job.InvocationID)
 	observed, inspectErr := q.executor.InspectInvocation(ctx, job.Team, job.InvocationID)
+	var classified storedJob
+	known := inspectErr == nil && observed.State == InvocationFinished
+	if known {
+		state, err := q.store.state(ctx, active.seq)
+		if err != nil {
+			return err
+		}
+		if state != cancelling || q.ctx.Err() != nil {
+			classified = q.classifyFinishedInvocation(ctx, job, observed)
+		}
+	}
 
 	// A cancellation can be committed while the event store is being read.
 	// Read the durable state again before choosing the terminal transition.
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	var state jobState
-	if err := q.store.db.QueryRowContext(ctx, "SELECT state FROM web_jobs WHERE seq = ?", active.seq).Scan(&state); err != nil {
-		return fmt.Errorf("read completed Web job state: %w", err)
+	state, err := q.store.state(ctx, active.seq)
+	if err != nil {
+		return err
 	}
 	job.State = state
-	q.classifyExit(&job, observed, inspectErr, completed)
+	switch {
+	case classified.State != "" && (state != cancelling || q.ctx.Err() != nil):
+		job = classified
+	case known:
+		applyInvocation(&job, observed)
+		job.State = finished
+		if state == cancelling && observed.Outcome == "cancelled" && q.ctx.Err() == nil {
+			job.State = cancelled
+		}
+	default:
+		q.classifyExit(&job, observed, inspectErr, completed)
+	}
 	applied, err := q.store.transition(ctx, job, state)
 	if err != nil {
 		return err
@@ -208,13 +260,6 @@ func (q *jobQueue) settle(active *activeJob, completed jobCompletion) error {
 
 func (q *jobQueue) classifyExit(job *storedJob, observed InvocationStatus, inspectErr error, completed jobCompletion) {
 	switch {
-	case inspectErr == nil && observed.State == InvocationFinished:
-		applyInvocation(job, observed)
-		if q.ctx.Err() == nil && job.State == cancelling && observed.Outcome == "cancelled" {
-			job.State = cancelled
-		} else {
-			job.State = finished
-		}
 	case observed.State == InvocationLeaseBusy || (job.State == cancelling && inspectErr != nil):
 		markInterrupted(job, inspectErr, false)
 	case q.ctx.Err() != nil:
@@ -276,8 +321,7 @@ func (q *jobQueue) reconcile(ctx context.Context, legacyPath string, acknowledge
 		case status.State == InvocationLeaseBusy:
 			return errors.New("a previous Web task still holds its workspace lock; stop the leftover Hufu process before restarting serve")
 		case inspectErr == nil && status.State == InvocationFinished && job.InvocationID != "":
-			applyInvocation(&job, status)
-			job.State = finished
+			job = q.classifyFinishedInvocation(ctx, job, status)
 		default:
 			markInterrupted(&job, inspectErr, false)
 		}

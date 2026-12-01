@@ -257,3 +257,12 @@ func (s *jobStore) recordInvocation(ctx context.Context, seq int64, invocation s
 	}
 	return nil
 }
+
+func (s *jobStore) state(ctx context.Context, seq int64) (jobState, error) {
+	var state jobState
+	err := s.db.QueryRowContext(ctx, "SELECT state FROM web_jobs WHERE seq = ?", seq).Scan(&state)
+	if err != nil {
+		return "", fmt.Errorf("read Web job state: %w", err)
+	}
+	return state, nil
+}
