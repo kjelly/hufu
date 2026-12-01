@@ -2,100 +2,87 @@ package webui
 
 import (
 	"context"
-	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
 	testPassword = "local-test-password"
 	firstJob     = "11111111-1111-4111-8111-111111111111"
 	secondJob    = "22222222-2222-4222-8222-222222222222"
+	thirdJob     = "33333333-3333-4333-8333-333333333333"
 )
 
 func TestPersonalWebTaskLifecycle(t *testing.T) {
 	started := make(chan struct{})
 	finish := make(chan struct{})
-	dir, project := t.TempDir(), t.TempDir()
-	server, err := New(t.Context(), Options{StateDir: dir, ProjectRoot: project, Password: testPassword, Commands: Commands{
-		Teams: func(context.Context) ([]string, error) { return []string{"alpha", "beta"}, nil },
-		Executor: testExecutor{initial: func(ctx context.Context, _ Job, update func(Update)) (RunResult, error) {
-			update(Update{InvocationID: "invocation", Progress: "verifying"})
-			close(started)
-			select {
-			case <-finish:
-				return RunResult{Outcome: "partial", Result: "saved answer"}, nil
-			case <-ctx.Done():
-				return RunResult{}, ctx.Err()
-			}
-		}},
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-
+	opts := testOptions(t)
+	opts.Commands.Executor = testExecutor{initial: func(ctx context.Context, _ Job, update func(Update)) (RunResult, error) {
+		update(Update{InvocationID: "invocation", Progress: "verifying"})
+		close(started)
+		select {
+		case <-finish:
+			return RunResult{Outcome: "partial", Result: "saved answer"}, nil
+		case <-ctx.Done():
+			return RunResult{}, ctx.Err()
+		}
+	}}
+	server, stop := startTestServer(t, opts)
 	requestContext, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	submit := func(id string) *httptest.ResponseRecorder {
-		return webRequest(requestContext, server, http.MethodPost, "/api/jobs",
-			`{"id":"`+id+`","team":"alpha","prompt":"Inspect results"}`, true, true)
-	}
-	if response := submit(firstJob); response.Code != http.StatusAccepted {
-		t.Fatalf("submit: %d %s", response.Code, response.Body)
-	}
-	<-started
-	if response := submit(firstJob); response.Code != http.StatusAccepted {
-		t.Fatalf("duplicate: %d %s", response.Code, response.Body)
-	}
-	if response := submit(secondJob); response.Code != http.StatusConflict {
-		t.Fatalf("concurrent submission: %d %s", response.Code, response.Body)
-	}
+	response := webRequest(requestContext, server, http.MethodPost, "/api/jobs", jobBody(firstJob, "Inspect results"), true, true)
+	requireStatus(t, response, http.StatusAccepted)
+	awaitValue(t, started)
 	cancel()
-	if jobs := readJobs(t, server); len(jobs) != 1 || jobs[0].Progress != "verifying" {
-		t.Fatalf("reconnected jobs = %+v", jobs)
+	job := awaitJob(t, server, firstJob, running)
+	if job.Progress != "verifying" || job.InvocationID != "invocation" || job.InitialInvocationID != "invocation" {
+		t.Fatalf("reconnected job = %+v", job)
 	}
+	requireStatus(t, submitJob(t, server, firstJob, "Inspect results"), http.StatusAccepted)
 
 	close(finish)
-	server.Wait()
-	reopened, err := New(t.Context(), Options{StateDir: dir, ProjectRoot: project, Password: testPassword})
-	if err != nil {
-		t.Fatal(err)
-	}
+	awaitJob(t, server, firstJob, finished)
+	stop()
+	opts.Commands.Executor = testExecutor{}
+	reopened, _ := startTestServer(t, opts)
 	jobs := readJobs(t, reopened)
-	if len(jobs) != 1 || jobs[0].Outcome != "partial" || jobs[0].Result != "saved answer" || jobs[0].InvocationID != "invocation" {
+	if len(jobs) != 1 || jobs[0].Outcome != "partial" || jobs[0].Result != "saved answer" ||
+		jobs[0].InvocationID != "invocation" || jobs[0].InitialInvocationID != "invocation" {
 		t.Fatalf("stored jobs = %+v", jobs)
 	}
 }
 
 func TestPersonalWebHistoryAndRequestGuards(t *testing.T) {
 	var arguments []string
-	server, err := New(t.Context(), Options{StateDir: t.TempDir(), ProjectRoot: t.TempDir(), Password: testPassword, Commands: Commands{
-		Results: func(_ context.Context, args []string) (json.RawMessage, error) {
-			arguments = args
-			return json.RawMessage(`{"results":[{"team":"alpha"},{"team":"beta"}]}`), nil
-		},
-	}})
-	if err != nil {
-		t.Fatal(err)
+	opts := testOptions(t)
+	opts.Commands.Results = func(_ context.Context, args []string) (json.RawMessage, error) {
+		arguments = args
+		return json.RawMessage(`{"results":[{"team":"alpha"},{"team":"beta"}]}`), nil
 	}
-	response := webRequest(t.Context(), server, http.MethodGet, "/api/results?operation=runs", "", false, false)
-	if response.Code != http.StatusUnauthorized {
-		t.Fatalf("unauthenticated history: %d", response.Code)
+	server, _ := startTestServer(t, opts)
+	requireStatus(t, webRequest(t.Context(), server, http.MethodGet, "/api/results?operation=runs", "", false, false), http.StatusUnauthorized)
+	for _, path := range []string{"/api/jobs", "/api/jobs/" + firstJob + "/cancel"} {
+		requireStatus(t, webRequest(t.Context(), server, http.MethodPost, path, "{}", false, true), http.StatusUnauthorized)
+		requireStatus(t, webRequest(t.Context(), server, http.MethodPost, path, "{}", true, false), http.StatusForbidden)
 	}
-	response = webRequest(t.Context(), server, http.MethodPost, "/api/jobs", "{}", true, false)
-	if response.Code != http.StatusForbidden {
-		t.Fatalf("cross-origin submission: %d", response.Code)
-	}
-	response = webRequest(t.Context(), server, http.MethodPost, "/api/jobs", "{} trailing", true, true)
-	if response.Code != http.StatusBadRequest {
-		t.Fatalf("malformed submission: %d", response.Code)
-	}
+	requireStatus(t, webRequest(t.Context(), server, http.MethodPost, "/api/jobs", "{} trailing", true, true), http.StatusBadRequest)
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/jobs/"+firstJob+"/cancel", strings.NewReader("{}"))
+	request.SetBasicAuth("hufu", testPassword)
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Hufu-Request", "web")
+	request.Header.Set("Sec-Fetch-Site", "cross-site")
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	requireStatus(t, response, http.StatusForbidden)
+	requireStatus(t, cancelTestJob(t, server, firstJob), http.StatusNotFound)
+
 	response = webRequest(t.Context(), server, http.MethodGet, "/api/results?operation=runs", "", true, false)
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "beta") ||
 		!slices.Equal(arguments, []string{"results", "runs", "--all-branches", "--output", "json"}) {
@@ -107,39 +94,68 @@ func TestPersonalWebHistoryAndRequestGuards(t *testing.T) {
 	}
 }
 
-func TestInterruptedJobRequiresAcknowledgement(t *testing.T) {
+type testExecutor struct {
+	initial   func(context.Context, Job, func(Update)) (RunResult, error)
+	inspect   func(context.Context, string, string) (InvocationStatus, error)
+	preflight func(context.Context, ResumeTarget) error
+	resume    func(context.Context, ResumeTarget, func(Update)) (RunResult, error)
+}
+
+func (e testExecutor) RunInitial(ctx context.Context, job Job, update func(Update)) (RunResult, error) {
+	if e.initial != nil {
+		return e.initial(ctx, job, update)
+	}
+	return RunResult{Outcome: "completed"}, nil
+}
+
+func (e testExecutor) PreflightResume(ctx context.Context, target ResumeTarget) error {
+	if e.preflight != nil {
+		return e.preflight(ctx, target)
+	}
+	return nil
+}
+
+func (e testExecutor) RunResume(ctx context.Context, target ResumeTarget, update func(Update)) (RunResult, error) {
+	if e.resume != nil {
+		return e.resume(ctx, target, update)
+	}
+	return RunResult{Outcome: "completed"}, nil
+}
+
+func (e testExecutor) InspectInvocation(ctx context.Context, team, invocation string) (InvocationStatus, error) {
+	if e.inspect != nil {
+		return e.inspect(ctx, team, invocation)
+	}
+	return InvocationStatus{State: InvocationNotFound}, nil
+}
+
+func testOptions(t *testing.T) Options {
+	t.Helper()
+	return Options{
+		StateDir: t.TempDir(), ProjectRoot: t.TempDir(), Password: testPassword,
+		Commands: Commands{
+			Teams:    func(context.Context) ([]string, error) { return []string{"alpha", "beta"}, nil },
+			Executor: testExecutor{},
+		},
+	}
+}
+
+func startTestServer(t *testing.T, opts Options) (*Server, func()) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	path := filepath.Join(t.TempDir(), "jobs.json")
-	store, err := openJobs(ctx, path, func(ctx context.Context, _ Job, _ func(Update)) (RunResult, error) {
-		<-ctx.Done()
-		return RunResult{}, ctx.Err()
-	}, false)
+	server, err := New(ctx, opts)
 	if err != nil {
+		cancel()
 		t.Fatal(err)
 	}
-	if _, err = store.start(Job{ID: firstJob}); err != nil {
-		t.Fatal(err)
+	stop := func() {
+		cancel()
+		if err := server.Wait(); err != nil {
+			t.Errorf("Web server shutdown: %v", err)
+		}
 	}
-	locked, err := openJobs(t.Context(), path, nil, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if locked.list()[0].State != "interrupted" {
-		t.Fatal("lost the interrupted job")
-	}
-	if _, err = locked.start(Job{ID: secondJob}); err == nil {
-		t.Fatal("accepted a new job with unknown process state")
-	}
-	cancel()
-	store.wait()
-	if err = store.save([]Job{{ID: firstJob, State: "running"}}); err != nil {
-		t.Fatal(err)
-	}
-	reopened, err := openJobs(t.Context(), path, nil, true)
-	if err != nil || reopened.saveErr != nil || reopened.list()[0].State != "interrupted" {
-		t.Fatalf("did not acknowledge interruption: %v", err)
-	}
+	t.Cleanup(stop)
+	return server, stop
 }
 
 func webRequest(ctx context.Context, server http.Handler, method, path, body string, auth, sameOrigin bool) *httptest.ResponseRecorder {
@@ -156,58 +172,104 @@ func webRequest(ctx context.Context, server http.Handler, method, path, body str
 	return response
 }
 
+func jobBody(id, prompt string) string {
+	return fmt.Sprintf(`{"id":%q,"team":"alpha","prompt":%q}`, id, prompt)
+}
+
+func submitJob(t *testing.T, server *Server, id, prompt string) *httptest.ResponseRecorder {
+	t.Helper()
+	return webRequest(t.Context(), server, http.MethodPost, "/api/jobs", jobBody(id, prompt), true, true)
+}
+
+func cancelTestJob(t *testing.T, server *Server, id string) *httptest.ResponseRecorder {
+	t.Helper()
+	return webRequest(t.Context(), server, http.MethodPost, "/api/jobs/"+id+"/cancel", "{}", true, true)
+}
+
+func requireStatus(t *testing.T, response *httptest.ResponseRecorder, want int) {
+	t.Helper()
+	if response.Code != want {
+		t.Fatalf("HTTP status = %d, want %d; body = %s", response.Code, want, response.Body)
+	}
+}
+
 func readJobs(t *testing.T, server http.Handler) []Job {
 	t.Helper()
 	response := webRequest(t.Context(), server, http.MethodGet, "/api/jobs", "", true, false)
+	requireStatus(t, response, http.StatusOK)
 	var jobs []Job
-	if err := json.Unmarshal(response.Body.Bytes(), &jobs); err != nil || response.Code != http.StatusOK {
-		t.Fatalf("list jobs: %d %s (%v)", response.Code, response.Body, err)
+	if err := json.Unmarshal(response.Body.Bytes(), &jobs); err != nil {
+		t.Fatalf("decode list jobs: %v", err)
 	}
 	return jobs
 }
 
-func TestInterruptedJobBlocksOtherProjects(t *testing.T) {
-	dir := t.TempDir()
-	firstProject, secondProject := t.TempDir(), t.TempDir()
-	firstPath := filepath.Join(dir, fmt.Sprintf("%x.json", sha256.Sum256([]byte(firstProject))))
-	stored, err := openJobs(t.Context(), firstPath, nil, false)
+func awaitJob(t *testing.T, server *Server, id string, state jobState) Job {
+	t.Helper()
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	for {
+		items := readJobs(t, server)
+		for _, job := range items {
+			if job.ID == id && job.State == state {
+				return job
+			}
+		}
+		select {
+		case <-tick.C:
+		case <-timer.C:
+			t.Fatalf("job %s did not reach %s: %+v", id, state, items)
+		}
+	}
+}
+
+func awaitValue[T any](t *testing.T, ch <-chan T) T {
+	t.Helper()
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	select {
+	case value := <-ch:
+		return value
+	case <-timer.C:
+		t.Fatal("timed out waiting for test event")
+		var zero T
+		return zero
+	}
+}
+
+func seedWebJobs(t *testing.T, opts Options, jobs ...Job) {
+	t.Helper()
+	if opts.Clock == nil {
+		opts.Clock = utcClock{}
+	}
+	if opts.Limits.MaxTerminalJobs == 0 {
+		opts.Limits.MaxTerminalJobs = 200
+	}
+	store, err := openJobStore(t.Context(), opts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := stored.save([]Job{{ID: firstJob, State: "running"}}); err != nil {
-		t.Fatal(err)
+	defer func() { _ = store.db.Close() }()
+	for _, job := range jobs {
+		job.Team = "alpha"
+		job.CreatedAt = opts.Clock.Now()
+		hash := webRequestHash(job.Team, job.Prompt)
+		if err := store.write(t.Context(), func(tx *sql.Tx) error { return store.insert(t.Context(), tx, job, hash) }); err != nil {
+			t.Fatal(err)
+		}
+		if job.State == queued {
+			continue
+		}
+		original, err := scanJob(store.db.QueryRowContext(t.Context(), jobSelect+" AND id = ?", store.projectHash, job.ID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		original.Job = job
+		applied, err := store.transition(t.Context(), original, queued)
+		if err != nil || !applied {
+			t.Fatalf("seed %s: applied=%t, err=%v", job.ID, applied, err)
+		}
 	}
-	if _, err := New(t.Context(), Options{StateDir: dir, ProjectRoot: secondProject, Password: testPassword, Acknowledge: true}); err == nil || !strings.Contains(err.Error(), "another project") {
-		t.Fatalf("starting in another project must reject an unacknowledged run, got %v", err)
-	}
-	recovered, err := New(t.Context(), Options{StateDir: dir, ProjectRoot: firstProject, Password: testPassword, Acknowledge: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if items := readJobs(t, recovered); len(items) != 1 || items[0].State != "interrupted" {
-		t.Fatalf("acknowledged jobs = %+v", items)
-	}
-	if _, err := New(t.Context(), Options{StateDir: dir, ProjectRoot: secondProject, Password: testPassword}); err != nil {
-		t.Fatalf("starting another project after acknowledgment: %v", err)
-	}
-}
-
-type testExecutor struct {
-	initial func(context.Context, Job, func(Update)) (RunResult, error)
-}
-
-func (e testExecutor) RunInitial(ctx context.Context, job Job, update func(Update)) (RunResult, error) {
-	return e.initial(ctx, job, update)
-}
-
-func (testExecutor) PreflightResume(context.Context, ResumeTarget) error {
-	return nil
-}
-
-func (testExecutor) RunResume(context.Context, ResumeTarget, func(Update)) (RunResult, error) {
-	return RunResult{}, nil
-}
-
-func (testExecutor) InspectInvocation(context.Context, string, string) (InvocationStatus, error) {
-	return InvocationStatus{State: InvocationNotFound}, nil
 }

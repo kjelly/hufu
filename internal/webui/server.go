@@ -12,7 +12,6 @@ import (
 	"io"
 	"mime"
 	"net/http"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -34,7 +33,7 @@ type Commands struct {
 
 type Server struct {
 	mux      *http.ServeMux
-	jobs     *jobs
+	jobs     *jobQueue
 	commands Commands
 	password [32]byte
 }
@@ -57,23 +56,12 @@ type Limits struct {
 	LeaseRetryInterval  time.Duration
 }
 
+// New opens and reconciles the queue while the caller holds the state root's serve lock.
 func New(ctx context.Context, opts Options) (*Server, error) {
-	if opts.Clock == nil {
-		opts.Clock = utcClock{}
-	}
-	path := filepath.Join(opts.StateDir, fmt.Sprintf("%x.json", sha256.Sum256([]byte(opts.ProjectRoot))))
-	if err := checkOtherProjects(path); err != nil {
-		return nil, err
-	}
-	var run func(context.Context, Job, func(Update)) (RunResult, error)
-	if opts.Commands.Executor != nil {
-		run = opts.Commands.Executor.RunInitial
-	}
-	store, err := openJobs(ctx, path, run, opts.Acknowledge)
+	store, err := newJobQueue(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
-	store.clock = opts.Clock
 	s := &Server{
 		mux: http.NewServeMux(), jobs: store, commands: opts.Commands,
 		password: sha256.Sum256([]byte(opts.Password)),
@@ -85,15 +73,19 @@ func New(ctx context.Context, opts Options) (*Server, error) {
 	s.mux.Handle("GET /static/app.js", fileServer)
 	s.mux.Handle("GET /static/style.css", fileServer)
 	s.mux.HandleFunc("GET /api/teams", s.teams)
-	s.mux.HandleFunc("GET /api/jobs", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, s.jobs.list())
-	})
+	s.mux.HandleFunc("GET /api/jobs", s.listJobs)
 	s.mux.HandleFunc("POST /api/jobs", s.submit)
+	s.mux.HandleFunc("POST /api/jobs/{id}/cancel", s.cancelJob)
 	s.mux.HandleFunc("GET /api/results", s.results)
 	return s, nil
 }
 
-func (s *Server) Wait() { s.jobs.wait() }
+func (s *Server) Done() <-chan struct{} { return s.jobs.done }
+
+func (s *Server) Wait() error {
+	<-s.Done()
+	return s.jobs.err
+}
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -119,9 +111,22 @@ func (s *Server) teams(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, teams)
 }
 
-func (s *Server) submit(w http.ResponseWriter, r *http.Request) {
+func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
+	items, err := s.jobs.list(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, items)
+}
+
+func sameOriginJSON(r *http.Request) bool {
 	contentType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if contentType != "application/json" || r.Header.Get("X-Hufu-Request") != "web" || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+	return contentType == "application/json" && r.Header.Get("X-Hufu-Request") == "web" && r.Header.Get("Sec-Fetch-Site") != "cross-site"
+}
+
+func (s *Server) submit(w http.ResponseWriter, r *http.Request) {
+	if !sameOriginJSON(r) {
 		writeError(w, http.StatusForbidden, errors.New("same-origin JSON request required"))
 		return
 	}
@@ -156,12 +161,37 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, errors.New("select a discovered team"))
 		return
 	}
-	job, err := s.jobs.start(Job{ID: input.ID, Team: input.Team, Prompt: input.Prompt})
+	job, err := s.jobs.submit(r.Context(), Job{ID: input.ID, Team: input.Team, Prompt: input.Prompt})
 	if err != nil {
-		writeError(w, http.StatusConflict, err)
+		status := http.StatusInternalServerError
+		if errors.Is(err, errDuplicateID) || errors.Is(err, errQueuePaused) || errors.Is(err, errQueueFull) {
+			status = http.StatusConflict
+		}
+		writeError(w, status, err)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, job)
+}
+
+func (s *Server) cancelJob(w http.ResponseWriter, r *http.Request) {
+	if !sameOriginJSON(r) {
+		writeError(w, http.StatusForbidden, errors.New("same-origin JSON request required"))
+		return
+	}
+	job, pending, err := s.jobs.cancel(r.Context(), r.PathValue("id"))
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, errJobNotFound) {
+			status = http.StatusNotFound
+		}
+		writeError(w, status, err)
+		return
+	}
+	status := http.StatusOK
+	if pending {
+		status = http.StatusAccepted
+	}
+	writeJSON(w, status, job)
 }
 
 func (s *Server) results(w http.ResponseWriter, r *http.Request) {

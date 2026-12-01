@@ -43,7 +43,7 @@ func newServeCommand() *cobra.Command {
 	return command
 }
 
-func serveWeb(ctx context.Context, diagnostics io.Writer, host string, port int, acknowledge bool) error {
+func serveWeb(ctx context.Context, diagnostics io.Writer, host string, port int, acknowledge bool) (resultErr error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	password := os.Getenv(webPasswordEnv)
@@ -75,6 +75,11 @@ func serveWeb(ctx context.Context, diagnostics io.Writer, host string, port int,
 	if err != nil {
 		return err
 	}
+	listener, err := new(net.ListenConfig).Listen(ctx, network, address)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = listener.Close() }()
 	commands := webCLI{executable: executable, project: project}
 	handler, err := webui.New(ctx, webui.Options{
 		StateDir: dir, ProjectRoot: project, Password: password, Acknowledge: acknowledge,
@@ -83,20 +88,25 @@ func serveWeb(ctx context.Context, diagnostics io.Writer, host string, port int,
 	if err != nil {
 		return err
 	}
-	listener, err := new(net.ListenConfig).Listen(ctx, network, address)
-	if err != nil {
-		return err
-	}
+	defer func() {
+		cancel()
+		resultErr = errors.Join(resultErr, handler.Wait())
+	}()
 	server := &http.Server{
 		Handler: handler, ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 15 * time.Second, WriteTimeout: 40 * time.Second, IdleTimeout: time.Minute,
 	}
 	shutdown := context.AfterFunc(ctx, func() { _ = server.Close() })
-	defer shutdown()
+	defer func() {
+		shutdown()
+		_ = server.Close()
+	}()
+	go func() {
+		<-handler.Done()
+		cancel()
+	}()
 	_, _ = fmt.Fprintf(diagnostics, "Hufu Web is listening at http://%s\n", listener.Addr())
 	err = server.Serve(listener)
-	cancel()
-	handler.Wait()
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
