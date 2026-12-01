@@ -32,6 +32,9 @@ func TestNormalizeTransportAliases(t *testing.T) {
 		{name: "sidecar timeout conflict", canonical: settings.Config{Backend: BackendSidecar, Sidecar: settings.Sidecar{Timeout: time.Second}}, legacy: Config{Backend: BackendSidecar, Timeout: time.Minute}, conflict: true},
 		{name: "invalid backend", legacy: Config{Backend: "invalid"}, conflict: true},
 		{name: "invalid timeout", legacy: Config{Timeout: -time.Second}, conflict: true},
+		{name: "implicit systemone vs legacy sidecar", canonical: settings.Config{SystemOne: settings.SystemOne{Model: "clef"}}, legacy: Config{Backend: BackendSidecar}, conflict: true},
+		{name: "implicit sidecar vs legacy systemone", canonical: settings.Config{Sidecar: settings.Sidecar{Timeout: time.Second}}, legacy: Config{Model: "legacy"}, conflict: true},
+		{name: "both canonical subblocks without backend", canonical: settings.Config{SystemOne: settings.SystemOne{Model: "clef"}, Sidecar: settings.Sidecar{Timeout: time.Second}}, conflict: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

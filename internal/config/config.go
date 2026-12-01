@@ -317,7 +317,7 @@ func (c *Config) mergeFromFileWithDiagnostics(path string, diagnostics io.Writer
 	if fileCfg.ControlDecisions.HasTransport() {
 		_, _ = fmt.Fprintf(diagnostics, "warning: %s: control-decisions transport is deprecated; use decision-runtime\n", path)
 	}
-	c.ControlDecisions = control.Merge(c.ControlDecisions, fileCfg.ControlDecisions.PolicyOnly())
+	c.ControlDecisions = control.Merge(c.ControlDecisions, fileCfg.ControlDecisions.PolicyOnly().WithSource(path))
 	c.SemanticRetrieval = semantic.Merge(c.SemanticRetrieval, fileCfg.SemanticRetrieval)
 	c.Timeouts = c.Timeouts.Merge(fileCfg.Timeouts)
 	c.Cost.merge(fileCfg.Cost)

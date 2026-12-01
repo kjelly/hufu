@@ -49,10 +49,8 @@ func (c *Coordinator) collectConfiguredModels() []string {
 	add(c.session.Config.JudgeModel)
 	add(c.session.Config.PlanReviewerModel)
 	add(c.session.Config.Generation.Model)
-	for _, entry := range c.session.Config.DecisionPrimitives {
-		if entry.Backend == "sidecar" {
-			add(entry.Model)
-		}
+	for _, model := range c.session.DecisionSidecarModels() {
+		add(model)
 	}
 	sort.Strings(ids)
 	return ids

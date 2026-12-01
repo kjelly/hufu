@@ -447,6 +447,7 @@ type Coordinator struct {
 	decisionPrimitives    *catalog.Service
 	decisionPrimitiveGate chan struct{}
 	controlDecisions      *control.Service
+	decisionSidecars      *decisionSidecarResolver
 	agentCache            map[string]fantasy.Agent
 	agentToolNameCache    map[string][]string
 	agentCacheMu          sync.RWMutex
@@ -1412,6 +1413,7 @@ type RoleModels struct {
 type coordinatorParams struct {
 	DecisionPrimitives      *catalog.Service
 	ControlDecisions        *control.Service
+	DecisionSidecars        *decisionSidecarResolver
 	Session                 *TeamSession
 	DefaultProviderURL      string
 	DefaultProviderAPIKey   string
@@ -1513,11 +1515,12 @@ func newCoordinator(params coordinatorParams, services RuntimeServices) (*Coordi
 		return nil, err
 	}
 	params.DecisionPrimitives = primitiveService
-	controlService, err := control.New(control.Merge(params.Session.GlobalControlDecisions, params.Session.Config.ControlDecisions).PolicyOnly(), utils.RedactSecrets, control.WithRuntimeConfig(decisionConfig), control.WithSidecarGenerator(decisionSidecars.generator))
+	controlService, err := control.New(params.Session.EffectiveControlDecisions(), utils.RedactSecrets, control.WithRuntimeConfig(decisionConfig), control.WithSidecarGenerator(decisionSidecars.generator), control.WithPointSidecarModel(control.GuardReviewer, params.RoleModels.Guard))
 	if err != nil {
 		return nil, err
 	}
 	params.ControlDecisions = controlService
+	params.DecisionSidecars = decisionSidecars
 	c, err := newScopedCoordinator(params, services)
 	if err != nil {
 		return nil, err
@@ -1601,6 +1604,7 @@ func newScopedCoordinator(params coordinatorParams, services RuntimeServices) (*
 		decisionPrimitives:        params.DecisionPrimitives,
 		decisionPrimitiveGate:     make(chan struct{}, 1),
 		controlDecisions:          params.ControlDecisions,
+		decisionSidecars:          params.DecisionSidecars,
 		agentCache:                make(map[string]fantasy.Agent),
 		agentToolNameCache:        make(map[string][]string),
 		retrySuppressionsByReason: make(map[string]int),
@@ -1912,8 +1916,14 @@ func registerProviderSecrets(registry *tools.SecretRegistry, session *TeamSessio
 			_ = registry.Register(tools.SecretRef{Name: "decision." + name + ".api_key", Source: "decision credential environment", ExactValue: os.Getenv(primitive.APIKeyEnv)})
 		}
 	}
-	if keyEnv := control.Merge(session.GlobalControlDecisions, session.Config.ControlDecisions).APIKeyEnv; keyEnv != "" {
+	mergedControl := control.Merge(session.GlobalControlDecisions, session.Config.ControlDecisions)
+	if keyEnv := mergedControl.APIKeyEnv; keyEnv != "" {
 		_ = registry.Register(tools.SecretRef{Name: "control_decisions.api_key", Source: "control decision credential environment", ExactValue: os.Getenv(keyEnv)})
+	}
+	for point, pointCfg := range mergedControl.Points {
+		if pointCfg.APIKeyEnv != "" {
+			_ = registry.Register(tools.SecretRef{Name: fmt.Sprintf("control_decisions.%s.api_key", point), Source: "control decision point credential environment", ExactValue: os.Getenv(pointCfg.APIKeyEnv)})
+		}
 	}
 }
 

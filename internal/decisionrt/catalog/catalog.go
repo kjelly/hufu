@@ -91,7 +91,7 @@ func New(entries map[string]Entry, opts ...ServiceOption) (*Service, error) {
 	identities := make(map[string]any, len(entries))
 	for _, name := range slices.Sorted(maps.Keys(entries)) {
 		entry := entries[name]
-		transport, err := resolveTransport(entry, optsResolved)
+		transport, err := resolveTransport(name, entry, optsResolved)
 		if err != nil {
 			return nil, fmt.Errorf("decision-primitives.%s: %w", name, err)
 		}

@@ -2274,6 +2274,29 @@ func formatDryRun(result *team.DryRunResult, roleSources []roleModelSource) stri
 		}
 	}
 
+	if rt := result.DecisionRuntime; rt != nil {
+		b.WriteString("\n")
+		b.WriteString(headerStyle.Render("─── Decision Runtime ───"))
+		b.WriteString("\n")
+		fmt.Fprintf(&b, "  Shared: %s\n", formatDecisionTransportSummary(rt.Shared))
+		if len(rt.Points) > 0 {
+			b.WriteString("  Control points:\n")
+			for _, point := range rt.Points {
+				conf := ""
+				if point.MinConfidence != nil {
+					conf = fmt.Sprintf(" min-confidence=%.2f", *point.MinConfidence)
+				}
+				fmt.Fprintf(&b, "    %s: mode=%s%s %s\n", point.Point, point.Mode, conf, formatDecisionTransportSummary(point.Transport))
+			}
+		}
+		if len(rt.Primitives) > 0 {
+			b.WriteString("  Primitives:\n")
+			for _, primitive := range rt.Primitives {
+				fmt.Fprintf(&b, "    %s: %s\n", primitive.Name, formatDecisionTransportSummary(primitive.Transport))
+			}
+		}
+	}
+
 	if len(result.FirstRoundTasks) > 0 {
 		b.WriteString("\n")
 		b.WriteString(headerStyle.Render("─── Coordinator Plan ───"))

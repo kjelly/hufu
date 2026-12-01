@@ -426,6 +426,12 @@ func (c *Coordinator) DecisionPrimitiveResults(ctx context.Context) ([]DecisionP
 	return projectDecisionPrimitiveResults(events)
 }
 
+// ProjectDecisionPrimitiveResults projects durable decision primitive events
+// into content-free records for CLI and report diagnostics.
+func ProjectDecisionPrimitiveResults(events []RunEvent) ([]DecisionPrimitiveRecord, error) {
+	return projectDecisionPrimitiveResults(events)
+}
+
 func projectDecisionPrimitiveResults(events []RunEvent) ([]DecisionPrimitiveRecord, error) {
 	var records []DecisionPrimitiveRecord
 	starts := make(map[string]int)
@@ -442,7 +448,7 @@ func projectDecisionPrimitiveResults(events []RunEvent) ([]DecisionPrimitiveReco
 		if err := decodeStrictDecisionPayload(event.Payload, &payload); err != nil {
 			return nil, err
 		}
-		key := payload.Scope + ":" + payload.CatalogHash + ":" + payload.CallID
+		key := event.BranchID + ":" + event.RunID + ":" + payload.Scope + ":" + payload.CatalogHash + ":" + payload.CallID
 		if payload.ReplayOf != "" {
 			original, ok := settled[payload.ReplayOf]
 			owner := owners[payload.ReplayOf]

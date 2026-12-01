@@ -259,6 +259,9 @@ func (c *Coordinator) executionPolicyModelInputs() []executionPolicyModelInput {
 	add(c.session.Config.JudgeModel, "")
 	add(c.session.Config.PlanReviewerModel, "")
 	add(c.session.Config.Generation.Model, "")
+	for _, model := range c.session.DecisionSidecarModels() {
+		add(model, "")
+	}
 
 	sort.Slice(inputs, func(i, j int) bool {
 		if inputs[i].model != inputs[j].model {

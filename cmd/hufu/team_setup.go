@@ -156,6 +156,9 @@ func modelsInUse(session *team.TeamSession, sidecarModel, guardModel, judgeModel
 			add(candidate)
 		}
 	}
+	for _, model := range session.DecisionSidecarModels() {
+		add(model)
+	}
 	for _, entry := range modelList {
 		add(entry.ID)
 	}

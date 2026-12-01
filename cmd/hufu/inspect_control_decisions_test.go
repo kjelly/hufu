@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	inspectpkg "github.com/kjelly/hufu/internal/inspect"
 	"github.com/kjelly/hufu/internal/team"
@@ -95,5 +96,52 @@ func TestInspectControlDecisionsAggregatesTheLineage(t *testing.T) {
 	}
 	if _, err := runInspectControlDecisions(t, "--workspace", workspace, "control-decisions", "run-missing"); err == nil {
 		t.Fatal("an unknown run was accepted")
+	}
+}
+
+func TestInspectControlDecisionsRendersPrimitiveTransports(t *testing.T) {
+	workspace := t.TempDir()
+	store, err := team.NewEventStore(workspace, "run-prim", "session-prim")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.SetBranchID("main")
+	digest64 := strings.Repeat("a", 64)
+	reqDigest := "sha256:" + strings.Repeat("b", 64)
+	transport := map[string]any{
+		"backend": "systemone", "model": "clef:cloud", "timeout": int64(20 * time.Second),
+		"sources": map[string]string{"backend": "global", "model": "global", "timeout": "global"},
+	}
+	startPayload, _ := json.Marshal(map[string]any{
+		"version": 1, "name": "runtime_browser_page", "scope": digest64, "catalog_hash": digest64,
+		"request_digest": reqDigest, "call_id": "call-1", "transport": transport,
+	})
+	settledPayload, _ := json.Marshal(map[string]any{
+		"version": 1, "name": "runtime_browser_page", "scope": digest64, "catalog_hash": digest64,
+		"request_digest": reqDigest, "call_id": "call-1", "transport": transport,
+		"result":  map[string]any{"status": "decided", "backend": "systemone", "model": "clef:cloud", "value": map[string]any{"choice": "readable"}, "confidence": 0.99, "confidence_semantics": "raw"},
+		"receipt": map[string]any{"schema_version": 1, "purpose": "runtime_browser_page", "spec_id": "runtime_browser_page", "spec_version": "1", "request_digest": reqDigest, "backend": "systemone", "model": "clef:cloud", "status": "decided"},
+	})
+	for _, event := range []team.RunEvent{
+		{Type: "run_started", Actor: "coordinator", Payload: []byte(`{"goal":"check browser"}`)},
+		{Type: string(team.EventDecisionPrimitiveStarted), Actor: "coder", TaskID: "1", Attempt: 1, Payload: startPayload},
+		{Type: string(team.EventDecisionPrimitiveSettled), Actor: "coder", TaskID: "1", Attempt: 1, Payload: settledPayload},
+	} {
+		if _, err := store.AppendPersisted(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	text, err := runInspectControlDecisions(t, "--workspace", workspace, "control-decisions")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Recorded decisions", "runtime_browser_page", "systemone", "clef:cloud", "20s", "backend=global, model=global, timeout=global", "governs only the four control points"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("text missing %q:\n%s", want, text)
+		}
 	}
 }

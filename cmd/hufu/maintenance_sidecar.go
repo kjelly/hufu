@@ -103,7 +103,11 @@ func newMaintenanceTextGenerator(ctx context.Context, options maintenanceGenerat
 	if err != nil {
 		return nil, "", nil, err
 	}
-	if model == "" && (!decisionOnly || shared.Backend != "systemone") {
+	decisionBackend, _, err := shared.EffectiveBackend("sidecar")
+	if err != nil {
+		return nil, "", nil, err
+	}
+	if model == "" && (!decisionOnly || decisionBackend != "systemone") {
 		return nil, "", nil, fmt.Errorf("%s requires --model or a team/config sidecar/model", options.Purpose)
 	}
 	url := config.ResolveProviderURL(opts.providerURL, session.Config.ProviderURL, "")
@@ -141,7 +145,7 @@ func newMaintenanceTextGenerator(ctx context.Context, options maintenanceGenerat
 	var owner contextPreflightCoordinator = coordinator
 	if decisionOnly {
 		owner = decisionPreflightCoordinator{coordinator}
-		if shared.Backend == "systemone" {
+		if decisionBackend == "systemone" {
 			model = shared.SystemOne.Model
 		}
 	}

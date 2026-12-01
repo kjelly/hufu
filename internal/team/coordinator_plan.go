@@ -46,7 +46,11 @@ func (c *Coordinator) getPlanReviewer(_ context.Context, todoID string) (*planRe
 	if err != nil {
 		return nil, err
 	}
-	if shared.Backend == "systemone" {
+	backend, _, err := shared.EffectiveBackend("sidecar")
+	if err != nil {
+		return nil, err
+	}
+	if backend == "systemone" {
 		model = ""
 	}
 	return &planReviewer{coordinator: c, modelID: model, todoID: todoID, toolNames: []string{"approve_plan", "reject_plan"}}, nil

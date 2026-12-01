@@ -55,9 +55,10 @@ catalog 授權它時才加入其工具集。`--force-mcp`（或 agent 對應設�
 設定載入只驗證 contract，不探測 endpoint、不暖機、不推論。
 catalog 最多 64 個 entry，完整公開 tool contract 不得超過 256 KiB。
 
-推論設定可由全域／專案 hufu.yaml 與 team.yaml 的 `decision-runtime` 共用：
-entry 明訂值 > team > 專案 > 全域 > 原有預設，逐欄位合併。
-System One 缺必要模型時報錯；sidecar 不繼承 System One 的模型、端點或憑證。
+推論設定可由全域／專案 `hufu.yaml` 與 `team.yaml` 的 `decision-runtime` 共用：
+`entry / point 明訂值 > team > 專案 (./hufu.yaml) > 全域 (~/.config/hufu/hufu.yaml) > 原有預設`，逐欄位合併。
+若僅設定 `decision-runtime.systemone` 子區塊而未寫 `backend`，會自動解析為 `systemone`（同時設定 `systemone` 與 `sidecar` 子區塊而省略 `backend` 則會失敗）。
+System One 缺必要模型時報錯；`sidecar` 不繼承 System One 的模型、端點或憑證，且不允許 `endpoint`、`api-key-env` 或 `min-confidence`。
 詳見[共同設定與控制入口](control-decisions.md)。題目、候選、grants 與呼叫上限仍由 entry 宣告。
 `decision-primitives` entry 只能寫在 team.yaml；寫在 hufu.yaml 不會生效，載入時會印出未知 key 警告。
 

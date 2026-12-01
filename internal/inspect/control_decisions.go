@@ -12,8 +12,9 @@ import (
 // (docs/architecture/decision-primitive.md §59) per point and mode. Scope is
 // "branch" for the selected branch lineage or "all_branches".
 type ControlDecisionsData struct {
-	Scope     string                        `json:"scope"`
-	Summaries []team.ControlDecisionSummary `json:"summaries"`
+	Scope     string                         `json:"scope"`
+	Summaries []team.ControlDecisionSummary  `json:"summaries"`
+	Decisions []team.DecisionPrimitiveRecord `json:"decisions,omitempty"`
 }
 
 // InspectControlDecisions aggregates control decision observations across
@@ -58,9 +59,13 @@ func InspectControlDecisions(ctx context.Context, query InspectQuery) (*Envelope
 	if summaries == nil {
 		summaries = []team.ControlDecisionSummary{}
 	}
+	decisions, err := team.ProjectDecisionPrimitiveResults(events)
+	if err != nil {
+		return nil, err
+	}
 	branchID := lineage.BranchID
 	if resolved.AllBranches {
 		branchID = ""
 	}
-	return envelope(KindControlDecisions, resolved, branchID, ControlDecisionsData{Scope: scope, Summaries: summaries}), nil
+	return envelope(KindControlDecisions, resolved, branchID, ControlDecisionsData{Scope: scope, Summaries: summaries, Decisions: decisions}), nil
 }

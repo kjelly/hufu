@@ -836,6 +836,7 @@ func cloneCoordinator(orig *Coordinator, newSession *TeamSession) *Coordinator {
 		decisionPrimitives:                 orig.decisionPrimitives,
 		decisionPrimitiveGate:              orig.decisionPrimitiveGate,
 		controlDecisions:                   orig.controlDecisions,
+		decisionSidecars:                   orig.decisionSidecars,
 		agentCache:                         agentCacheClone,
 		agentToolNameCache:                 agentToolNameCacheClone,
 		round:                              orig.round,

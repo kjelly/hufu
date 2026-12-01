@@ -315,6 +315,18 @@ func ValidateEffectiveTeam(spec *EffectiveTeamSpec) []ContractFinding {
 		}[deprecation]
 		findings = append(findings, ContractFinding{Severity: FindingSeverityWarning, Code: "deprecated_decision_authoring", Field: deprecation, Message: deprecation + " is deprecated; use " + replacement, Hint: "migrate to canonical decision authoring"})
 	}
+	if spec.session.DecisionAuthoring.DeprecatedControlTransport {
+		findings = append(findings, ContractFinding{
+			Severity: FindingSeverityWarning,
+			Code:     "deprecated_control_decisions_transport",
+			Field:    "control-decisions",
+			Message:  "control-decisions transport fields are deprecated; use decision-runtime for shared connection settings",
+			Hint:     "move backend, model, endpoint, api-key-env, and timeout to decision-runtime, keeping only mode, min-confidence, and per-point overrides under control-decisions",
+		})
+	}
+	if _, err := spec.session.ExplainDecisionRuntime(); err != nil {
+		findings = append(findings, ContractFinding{Severity: FindingSeverityError, Code: FindingRequirementInvalid, Field: "decision-runtime", Message: err.Error()})
+	}
 	cfg := spec.session.Config
 	if cfg.Decision.DefaultProfile != "" && cfg.Decision.DefaultProfile != DecisionProfileOff && !cfg.RequestContract.Enabled {
 		findings = append(findings, ContractFinding{Severity: FindingSeverityError, Code: FindingRequirementInvalid, Field: "request", Message: "enabled decision profile requires a request contract", Hint: "add a top-level request with objective and success-criteria"})

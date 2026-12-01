@@ -138,6 +138,15 @@ func (c *Coordinator) judgeAgentResults(ctx context.Context, goal, todoID string
 		}
 	}
 	s := c.AgentPool().JudgeSidecar()
+	semanticOnly := false
+	if s == nil {
+		if shared, err := c.session.ResolveDecisionRuntime(); err == nil {
+			if backend, _, err := shared.EffectiveBackend("sidecar"); err == nil && backend == "systemone" {
+				s = c.semanticSidecar(nil)
+				semanticOnly = true
+			}
+		}
+	}
 	if s == nil {
 		if err := c.recordAuxiliaryFallback(ctx, "judge", "no_model_fallback"); err != nil {
 			return "", fmt.Errorf("judge fallback manifest: %w", err)
@@ -192,42 +201,45 @@ func (c *Coordinator) judgeAgentResults(ctx context.Context, goal, todoID string
 	if best < 0 {
 		return "", fmt.Errorf("judge selected unknown candidate")
 	}
-	if decisionInferenceRepair(ctx) {
-		return "", fmt.Errorf("decision_repair_inference_denied")
-	}
-	if exceeded, _ := c.budgetExceeded(); exceeded {
-		return "", fmt.Errorf("judge graft generation budget exhausted")
-	}
-	input, err := json.Marshal(struct {
-		Goal       string
-		Candidates []candidate
-		Winner     int
-	}{goal, candidates, best})
-	if err != nil {
-		return "", err
-	}
-	prompt := `The runtime has selected the winner. Generate only non-authoritative explanatory text and optional supplementary content from the other candidates. Do not choose a winner. Return strictly {"reason":"...","grafts":[{"from_index":0,"content":"..."}]}. Input: ` + string(input)
-	response, err := s.ExecuteProfile(sidecar.WithPurpose(judgeCtx, "judge_graft_generation"), prompt, sidecar.JudgeProfile)
-	if err != nil {
-		return "", err
-	}
-	var generated struct {
-		Reason string       `json:"reason"`
-		Grafts []judgeGraft `json:"grafts"`
-	}
-	decoder := json.NewDecoder(strings.NewReader(extractJSONPayload(response)))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&generated); err != nil {
-		return "", err
-	}
-	var trailing any
-	if err := decoder.Decode(&trailing); err != io.EOF {
-		return "", fmt.Errorf("judge explanation contains trailing data")
-	}
-	verdict := judgeVerdict{BestIndex: best, Reason: "Non-authoritative generated explanation: " + generated.Reason, Grafts: generated.Grafts}
-	for _, graft := range verdict.Grafts {
-		if graft.FromIndex < 0 || graft.FromIndex >= len(valid) || graft.FromIndex == best {
-			return "", fmt.Errorf("invalid graft source")
+	verdict := judgeVerdict{BestIndex: best}
+	if !semanticOnly {
+		if decisionInferenceRepair(ctx) {
+			return "", fmt.Errorf("decision_repair_inference_denied")
+		}
+		if exceeded, _ := c.budgetExceeded(); exceeded {
+			return "", fmt.Errorf("judge graft generation budget exhausted")
+		}
+		input, err := json.Marshal(struct {
+			Goal       string
+			Candidates []candidate
+			Winner     int
+		}{goal, candidates, best})
+		if err != nil {
+			return "", err
+		}
+		prompt := `The runtime has selected the winner. Generate only non-authoritative explanatory text and optional supplementary content from the other candidates. Do not choose a winner. Return strictly {"reason":"...","grafts":[{"from_index":0,"content":"..."}]}. Input: ` + string(input)
+		response, err := s.ExecuteProfile(sidecar.WithPurpose(judgeCtx, "judge_graft_generation"), prompt, sidecar.JudgeProfile)
+		if err != nil {
+			return "", err
+		}
+		var generated struct {
+			Reason string       `json:"reason"`
+			Grafts []judgeGraft `json:"grafts"`
+		}
+		decoder := json.NewDecoder(strings.NewReader(extractJSONPayload(response)))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&generated); err != nil {
+			return "", err
+		}
+		var trailing any
+		if err := decoder.Decode(&trailing); err != io.EOF {
+			return "", fmt.Errorf("judge explanation contains trailing data")
+		}
+		verdict = judgeVerdict{BestIndex: best, Reason: "Non-authoritative generated explanation: " + generated.Reason, Grafts: generated.Grafts}
+		for _, graft := range verdict.Grafts {
+			if graft.FromIndex < 0 || graft.FromIndex >= len(valid) || graft.FromIndex == best {
+				return "", fmt.Errorf("invalid graft source")
+			}
 		}
 	}
 	if err := c.recordAuxiliaryContextSignal(todoID, "judge", "judge_signal", "selected_candidate"); err != nil {

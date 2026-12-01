@@ -26,24 +26,44 @@ var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 // Service decides the enabled points against one decision backend. A nil or
 // empty Service reports every point as off. It is safe for concurrent use.
 type Service struct {
-	runtime decisionrt.Runtime
-	points  map[Point]resolvedPoint
-	backend string
-	model   string
-	redact  func(string) string
-	hash    string
+	runtime       decisionrt.Runtime
+	points        map[Point]resolvedPoint
+	allPoints     map[Point]resolvedPoint
+	pointBackends map[Point]string
+	pointRuntimes map[Point]decisionrt.Runtime
+	pointModels   map[Point]string
+	backend       string
+	model         string
+	redact        func(string) string
+	hash          string
 }
 
 // ServiceOption configures New.
 type ServiceOption func(*options)
 
 type options struct {
-	generator catalog.GeneratorFactory
-	defaults  settings.Config
+	generator          catalog.GeneratorFactory
+	defaults           settings.Config
+	pointSidecarModels map[Point]string
 }
 
 func WithRuntimeConfig(config settings.Config) ServiceOption {
 	return func(o *options) { o.defaults = config.Clone() }
+}
+
+// WithPointSidecarModel configures the default sidecar model name for a specific
+// control point (for example guard-model for guard-reviewer) when that point
+// uses backend sidecar without an explicit per-point model override.
+func WithPointSidecarModel(point Point, model string) ServiceOption {
+	return func(o *options) {
+		if model == "" {
+			return
+		}
+		if o.pointSidecarModels == nil {
+			o.pointSidecarModels = make(map[Point]string)
+		}
+		o.pointSidecarModels[point] = model
+	}
 }
 
 // WithSidecarGenerator supplies the language-model generator for backend
@@ -55,14 +75,18 @@ func WithSidecarGenerator(factory catalog.GeneratorFactory) ServiceOption {
 
 // New validates config and binds the decision backend without network I/O.
 // redact is applied to every context string before it leaves the process.
-// When every point is off, New does not validate or bind the transport.
+// When every point is off and no per-point transport or threshold policy
+// applies, New does not validate or bind the transport.
 func New(config Config, redact func(string) string, opts ...ServiceOption) (*Service, error) {
 	if redact == nil {
 		return nil, fmt.Errorf("control-decisions: a redactor is required")
 	}
-	settings := options{}
-	for _, opt := range opts {
-		opt(&settings)
+	opt := options{}
+	for _, fn := range opts {
+		fn(&opt)
+	}
+	if err := config.resolvePointsOnlyCheck(); err != nil {
+		return nil, err
 	}
 	points, err := config.resolvePoints()
 	if err != nil {
@@ -72,81 +96,271 @@ func New(config Config, redact func(string) string, opts ...ServiceOption) (*Ser
 	if err != nil {
 		return nil, err
 	}
-	service := &Service{points: make(map[Point]resolvedPoint), backend: backendName, redact: redact}
+	service := &Service{
+		points:        make(map[Point]resolvedPoint),
+		allPoints:     points,
+		pointBackends: make(map[Point]string),
+		pointRuntimes: make(map[Point]decisionrt.Runtime),
+		pointModels:   make(map[Point]string),
+		backend:       backendName,
+		redact:        redact,
+	}
+	hasPointTransport := false
 	for point, resolved := range points {
 		if resolved.Mode != ModeOff {
 			service.points[point] = resolved
 		}
+		if config.Points[point].HasTransport() {
+			hasPointTransport = true
+		}
 	}
-	if len(service.points) == 0 {
-		return service, nil
-	}
-	transport, err := resolveTransport(config, settings.defaults)
+	hasCustomSystemOneThreshold := false
+	defaultOffBackend, _, err := opt.defaults.EffectiveBackend("")
 	if err != nil {
 		return nil, err
 	}
-	config.Backend, config.Model, config.Endpoint, config.APIKeyEnv, config.Timeout = transport.Backend, transport.Model, transport.Endpoint, transport.APIKeyEnv, transport.Timeout
-	backendName, service.backend = transport.Backend, transport.Backend
-	timeout, err := validateTimeout(config.Timeout)
+	if len(service.points) == 0 && !hasPointTransport {
+		for _, point := range Points() {
+			customThreshold, err := service.recordInactivePoint(point, config.Points[point], points[point], defaultOffBackend, config.HasTransport())
+			if err != nil {
+				return nil, err
+			}
+			hasCustomSystemOneThreshold = hasCustomSystemOneThreshold || customThreshold
+		}
+		if !hasCustomSystemOneThreshold {
+			return service, nil
+		}
+		if err := service.bindSharedDefault(config, opt); err != nil {
+			return nil, err
+		}
+		service.hash, err = service.computePolicyHash(config, opt, false, true)
+		return service, err
+	}
+	if len(service.points) > 0 && !hasPointTransport {
+		if err := service.bindSharedDefault(config, opt); err != nil {
+			return nil, err
+		}
+	} else if config.Backend == "" && defaultOffBackend != "" {
+		service.backend = defaultOffBackend
+	}
+	hasPointSidecarModel := false
+	for _, point := range Points() {
+		pointCfg := config.Points[point]
+		resolved := points[point]
+		if resolved.Mode == ModeOff && !pointCfg.HasTransport() {
+			customThreshold, err := service.recordInactivePoint(point, pointCfg, resolved, defaultOffBackend, config.HasTransport())
+			if err != nil {
+				return nil, err
+			}
+			hasCustomSystemOneThreshold = hasCustomSystemOneThreshold || customThreshold
+			continue
+		}
+		transport, err := config.ResolvePointTransport(point, opt.defaults)
+		if err != nil {
+			return nil, err
+		}
+		sidecarOverride := pointCfg.Model
+		if sidecarOverride == "" && transport.Backend == BackendSidecar {
+			sidecarOverride = opt.pointSidecarModels[point]
+			if sidecarOverride != "" && sidecarOverride != service.model {
+				hasPointSidecarModel = true
+			}
+		}
+		runtime, model, _, err := buildRuntimeForTransport(transport, sidecarOverride, opt)
+		if err != nil {
+			return nil, err
+		}
+		service.pointBackends[point] = transport.Backend
+		service.pointRuntimes[point] = runtime
+		service.pointModels[point] = model
+	}
+	service.hash, err = service.computePolicyHash(config, opt, hasPointTransport || hasPointSidecarModel, hasCustomSystemOneThreshold)
+	return service, err
+}
+
+func (s *Service) recordInactivePoint(point Point, pointCfg PointConfig, resolved resolvedPoint, defaultOffBackend string, hasSharedTransport bool) (bool, error) {
+	if (defaultOffBackend == BackendSidecar || (defaultOffBackend == "" && !hasSharedTransport)) && pointCfg.MinConfidence != nil {
+		return false, fmt.Errorf("control-decisions.points.%s: min-confidence requires a backend that reports confidence; backend sidecar does not", point)
+	}
+	s.pointBackends[point] = defaultOffBackend
+	return resolved.CustomThreshold && defaultOffBackend == BackendSystemOne, nil
+}
+
+func (s *Service) bindSharedDefault(config Config, opt options) error {
+	transport, err := resolveTransport(config, opt.defaults)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if backendName == BackendSidecar {
-		return service.bindSidecar(settings, timeout)
+	runtime, model, _, err := buildRuntimeForTransport(transport, "", opt)
+	if err != nil {
+		return err
 	}
-	endpoint := config.Endpoint
+	s.backend = transport.Backend
+	s.runtime = runtime
+	s.model = model
+	return nil
+}
+
+type pointPolicyHashEntry struct {
+	Point          Point   `json:"point"`
+	Mode           Mode    `json:"mode"`
+	MinConfidence  float64 `json:"min_confidence"`
+	Backend        string  `json:"backend"`
+	Endpoint       string  `json:"endpoint,omitempty"`
+	Model          string  `json:"model,omitempty"`
+	APIKeyEnv      string  `json:"api_key_env,omitempty"`
+	CredentialHash string  `json:"credential_hash,omitempty"`
+	TimeoutNS      int64   `json:"timeout_ns"`
+}
+
+func (s *Service) computePolicyHash(config Config, opt options, hasPointTransport, hasCustomSystemOneThreshold bool) (string, error) {
+	baseHash := ""
+	if !hasPointTransport && len(s.points) > 0 {
+		transport, err := resolveTransport(config, opt.defaults)
+		if err != nil {
+			return "", err
+		}
+		endpoint := transport.Endpoint
+		if transport.Backend == BackendSystemOne && endpoint == "" {
+			endpoint = catalog.DefaultEndpoint
+		}
+		timeout, err := validateTimeout(transport.Timeout)
+		if err != nil {
+			return "", err
+		}
+		key := ""
+		if transport.Backend == BackendSystemOne && transport.APIKeyEnv != "" {
+			var present bool
+			key, present = os.LookupEnv(transport.APIKeyEnv)
+			if !present || key == "" {
+				return "", fmt.Errorf("control-decisions.api-key-env: credential environment unavailable")
+			}
+		}
+		model := transport.Model
+		if transport.Backend == BackendSidecar {
+			endpoint, transport.APIKeyEnv, key = "", "", ""
+			model = s.model
+		}
+		baseHash, err = activeHash(transport.Backend, endpoint, model, transport.APIKeyEnv, key, timeout, s.points)
+		if err != nil {
+			return "", err
+		}
+	}
+	if !hasPointTransport && !hasCustomSystemOneThreshold {
+		return baseHash, nil
+	}
+	var entries []pointPolicyHashEntry
+	for _, point := range Points() {
+		pointCfg := config.Points[point]
+		resolved := s.allPoints[point]
+		backendName := s.pointBackends[point]
+		if resolved.Mode == ModeOff && !pointCfg.HasTransport() && (!resolved.CustomThreshold || backendName != BackendSystemOne) {
+			continue
+		}
+		transport, err := config.ResolvePointTransport(point, opt.defaults)
+		if err != nil {
+			return "", err
+		}
+		timeout, err := validateTimeout(transport.Timeout)
+		if err != nil {
+			return "", err
+		}
+		entry := pointPolicyHashEntry{
+			Point:     point,
+			Mode:      resolved.Mode,
+			Backend:   transport.Backend,
+			TimeoutNS: int64(timeout),
+		}
+		if transport.Backend == BackendSystemOne {
+			endpoint := transport.Endpoint
+			if endpoint == "" {
+				endpoint = catalog.DefaultEndpoint
+			}
+			key := ""
+			if transport.APIKeyEnv != "" {
+				var present bool
+				key, present = os.LookupEnv(transport.APIKeyEnv)
+				if !present || key == "" {
+					return "", fmt.Errorf("control-decisions.api-key-env: credential environment unavailable")
+				}
+			}
+			sum := sha256.Sum256([]byte(key))
+			entry.Endpoint = endpoint
+			entry.Model = transport.Model
+			entry.APIKeyEnv = transport.APIKeyEnv
+			entry.CredentialHash = hex.EncodeToString(sum[:])
+			entry.MinConfidence = resolved.MinConfidence
+		} else {
+			entry.Model = s.pointModels[point]
+		}
+		entries = append(entries, entry)
+	}
+	if len(entries) == 0 {
+		return baseHash, nil
+	}
+	encoded, err := json.Marshal(struct {
+		Version  int                    `json:"version"`
+		BaseHash string                 `json:"base_hash,omitempty"`
+		Points   []pointPolicyHashEntry `json:"points"`
+	}{Version: 2, BaseHash: baseHash, Points: entries})
+	if err != nil {
+		return "", fmt.Errorf("control-decisions: hash policy: %w", err)
+	}
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func buildRuntimeForTransport(transport settings.Transport, sidecarModelOverride string, opt options) (decisionrt.Runtime, string, string, error) {
+	timeout, err := validateTimeout(transport.Timeout)
+	if err != nil {
+		return nil, "", "", err
+	}
+	if transport.Backend == BackendSidecar {
+		if opt.generator == nil {
+			return nil, "", "", fmt.Errorf("control-decisions: backend sidecar needs the team's model runtime")
+		}
+		generator, err := opt.generator(sidecarModelOverride)
+		if err != nil {
+			return nil, "", "", fmt.Errorf("control-decisions: %w", err)
+		}
+		if generator == nil {
+			return nil, "", "", fmt.Errorf("control-decisions: backend sidecar needs the team's model runtime")
+		}
+		primary, err := backend.New(backend.Config{Name: BackendSidecar, Generator: generator})
+		if err != nil {
+			return nil, "", "", fmt.Errorf("control-decisions: %w", err)
+		}
+		runtime, err := decisionrt.NewRuntime(decisionrt.RuntimeConfig{Primary: primary, Timeout: timeout})
+		if err != nil {
+			return nil, "", "", fmt.Errorf("control-decisions: %w", err)
+		}
+		return runtime, generator.ModelID(), "", nil
+	}
+	endpoint := transport.Endpoint
 	if endpoint == "" {
 		endpoint = catalog.DefaultEndpoint
 	}
 	key := ""
-	if config.APIKeyEnv != "" {
-		if !envName.MatchString(config.APIKeyEnv) {
-			return nil, fmt.Errorf("control-decisions.api-key-env: invalid variable name")
+	if transport.APIKeyEnv != "" {
+		if !envName.MatchString(transport.APIKeyEnv) {
+			return nil, "", "", fmt.Errorf("control-decisions.api-key-env: invalid variable name")
 		}
 		var present bool
-		key, present = os.LookupEnv(config.APIKeyEnv)
+		key, present = os.LookupEnv(transport.APIKeyEnv)
 		if !present || key == "" {
-			return nil, fmt.Errorf("control-decisions.api-key-env: credential environment unavailable")
+			return nil, "", "", fmt.Errorf("control-decisions.api-key-env: credential environment unavailable")
 		}
 	}
-	primary, err := backend.New(backend.Config{Name: "systemone", Endpoint: endpoint, Model: config.Model, APIKey: key})
+	primary, err := backend.New(backend.Config{Name: BackendSystemOne, Endpoint: endpoint, Model: transport.Model, APIKey: key})
 	if err != nil {
-		return nil, fmt.Errorf("control-decisions: %s: %w", transportProblem(err), err)
-	}
-	// The threshold is applied by Decide, not by the runtime policy, so a
-	// shadow record keeps the raw confidence of an answer it would reject.
-	runtime, err := decisionrt.NewRuntime(decisionrt.RuntimeConfig{Primary: primary, Timeout: timeout})
-	if err != nil {
-		return nil, fmt.Errorf("control-decisions: %w", err)
-	}
-	service.runtime = runtime
-	service.model = config.Model
-	service.hash, err = activeHash(BackendSystemOne, endpoint, config.Model, config.APIKeyEnv, key, timeout, service.points)
-	return service, err
-}
-
-// bindSidecar binds the run's sidecar model. It reports no confidence, so
-// Decide accepts every decided answer; the systemone transport fields do not
-// apply and are not part of the policy hash.
-func (s *Service) bindSidecar(settings options, timeout time.Duration) (*Service, error) {
-	if settings.generator == nil {
-		return nil, fmt.Errorf("control-decisions: backend sidecar needs the team's model runtime")
-	}
-	generator, err := settings.generator("")
-	if err != nil {
-		return nil, fmt.Errorf("control-decisions: %w", err)
-	}
-	primary, err := backend.New(backend.Config{Name: BackendSidecar, Generator: generator})
-	if err != nil {
-		return nil, fmt.Errorf("control-decisions: %w", err)
+		return nil, "", "", fmt.Errorf("control-decisions: %s: %w", transportProblem(err), err)
 	}
 	runtime, err := decisionrt.NewRuntime(decisionrt.RuntimeConfig{Primary: primary, Timeout: timeout})
 	if err != nil {
-		return nil, fmt.Errorf("control-decisions: %w", err)
+		return nil, "", "", fmt.Errorf("control-decisions: %w", err)
 	}
-	s.runtime, s.model = runtime, generator.ModelID()
-	s.hash, err = activeHash(BackendSidecar, "", s.model, "", "", timeout, s.points)
-	return s, err
+	credSum := sha256.Sum256([]byte(key))
+	return runtime, transport.Model, hex.EncodeToString(credSum[:]), nil
 }
 
 // transportProblem names the configuration field a systemone constructor
@@ -239,13 +453,18 @@ func (s *Service) Hash() string {
 // MinConfidence returns the effective threshold of point, or 0 on backend
 // sidecar, which reports no confidence to compare.
 func (s *Service) MinConfidence(point Point) float64 {
-	if s.Backend() == BackendSidecar {
+	if s == nil {
+		return defaultMinConfidence[point]
+	}
+	backendName := s.pointBackends[point]
+	if backendName == "" {
+		backendName = s.Backend()
+	}
+	if backendName == BackendSidecar {
 		return 0
 	}
-	if s != nil {
-		if resolved, ok := s.points[point]; ok {
-			return resolved.MinConfidence
-		}
+	if resolved, ok := s.allPoints[point]; ok {
+		return resolved.MinConfidence
 	}
 	return defaultMinConfidence[point]
 }
@@ -304,7 +523,19 @@ func (o Outcome) Index() (int, bool) {
 // "run the existing path".
 func (s *Service) Decide(ctx context.Context, point Point, request decisionrt.Request) Outcome {
 	started := time.Now()
-	if s.Mode(point) == ModeOff || s.runtime == nil {
+	if s == nil || s.Mode(point) == ModeOff {
+		return Outcome{Status: StatusError, ErrorCode: "point_off"}
+	}
+	runtime := s.pointRuntimes[point]
+	hasRuntime := runtime != nil
+	model := s.pointModels[point]
+	backendName := s.pointBackends[point]
+	if !hasRuntime {
+		runtime = s.runtime
+		model = s.model
+		backendName = s.backend
+	}
+	if runtime == nil {
 		return Outcome{Status: StatusError, ErrorCode: "point_off"}
 	}
 	redacted := request
@@ -315,8 +546,8 @@ func (s *Service) Decide(ctx context.Context, point Point, request decisionrt.Re
 		}
 		redacted.Context[key] = value
 	}
-	result, _, err := s.runtime.Decide(ctx, redacted)
-	outcome := Outcome{Model: s.model, Duration: time.Since(started)}
+	result, _, err := runtime.Decide(ctx, redacted)
+	outcome := Outcome{Model: model, Duration: time.Since(started)}
 	if err != nil {
 		outcome.Status, outcome.ErrorCode = StatusError, errorCode(err)
 		return outcome
@@ -331,7 +562,7 @@ func (s *Service) Decide(ctx context.Context, point Point, request decisionrt.Re
 		return outcome
 	}
 	outcome.Status, outcome.Value, outcome.Confidence = StatusDecided, value, result.Confidence
-	if s.backend == BackendSidecar {
+	if backendName == BackendSidecar {
 		// A language model names one answer without a confidence, so there
 		// is no threshold to apply; choosing this backend accepts that.
 		outcome.Accepted = result.ConfidenceSemantics == decisionrt.ConfidenceNone

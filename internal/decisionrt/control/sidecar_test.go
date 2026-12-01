@@ -11,13 +11,21 @@ import (
 )
 
 // tokenGenerator is a language-model generator that always names token.
-type tokenGenerator struct{ token string }
+type tokenGenerator struct {
+	token string
+	model string
+}
 
 func (g tokenGenerator) Execute(context.Context, string) (string, error) {
 	return `{"token":"` + g.token + `"}`, nil
 }
 
-func (g tokenGenerator) ModelID() string { return "ollama/minimax-m3:cloud" }
+func (g tokenGenerator) ModelID() string {
+	if g.model != "" {
+		return g.model
+	}
+	return "ollama/minimax-m3:cloud"
+}
 
 func sidecarFactory(token string) catalog.GeneratorFactory {
 	return func(model string) (sidecarbackend.Generator, error) {

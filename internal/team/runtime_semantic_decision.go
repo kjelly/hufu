@@ -75,13 +75,18 @@ func (c *Coordinator) executeRuntimeChoice(ctx context.Context, generator *sidec
 	if err != nil {
 		return decisionrt.Result{}, err
 	}
-	entry = c.runtimeControlTransport(invocation.Name, entry, defaults)
-	service, err := catalog.New(map[string]catalog.Entry{invocation.Name: entry}, catalog.WithRuntimeConfig(defaults), catalog.WithSidecarGenerator(func(model string) (sidecarbackend.Generator, error) {
-		if generator == nil {
-			return nil, fmt.Errorf("decision model unavailable")
+	entry, catalogOpts, err := c.runtimeControlCatalogConfig(invocation.Name, entry, defaults)
+	if err != nil {
+		return decisionrt.Result{}, err
+	}
+	catalogOpts = append(catalogOpts, catalog.WithSidecarGenerator(func(model string) (sidecarbackend.Generator, error) {
+		resolved, err := c.decisionSidecarForModel(invocation.Name, generator, model)
+		if err != nil {
+			return nil, err
 		}
-		return runtimeDecisionGenerator{generator}, nil
+		return runtimeDecisionGenerator{resolved}, nil
 	}))
+	service, err := catalog.New(map[string]catalog.Entry{invocation.Name: entry}, catalogOpts...)
 	if err != nil {
 		return decisionrt.Result{}, err
 	}
@@ -244,7 +249,11 @@ func (c *Coordinator) DecisionSidecar() *sidecar.Sidecar {
 	if err != nil {
 		return nil
 	}
-	if shared.Backend == "systemone" {
+	backend, _, err := shared.EffectiveBackend("sidecar")
+	if err != nil {
+		return nil
+	}
+	if backend == "systemone" {
 		return c.semanticSidecar(nil)
 	}
 	return c.Sidecar()
@@ -255,24 +264,74 @@ func decisionInferenceRepair(ctx context.Context) bool {
 	return ok && (metadata.Purpose == "result_repair" || metadata.Purpose == "protocol_repair")
 }
 
-func (c *Coordinator) runtimeControlTransport(name string, entry catalog.Entry, defaults settings.Config) catalog.Entry {
-	if point := runtimeControlPoint(name); point != "" {
-		if entry.Backend == "" && defaults.Backend == "" && c.controlDecisions.Mode(point) == control.ModeActive {
-			entry.Backend = "systemone"
-		}
-		backend := entry.Backend
-		if backend == "" {
-			backend = defaults.Backend
-		}
-		if backend == "sidecar" {
-			entry.Model, entry.Endpoint, entry.APIKeyEnv = "", "", ""
-		}
-		if backend == "systemone" {
-			threshold := c.controlDecisions.MinConfidence(point)
-			entry.MinConfidence = &threshold
+func (c *Coordinator) runtimeControlCatalogConfig(name string, entry catalog.Entry, defaults settings.Config) (catalog.Entry, []catalog.ServiceOption, error) {
+	opts := []catalog.ServiceOption{catalog.WithRuntimeConfig(defaults)}
+	point := runtimeControlPoint(name)
+	if point == "" {
+		return entry, opts, nil
+	}
+	mergedControl := c.session.EffectiveControlDecisions()
+	pointCfg := mergedControl.Points[point]
+	if c.controlDecisions.Mode(point) == control.ModeActive {
+		opts = append(opts, catalog.WithDefaultBackend("systemone"))
+		if pointCfg.Mode == "" {
+			pointCfg.Mode = control.ModeActive
+			if mergedControl.Points == nil {
+				mergedControl.Points = make(map[control.Point]control.PointConfig)
+			}
+			mergedControl.Points[point] = pointCfg
 		}
 	}
-	return entry
+	if pointCfg.HasTransport() {
+		entry.Backend = pointCfg.Backend
+		entry.Model = pointCfg.Model
+		entry.Endpoint = pointCfg.Endpoint
+		entry.APIKeyEnv = pointCfg.APIKeyEnv
+		entry.Timeout = pointCfg.Timeout
+		if len(pointCfg.Sources) > 0 {
+			opts = append(opts, catalog.WithExplicitSources(map[string]map[string]string{name: pointCfg.Sources}))
+		}
+	}
+	transport, err := mergedControl.ResolvePointTransport(point, defaults)
+	if err != nil {
+		return catalog.Entry{}, nil, err
+	}
+	if transport.Backend == "systemone" {
+		threshold := c.controlDecisions.MinConfidence(point)
+		entry.MinConfidence = &threshold
+	}
+	return entry, opts, nil
+}
+
+func (c *Coordinator) decisionSidecarForModel(name string, generator *sidecar.Sidecar, model string) (*sidecar.Sidecar, error) {
+	if model == "" {
+		if generator != nil {
+			return generator, nil
+		}
+		if name == "runtime_guard" && c.AgentPool() != nil {
+			if guard := c.AgentPool().GuardSidecar(); guard != nil {
+				return guard, nil
+			}
+		}
+		if runtimeControlPoint(name) != "" && c.AgentPool() != nil {
+			if side := c.AgentPool().Sidecar(); side != nil {
+				return side, nil
+			}
+		}
+		return nil, fmt.Errorf("decision model unavailable")
+	}
+	if generator != nil && strings.EqualFold(generator.ModelID(), model) {
+		return generator, nil
+	}
+	if c.providerBoundaryReady() {
+		resolver := c.decisionSidecars
+		if resolver == nil {
+			resolver = &decisionSidecarResolver{defaultModel: c.sidecarModel}
+			resolver.bind(c)
+		}
+		return resolver.sidecarFor(model)
+	}
+	return nil, fmt.Errorf("decision model unavailable")
 }
 
 // Preserve the primitive's complete typed prompt through auxiliary admission.
@@ -299,7 +358,7 @@ func (c *Coordinator) validateDecisionRuntimeSnapshot() error {
 		return fmt.Errorf("decision_runtime_configuration_drift")
 	}
 	resolver := &decisionSidecarResolver{defaultModel: c.sidecarModel}
-	current, err := control.New(control.Merge(c.session.GlobalControlDecisions, c.session.Config.ControlDecisions).PolicyOnly(), utils.RedactSecrets, control.WithRuntimeConfig(shared), control.WithSidecarGenerator(resolver.generator))
+	current, err := control.New(c.session.EffectiveControlDecisions(), utils.RedactSecrets, control.WithRuntimeConfig(shared), control.WithSidecarGenerator(resolver.generator), control.WithPointSidecarModel(control.GuardReviewer, c.guardModel))
 	if err != nil {
 		return err
 	}

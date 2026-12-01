@@ -1260,6 +1260,7 @@ func parseTeamYMLWithAuthoring(teamDir string, vars map[string]string) (agent.Te
 		return cfg, DecisionAuthoringMetadata{}, err
 	}
 	if yc.ControlDecisions.HasTransport() {
+		authoringMetadata.DeprecatedControlTransport = true
 		hulog.Println("warning: team control-decisions transport is deprecated; use decision-runtime")
 	}
 	if _, err := catalog.New(yc.DecisionPrimitives, catalog.ValidationOnly(), catalog.WithRuntimeConfig(shared), catalog.AllowInheritedTransport()); err != nil {
@@ -1270,7 +1271,7 @@ func parseTeamYMLWithAuthoring(teamDir string, vars map[string]string) (agent.Te
 	if err := yc.ControlDecisions.Validate(); err != nil {
 		return cfg, DecisionAuthoringMetadata{}, err
 	}
-	cfg.ControlDecisions = yc.ControlDecisions.PolicyOnly()
+	cfg.ControlDecisions = yc.ControlDecisions.PolicyOnly().WithSource("team")
 	if err := yc.SemanticRetrieval.Validate(); err != nil {
 		return cfg, DecisionAuthoringMetadata{}, err
 	}

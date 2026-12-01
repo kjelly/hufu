@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -191,5 +193,57 @@ func TestFormatDryRunListsEachRoleTargetOnce(t *testing.T) {
 		if lines != 1 {
 			t.Errorf("%s %s appears on %d lines, want 1:\n%s", tt.label, tt.target, lines, output)
 		}
+	}
+}
+
+func TestLoadTeamDryRunShowsDecisionRuntimeAndPerPointOverrides(t *testing.T) {
+	const teamYAML = `name: decision-preview
+worker-model: ollama/fixture-worker
+coordinator-model: ollama/fixture-coordinator
+sidecar-model: ollama/team-sidecar
+control-decisions:
+  mode: active
+  points:
+    agent-matcher:
+      backend: sidecar
+      timeout: 6s
+    guard-reviewer:
+      min-confidence: 0.99
+`
+	const homeYAML = `decision-runtime:
+  systemone:
+    model: home-clef
+    endpoint: http://127.0.0.1:11434/v1/systemone
+    timeout: 20s
+`
+	tc, _ := loadDryRunFixtureTeam(t, "decision-preview", teamYAML, homeYAML, "")
+	result, err := tc.coordinator.DryRun(t.Context(), "preview")
+	if err != nil {
+		t.Fatalf("DryRun() error = %v", err)
+	}
+	if result.DecisionRuntime == nil || result.DecisionRuntime.Shared.Backend != "systemone" || result.DecisionRuntime.Shared.Model != "home-clef" {
+		t.Fatalf("DecisionRuntime = %#v", result.DecisionRuntime)
+	}
+	text := formatDryRun(result, tc.roleSources)
+	for _, want := range []string{
+		"─── Decision Runtime ───",
+		"Shared: backend=systemone model=home-clef",
+		"agent-matcher: mode=active backend=sidecar model=ollama/team-sidecar timeout=6s",
+		"guard-reviewer: mode=active min-confidence=0.99 backend=systemone model=home-clef",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("dry-run text missing %q:\n%s", want, text)
+		}
+	}
+	var jsonBuf bytes.Buffer
+	if err := writeDryRunJSON(&jsonBuf, result, tc.roleSources); err != nil {
+		t.Fatal(err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(jsonBuf.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload["decision_runtime"] == nil {
+		t.Fatalf("dry-run JSON missing decision_runtime: %s", jsonBuf.String())
 	}
 }

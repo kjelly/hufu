@@ -272,32 +272,29 @@ request 與 backend diagnostics。穩定的 exit code 可區分結果：`0` 已�
 
 ### Runtime control decisions
 
-hufu runtime 自己的四個決策點也可以改問 `systemone` decision model：
+Hufu 將共用的「推論連線設定」（`decision-runtime`）與「控制點決策政策」（`control-decisions`）分開。
 
-- agent matcher
-- unattended `ask_user` 選項
-- bash path reviewer
-- guard reviewer
-
-在 hufu.yaml 或 team.yaml 加上 `control-decisions:`：
+在 `hufu.yaml` 或 `team.yaml` 設定一次 `decision-runtime:`，所有 `runtime_*` 決策（包含 `runtime_browser_page`、`runtime_judge`、`runtime_plan_review` 與四個控制點）都會自動繼承：
 
 ```yaml
+decision-runtime:
+  backend: systemone    # systemone | sidecar（只設 systemone 欄位時會預設為 systemone）
+  systemone:
+    endpoint: http://gpu-host:11434/v1/systemone
+    model: nimble
+    timeout: 20s
+
 control-decisions:
-  endpoint: http://gpu-host:11434/v1/systemone
-  model: nimble
-  mode: shadow          # off（預設）| shadow | active
+  mode: active          # off（預設）| active；僅套用至四個控制點
   points:
     path-reviewer: {mode: active, min-confidence: 0.95}
+    agent-matcher: {backend: sidecar, timeout: 10s}   # 明確的 per-point 覆寫
 ```
 
-兩種模式：
-
-- `shadow`：與既有 sidecar 路徑並行執行，一律採用既有結果，只記錄兩者是否一致。
-- `active`：信心足夠才採用模型答案；信心不足時採用安全結果（例如 guard 直接 deny）；
-  模型失敗時退回既有路徑。
-
-改成 `active` 前，先用 `hufu inspect control-decisions` 或 report 的 Control Decisions
-區段檢查資料。詳見 [Runtime control decisions](docs/reference/control-decisions.md)。
+優先順序逐欄位解析為：
+`point / entry 明訂值 > team.yaml > ./hufu.yaml > ~/.config/hufu/hufu.yaml > 預設`。
+注意 `control-decisions.mode: active` **只**套用於四個控制點（`agent-matcher`、`ask-user`、`path-reviewer`、`guard-reviewer`），不會將其他 runtime 決策改用 `systemone`（共用 backend 由 `decision-runtime` 決定）。`active` 模式下信心不足或模型失敗皆採安全結果，不會再做第二次 sidecar fallback 推論（`shadow` 已退役並在載入時拒絕）。
+舊版頂層 `control-decisions` transport 欄位（`backend`、`model`、`endpoint`、`api-key-env`、`timeout`）仍保留相容讀取並發出棄用警告；同層與 `decision-runtime` 值衝突會直接拒絕。可用 `--dry-run`、`hufu team explain`、`hufu inspect control-decisions` 與 `--report` 檢視實際有效設定與來源。詳見 [Runtime control decisions](docs/reference/control-decisions.md)。
 
 ### 語意記憶檢索
 
@@ -664,10 +661,17 @@ model-list:
 sidecar-model: qwen3:1b          # 輕量模型，用於技能比對
 guard-model: qwen3:8b            # Guard / 審核用模型
 
-# === Runtime control decisions（systemone decision model）===
+# === Runtime 決策連線與控制點政策 ===
+decision-runtime:
+  backend: systemone              # systemone | sidecar（所有 runtime_* 決策共用）
+  systemone:
+    model: nimble                 # endpoint 預設 http://127.0.0.1:11434/v1/systemone
+    timeout: 20s
+
 control-decisions:
-  model: nimble                  # endpoint 預設 http://127.0.0.1:11434/v1/systemone
-  mode: shadow                   # off（預設）| shadow | active，可在 points: 逐點設定
+  mode: active                    # off（預設）| active，可在 points: 逐點覆寫
+  points:
+    path-reviewer: {mode: active, min-confidence: 0.95}
 
 # === Skills ===
 skills: code-review,git-commit  # 要包含的 skills

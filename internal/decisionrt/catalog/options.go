@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"fmt"
+	"maps"
 
 	"github.com/kjelly/hufu/internal/decisionrt"
 	"github.com/kjelly/hufu/internal/decisionrt/backend"
@@ -18,14 +19,36 @@ type GeneratorFactory func(model string) (sidecarbackend.Generator, error)
 type ServiceOption func(*options)
 
 type options struct {
-	generator      GeneratorFactory
-	validationOnly bool
-	defaults       settings.Config
-	allowInherited bool
+	generator       GeneratorFactory
+	validationOnly  bool
+	defaults        settings.Config
+	allowInherited  bool
+	defaultBackend  string
+	explicitSources map[string]map[string]string
 }
 
 func WithRuntimeConfig(config settings.Config) ServiceOption {
 	return func(o *options) { o.defaults = config.Clone() }
+}
+
+// WithDefaultBackend sets the fallback backend when neither an entry nor the
+// shared runtime configuration selects one.
+func WithDefaultBackend(backend string) ServiceOption {
+	return func(o *options) { o.defaultBackend = backend }
+}
+
+// WithExplicitSources supplies field provenance labels for explicit entry
+// overrides without modifying catalog.Entry's serialized contract.
+func WithExplicitSources(sources map[string]map[string]string) ServiceOption {
+	return func(o *options) {
+		if len(sources) == 0 {
+			return
+		}
+		o.explicitSources = make(map[string]map[string]string, len(sources))
+		for name, fields := range sources {
+			o.explicitSources[name] = maps.Clone(fields)
+		}
+	}
 }
 
 // AllowInheritedTransport is only for parsing a team before hufu.yaml has
