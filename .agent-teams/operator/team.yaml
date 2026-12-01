@@ -13,11 +13,10 @@ spec:
   # (docs/reference/decision-primitives.md).
   decision-primitives:
     step-risk:
-      # The entry pins its own System One model. The endpoint and api-key-env
-      # are inherited from decision-runtime.systemone in hufu.yaml, defaulting
-      # to http://127.0.0.1:11434/v1/systemone.
+      # min-confidence needs a backend that reports confidence, so the entry
+      # requires System One; model, endpoint, api-key-env and timeout come from
+      # decision-runtime.systemone in hufu.yaml.
       backend: systemone
-      model: nimble
       version: "1"
       kind: choice
       question: "Classify the risk of carrying out the plan step described in state.step."
@@ -32,8 +31,6 @@ spec:
           description: "Irreversibly deletes or overwrites data outside the working directory, or force-pushes."
       inputs: {step: string}
       agents: [executor]
-      # nimble needs about 11s on a cold start; the runtime allows at most 30s.
-      timeout: 20s
       min-confidence: 0.6
       max-calls: 200
       # The runtime enforces the executor's rule: after either answer the
