@@ -1,7 +1,8 @@
 package main
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
+	"strings"
 	"testing"
 )
 
@@ -63,30 +64,50 @@ func TestReviewGateRequiresHonestTestOutcomeCoverage(t *testing.T) {
 func TestReviewGateChecksSealedTimeoutAndEmptyScopeGaps(t *testing.T) {
 	schema, _ := contractSchema(t, "report-v3.json")
 	for _, tc := range []struct {
-		name, wire string
-		valid      bool
+		name, timeoutKind, gap string
+		exitCode               int
+		command, packages      []string
+		timedOut               bool
+		omitArtifactID         bool
+		wantGap, schemaValid   bool
 	}{
-		{"package deadline", `{"completed":false,"passed":false,"exit_code":1,"timed_out":true,"timeout_kind":"test","gap":"test_timeout_gap","command":["go","test"],"packages":["./target"],"diagnostic":"package deadline reached"}`, true},
-		{"command deadline", `{"completed":false,"passed":false,"exit_code":-1,"timed_out":true,"timeout_kind":"command","gap":"test_timeout_gap","command":["go","test"],"packages":["./target"],"diagnostic":"command deadline reached"}`, true},
-		{"preflight deadline", `{"completed":false,"passed":false,"exit_code":-1,"timed_out":true,"timeout_kind":"preflight","gap":"test_timeout_gap","command":[],"packages":["./target"],"diagnostic":"preflight deadline reached"}`, true},
-		{"preflight cannot claim executed command", `{"completed":false,"passed":false,"exit_code":-1,"timed_out":true,"timeout_kind":"preflight","gap":"test_timeout_gap","command":["go","test"],"packages":["./target"],"diagnostic":"preflight deadline reached"}`, false},
-		{"canceled caller", `{"completed":false,"passed":false,"exit_code":-1,"timed_out":true,"timeout_kind":"caller_deadline","gap":"test_timeout_gap","command":["go","test"],"packages":["./target"],"diagnostic":"caller canceled"}`, false},
-		{"external dependency", `{"completed":false,"passed":false,"exit_code":-1,"timed_out":false,"timeout_kind":"none","gap":"test_dependency_outside_snapshot","command":[],"packages":["./target"],"diagnostic":"local dependency outside snapshot"}`, true},
-		{"empty workset", `{"completed":false,"passed":false,"exit_code":-1,"timed_out":false,"timeout_kind":"none","gap":"test_scope_empty","command":[],"packages":[],"diagnostic":"no Go packages"}`, true},
-		{"unclassified skip", `{"completed":false,"passed":false,"exit_code":-1,"timed_out":false,"timeout_kind":"none","command":[],"packages":[],"diagnostic":"no Go packages"}`, false},
+		{name: "package deadline", timeoutKind: "test", gap: "test_timeout_gap", exitCode: 1, command: []string{"go", "test"}, packages: []string{"./target"}, timedOut: true, wantGap: true, schemaValid: true},
+		{name: "command deadline", timeoutKind: "command", gap: "test_timeout_gap", exitCode: -1, command: []string{"go", "test"}, packages: []string{"./target"}, timedOut: true, wantGap: true, schemaValid: true},
+		{name: "preflight deadline", timeoutKind: "preflight", gap: "test_timeout_gap", exitCode: -1, command: []string{}, packages: []string{"./target"}, timedOut: true, wantGap: true, schemaValid: true},
+		{name: "preflight cannot claim executed command", timeoutKind: "preflight", gap: "test_timeout_gap", exitCode: -1, command: []string{"go", "test"}, packages: []string{"./target"}, timedOut: true},
+		{name: "canceled caller", timeoutKind: "caller_deadline", gap: "test_timeout_gap", exitCode: -1, command: []string{"go", "test"}, packages: []string{"./target"}, timedOut: true},
+		{name: "external dependency", timeoutKind: "none", gap: "test_dependency_outside_snapshot", exitCode: -1, command: []string{}, packages: []string{"./target"}, wantGap: true, schemaValid: true},
+		{name: "empty workset", timeoutKind: "none", gap: "test_scope_empty", exitCode: -1, command: []string{}, packages: []string{}, wantGap: true, schemaValid: true},
+		{name: "unclassified skip", timeoutKind: "none", exitCode: -1, command: []string{}, packages: []string{}},
+		{name: "missing artifact ID", timeoutKind: "none", gap: "test_scope_empty", exitCode: -1, command: []string{}, packages: []string{}, omitArtifactID: true, wantGap: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			gap, err := verifyTestEvidence([]byte(tc.wire))
-			if tc.valid != (gap && err == nil) {
-				t.Fatalf("gap = %v, %v", gap, err)
+			fields := map[string]any{
+				"completed": false, "passed": false, "output_truncated": false,
+				"reviewed_revision": "frozen-head", "base_revision": "frozen-base",
+				"artifact_id": "tests-artifact", "artifact_sha256": strings.Repeat("a", 64),
+				"requested_input_hash": "sha256:" + strings.Repeat("b", 64),
+				"exit_code":            tc.exitCode, "timed_out": tc.timedOut, "timeout_kind": tc.timeoutKind,
+				"command": tc.command, "packages": tc.packages, "diagnostic": tc.name,
 			}
-			_, _, report := schemaFixture()
-			value := report["test_verification"].(map[string]any)
-			if err := json.Unmarshal([]byte(tc.wire), &value); err != nil {
+			if tc.gap != "" {
+				fields["gap"] = tc.gap
+			}
+			if tc.omitArtifactID {
+				delete(fields, "artifact_id")
+			}
+			wire := raw(t, fields)
+
+			gap, err := verifyTestEvidence(wire)
+			if gap != tc.wantGap || (err == nil) != tc.wantGap {
+				t.Fatalf("gate gap = %v, error = %v, want gap = %v", gap, err, tc.wantGap)
+			}
+			var value any
+			if err := json.Unmarshal(wire, &value); err != nil {
 				t.Fatal(err)
 			}
-			if err := schema.Properties["test_verification"].Validate(value); (err == nil) != tc.valid {
-				t.Fatalf("report schema disagrees with the review gate: %v", err)
+			if err := schema.Properties["test_verification"].Validate(value); (err == nil) != tc.schemaValid {
+				t.Fatalf("schema error = %v, want valid = %v", err, tc.schemaValid)
 			}
 		})
 	}

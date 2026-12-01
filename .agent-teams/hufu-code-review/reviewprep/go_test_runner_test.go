@@ -114,6 +114,81 @@ func TestSnapshotGoTestsSelectActiveDirectImportersAcrossModules(t *testing.T) {
 	}
 }
 
+func TestSnapshotGoTestsSelectModuleRootImporters(t *testing.T) {
+	for _, mode := range []string{"workspace_member", "module_replacement", "workspace_replacement"} {
+		t.Run(mode, func(t *testing.T) {
+			root := t.TempDir()
+			writeFile(t, filepath.Join(root, "target/go.mod"), "module example.test/target\n\ngo 1.22\n")
+			writeFile(t, filepath.Join(root, "target/target.go"), "package target\nconst Value = 42\n")
+			callerMod := "module example.test/caller\n\ngo 1.22\n"
+			importPath := "example.test/target"
+			switch mode {
+			case "workspace_member":
+				writeFile(t, filepath.Join(root, "go.work"), "go 1.22\nuse (\n./target\n./caller\n)\n")
+			case "module_replacement", "workspace_replacement":
+				importPath = "example.test/alias"
+				callerMod += "require example.test/alias v0.0.0\n"
+				if mode == "module_replacement" {
+					callerMod += "replace( // local root\n\"example.test/alias\" => \"../target\" // quoted arguments\n)\n"
+				} else {
+					writeFile(t, filepath.Join(root, "go.work"), "go 1.22\nuse ./caller\nreplace example.test/alias v0.0.0 => ./target//local root\n")
+				}
+			}
+			writeFile(t, filepath.Join(root, "caller/go.mod"), callerMod)
+			writeFile(t, filepath.Join(root, "caller/caller.go"), "package caller\nimport \""+importPath+"\"\nconst Value = target.Value\n")
+			writeFile(t, filepath.Join(root, "unrelated/go.mod"), "module example.test/unrelated\n\ngo 1.22\nreplace example.test/other => ../decoy\n")
+			writeFile(t, filepath.Join(root, "unrelated/other.go"), "package unrelated\nimport (\n_ \"fmt\"\n_ \"example.test/other\"\n)\n")
+			writeFile(t, filepath.Join(root, "decoy/go.mod"), "module example.test/decoy\n\ngo 1.22\n")
+
+			snapshot := &reviewSourceSnapshot{root: root, identity: &repositorySnapshotManifest{}}
+			plan, err := snapshot.planSnapshotGoTests([]string{"target/target.go"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(plan.importers) != 1 || len(plan.importers["caller"]) != 1 || len(plan.importers["caller"][importPath]) != 1 {
+				t.Fatalf("expected only caller of %s as candidate, got %v", importPath, plan.importers)
+			}
+			got, err := runSnapshotGoTests(t.Context(), snapshot, snapshotGoTestTargets{plan: plan}, nil, filepath.Join(t.TempDir(), "full.log"), defaultGoTestLimits())
+			if err != nil || !got.Completed || !got.Passed || !slices.Equal(got.Packages, []string{"./caller", "./target"}) {
+				t.Fatalf("Go test verification = %+v, error = %v", got, err)
+			}
+		})
+	}
+}
+
+func TestEmbeddedVerifierRunsModuleRootsWithLocalReplacement(t *testing.T) {
+	repo := newFixtureRepo(t)
+	writeFile(t, filepath.Join(repo, "target/go.mod"), "module example.test/target\n\ngo 1.22\n")
+	writeFile(t, filepath.Join(repo, "target/target.go"), "package target\nconst Value = 42\n")
+	writeFile(t, filepath.Join(repo, "caller/go.mod"), "module example.test/caller\n\ngo 1.22\nrequire example.test/alias v0.0.0\nreplace example.test/alias => \"../target\"\n")
+	writeFile(t, filepath.Join(repo, "caller/caller.go"), "package caller\nimport \"example.test/alias\"\nconst Value = target.Value\n")
+	commit(t, repo, "add module roots and a replacement", "2025-01-02T00:00:00Z")
+
+	config := verificationWithFrozenSnapshot(t, repo)
+	program, err := golangruntime.Prepare(".", ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := mustJSON(t, actionRequest{Type: "verify_review_tests", Payload: string(mustJSON(t, wireConfig{
+		Repository: repo, ArtifactRoot: config.ArtifactRoot, OutputDir: config.OutputDir, Scope: &config.Scope,
+	}))})
+	child, err := golangruntime.Execute(t.Context(), "", program, request, os.Environ(), 1<<20, 16<<10)
+	if err != nil {
+		t.Fatalf("embedded verifier: %v; stderr=%s", err, child.Stderr)
+	}
+	var result actionResult
+	if err := json.Unmarshal(child.Stdout, &result); err != nil {
+		t.Fatal(err)
+	}
+	var receipt goTestReceipt
+	if err := json.Unmarshal(mustJSON(t, result.Outputs["targeted_go_tests"]), &receipt); err != nil {
+		t.Fatal(err)
+	}
+	if !receipt.Completed || !receipt.Passed || !slices.Equal(receipt.Packages, []string{"./caller", "./target"}) {
+		t.Fatalf("embedded verification receipt = %+v", receipt)
+	}
+}
+
 func TestSnapshotGoTestsKeepDirectImportersInStandaloneModulesWithSamePath(t *testing.T) {
 	root := t.TempDir()
 	for _, module := range []string{"first", "second"} {
