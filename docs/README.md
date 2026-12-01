@@ -168,9 +168,6 @@ to re-create an abstraction that already exists in the runtime.
 
 ### Planning
 
-- [Hufu Web 持久化任務佇列與配額冷卻續行](implementation-plans/web-persistent-job-queue.md)
-  — SQLite 排程、取消、跨重啟續行與真實驗收。
-
 - [Agent runtime 功能補齊](implementation-plans/agent-runtime-completion.md) — 決策設定繼承、step 歸因、離線恢復回歸與跨 run economics 比較。
 
 - [Runtime result collection](implementation-plans/runtime-result-collection.md)
@@ -196,6 +193,9 @@ to re-create an abstraction that already exists in the runtime.
   work. It is not an implementation-state database.
 
 ## Archive
+
+- [Hufu Web 持久化任務佇列與配額冷卻續行](archive/implementation-plans/web-persistent-job-queue.md)
+  — 佇列、冷卻續行及兩筆 Ollama Cloud 真實驗收紀錄。
 
 - [Team YAML implementation record](implementation-plans/team-yaml-simplification.md)
   — completed coordinator lint correction, single-file presets, and inline

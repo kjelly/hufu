@@ -1,8 +1,8 @@
 # Hufu Web 持久化任務佇列與配額冷卻續行實作規格
 
-> Status: active
+> Status: historical
 > Authority: reference
-> Verified-Commit: `a5d4bbf76e938f268cc36d4bd07598cb14d4c3c0`（規格基準）
+> Verified-Commit: `76070f301956821917fdd396bc910e7f3e886a6f`
 > Supersedes: —
 > Superseded-By: —
 > 日期：2026-12-01
@@ -614,3 +614,21 @@ export HUFU_WEB_PASSWORD="$(openssl rand -hex 16)"
 WP0–WP3 的程式碼 `76070f30` 通過 §6.2 的全部檢查，包含 F01–F13、Web race、
 JavaScript 語法檢查、`mise run test`、`mise run vet` 與 `mise run lint`。
 最終全套測試重用未變更的 `internal/team` 套件結果，該套件先前以 1,774.603 秒通過。
+
+## WP4 有限範圍驗收
+
+驗收紀錄日期為 2026-12-01（UTC）。
+
+以獨立 `HUFU_STATE_HOME`、原有 Ollama Cloud 設定與 `hufu-code-review` 執行。時間序列共 134 筆，輪詢中 `running` 與 `cancelling` 合計至多一筆。
+
+| Job | Commit | 終端狀態 | Canonical outcome |
+|---|---|---|---|
+| A | `dce4d81d` | `finished` | `completed` |
+| B | `701f9c02` | `finished` | `blocked` |
+| C | `5309483f` | `cancelled` | — |
+
+B 在 A 的 canonical 回應保存後開始。C 在啟動前取消，沒有 invocation。A、B 的 outcome 與 `hufu results invocation` 一致，Web 結果 API 可讀取相同回應。SIGTERM 重啟後，三筆狀態、outcome 與 invocation 關聯保持一致。
+
+未觸發真實配額冷卻，該路徑只由 F09–F11 離線覆蓋。
+
+測試結束後停止 serve 並刪除隔離 state。
