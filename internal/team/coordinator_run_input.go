@@ -14,6 +14,13 @@ import (
 	"github.com/kjelly/hufu/internal/waitbudget"
 )
 
+// SetRunInputInvocationDir records the caller's directory before workspace selection.
+func (c *Coordinator) SetRunInputInvocationDir(dir string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.runInputInvocationDir = dir
+}
+
 func (c *Coordinator) SetRunInputAssignments(assignments []RunInputAssignment) {
 	if c == nil {
 		return
@@ -211,6 +218,16 @@ func (c *Coordinator) resolveRunInputCandidates(ctx context.Context, prompt stri
 		if err != nil {
 			return nil, err
 		}
+		if resolver.LookupSchema != nil {
+			assignment, matched, err := c.resolveLookupRunInput(ctx, prompt, explicit[definition.Name], definition, resolverProvider, schemaHash, runID, allowSemantic)
+			if err != nil {
+				return nil, err
+			}
+			if matched {
+				assignments = append(assignments, assignment)
+			}
+			continue
+		}
 		var semanticFailure error
 		if allowSemantic && resolver.Mode == runInputResolverModeSemanticJSON {
 			assignment, matched, err := c.resolveValidatedSemanticRunInput(ctx, prompt, explicit[definition.Name], definition, resolver, resolverProvider, schemaHash, runID)
@@ -279,15 +296,25 @@ func (c *Coordinator) callRunInputResolver(ctx context.Context, prompt string, e
 		Workspace: c.session.Workspace, Repository: c.projectDir, TeamName: c.session.Config.Name,
 		RunID: runID, TaskID: "<run-input:" + definition.Name + ">", Attempt: 1, ActionInvocationID: invocationID,
 	})
-	response, err := provider.ResolveRunInput(resolverCtx, RunInputResolverRequest{
+	request := RunInputResolverRequest{
 		Type: "resolve_run_input", InputName: definition.Name, Prompt: prompt,
 		ExplicitValue: slices.Clone(explicit), CandidateValue: slices.Clone(candidate), SchemaHash: schemaHash, ResolverID: resolver.ID,
-	})
+	}
+	if resolver.LookupSchema != nil {
+		c.mu.RLock()
+		request.InvocationDir = c.runInputInvocationDir
+		c.mu.RUnlock()
+		request.Preview = stage == "lookup-preview"
+	}
+	response, err := provider.ResolveRunInput(resolverCtx, request)
 	if err != nil {
 		return RunInputResolverResponse{}, fmt.Errorf("input_resolver_failed: %s: %w", definition.Name, err)
 	}
 	if err := validateRunInputResolverResponse(response); err != nil {
 		return RunInputResolverResponse{}, fmt.Errorf("input_resolver_failed: %s: %w", definition.Name, err)
+	}
+	if response.Status == "choices" && resolver.LookupSchema == nil {
+		return RunInputResolverResponse{}, fmt.Errorf("input_resolver_failed: %s: choices require a lookup schema", definition.Name)
 	}
 	return response, nil
 }
@@ -377,7 +404,7 @@ func (c *Coordinator) resolveValidatedSemanticRunInput(ctx context.Context, prom
 	}
 }
 
-func (c *Coordinator) resolveSemanticRunInputCandidate(ctx context.Context, prompt string, explicit json.RawMessage, definition RunInputDefinition, resolver *RunInputResolverSpec, schemaHash string, previous json.RawMessage, diagnostic string) semanticRunInputCandidate {
+func (c *Coordinator) resolveSemanticRunInputCandidate(ctx context.Context, prompt string, explicit json.RawMessage, definition RunInputDefinition, resolver *RunInputResolverSpec, schemaHash string, previous json.RawMessage, diagnostic string, choices ...SemanticRunInputChoice) semanticRunInputCandidate {
 	semanticResolver := c.semanticRunInputResolver()
 	if semanticResolver == nil {
 		return semanticRunInputCandidate{status: "no_match"}
@@ -385,7 +412,7 @@ func (c *Coordinator) resolveSemanticRunInputCandidate(ctx context.Context, prom
 	request := SemanticRunInputRequest{
 		InputName: definition.Name, Prompt: prompt, Schema: definition.Schema, SchemaHash: schemaHash,
 		ResolverID: resolver.ID, ExplicitValue: slices.Clone(explicit), Guidance: resolver.SemanticGuidance,
-		PreviousValue: slices.Clone(previous), Diagnostic: diagnostic,
+		PreviousValue: slices.Clone(previous), Diagnostic: diagnostic, LookupChoices: choices,
 	}
 	request.Attempt = 1
 	raw, err := resolveSemanticRunInputOnce(ctx, semanticResolver, resolver, request)

@@ -430,7 +430,8 @@ type backendSemaphoreState struct {
 }
 
 type Coordinator struct {
-	mediaAdmissionGate chan struct{}
+	runInputInvocationDir string
+	mediaAdmissionGate    chan struct{}
 	// recoveryBranch selects a read-only source without checking it out.
 	recoveryBranch       string
 	historicalTaskReader HistoricalTaskReader

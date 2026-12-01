@@ -460,3 +460,60 @@ func TestSemanticRunInputResumeReusesFrozenSnapshotWithoutCallingLLM(t *testing.
 		t.Fatalf("resume snapshot = %#v, want frozen snapshot %q", got, snapshot.SnapshotHash)
 	}
 }
+
+func TestRunInputLookupValidatesChoices(t *testing.T) {
+	t.Parallel()
+	valid := RunInputLookupChoice{Value: json.RawMessage(`"urn:catalog:7"`), Label: "Catalog entry seven"}
+	other := RunInputLookupChoice{Value: json.RawMessage(`"urn:catalog:9"`), Label: "Catalog entry nine"}
+	for _, test := range []struct {
+		name, selection, want, diagnostic string
+		choices                           []RunInputLookupChoice
+	}{
+		{name: "valid choice", selection: "2", want: `"urn:catalog:9"`, choices: []RunInputLookupChoice{valid, other}},
+		{name: "duplicate choices", choices: []RunInputLookupChoice{valid, valid}, diagnostic: "invalid or duplicate lookup choice"},
+		{name: "wrong value type", choices: []RunInputLookupChoice{{Value: json.RawMessage(`7`), Label: "Number"}}, diagnostic: "invalid or duplicate lookup choice"},
+		{name: "no choices", diagnostic: "invalid lookup choices envelope"},
+		{name: "label too long", choices: []RunInputLookupChoice{{Value: valid.Value, Label: strings.Repeat("x", maxRunInputChoiceLabelBytes+1)}}, diagnostic: "invalid lookup choice"},
+		{name: "unresolved", selection: "null", choices: []RunInputLookupChoice{valid, other}, diagnostic: "input_ambiguous: catalog.item"},
+		{name: "outside bounds", selection: "3", choices: []RunInputLookupChoice{valid, other}, diagnostic: "input_invalid: catalog.item"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			c := newTestCoordinator(t)
+			c.session.RunInputDefinitions = []RunInputDefinition{{
+				Name: "catalog.item", Schema: RunInputSchema{Type: "string"}, Required: true,
+				Resolver: &RunInputResolverSpec{
+					ID: "catalog-v1", Capability: "find-item", Type: "find_item",
+					Mode: runInputResolverModeSemanticJSON, Source: "invocation_prompt", SideEffect: "none", Timeout: 10,
+					LookupSchema: &RunInputSchema{Type: "integer"},
+				},
+			}}
+			provider := &testRunInputResolverProvider{response: RunInputResolverResponse{
+				Status: "choices", ResolverVersion: "1", Choices: test.choices,
+			}}
+			c.session.ProviderRegistry = NewProviderRegistry()
+			c.session.ProviderRegistry.Register("find-item", provider)
+			model := &recordingSemanticRunInputResolver{values: []json.RawMessage{json.RawMessage("7"), json.RawMessage(test.selection)}}
+			c.SetSemanticRunInputResolver(model)
+			assignments, err := c.resolveRunInputCandidates(t.Context(), "Find a catalog item", nil, "catalog-run", true)
+			if len(provider.requests) != 1 || string(provider.requests[0].CandidateValue) != "7" {
+				t.Fatalf("lookup calls = %#v, want one schema-validated intent", provider.requests)
+			}
+			if test.selection == "" && len(model.requests) != 1 {
+				t.Fatalf("invalid adapter results reached model selection: %#v", model.requests)
+			}
+			if test.diagnostic != "" {
+				if err == nil || !strings.Contains(err.Error(), test.diagnostic) || len(assignments) != 0 {
+					t.Fatalf("resolution = %#v, %v, want %q and no assignment", assignments, err, test.diagnostic)
+				}
+				return
+			}
+			if err != nil || len(assignments) != 1 || string(assignments[0].RawValue) != test.want {
+				t.Fatalf("resolution = %#v, %v, want %s", assignments, err, test.want)
+			}
+			if len(model.requests) != 2 || len(model.requests[1].LookupChoices) != 2 ||
+				model.requests[1].LookupChoices[1].Label != other.Label {
+				t.Fatalf("selection data = %#v", model.requests)
+			}
+		})
+	}
+}

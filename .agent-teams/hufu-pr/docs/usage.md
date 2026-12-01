@@ -1,7 +1,6 @@
 # GitHub pull request tasks
 
-`hufu-pr` takes a GitHub.com PR URL or a repository-qualified number and one
-read-only task. It needs a configured model and `gh` on PATH with access to
+`hufu-pr` takes one pull request target and one read-only task. It needs a configured model and `gh` on PATH with access to
 that repository. The target can be outside the project where Hufu is running.
 
 ```bash
@@ -11,7 +10,24 @@ hufu run --team hufu-pr --new "Review https://github.com/kjelly/hufu/pull/51"
 hufu run --team hufu-pr --new "Assess whether kjelly/hufu#51 is ready to merge"
 ```
 
-Codex can also provide a structured target. The `action` values are
+From a GitHub checkout, you can also use a PR number, part of a title, or a
+description. Hufu uses the GitHub.com fetch remotes visible from the original
+invocation directory. When they identify one repository, that repository
+supplies the scope. An explicitly named repository or URL takes precedence.
+
+```bash
+hufu run --team hufu-pr --new '審查 PR #62'
+hufu run --team hufu-pr --new '審查標題提到 race integration 的 PR'
+hufu run --team hufu-pr --new '審查把全規模案例移到獨立 CI 工作的那個 PR'
+```
+
+Title and description requests search PR titles and bodies in the selected
+repository. If the search cannot identify one clear match, the run stops
+before evidence collection. When candidates are available, the diagnostic
+lists their numbers, titles, and URLs so you can rerun with an explicit target.
+
+A structured target supplied with `--input` or `--input-file` takes precedence
+over the prompt. The `action` values are
 `summarize`, `triage_ci`, `review`, and `assess_readiness`.
 
 ```bash
