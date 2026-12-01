@@ -18,8 +18,9 @@ team 維護者定義有限答案與授權；一般模式的 agent 只提供宣�
 ```yaml
 decision-primitives:
   request_size:
+    # 只寫與共用 decision-runtime 不同的欄位；endpoint、api-key-env 沿用
+    # decision-runtime.systemone，未設定時為 http://127.0.0.1:11434/v1/systemone。
     backend: systemone
-    endpoint: http://127.0.0.1:11434/v1/systemone
     model: nimble
     version: "1"
     kind: choice

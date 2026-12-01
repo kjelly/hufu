@@ -2,7 +2,7 @@
 
 > Status: active
 > Authority: reference
-> Verified-Commit: — (working tree; transport inheritance changes pending validation)
+> Verified-Commit: a5d4bbf7
 > Supersedes: —
 > Superseded-By: —
 

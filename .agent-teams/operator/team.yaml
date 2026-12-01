@@ -9,16 +9,14 @@ spec:
   timeout: 1800
   temperature: "0.2"
   max-tokens: "4096"
-  # The System One decision endpoint; override per machine with a hufu.yaml
-  # `vars:` entry or --var systemone_endpoint=...
-  vars:
-    systemone_endpoint: http://127.0.0.1:11434/v1/systemone
   # Bounded helper decisions the executor asks before acting
   # (docs/reference/decision-primitives.md).
   decision-primitives:
     step-risk:
+      # The entry pins its own System One model. The endpoint and api-key-env
+      # are inherited from decision-runtime.systemone in hufu.yaml, defaulting
+      # to http://127.0.0.1:11434/v1/systemone.
       backend: systemone
-      endpoint: "{@ .systemone_endpoint @}"
       model: nimble
       version: "1"
       kind: choice
