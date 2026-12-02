@@ -46,7 +46,8 @@ func collectionTurnLimit(receipt *ExecutionReceipt) (int, error) {
 		}
 		if bound == nil || grant.RunID == "" || grant.BranchID != bound.BranchID || grant.TranscriptRef != receipt.TranscriptRef ||
 			grant.Model != "" || grant.AfterAttempts < 0 || grant.AfterAttempts > checkpoint.TurnsUsed ||
-			(grant.AdditionalAttempts != 0 && grant.AdditionalAttempts != 2) {
+			(grant.AdditionalAttempts != 0 && grant.AdditionalAttempts != 2 &&
+				(grant.AdditionalAttempts != 1 || grant.Recovery == nil || grant.Recovery.OutputLimit == nil)) {
 			return 0, errResultCollectionStale
 		}
 		if grant.Recovery != nil {
@@ -231,10 +232,6 @@ func collectionRejectionDigest(raw []byte) (string, error) {
 		}
 	}
 	return sha256HexBytes(raw), nil
-}
-
-func (c *Coordinator) recordCollectionResponse(ctx context.Context, expected *ResultCollectionCheckpoint, response []byte) (*ResultCollectionCheckpoint, error) {
-	return c.recordCollectionResponseUsage(ctx, expected, response, ExecutionUsage{}, nil)
 }
 
 func (c *Coordinator) blockResultCollection(ctx context.Context, expected *ResultCollectionCheckpoint, reason RepairFailureReason) (*ResultCollectionCheckpoint, error) {

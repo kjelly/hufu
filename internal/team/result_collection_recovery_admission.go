@@ -233,6 +233,9 @@ func (c *Coordinator) assessRecoveryClaims(ctx context.Context, item *TodoItem, 
 	if blob.ResponseIssue != nil && !check("response_envelope_sources", c.validateRejectedCollectionResponseSources(ctx, cp, work, compiled, blob, true)) {
 		return
 	}
+	if kind == "response" && c.assessCollectionOutputLimit(ctx, a, work, compiled, blob, check) {
+		return
+	}
 	raw := blob.Data
 	frame, framed := collectionResponseFrame(raw)
 	if blob.ResponseIssue == nil && (len(bytes.TrimSpace(raw)) == 0 || framed && len(frame) == 0) {

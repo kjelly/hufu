@@ -68,6 +68,11 @@ func requiredRecoveryProofChecks(a *ResultCollectionRecoveryAssessment) map[stri
 	if a.ValidatorRevision >= 4 {
 		required["workflow_recovery"] = false
 	}
+	if a.OutputLimit != nil {
+		for _, code := range []string{collectionOutputLimitCheck, "claims_integrity", "required_artifact_reads", "output_limit_request", "output_limit_lineage"} {
+			required[code] = false
+		}
+	}
 	if a.MaxOutputTokens != 0 {
 		required["collector_output_limit"] = false
 	}

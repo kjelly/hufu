@@ -149,7 +149,7 @@ func (c *Coordinator) putCollectionBlob(ctx context.Context, checkpoint *ResultC
 }
 
 func (c *Coordinator) putCollectionBlobRecord(ctx context.Context, checkpoint *ResultCollectionCheckpoint, kind string, data []byte, issue *agent.StructuredResponseIssue, normalization *resultNormalization) (*ResultCollectionRef, error) {
-	body, limit, err := encodeCollectionBlob(checkpoint, kind, data, issue, normalization)
+	body, limit, err := encodeCollectionBlob(checkpoint, resultCollectionBlob{Kind: kind, Data: data, ResponseIssue: issue, Normalization: normalization})
 	if err != nil {
 		return nil, err
 	}
@@ -160,15 +160,11 @@ func (c *Coordinator) putCollectionBlobRecord(ctx context.Context, checkpoint *R
 	return &ref, nil
 }
 
-func encodeCollectionBlob(checkpoint *ResultCollectionCheckpoint, kind string, data []byte, issue *agent.StructuredResponseIssue, normalization *resultNormalization) ([]byte, int, error) {
-	if issue != nil {
-		if kind != "response" {
-			return nil, 0, fmt.Errorf("response issue requires response evidence")
-		}
-		if err := issue.Validate(); err != nil {
-			return nil, 0, err
-		}
+func encodeCollectionBlob(checkpoint *ResultCollectionCheckpoint, blob resultCollectionBlob) ([]byte, int, error) {
+	if err := validateCollectionResponseMetadata(&blob); err != nil {
+		return nil, 0, err
 	}
+	kind, data := blob.Kind, blob.Data
 	limit := resultCollectionResponseMaxBytes
 	if kind == "request" {
 		limit = resultCollectionWorkMaxBytes
@@ -187,7 +183,7 @@ func encodeCollectionBlob(checkpoint *ResultCollectionCheckpoint, kind string, d
 		redacted = []byte(utils.RedactSecrets(string(data)))
 	case "claims":
 		redacted = data
-		if normalization == nil {
+		if blob.Normalization == nil {
 			redacted = []byte(utils.RedactSecrets(string(data)))
 		}
 	case "accepted", "request":
@@ -197,7 +193,13 @@ func encodeCollectionBlob(checkpoint *ResultCollectionCheckpoint, kind string, d
 	default:
 		return nil, 0, fmt.Errorf("unknown result collection blob kind %q", kind)
 	}
-	body, err := json.Marshal(resultCollectionBlob{ResponseIssue: issue, ResponseRedacted: kind == "response" && !bytes.Equal(redacted, data), Normalization: normalization, Version: resultCollectionVersion, WorkSHA256: checkpoint.Work.SHA256, InvocationID: checkpoint.InvocationID, InvocationRunID: checkpoint.InvocationRunID, Kind: kind, Data: redacted}, json.Deterministic(true))
+	blob.Version = resultCollectionVersion
+	blob.WorkSHA256 = checkpoint.Work.SHA256
+	blob.InvocationID = checkpoint.InvocationID
+	blob.InvocationRunID = checkpoint.InvocationRunID
+	blob.ResponseRedacted = kind == "response" && !bytes.Equal(redacted, data)
+	blob.Data = redacted
+	body, err := json.Marshal(blob, json.Deterministic(true))
 	return body, limit * 2, err
 }
 
@@ -235,16 +237,21 @@ func decodeCollectionBlob(checkpoint *ResultCollectionCheckpoint, kind string, b
 	if blob.Version != resultCollectionVersion || blob.WorkSHA256 != checkpoint.Work.SHA256 || blob.InvocationID != checkpoint.InvocationID || blob.InvocationRunID != checkpoint.InvocationRunID || blob.Kind != kind || len(blob.Data) > limit {
 		return nil, fmt.Errorf("result collection %s binding mismatch: %w", kind, errResultCollectionStale)
 	}
-	if blob.ResponseIssue != nil {
-		if kind != "response" {
-			return nil, fmt.Errorf("response issue requires response evidence")
-		}
-		if err := blob.ResponseIssue.Validate(); err != nil {
-			return nil, err
-		}
+	if err := validateCollectionResponseMetadata(&blob); err != nil {
+		return nil, err
 	}
 	if blob.Normalization != nil && kind != "claims" {
 		return nil, fmt.Errorf("normalization requires prepared claims evidence")
 	}
 	return &blob, nil
+}
+
+func validateCollectionResponseMetadata(blob *resultCollectionBlob) error {
+	if (blob.OutputLimited != nil || blob.ResponseIssue != nil || blob.ResponseRedacted) && blob.Kind != "response" {
+		return fmt.Errorf("response metadata requires response evidence")
+	}
+	if blob.ResponseIssue != nil {
+		return blob.ResponseIssue.Validate()
+	}
+	return nil
 }

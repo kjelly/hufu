@@ -1425,6 +1425,17 @@ the saved grant binding, not a new decision from current sources. Collector
 repairs retain the original target, settled verdicts and complete source payloads;
 source limitations remain in their source records and result summary.
 
+A text collector that stops at its output limit with incomplete JSON preserves
+the response and reports `collection_output_limit`. A complete JSON object goes
+through ordinary admission. To use the remaining collector turn, preview
+`--repair-result <task-id> --repair-max-tokens <higher-limit> --dry-run` and use
+the same higher limit for the authorized repair. For older checkpoints that
+already spent both turns, Hufu can grant one additional turn if the final
+response is incomplete, its recorded output-token delta equals the limit in
+its sealed request, and the original work and sources still verify. The
+explicit grant retains both consumed turns and cannot authorize another
+higher-limit attempt if the repair fails.
+
 This recovery path excludes isolated and fanout work, and cannot change policy,
 contracts or execution targets. Source-dependent payloads with unverifiable shape,
 missing frozen evidence, any nonempty assumption checks or memory-attribution

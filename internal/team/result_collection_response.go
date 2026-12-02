@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json/v2"
 	"fmt"
-
-	"github.com/kjelly/hufu/internal/agent"
 )
 
 type returnedCollectionResponse struct {
@@ -26,12 +24,13 @@ func (c *Coordinator) collectionResponseDocument(checkpoint *ResultCollectionChe
 	return "result-collection-response:" + digest, digest, err
 }
 
-func (c *Coordinator) recordCollectionResponseUsage(ctx context.Context, expected *ResultCollectionCheckpoint, response []byte, usage ExecutionUsage, issue *agent.StructuredResponseIssue) (*ResultCollectionCheckpoint, error) {
+func (c *Coordinator) recordReturnedCollectionResponse(ctx context.Context, expected *ResultCollectionCheckpoint, response resultCollectionBlob, usage ExecutionUsage) (*ResultCollectionCheckpoint, error) {
 	name, digest, err := c.collectionResponseDocument(expected)
 	if err != nil || expected.InvocationRunID != c.executionRunID {
 		return nil, errResultCollectionStale
 	}
-	body, limit, err := encodeCollectionBlob(expected, "response", response, issue, nil)
+	response.Kind = "response"
+	body, limit, err := encodeCollectionBlob(expected, response)
 	if err != nil {
 		return nil, rejectLocalResult(RepairFailureInvalidSchema, err)
 	}

@@ -23,6 +23,7 @@ const (
 	resultCollectionWorkMaxBytes                              = 32 << 20
 	repairFailureCollectionUnavailable    RepairFailureReason = "collection_unavailable"
 	repairFailureCollectionBudget         RepairFailureReason = "collection_budget_exhausted"
+	repairFailureCollectionOutputLimit    RepairFailureReason = "collection_output_limit"
 )
 
 // collectionDurationFormat encodes VerificationResult.Duration as the integer
@@ -121,6 +122,7 @@ type resultCollectionWork struct {
 type resultCollectionBlob struct {
 	Normalization    *resultNormalization           `json:"normalization,omitempty"`
 	ResponseIssue    *agent.StructuredResponseIssue `json:"response_issue,omitempty"`
+	OutputLimited    *bool                          `json:"output_limited,omitempty"`
 	ResponseRedacted bool                           `json:"response_redacted,omitempty"`
 	Version          int                            `json:"version"`
 	WorkSHA256       string                         `json:"work_sha256"`

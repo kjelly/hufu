@@ -272,13 +272,12 @@ func (c *Coordinator) executeFrozenCollectionTurn(ctx, invocation context.Contex
 		return nil, c.collectionFailure(ctx, prior, localResultRejectionReason(rejectNormalizationRecoveryRead(err)), err)
 	}
 	response, usage, err := c.runCollectionInvocation(invocation, def, checkpoint, request)
-	var responseIssue *agent.StructuredResponseIssue
 	if errors.Is(err, errCollectionToolCall) {
 		// Preserve rejected SDK arguments and the diagnostic as evidence.
 		if failure, ok := errors.AsType[*agent.StructuredResponseError](err); ok {
-			response, responseIssue = failure.Arguments, new(failure.Issue)
+			response.Data, response.ResponseIssue = []byte(failure.Arguments), new(failure.Issue)
 		} else {
-			response += "\ncollector_response_invalid: " + err.Error()
+			response.Data = append(response.Data, "\ncollector_response_invalid: "+err.Error()...)
 		}
 		err = nil
 	}
@@ -291,16 +290,16 @@ func (c *Coordinator) executeFrozenCollectionTurn(ctx, invocation context.Contex
 		}
 		return nil, c.collectionFailure(ctx, checkpoint, repairFailureCollectionUnavailable, err)
 	}
-	received, err := c.recordCollectionResponseUsage(ctx, checkpoint, []byte(response), usage, responseIssue)
+	received, err := c.recordReturnedCollectionResponse(ctx, checkpoint, response, usage)
 	if err != nil {
 		return nil, c.collectionFailure(ctx, checkpoint, localResultRejectionReason(rejectNormalizationRecoveryRead(err)), err)
 	}
 	return received, nil
 }
 
-func (c *Coordinator) runCollectionInvocation(ctx context.Context, def *agent.AgentDef, checkpoint *ResultCollectionCheckpoint, request frozenCollectionRequest) (string, ExecutionUsage, error) {
+func (c *Coordinator) runCollectionInvocation(ctx context.Context, def *agent.AgentDef, checkpoint *ResultCollectionCheckpoint, request frozenCollectionRequest) (resultCollectionBlob, ExecutionUsage, error) {
 	if err := ctx.Err(); err != nil {
-		return "", ExecutionUsage{}, err
+		return resultCollectionBlob{}, ExecutionUsage{}, err
 	}
 	// Collection can inherit a coordinator or another worker's context. Bind
 	// observations and provider failures to the sealed work's execution target,
@@ -311,24 +310,24 @@ func (c *Coordinator) runCollectionInvocation(ctx context.Context, def *agent.Ag
 	collector.Generation = request.Generation
 	backend, target, err := c.gatedAgentBackendForTarget(checkpoint.ExecutionTarget)
 	if err != nil {
-		return "", ExecutionUsage{}, err
+		return resultCollectionBlob{}, ExecutionUsage{}, err
 	}
 	semaphore, err := c.executionBackendSemaphore(target)
 	if err != nil {
-		return "", ExecutionUsage{}, err
+		return resultCollectionBlob{}, ExecutionUsage{}, err
 	}
 	slot, err := acquireSem(ctx, semaphore)
 	if err != nil {
-		return "", ExecutionUsage{}, err
+		return resultCollectionBlob{}, ExecutionUsage{}, err
 	}
 	defer slot.release()
 	provider, err := backend.AgentProvider(ctx, target)
 	if err != nil {
-		return "", ExecutionUsage{}, err
+		return resultCollectionBlob{}, ExecutionUsage{}, err
 	}
 	invocation, ok := providerBoundInvocationContextFromContext(ctx, request.Model)
 	if !ok {
-		return "", ExecutionUsage{}, fmt.Errorf("collector has no bound provider context")
+		return resultCollectionBlob{}, ExecutionUsage{}, fmt.Errorf("collector has no bound provider context")
 	}
 	team := c.session.Config
 	team.Generation = request.TeamGeneration
@@ -347,7 +346,7 @@ func (c *Coordinator) runCollectionInvocation(ctx context.Context, def *agent.Ag
 	ag, err := c.createGatedAgent(ctx, provider, agent.AgentConfig{Def: collector, TeamConfig: &team,
 		WorkDir: c.projectDir, MaxSteps: 1, InvocationModelID: request.Model, AdmissionContext: invocation.AdmissionContext, StructuredResponse: response}, nil)
 	if err != nil {
-		return "", ExecutionUsage{}, err
+		return resultCollectionBlob{}, ExecutionUsage{}, err
 	}
 	timing := &taskTiming{}
 	timing.reset()
@@ -356,5 +355,9 @@ func (c *Coordinator) runCollectionInvocation(ctx context.Context, def *agent.Ag
 	if errors.Is(err, agent.ErrStructuredResponseTool) {
 		err = fmt.Errorf("%w: %w", errCollectionToolCall, err)
 	}
-	return output, usageFromSteps(steps), err
+	returned := resultCollectionBlob{Data: []byte(output)}
+	if channel == agent.CollectorResponseTextJSON && len(steps) > 0 {
+		returned.OutputLimited = new(stalledAtOutputLimit(steps))
+	}
+	return returned, usageFromSteps(steps), err
 }

@@ -60,7 +60,7 @@ func validateResultRepairTarget(item *TodoItem) error {
 			}
 		}
 		switch reason {
-		case RepairFailureInvalidSchema, RepairFailureResultMissing, repairFailurePreparation, repairFailureCollectionUnavailable, repairFailureCollectionBudget:
+		case RepairFailureInvalidSchema, RepairFailureResultMissing, repairFailurePreparation, repairFailureCollectionUnavailable, repairFailureCollectionBudget, repairFailureCollectionOutputLimit:
 			return nil
 		case RepairFailureCommit:
 			return nil

@@ -137,6 +137,66 @@ func TestResultCollectionResponseChannelsPreserveAdmissionAndBudget(t *testing.T
 	}
 }
 
+func TestResultCollectionDistinguishesOutputLimitFromInvalidClaims(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		body   string
+		finish string
+		reason RepairFailureReason
+		calls  int32
+	}{
+		{name: "empty at limit", finish: "length", reason: "collection_output_limit", calls: 1},
+		{name: "partial at limit", body: `{"status":"success","summary":"saved`, finish: "length", reason: "collection_output_limit", calls: 1},
+		{name: "partial without limit", body: `{"status":"success","summary":"saved`, finish: "stop", reason: RepairFailureInvalidSchema, calls: 2},
+		{name: "complete invalid at limit", body: `{"status":"invented"}`, finish: "length", reason: RepairFailureInvalidSchema, calls: 2},
+		{name: "complete valid at limit", body: `{"status":"success","summary":"saved report"}`, finish: "length", calls: 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/chat/completions" {
+					_, _ = fmt.Fprint(w, `{"model":"test","parameters":"num_ctx 131072","capabilities":["completion","tools"]}`)
+					return
+				}
+				calls.Add(1)
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = fmt.Fprintf(w, `data: {"id":"collector","object":"chat.completion.chunk","created":1,"model":"test","choices":[{"index":0,"delta":{"role":"assistant","content":%q},"finish_reason":null}]}`+"\n\n", test.body)
+				_, _ = fmt.Fprintf(w, `data: {"id":"collector","object":"chat.completion.chunk","created":1,"model":"test","choices":[{"index":0,"delta":{},"finish_reason":%q}]}`+"\n\ndata: [DONE]\n\n", test.finish)
+			}))
+			t.Cleanup(server.Close)
+			c, item, ctx, receipt := resultCollectionProviderFixture(t, server.URL+"/v1", true, func(c *Coordinator) {
+				c.session.Config.CollectorResponseChannel = agent.CollectorResponseTextJSON
+			})
+			worker := scriptWorker(textTurn("must not repeat work"))
+			c.workerAgentOverride = worker
+			err := c.collectReturnedWork(ctx, c.session.Agents[item.Agent], receipt, "saved report", "original task")
+			if test.reason == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if failure, ok := errors.AsType[*resultCollectionFailure](err); !ok || failure.Reason != test.reason {
+				t.Errorf("collector failure = %v, want %q", err, test.reason)
+			}
+			if calls.Load() != test.calls || worker.Calls() != 0 {
+				t.Fatalf("collector calls = %d, want %d, worker calls = %d", calls.Load(), test.calls, worker.Calls())
+			}
+			before := currentResultCollection(c.todoItemByID(item.ID))
+			reopened := reopenRecoveryCoordinator(t, c)
+			item = reopened.todoItemByID(item.ID)
+			after := currentResultCollection(item)
+			if !sameCanonicalEvidence(before, after) || after.TurnsUsed != int(test.calls) {
+				t.Fatal("replay changed the collection checkpoint or budget")
+			}
+			if test.reason == "" {
+				accepted, err := reopened.acceptedCollectionResult(t.Context(), item, after)
+				if err != nil || accepted.Summary != "saved report" {
+					t.Fatalf("canonical admission after replay: %v", err)
+				}
+			}
+		})
+	}
+}
+
 func TestResultCollectionStreamWhitespace(t *testing.T) {
 	const claimsPrefix = `{"status":`
 	const claimsSuffix = `"success","summary":"saved report"}`

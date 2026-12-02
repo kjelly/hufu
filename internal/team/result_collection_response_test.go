@@ -1,6 +1,7 @@
 package team
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -14,6 +15,14 @@ import (
 	"charm.land/fantasy"
 	"github.com/kjelly/hufu/internal/agent"
 )
+
+func (c *Coordinator) recordCollectionResponse(ctx context.Context, expected *ResultCollectionCheckpoint, response []byte) (*ResultCollectionCheckpoint, error) {
+	return c.recordCollectionResponseUsage(ctx, expected, response, ExecutionUsage{}, nil)
+}
+
+func (c *Coordinator) recordCollectionResponseUsage(ctx context.Context, expected *ResultCollectionCheckpoint, response []byte, usage ExecutionUsage, issue *agent.StructuredResponseIssue) (*ResultCollectionCheckpoint, error) {
+	return c.recordReturnedCollectionResponse(ctx, expected, resultCollectionBlob{Data: response, ResponseIssue: issue}, usage)
+}
 
 const collectionReferenceSchema = `{
 	"type":"object","required":["references"],

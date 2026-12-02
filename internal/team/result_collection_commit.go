@@ -161,6 +161,10 @@ func (c *Coordinator) prepareCollectionClaims(ctx context.Context, expected *Res
 				return nil, sourceErr
 			}
 		}
+		if response.OutputLimited != nil && *response.OutputLimited && incompleteCollectionJSON(response.Data) &&
+			(localResultRejectionReason(err) == RepairFailureInvalidSchema || localResultRejectionReason(err) == RepairFailureResultMissing) {
+			return nil, rejectLocalResult(repairFailureCollectionOutputLimit, errors.New(collectionOutputLimitDiagnostic))
+		}
 		return nil, err
 	}
 	var normalization *resultNormalization

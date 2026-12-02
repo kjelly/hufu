@@ -231,6 +231,9 @@ func collectionRepairDiagnostic(receipt *ExecutionReceipt, runID string, sourceR
 	var diagnostic string
 	for _, grant := range collectionRepairGrants(receipt) {
 		if grant.Recovery != nil && (grant.RunID == runID || grant.Recovery == sourceRecollection) {
+			if grant.Recovery.OutputLimit != nil {
+				diagnostic += collectionOutputLimitDiagnostic + "\n"
+			}
 			for _, check := range grant.Recovery.Checks {
 				if !check.Passed {
 					diagnostic += check.Diagnostic + "\n"
