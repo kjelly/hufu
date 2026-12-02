@@ -161,11 +161,7 @@ func (c *Coordinator) prepareCollectionClaims(ctx context.Context, expected *Res
 				return nil, sourceErr
 			}
 		}
-		if response.OutputLimited != nil && *response.OutputLimited && incompleteCollectionJSON(response.Data) &&
-			(localResultRejectionReason(err) == RepairFailureInvalidSchema || localResultRejectionReason(err) == RepairFailureResultMissing) {
-			return nil, rejectLocalResult(repairFailureCollectionOutputLimit, errors.New(collectionOutputLimitDiagnostic))
-		}
-		return nil, err
+		return nil, classifyCollectionClaimsError(response, err)
 	}
 	var normalization *resultNormalization
 	if ref != nil && ref.Normalizer != "" && hasNormalizerDraft(modelNormalizerDraft(input)) {
@@ -192,6 +188,18 @@ func (c *Coordinator) prepareCollectionClaims(ctx context.Context, expected *Res
 		return nil, rejectNormalizationRecoveryRead(err)
 	}
 	return next, nil
+}
+
+func classifyCollectionClaimsError(response *resultCollectionBlob, err error) error {
+	if response.OutputLimited == nil || !*response.OutputLimited || !incompleteCollectionJSON(response.Data) {
+		return err
+	}
+	switch localResultRejectionReason(err) {
+	case RepairFailureInvalidSchema, RepairFailureResultMissing:
+		return rejectLocalResult(repairFailureCollectionOutputLimit, errors.New(collectionOutputLimitDiagnostic))
+	default:
+		return err
+	}
 }
 
 // Prepared claims must still match the output sealed for their original
