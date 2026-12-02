@@ -64,6 +64,9 @@ func (c *Coordinator) resumeCollectedTask(ctx context.Context, task TaskDef, ite
 	if checkpoint == nil {
 		return "", errResultCollectionStale
 	}
+	if limit := CollectionOutputRepairLimit(item); limit != 0 && !selectsCollectionOutputRepair(ctx, item.ID, limit) {
+		return "", fmt.Errorf("task %s requires --repair-result %s --repair-max-tokens %d to continue its authorized collector correction", item.ID, item.ID, limit)
+	}
 	defer func(requestCtx context.Context) {
 		if returnErr != nil {
 			if localCollectionCommitOnly(requestCtx) && (context.Cause(requestCtx) != nil ||

@@ -255,7 +255,8 @@ func collectionCanReserveBlockedTurn(ctx context.Context, receipt *ExecutionRece
 		return true
 	}
 	resuming, _ := ctx.Value(sessionResumeKey{}).(bool)
-	return resuming && pendingCollectionOutputLimitGrant(receipt, checkpoint)
+	grant := collectionOutputLimitGrant(receipt, checkpoint)
+	return resuming && grant != nil && selectsCollectionOutputRepair(ctx, checkpoint.TaskID, grant.Recovery.MaxOutputTokens)
 }
 
 func collectionGrantedForRun(receipt *ExecutionReceipt, runID string) bool {

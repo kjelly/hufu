@@ -173,46 +173,66 @@ func (c *Coordinator) assessCollectionOutputLimit(ctx context.Context, a *Result
 	return true
 }
 
-// Restart can spend an already published grant only while the projected
-// checkpoint is exactly one revision past the authorized response. Reservation
-// advances both the revision and turns consumed before any provider call.
-func pendingCollectionOutputLimitGrant(receipt *ExecutionReceipt, cp *ResultCollectionCheckpoint) bool {
-	if cp.State != ResultCollectionBlocked || cp.TurnsUsed+1 != cp.TurnLimit {
-		return false
-	}
+// An exact durable grant can be continued across invocations. A reservation
+// consumes its turn before the provider call, including if no response survives.
+func collectionOutputLimitGrant(receipt *ExecutionReceipt, cp *ResultCollectionCheckpoint) *ResultRepairGrant {
 	grants := collectionRepairGrants(receipt)
 	if len(grants) != 1 {
-		return false
+		return nil
 	}
 	grant := grants[0]
 	recovery := grant.Recovery
-	if recovery == nil || recovery.OutputLimit == nil || recovery.Checkpoint == nil ||
-		grant.BranchID != cp.BranchID || grant.AfterAttempts != cp.TurnsUsed {
-		return false
+	if recovery == nil || recovery.OutputLimit == nil || recovery.Checkpoint == nil || grant.BranchID != cp.BranchID ||
+		cp.TurnLimit != grant.AfterAttempts+1 || cp.Work != recovery.Checkpoint.Work {
+		return nil
 	}
 	original := recovery.Checkpoint
-	return cp.Revision == original.Revision+1 && cp.Work == original.Work &&
-		cp.FailureReason == original.FailureReason && sameCollectionResponse(cp, original)
-}
-
-// PendingCollectionOutputLimit returns the ceiling of an unused durable grant.
-func PendingCollectionOutputLimit(item *TodoItem) int {
-	cp := currentResultCollection(item)
-	if cp == nil || item.Status != TaskProtocolIncomplete || !pendingCollectionOutputLimitGrant(item.ExecutionReceipt, cp) {
-		return 0
+	switch cp.State {
+	case ResultCollectionBlocked:
+		if cp.TurnsUsed != grant.AfterAttempts || cp.Revision != original.Revision+1 ||
+			cp.FailureReason != original.FailureReason || !sameCollectionResponse(cp, original) {
+			return nil
+		}
+	case ResultCollectionInFlight, ResultCollectionReceived, ResultCollectionPrepared, ResultCollectionCommitted:
+		if cp.TurnsUsed != cp.TurnLimit || cp.Revision <= original.Revision+1 || cp.InvocationID == original.InvocationID {
+			return nil
+		}
+	default:
+		return nil
 	}
-	return collectionRepairGrants(item.ExecutionReceipt)[0].Recovery.MaxOutputTokens
+	return &grant
 }
 
-func (c *Coordinator) validatePendingCollectionOutputLimit(ctx context.Context, item *TodoItem) error {
+func pendingCollectionOutputLimitGrant(receipt *ExecutionReceipt, cp *ResultCollectionCheckpoint) bool {
+	return cp.State == ResultCollectionBlocked && collectionOutputLimitGrant(receipt, cp) != nil
+}
+
+// CollectionOutputRepairLimit identifies an interrupted, already authorized
+// collector correction. The runtime verifies its complete evidence before use.
+func CollectionOutputRepairLimit(item *TodoItem) int {
+	cp := currentResultCollection(item)
+	if cp != nil && (item.Status == TaskProtocolIncomplete || item.Status == TaskVerifying) {
+		if grant := collectionOutputLimitGrant(item.ExecutionReceipt, cp); grant != nil {
+			return grant.Recovery.MaxOutputTokens
+		}
+	}
+	return 0
+}
+
+func selectsCollectionOutputRepair(ctx context.Context, taskID string, limit int) bool {
+	selected, _ := ctx.Value(resultOnlyRepairKey{}).(string)
 	maxTokens, _ := ctx.Value(resultRepairMaxOutputKey{}).(int)
 	model, _ := ctx.Value(resultRepairModelKey{}).(string)
-	if maxTokens == 0 || maxTokens != PendingCollectionOutputLimit(item) || model != "" || len(selectedAcceptedReferences(ctx)) != 0 {
-		return fmt.Errorf("resume the pending collector correction with its original output limit and target")
+	return limit > 0 && selected == taskID && maxTokens == limit && model == "" && len(selectedAcceptedReferences(ctx)) == 0
+}
+
+func (c *Coordinator) validateCollectionOutputRepairContinuation(ctx context.Context, item *TodoItem) error {
+	if item == nil || !selectsCollectionOutputRepair(ctx, item.ID, CollectionOutputRepairLimit(item)) {
+		return fmt.Errorf("resume the authorized collector correction with its original output limit and target")
 	}
 	cp := currentResultCollection(item)
-	grant := collectionRepairGrants(item.ExecutionReceipt)[0]
-	if err := validateStoredRecoveryGrant(grant, cp); err != nil {
+	grant := collectionOutputLimitGrant(item.ExecutionReceipt, cp)
+	if err := validateStoredRecoveryGrant(*grant, cp); err != nil {
 		return err
 	}
 	work, err := c.loadCollectionWork(ctx, item, cp)
@@ -223,13 +243,22 @@ func (c *Coordinator) validatePendingCollectionOutputLimit(ctx context.Context, 
 	if err != nil {
 		return err
 	}
-	if _, err := c.collectionRestorationRequest(ctx, cp); err != nil {
+	request, err := c.collectionRestorationRequest(ctx, cp)
+	if err != nil {
 		return err
 	}
-	if _, err := c.readCollectionBlobRecord(ctx, cp, "response", cp.Response); err != nil {
+	if cp.State != ResultCollectionBlocked && request.Generation.MaxTokens != strconv.Itoa(grant.Recovery.MaxOutputTokens) {
+		return errResultCollectionStale
+	}
+	if cp.State == ResultCollectionInFlight {
+		returned, err := c.readReturnedCollectionResponse(cp)
+		if err == nil && returned == nil {
+			return fmt.Errorf("collector correction already reserved its only turn and has no durable response")
+		}
 		return err
 	}
-	return ctx.Err()
+	_, err = c.readCollectionBlobRecord(ctx, cp, "response", cp.Response)
+	return err
 }
 
 func validCollectionOutputLimitRecovery(a *ResultCollectionRecoveryAssessment) bool {

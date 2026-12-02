@@ -1432,8 +1432,10 @@ through ordinary admission. Preview one higher-limit correction with
 `--repair-result <task-id> --repair-max-tokens <higher-limit> --dry-run`. Older
 checkpoints can also qualify when the incomplete final response's recorded
 output-token delta equals the limit in its sealed request. The original work
-and sources must still verify. Restart can use a durable grant that has yet to
-reserve the correction. Reservation spends that turn before the provider call.
+and sources must still verify. After interruption, use the same task and
+output limit to continue the grant. Reservation spends the turn before the
+provider call. A saved response can continue through admission and verification
+without another collector call. A lost response does not refund the turn.
 
 This recovery path excludes isolated and fanout work, and cannot change policy,
 contracts or execution targets. Source-dependent payloads with unverifiable shape,

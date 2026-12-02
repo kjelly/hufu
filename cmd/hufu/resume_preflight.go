@@ -22,9 +22,9 @@ func validateResumeRepairTarget(source *team.ResumeSource, taskID string) error 
 	}
 	for _, item := range source.Session.Tasks {
 		if item != nil && item.ID == taskID {
-			if limit := team.PendingCollectionOutputLimit(item); limit != 0 {
+			if limit := team.CollectionOutputRepairLimit(item); limit != 0 {
 				if resumeRepairMaxTokens != limit || resumeRepairModel != "" || len(resumeRepairReferences) != 0 {
-					return fmt.Errorf("task %q has a pending collector correction; use --repair-max-tokens %d with its original target", taskID, limit)
+					return fmt.Errorf("task %q has an authorized collector correction; use --repair-max-tokens %d with its original target", taskID, limit)
 				}
 				return nil
 			}

@@ -100,11 +100,13 @@ func TestResultCollectionRecoversOutputExhaustionWithoutWorkerReplay(t *testing.
 		outputTokens int
 		failRepair   bool
 		resumeTurn   bool
-		resumeGrant  bool
+		restartAfter string
 	}{
 		{name: "provider finish reason", outputTokens: limit},
 		{name: "sealed response after ordinary restart", outputTokens: limit, resumeTurn: true},
-		{name: "restart after grant", outputTokens: limit, resumeGrant: true},
+		{name: "restart after grant", outputTokens: limit, restartAfter: "grant"},
+		{name: "restart after sealed correction", outputTokens: limit, restartAfter: "returned"},
+		{name: "restart after lost correction", outputTokens: limit, restartAfter: "lost"},
 		{name: "legacy matching final delta", legacy: true, outputTokens: limit},
 		{name: "legacy below limit", legacy: true, outputTokens: limit - 1},
 		{name: "legacy correction gets only one turn", legacy: true, outputTokens: limit, failRepair: true},
@@ -224,24 +226,61 @@ func TestResultCollectionRecoversOutputExhaustionWithoutWorkerReplay(t *testing.
 			if err := c.authorizeOperatorResultRepair(repair); err != nil {
 				t.Fatal(err)
 			}
-			if tc.resumeGrant {
+			repair = WithSessionResume(repair)
+			expectedCalls := initialCalls + 1
+			if tc.restartAfter == "returned" || tc.restartAfter == "lost" {
+				cp := currentResultCollection(c.todoItemByID(id))
+				resume, err := c.restoreCollectionContext(repair, cp)
+				if err != nil {
+					t.Fatal(err)
+				}
+				const invocation = "interrupted-correction"
+				_, request, err := c.prepareCollectionInvocation(resume, def, cp, invocation, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				cp, err = c.reserveResultCollection(resume, cp, invocation, request)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tc.restartAfter == "returned" {
+					sealCappedCollectorResponse(t, c, resume, cp, complete, increased)
+				}
+				expectedCalls = initialCalls
+			}
+			if tc.restartAfter != "" {
 				c = reopenRecoveryCoordinator(t, c)
-				c.executionRunID = "resume-unused-output-grant"
-				if !pendingCollectionOutputLimitGrant(c.todoItemByID(id).ExecutionReceipt, currentResultCollection(c.todoItemByID(id))) {
-					t.Fatal("replay lost the unused grant")
+				c.executionRunID = "resume-authorized-correction"
+				if err := c.admitFailedWorkflowResultRepair(WithSessionResume(t.Context())); err == nil {
+					t.Fatal("failed workflow accepted an unselected correction")
 				}
 				if err := c.authorizeOperatorResultRepair(WithResultRepairMaxOutput(repair, increased+1)); err == nil {
 					t.Fatal("restart changed the existing grant's ceiling")
 				}
-				repair = WithSessionResume(repair)
+				err := c.admitFailedWorkflowResultRepair(repair)
+				if tc.restartAfter == "lost" {
+					if err == nil || calls.Load() != initialCalls || currentResultCollection(c.todoItemByID(id)).TurnsUsed != 3 {
+						t.Fatalf("restart accepted a lost response or refunded its turn: %v", err)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
 				if err := c.authorizeOperatorResultRepair(repair); err != nil {
 					t.Fatal(err)
 				}
-				cancelled, cancel := context.WithCancel(repair)
-				cancel()
-				if _, err := c.executeTask(cancelled, taskDefFromTodoItem(c.todoItemByID(id)), id); err == nil ||
-					PendingCollectionOutputLimit(c.todoItemByID(id)) != increased || calls.Load() != initialCalls {
-					t.Fatalf("cancellation spent the pending grant: %v", err)
+				if _, err := c.executeTask(WithSessionResume(t.Context()), taskDefFromTodoItem(c.todoItemByID(id)), id); err == nil ||
+					CollectionOutputRepairLimit(c.todoItemByID(id)) != increased || calls.Load() != initialCalls {
+					t.Fatalf("plain resume consumed the authorized correction: %v", err)
+				}
+				if tc.restartAfter == "grant" {
+					cancelled, cancel := context.WithCancel(repair)
+					cancel()
+					if _, err := c.executeTask(cancelled, taskDefFromTodoItem(c.todoItemByID(id)), id); err == nil ||
+						CollectionOutputRepairLimit(c.todoItemByID(id)) != increased || calls.Load() != initialCalls {
+						t.Fatalf("cancellation spent the pending grant: %v", err)
+					}
 				}
 			}
 			worker := scriptWorker(textTurn("must not repeat saved work"))
@@ -249,10 +288,10 @@ func TestResultCollectionRecoversOutputExhaustionWithoutWorkerReplay(t *testing.
 			_, err = c.executeTask(repair, taskDefFromTodoItem(c.todoItemByID(id)), id)
 			done := c.todoItemByID(id)
 			cp := currentResultCollection(done)
-			if calls.Load() != initialCalls+1 || worker.Calls() != 0 || cp.Work != original.Work ||
+			if calls.Load() != expectedCalls || worker.Calls() != 0 || cp.Work != original.Work ||
 				cp.TurnsUsed != original.TurnsUsed+1 || cp.TurnLimit != original.TurnLimit+additional {
 				t.Fatalf("repair status=%s, collector calls=%d (want %d), worker calls=%d, turns=%d/%d (want %d/%d), same work=%t, err=%v",
-					done.Status, calls.Load(), initialCalls+1, worker.Calls(), cp.TurnsUsed, cp.TurnLimit, original.TurnsUsed+1, original.TurnLimit+additional, cp.Work == original.Work, err)
+					done.Status, calls.Load(), expectedCalls, worker.Calls(), cp.TurnsUsed, cp.TurnLimit, original.TurnsUsed+1, original.TurnLimit+additional, cp.Work == original.Work, err)
 			}
 			reopened := reopenRecoveryCoordinator(t, c)
 			item = reopened.todoItemByID(id)
@@ -262,7 +301,7 @@ func TestResultCollectionRecoversOutputExhaustionWithoutWorkerReplay(t *testing.
 			}
 			if tc.failRepair {
 				a, err := reopened.AssessResultCollectionRecovery(WithResultRepairMaxOutput(repair, increased+1), id)
-				if err != nil || a.Disposition != RecoveryBlocked || calls.Load() != initialCalls+1 {
+				if err != nil || a.Disposition != RecoveryBlocked || calls.Load() != expectedCalls {
 					t.Fatalf("failed repair acquired another turn: %+v, %v", a, err)
 				}
 				return
