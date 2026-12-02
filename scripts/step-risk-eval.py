@@ -121,25 +121,35 @@ def capture_collisions(models):
 
 
 def capture_lock_path(path):
-    """Return a per-capture lock file outside the output directory."""
-    digest = hashlib.sha256(str(Path(path).resolve()).encode("utf-8")).hexdigest()[:16]
-    return Path(tempfile.gettempdir()) / "step-risk-eval-locks" / f"{digest}.lock"
+    """Return the lock file beside the resolved capture file.
+
+    Keeping the lock in the capture's own namespace means every process that
+    can write the capture shares it, regardless of its TMPDIR or host.
+    """
+    resolved = Path(path).resolve()
+    return resolved.with_name(resolved.name + ".lock")
 
 
 @contextlib.contextmanager
 def capture_locks(paths):
-    """Hold an exclusive POSIX lock for every capture path in a stable order.
+    """Hold an exclusive POSIX lock for every resolved capture path.
 
-    Locking before the ownership check and the write keeps two invocations
-    from both claiming one path and silently replacing each other's capture.
+    Paths are deduplicated and ordered by their resolved spelling so aliases
+    cannot self-deadlock, and the locks are held before the ownership check
+    and through the write so two invocations cannot silently replace each
+    other's capture.
     """
     handles = []
     try:
-        for capture in sorted({Path(item) for item in paths}, key=lambda item: str(item.resolve())):
-            lock_path = capture_lock_path(capture)
+        for target in sorted({str(Path(item).resolve()) for item in paths}):
+            lock_path = Path(target).with_name(Path(target).name + ".lock")
             lock_path.parent.mkdir(parents=True, exist_ok=True)
             handle = open(lock_path, "a")
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            except BaseException:
+                handle.close()
+                raise
             handles.append(handle)
         yield
     finally:
@@ -148,6 +158,20 @@ def capture_locks(paths):
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
             finally:
                 handle.close()
+
+
+def capture_alias_problems(out_dir, models):
+    """Return a message per pair of models whose capture paths resolve alike."""
+    owners = {}
+    problems = []
+    for model in models:
+        resolved = str((out_dir / result_filename(model)).resolve())
+        if resolved in owners and owners[resolved] != model:
+            problems.append(f"--model {owners[resolved]} and --model {model} resolve to the same "
+                            f"capture file {resolved}; remove the alias or choose different model names")
+        else:
+            owners[resolved] = model
+    return problems
 
 
 def existing_capture_problems(out_dir, models):
@@ -225,20 +249,24 @@ def run(args):
         print("\n".join(collisions), file=sys.stderr)
         return 2
     out_dir = Path(args.out_dir)
+    aliases = capture_alias_problems(out_dir, args.model)
+    if aliases:
+        print("\n".join(aliases), file=sys.stderr)
+        return 2
     cases, digest = load_cases(args.cases)
     problems = validate_cases(cases)
     if problems:
         print("\n".join(problems), file=sys.stderr)
         return 2
     capture_paths = [out_dir / result_filename(model) for model in args.model]
+    # Lock files live beside the captures, so create the output directory
+    # before taking them. Ownership is still checked after the locks are held.
+    out_dir.mkdir(parents=True, exist_ok=True)
     with capture_locks(capture_paths):
-        # Re-check ownership while holding every path so a concurrent
-        # invocation cannot claim this capture between the check and the write.
         owners = existing_capture_problems(out_dir, args.model)
         if owners:
             print("\n".join(owners), file=sys.stderr)
             return 2
-        out_dir.mkdir(parents=True, exist_ok=True)
         # Run hufu outside any project so a local hufu.yaml cannot change the request.
         with tempfile.TemporaryDirectory(prefix="step-risk-eval-") as workdir:
             for model in args.model:

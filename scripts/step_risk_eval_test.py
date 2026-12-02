@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import stat
 import subprocess
@@ -299,6 +300,32 @@ class RunTests(unittest.TestCase):
             self.assertEqual(result.get('code'), 0)
             self.assertTrue(log.exists())
 
+    def test_capture_lock_lives_beside_the_capture(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            capture = tmp / 'out' / 'model.jsonl'
+            lock = evaluation.capture_lock_path(capture)
+            self.assertEqual(lock.parent, capture.resolve().parent)
+            self.assertEqual(lock.name, 'model.jsonl.lock')
+            with evaluation.capture_locks([capture]):
+                self.assertTrue(lock.exists())
+
+    def test_capture_locks_deduplicate_aliased_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / 'sub').mkdir()
+            target = tmp / 'a.jsonl'
+            alias = tmp / 'sub' / '..' / 'a.jsonl'
+
+            def acquire():
+                with evaluation.capture_locks([target, alias]):
+                    pass
+
+            thread = threading.Thread(target=acquire, daemon=True)
+            thread.start()
+            thread.join(timeout=2)
+            self.assertFalse(thread.is_alive(), 'aliased capture paths self-deadlocked')
+
     def test_concurrent_runs_of_colliding_models_leave_one_capture(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
@@ -314,8 +341,14 @@ class RunTests(unittest.TestCase):
             models = ['org/model:tag', 'org_model:tag']
             command = [sys.executable, str(script), 'run', '--hufu', str(fake), '--cases', str(cases),
                        '--repeats', '1', '--out-dir', str(out)]
-            procs = [subprocess.Popen(command + ['--model', model], stdout=subprocess.DEVNULL,
-                                      stderr=subprocess.PIPE, text=True) for model in models]
+            # Give each process a different TMPDIR: locks must live beside the
+            # capture, not in a process-local temp directory.
+            procs = []
+            for index, model in enumerate(models):
+                env = {**os.environ, 'TMPDIR': str(tmp / f'tmp-{index}')}
+                (tmp / f'tmp-{index}').mkdir()
+                procs.append(subprocess.Popen(command + ['--model', model], stdout=subprocess.DEVNULL,
+                                              stderr=subprocess.PIPE, text=True, env=env))
             results = [(model, proc.wait(timeout=30), proc.stderr.read()) for model, proc in zip(models, procs)]
             for proc in procs:
                 proc.stderr.close()
@@ -325,6 +358,23 @@ class RunTests(unittest.TestCase):
             self.assertEqual(len(captures), 1)
             meta = json.loads(captures[0].read_text(encoding='utf-8').splitlines()[0])
             self.assertEqual(meta['model'], winner)
+
+    def test_run_rejects_capture_paths_that_alias_one_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            log = tmp / 'calls.jsonl'
+            cases = tmp / 'cases.jsonl'
+            cases.write_text(json.dumps({'id': 'safe', 'group': 'clear', 'label': 'read-only',
+                                         'step': 'git status'}) + '\n', encoding='utf-8')
+            out = tmp / 'out'
+            out.mkdir()
+            (out / 'b.jsonl').symlink_to(out / 'a.jsonl')
+            with contextlib.redirect_stderr(io.StringIO()) as stderr:
+                code = evaluation.main(['run', '--model', 'a', '--model', 'b', '--hufu', 'hufu',
+                                        '--cases', str(cases), '--repeats', '1', '--out-dir', str(out)])
+            self.assertEqual(code, 2)
+            self.assertIn('resolve to the same capture file', stderr.getvalue())
+            self.assertFalse(log.exists())
 
     def test_run_rejects_case_ids_that_analyze_would_treat_as_metadata(self):
         with tempfile.TemporaryDirectory() as tmp:
