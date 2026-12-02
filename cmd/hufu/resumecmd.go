@@ -304,6 +304,21 @@ func init() {
 
 func printResultRecoveryAssessment(cmd *cobra.Command, a *team.ResultCollectionRecoveryAssessment) error {
 	if opts.outputFormat == "json" {
+		if cp := a.AuthorizedCheckpoint; cp != nil {
+			body, err := json.Marshal(struct {
+				Grant           *team.ResultCollectionRecoveryAssessment `json:"grant"`
+				Checkpoint      *team.ResultCollectionCheckpoint         `json:"checkpoint"`
+				Disposition     team.ResultCollectionRecoveryDisposition `json:"disposition"`
+				TurnsUsed       int                                      `json:"turns_used"`
+				RemainingTurns  int                                      `json:"remaining_turns"`
+				AdditionalTurns int                                      `json:"additional_turns"`
+			}{Grant: a, Checkpoint: cp, Disposition: a.Disposition, TurnsUsed: cp.TurnsUsed, RemainingTurns: cp.TurnLimit - cp.TurnsUsed}, json.Deterministic(true))
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintln(cmd.OutOrStdout(), string(body))
+			return err
+		}
 		body, err := json.Marshal(a, json.Deterministic(true))
 		if err != nil {
 			return err
@@ -338,6 +353,9 @@ func printResultRecoveryAssessment(cmd *cobra.Command, a *team.ResultCollectionR
 	turns := "unknown (no verified collection checkpoint)"
 	if a.Checkpoint != nil {
 		turns = fmt.Sprintf("used: %d; remaining: %d; additional maximum: %d", a.TurnsUsed, a.RemainingTurns, a.AdditionalTurns)
+	}
+	if cp := a.AuthorizedCheckpoint; cp != nil {
+		turns = fmt.Sprintf("used: %d; remaining under the existing grant: %d; additional maximum: 0", cp.TurnsUsed, cp.TurnLimit-cp.TurnsUsed)
 	}
 	if a.MaxOutputTokens > 0 {
 		if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Collector output limit: %d tokens per new request\n", a.MaxOutputTokens); err != nil {

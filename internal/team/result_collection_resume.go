@@ -78,8 +78,7 @@ func (c *Coordinator) resumeCollectedTask(ctx context.Context, task TaskDef, ite
 			if context.Cause(requestCtx) != nil &&
 				(errors.Is(returnErr, context.Canceled) || errors.Is(returnErr, context.DeadlineExceeded)) {
 				current := c.todoItemByID(item.ID)
-				cp := currentResultCollection(current)
-				if cp != nil && pendingCollectionOutputLimitGrant(collectionReceipt(current, cp), cp) {
+				if CollectionOutputRepairLimit(current) != 0 {
 					return
 				}
 			}

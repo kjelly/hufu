@@ -65,7 +65,10 @@ type ResultCollectionRecoveryAssessment struct {
 	ArrayRestoration      *ResultCollectionArrayRestoration   `json:"array_restoration,omitempty"`
 	OutputLimit           *collectionOutputLimitProof         `json:"output_limit,omitempty"`
 	Fingerprint           string                              `json:"fingerprint"`
-	preparedArrayClaims   []byte
+	// Preview-only progress for a previously issued grant. The saved
+	// assessment still describes the event that originally authorized it.
+	AuthorizedCheckpoint *ResultCollectionCheckpoint `json:"-"`
+	preparedArrayClaims  []byte
 }
 
 func (a *ResultCollectionRecoveryAssessment) requirePreparedLocalCommit(check func(string, error) bool) {
@@ -501,8 +504,11 @@ func (c *Coordinator) AssessResumeResultCollection(ctx context.Context, source *
 		if err := c.validateResumeSources(ctx); err != nil {
 			return nil, err
 		}
-		grant := collectionOutputLimitGrant(item.ExecutionReceipt, currentResultCollection(item))
-		return cloneRecoveryAssessment(grant.Recovery), nil
+		cp := currentResultCollection(item)
+		grant := collectionOutputLimitGrant(item.ExecutionReceipt, cp)
+		assessment := cloneRecoveryAssessment(grant.Recovery)
+		assessment.AuthorizedCheckpoint = cp
+		return assessment, nil
 	}
 	if HasPendingLocalResultRestoration(item) {
 		ctx = WithSessionResume(WithResultOnlyRepair(ctx, taskID))

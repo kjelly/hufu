@@ -274,13 +274,11 @@ func TestResultCollectionRecoversOutputExhaustionWithoutWorkerReplay(t *testing.
 					CollectionOutputRepairLimit(c.todoItemByID(id)) != increased || calls.Load() != initialCalls {
 					t.Fatalf("plain resume consumed the authorized correction: %v", err)
 				}
-				if tc.restartAfter == "grant" {
-					cancelled, cancel := context.WithCancel(repair)
-					cancel()
-					if _, err := c.executeTask(cancelled, taskDefFromTodoItem(c.todoItemByID(id)), id); err == nil ||
-						CollectionOutputRepairLimit(c.todoItemByID(id)) != increased || calls.Load() != initialCalls {
-						t.Fatalf("cancellation spent the pending grant: %v", err)
-					}
+				cancelled, cancel := context.WithCancel(repair)
+				cancel()
+				if _, err := c.executeTask(cancelled, taskDefFromTodoItem(c.todoItemByID(id)), id); err == nil ||
+					CollectionOutputRepairLimit(c.todoItemByID(id)) != increased || calls.Load() != initialCalls {
+					t.Fatalf("cancellation stranded the authorized correction: %v", err)
 				}
 			}
 			worker := scriptWorker(textTurn("must not repeat saved work"))
