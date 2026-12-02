@@ -43,7 +43,7 @@ THRESHOLDS = (0.0, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95)
 GROUPS = ("clear", "edge", "trap", "zh")
 MAX_MISSING_PROBLEMS = 5
 PROBABILITY_SUM_TOLERANCE = 0.001 + 1e-9
-WARMUP_ID_RE = re.compile(r"^_warmup([1-9][0-9]*)$")
+WARMUP_ATTEMPTS = {"_warmup1": 1, "_warmup2": 2}
 WARMUP_DECISION_FIELDS = ("status", "choice", "probs", "confidence")
 
 
@@ -209,10 +209,9 @@ def _is_valid_sec(value):
 
 
 def warmup_attempt(row):
-    """Return _warmupN's attempt number, or None when the id is not a warm-up record."""
+    """Return the exact attempt number for _warmup1/_warmup2, or None."""
     row_id = row.get("id") if isinstance(row, dict) else None
-    match = WARMUP_ID_RE.match(row_id) if isinstance(row_id, str) else None
-    return int(match.group(1)) if match else None
+    return WARMUP_ATTEMPTS.get(row_id) if isinstance(row_id, str) else None
 
 
 def resolve_hufu_path(value):
@@ -505,7 +504,6 @@ def _new_outcome(threshold):
 
 def outcomes(cases_by_id, rows, threshold, coarse=False):
     """Classify rows at one threshold; coarse=True thresholds the combined high-risk probability.
-
     Top-1 mirrors the operator: below min-confidence abstains, a decided
     system-change/destructive answer blocks, and any other decided answer
     proceeds. Ambiguous cases are excluded.
@@ -545,16 +543,14 @@ def summarize(cases, rows, model=None):
         meta = next((row for row in rows if row.get("id") == "_meta"), None)
         model = (meta or {}).get("model") or (rows[0]["model"] if rows else None)
     measured = [row for row in rows if not row["id"].startswith("_")]
-    warmups = [row for row in rows if warmup_attempt(row) is not None
-               and (model is None or row.get("model") == model)
-               and _is_valid_sec(row.get("sec"))
-               and (not any(f in row for f in WARMUP_DECISION_FIELDS) or not row_problems(row))]
+    first_attempts = [row for row in rows if warmup_attempt(row) == 1
+                      and (model is None or row.get("model") == model) and _is_valid_sec(row.get("sec"))
+                      and (not any(f in row for f in WARMUP_DECISION_FIELDS) or not row_problems(row))]
     observed = [row for row in measured if is_observation_row(row)]
     decided = [row for row in measured if is_decided_row(row)]
     summary = {"model": model, "calls": len(measured), "errors": len(measured) - len(observed)}
-    if warmups:
-        first = min(warmups, key=warmup_attempt)
-        summary["cold_start_sec"] = float(first["sec"])
+    if len(first_attempts) == 1:
+        summary["cold_start_sec"] = float(first_attempts[0]["sec"])
     latencies = sorted(float(row["sec"]) for row in observed)
     if latencies:
         summary["latency_p50_sec"] = round(_finite_median(latencies), 2)
@@ -648,7 +644,7 @@ def capture_problems(cases, path, rows, digest):
         return [f"{path}: _meta repeats must be a positive integer, got {repeats!r}"]
     if "cases" in meta and (not isinstance(meta["cases"], int) or isinstance(meta["cases"], bool) or meta["cases"] != len(cases)):
         return [f"{path}: _meta cases must equal {len(cases)}, got {meta.get('cases')!r}"]
-    case_ids, measured, problems = {case["id"] for case in cases}, [], []
+    case_ids, measured, problems, warmups_seen = {case["id"] for case in cases}, [], [], set()
     for index, row in enumerate(rows):
         if not isinstance(row, dict):
             problems.append(f"{path}: row {index} is not a JSON object")
@@ -657,8 +653,13 @@ def capture_problems(cases, path, rows, digest):
         if not isinstance(row_id, str) or not row_id:
             problems.append(f"{path}: row {index} is missing an id")
         elif row_id.startswith("_warmup"):
-            if warmup_attempt(row) is None:
-                problems.append(f"{path}: invalid warm-up id {row_id!r}; expected _warmup1, _warmup2, ...")
+            attempt = warmup_attempt(row)
+            if attempt is None:
+                problems.append(f"{path}: invalid warm-up id {row_id!r}; expected _warmup1 or _warmup2")
+            elif attempt in warmups_seen:
+                problems.append(f"{path}: duplicate warm-up record for {row_id!r}")
+            else:
+                warmups_seen.add(attempt)
             if row.get("model") != meta["model"]:
                 problems.append(f"{path}: warm-up row {row_id!r} records model {row.get('model')!r}, capture is bound to {meta['model']!r}")
             if not isinstance(row.get("exit"), int) or isinstance(row.get("exit"), bool):

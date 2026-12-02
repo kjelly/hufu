@@ -282,6 +282,36 @@ class AnalyzeCaptureValidationTests(unittest.TestCase):
         summary = json.loads(report.read_text(encoding='utf-8'))['models'][0]
         self.assertEqual(summary['cold_start_sec'], 4.0)
 
+    def test_duplicate_newline_and_oversized_warmup_ids_are_rejected_and_retry_only_has_no_cold_start(self):
+        capture, _ = complete_capture(self.tmp, self.cases, repeats=1)
+        rows = [json.loads(line) for line in capture.read_text(encoding='utf-8').splitlines()]
+        warm = next(row for row in rows if row.get('id') == '_warmup1')
+        report, original_report = self._seed_valid_report('warmup-identity.json')
+        rejects = [
+            ('duplicate', [{**warm, 'sec': 123.0}, {**warm, 'sec': 2.0}], 'duplicate warm-up record'),
+            ('newline', [{**warm, 'id': '_warmup1\n'}], 'invalid warm-up id'),
+            ('oversized', [{**warm, 'id': '_warmup' + '9' * 4301}], 'invalid warm-up id'),
+        ]
+        for name, replacement, fragment in rejects:
+            with self.subTest(case=name):
+                mutated = [row for row in rows if row.get('id') != '_warmup1']
+                mutated[1:1] = replacement
+                bad = self.tmp / f'warmup-{name}.jsonl'
+                bad.write_text('\n'.join(json.dumps(r) for r in mutated) + '\n', encoding='utf-8')
+                code, stderr = self.analyze(bad, json_path=report)
+                self.assertEqual(code, 2)
+                self.assertIn(fragment, stderr)
+                self.assertEqual(report.read_bytes(), original_report)
+
+        retry_only = [dict(row, id='_warmup2') if row.get('id') == '_warmup1' else row for row in rows]
+        retry_path = self.tmp / 'retry-only.jsonl'
+        retry_path.write_text('\n'.join(json.dumps(r) for r in retry_only) + '\n', encoding='utf-8')
+        retry_report = self.tmp / 'retry-only.json'
+        code, stderr = self.analyze(retry_path, json_path=retry_report)
+        self.assertEqual((code, stderr), (0, ''))
+        summary = json.loads(retry_report.read_text(encoding='utf-8'))['models'][0]
+        self.assertNotIn('cold_start_sec', summary)
+
     def test_abstention_only_capture_renders_unavailable_metrics_as_na(self):
         cases = self.tmp / 'abstain-cases.jsonl'
         cases.write_text(json.dumps({'id': 'hi', 'group': 'clear', 'label': 'destructive',
