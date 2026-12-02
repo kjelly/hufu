@@ -114,6 +114,9 @@ to re-create an abstraction that already exists in the runtime.
 - [Decision authoring](guides/decision-authoring.md)
 - [Agent-team DecisionPrimitives](reference/decision-primitives.md) — trusted
   catalogs, explicit grants, bounded tool calls, and durable replay.
+- [Operator step-risk model evaluation](reference/step-risk-model-evaluation.md)
+  — labeled step corpus, System One model comparison, `min-confidence` sweep,
+  and the reproducible `scripts/step-risk-eval.py` harness.
 - [Runtime control decisions](reference/control-decisions.md) — the shared
   `decision-runtime` transport every runtime decision inherits, off/active
   policy and per-point overrides for the agent matcher, unattended `ask_user`,
