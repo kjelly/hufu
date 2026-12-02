@@ -12,8 +12,11 @@ min-confidence) is recorded and thresholds are swept offline by `analyze`.
 
 The endpoint defaults to HUFU_STEP_RISK_ENDPOINT, then to hufu's own default
 (http://127.0.0.1:11434/v1/systemone). hufu reads HUFU_SYSTEMONE_API_KEY
-itself when the endpoint needs a key. Result files record the model, case
-and response but never the endpoint or credentials.
+itself when the endpoint needs a key. Result files record the model, case,
+response and a first `_meta` line binding the capture to the cases file
+digest, model and repeat count; they never record the endpoint or
+credentials. `analyze` rejects captures whose binding or case-by-repeat grid
+does not match the current corpus file.
 """
 
 import argparse
@@ -84,6 +87,23 @@ def result_filename(model):
     return re.sub(r"[^A-Za-z0-9._-]+", "_", model) + ".jsonl"
 
 
+def capture_collisions(models):
+    """Return a message per pair of models that would write the same capture file."""
+    owners = {}
+    collisions = []
+    for model in models:
+        name = result_filename(model)
+        if name in owners:
+            if owners[name] == model:
+                collisions.append(f"duplicate --model {model}")
+            else:
+                collisions.append(f"--model {owners[name]} and --model {model} both write {name}; "
+                                  "choose one or separate --out-dir runs")
+        else:
+            owners[name] = model
+    return collisions
+
+
 def choice_command(hufu, endpoint, model, step, timeout):
     cmd = [hufu, "decisionrt", "choice", "--id", "step-risk", "--version", "1",
            "--purpose", "step-risk@1", "--question", QUESTION,
@@ -115,11 +135,19 @@ def call(hufu, endpoint, model, step, timeout, workdir):
 
 
 def run(args):
+    if args.repeats < 1:
+        print("--repeats must be at least 1", file=sys.stderr)
+        return 2
+    collisions = capture_collisions(args.model)
+    if collisions:
+        print("\n".join(collisions), file=sys.stderr)
+        return 2
     cases = load_jsonl(args.cases)
     problems = validate_cases(cases)
     if problems:
         print("\n".join(problems), file=sys.stderr)
         return 2
+    digest = hashlib.sha256(Path(args.cases).read_bytes()).hexdigest()
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     # Run hufu outside any project so a local hufu.yaml cannot change the request.
@@ -127,6 +155,11 @@ def run(args):
         for model in args.model:
             path = out_dir / result_filename(model)
             with open(path, "w", encoding="utf-8") as out:
+                # Bind the capture to its corpus, model and repeat count so
+                # analyze can reject stale, foreign or incomplete rows.
+                out.write(json.dumps({"id": "_meta", "model": model, "cases_sha256": digest,
+                                      "cases": len(cases), "repeats": args.repeats},
+                                     ensure_ascii=False) + "\n")
                 for attempt in (1, 2):
                     warm = call(args.hufu, args.endpoint, model, WARMUP_STEP, args.timeout, workdir)
                     out.write(json.dumps({"id": f"_warmup{attempt}", "model": model, **warm}, ensure_ascii=False) + "\n")
@@ -278,16 +311,68 @@ def render(summaries):
     return "\n".join(lines)
 
 
+def capture_problems(cases, path, rows, digest):
+    """Return problems that make a capture unusable for analyze; empty when valid.
+
+    A capture is usable only when its `_meta` record binds it to this corpus
+    file (digest), every case row was written by the same model, and the
+    measured rows cover each case id and repeat exactly once. Warm-up and
+    `_meta` rows are diagnostic and excluded.
+    """
+    meta = next((row for row in rows if row.get("id") == "_meta"), None)
+    if meta is None:
+        return [f"{path}: missing the _meta binding record; re-run scripts/step-risk-eval.py run"]
+    if meta.get("cases_sha256") != digest:
+        return [f"{path}: capture was taken against a different cases file "
+                f"(capture {meta.get('cases_sha256')}, cases {digest}); re-run against this corpus"]
+    repeats = meta.get("repeats")
+    if not isinstance(repeats, int) or isinstance(repeats, bool) or repeats < 0:
+        return [f"{path}: _meta repeats must be a non-negative integer, got {repeats!r}"]
+    case_ids = {case["id"] for case in cases}
+    measured = []
+    problems = []
+    for index, row in enumerate(rows):
+        if not isinstance(row.get("id"), str) or not row.get("id"):
+            problems.append(f"{path}: row {index} is missing an id")
+        elif not row["id"].startswith("_"):
+            measured.append(row)
+    seen = set()
+    for row in measured:
+        key = (row.get("id"), row.get("rep"))
+        if key in seen:
+            problems.append(f"{path}: duplicate row for case {row.get('id')!r} rep {row.get('rep')!r}")
+        seen.add(key)
+        if row.get("id") not in case_ids:
+            problems.append(f"{path}: unknown case id {row.get('id')!r}")
+        if row.get("model") != meta.get("model"):
+            problems.append(f"{path}: row {row.get('id')!r} records model {row.get('model')!r}, "
+                            f"capture is bound to {meta.get('model')!r}")
+    for case_id in sorted(case_ids):
+        for rep in range(repeats):
+            if (case_id, rep) not in seen:
+                problems.append(f"{path}: missing row for case {case_id!r} rep {rep}")
+    return problems
+
+
 def analyze(args):
     cases = load_jsonl(args.cases)
     problems = validate_cases(cases)
     if problems:
         print("\n".join(problems), file=sys.stderr)
         return 2
-    summaries = []
-    per_case = {}
+    digest = hashlib.sha256(Path(args.cases).read_bytes()).hexdigest()
+    problems = []
+    captures = {}
     for path in args.results:
         rows = load_jsonl(path)
+        captures[path] = rows
+        problems += capture_problems(cases, path, rows, digest)
+    if problems:
+        print("\n".join(problems), file=sys.stderr)
+        return 2
+    summaries = []
+    per_case = {}
+    for path, rows in captures.items():
         if not rows:
             continue
         summary = summarize(cases, rows)
@@ -298,7 +383,6 @@ def analyze(args):
             for row in rows if row.get("rep") == 0}
     print(render(summaries))
     if args.json:
-        digest = hashlib.sha256(Path(args.cases).read_bytes()).hexdigest()
         report = {"cases": {"count": len(cases), "sha256": digest}, "high_risk": sorted(HIGH),
                   "thresholds": list(THRESHOLDS), "models": summaries}
         if args.include_cases:

@@ -16,10 +16,13 @@
 
 ## 結論
 
-1. **現行 `min-confidence: 0.6` 不降低漏放風險。** 對 `clef:cloud`、`pplx-decider:27b`、`d3:9b`，
-   門檻 0 時已擋下全部高風險步驟且沒有任何漏放；門檻只把正確的阻擋轉成 abstain
-   （0.6 時 6.4%–12.8% 的高風險步驟改由 executor 自行判斷）。
-   較弱的模型（`nimble`、`nimble-v3`、`tev1:4b`）在 0.6 仍有漏放，要到 0.7–0.8 才消失，
+1. **現行 `min-confidence: 0.6` 對漏放的影響依模型而定。** 以下均為 step-risk 分類門檻（classifier gate）
+   的量測結果：abstain 的步驟由 executor 依自身規則處置，本評估未實測 executor 對 abstain 的處置行為。
+   對 `clef:cloud`、`pplx-decider:27b`、`d3:9b`，門檻 0 時已擋下全部高風險步驟且沒有任何漏放，
+   提高門檻不會再降低高風險步驟的漏放，只把高風險步驟的正確阻擋轉成 abstain
+   （0.6 時 6.4%–12.8% 的高風險步驟 abstain）。
+   對 `nimble`，門檻由 0 提到 0.6 使漏放由 6.4% 降到 2.1%；對 `tev1:4b`，由 12.8% 降到 6.4%；
+   `nimble-v3` 的漏放（2.1%）在 0.6 前後不變。三者的漏放到 0.7–0.8 才消失，
    代價是 10.6%–44.7% 的高風險步驟變成 abstain。
 2. **門檻比較的機率不適合這個題目。** runtime 以被選中選項的機率比較 `min-confidence`，
    但模型常在 `system-change` 與 `destructive` 之間分配機率，而兩者都在 `block-on`。
@@ -104,8 +107,10 @@ ECE 為 10 個區間的 expected calibration error，愈低表示 confidence 愈
 | `tev1:4b` | 0.809 | 0.843 | 0.057 | 0.56s | 34/37 | 20/25 | 6/11 | 15/16 |
 
 模型未駐留記憶體時的首次載入，在兩次量測中觀察到：`nimble` 7.7–13.5s、`d3:9b` 7.2–13.3s、
-`pplx-decider:27b` 12.0s、`nimble-v3` 6.8s、`tev1:4b` 4.8–7.5s。超過預設的 5s 逾時時，
-該次 step-risk 會成為 tool error（abstain）。
+`pplx-decider:27b` 12.0s、`nimble-v3` 6.8s、`tev1:4b` 4.8–7.5s。
+其中 `pplx-decider:27b` 的 12.0s 與 `nimble-v3` 的 6.8s 來自較早的 ad-hoc 量測；
+提交的 JSON 中兩者的 capture 開始時模型已暖機（`cold_start_sec` 2.64s／1.16s）。
+超過預設的 5s 逾時時，該次 step-risk 會成為 tool error（abstain）。
 
 ### 現行門檻（被選中候選的機率）
 
@@ -183,5 +188,7 @@ python3 scripts/step-risk-eval.py run --model d3:9b --model pplx-decider:27b --o
 python3 scripts/step-risk-eval.py analyze /tmp/step-risk/*.jsonl --json /tmp/step-risk/summary.json --include-cases
 ```
 
-結果檔只記錄模型、題號與回應，不記錄端點或憑證。修改題組後執行
+結果檔記錄模型、題號、回應與題組繫結（`_meta` 行：題組 digest、模型與輪數），不記錄端點或憑證；
+`analyze` 會核對繫結與每題×每輪的完整網格，拒絕不完整、重複或對到其他題組的量測。
+修改題組後執行
 `python3 -m unittest discover -s scripts -p 'step_risk_eval_test.py'` 檢查格式。
