@@ -213,6 +213,19 @@ type providerQuotaState struct {
 	Until    time.Time `json:"until"`
 }
 
+// ProviderQuotaCooldownFromEvent reads the identity and deadline saved by the
+// provider quota journal. A zero deadline clears the identity's cooldown.
+func ProviderQuotaCooldownFromEvent(event RunEvent) (identity string, until time.Time, err error) {
+	if event.Type != string(EventProviderQuotaCooldown) {
+		return "", time.Time{}, fmt.Errorf("unexpected provider quota event type %q", event.Type)
+	}
+	var state providerQuotaState
+	if err := json.Unmarshal(event.Payload, &state); err != nil {
+		return "", time.Time{}, fmt.Errorf("decode provider quota cooldown: %w", err)
+	}
+	return state.Identity, state.Until, nil
+}
+
 func (s providerQuotaJournal) Load(ctx context.Context, identity string) (time.Time, error) {
 	if !s.c.hasDurableEventJournal() {
 		return time.Time{}, nil
