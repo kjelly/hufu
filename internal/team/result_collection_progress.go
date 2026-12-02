@@ -130,7 +130,7 @@ func (c *Coordinator) reserveResultCollection(ctx context.Context, expected *Res
 			return errResultCollectionStale
 		}
 		if next.State == ResultCollectionBlocked {
-			if !collectionGrantedForRun(receipt, c.executionRunID) || next.Prepared != nil {
+			if !collectionCanReserveBlockedTurn(ctx, receipt, expected, c.executionRunID) || next.Prepared != nil {
 				return errResultCollectionBlocked
 			}
 		}
@@ -248,6 +248,14 @@ func (c *Coordinator) blockResultCollection(ctx context.Context, expected *Resul
 		receipt.RepairProvenance.FailureReason = reason
 		return nil
 	})
+}
+
+func collectionCanReserveBlockedTurn(ctx context.Context, receipt *ExecutionReceipt, checkpoint *ResultCollectionCheckpoint, runID string) bool {
+	if collectionGrantedForRun(receipt, runID) {
+		return true
+	}
+	resuming, _ := ctx.Value(sessionResumeKey{}).(bool)
+	return resuming && pendingCollectionOutputLimitGrant(receipt, checkpoint)
 }
 
 func collectionGrantedForRun(receipt *ExecutionReceipt, runID string) bool {

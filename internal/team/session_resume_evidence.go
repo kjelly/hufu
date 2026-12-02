@@ -276,6 +276,9 @@ func (c *Coordinator) validateResumeRepairSources(ctx context.Context, taskID st
 		}
 	}
 	item := c.todoItemByID(taskID)
+	if PendingCollectionOutputLimit(item) != 0 {
+		return c.validatePendingCollectionOutputLimit(ctx, item)
+	}
 	if HasPendingLocalResultRestoration(item) {
 		if !c.ResultRepairRequiresLocalCommit(ctx) {
 			return errResultCollectionStale

@@ -72,6 +72,14 @@ func (c *Coordinator) resumeCollectedTask(ctx context.Context, task TaskDef, ite
 				// grant so a new explicit repair can finish local verification.
 				return
 			}
+			if context.Cause(requestCtx) != nil &&
+				(errors.Is(returnErr, context.Canceled) || errors.Is(returnErr, context.DeadlineExceeded)) {
+				current := c.todoItemByID(item.ID)
+				cp := currentResultCollection(current)
+				if cp != nil && pendingCollectionOutputLimitGrant(collectionReceipt(current, cp), cp) {
+					return
+				}
+			}
 			if ctx.Err() == context.Canceled && errors.Is(returnErr, context.Canceled) {
 				detail := c.FailureDetail(returnErr, FailureSourceContextCanceled)
 				returnErr = errors.Join(returnErr, c.PersistFailureWithClassAndStatusError(item.Agent, task.Goal, item.ID, detail, RetryNone, FailureCancelled, TaskError))

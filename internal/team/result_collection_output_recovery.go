@@ -80,7 +80,7 @@ func collectionOutputLimitHistory(events []RunEvent, cp *ResultCollectionCheckpo
 	}
 	for _, event := range events {
 		if event.Type != string(EventTaskResultCollectionCheckpointed) || event.TaskID != cp.TaskID ||
-			effectiveBranchID(event.BranchID) != cp.BranchID || event.RunID != cp.InvocationRunID || event.Attempt != cp.Attempt {
+			effectiveBranchID(event.BranchID) != cp.BranchID || event.Attempt != cp.Attempt {
 			continue
 		}
 		payload, err := decodeResultCollectionEvent(event)
@@ -95,7 +95,7 @@ func collectionOutputLimitHistory(events []RunEvent, cp *ResultCollectionCheckpo
 		if digest, err := collectionBindingDigest(old); err != nil || digest != binding {
 			return collectionOutputLimitProof{}, 0
 		}
-		if old.State == ResultCollectionInFlight && reserved == nil {
+		if old.State == ResultCollectionInFlight && event.RunID == cp.InvocationRunID && reserved == nil {
 			reserved, proof.ReservationEventID = old, event.ID
 		}
 		if old.State == ResultCollectionReceived && reserved != nil && old.Revision == reserved.Revision+1 &&
@@ -116,7 +116,7 @@ func collectionOutputLimitHistory(events []RunEvent, cp *ResultCollectionCheckpo
 
 func outputLimitRecoveryTurns(cp *ResultCollectionCheckpoint) (int, bool) {
 	if cp.State != ResultCollectionBlocked || cp.TurnLimit != resultCollectionDefaultTurns || cp.Response == nil ||
-		cp.Prepared != nil || cp.InvocationRunID != cp.SourceRunID || cp.LegacySubmission != nil || cp.ContractUpgrade != nil {
+		cp.Prepared != nil || cp.LegacySubmission != nil || cp.ContractUpgrade != nil {
 		return 0, false
 	}
 	switch cp.FailureReason {
@@ -171,6 +171,65 @@ func (c *Coordinator) assessCollectionOutputLimit(ctx context.Context, a *Result
 	check(collectionOutputLimitCheck, nil)
 	a.OutputLimit, a.Disposition, a.AdditionalTurns = &proof, RecoveryResumeCollection, turns
 	return true
+}
+
+// Restart can spend an already published grant only while the projected
+// checkpoint is exactly one revision past the authorized response. Reservation
+// advances both the revision and turns consumed before any provider call.
+func pendingCollectionOutputLimitGrant(receipt *ExecutionReceipt, cp *ResultCollectionCheckpoint) bool {
+	if cp.State != ResultCollectionBlocked || cp.TurnsUsed+1 != cp.TurnLimit {
+		return false
+	}
+	grants := collectionRepairGrants(receipt)
+	if len(grants) != 1 {
+		return false
+	}
+	grant := grants[0]
+	recovery := grant.Recovery
+	if recovery == nil || recovery.OutputLimit == nil || recovery.Checkpoint == nil ||
+		grant.BranchID != cp.BranchID || grant.AfterAttempts != cp.TurnsUsed {
+		return false
+	}
+	original := recovery.Checkpoint
+	return cp.Revision == original.Revision+1 && cp.Work == original.Work &&
+		cp.FailureReason == original.FailureReason && sameCollectionResponse(cp, original)
+}
+
+// PendingCollectionOutputLimit returns the ceiling of an unused durable grant.
+func PendingCollectionOutputLimit(item *TodoItem) int {
+	cp := currentResultCollection(item)
+	if cp == nil || item.Status != TaskProtocolIncomplete || !pendingCollectionOutputLimitGrant(item.ExecutionReceipt, cp) {
+		return 0
+	}
+	return collectionRepairGrants(item.ExecutionReceipt)[0].Recovery.MaxOutputTokens
+}
+
+func (c *Coordinator) validatePendingCollectionOutputLimit(ctx context.Context, item *TodoItem) error {
+	maxTokens, _ := ctx.Value(resultRepairMaxOutputKey{}).(int)
+	model, _ := ctx.Value(resultRepairModelKey{}).(string)
+	if maxTokens == 0 || maxTokens != PendingCollectionOutputLimit(item) || model != "" || len(selectedAcceptedReferences(ctx)) != 0 {
+		return fmt.Errorf("resume the pending collector correction with its original output limit and target")
+	}
+	cp := currentResultCollection(item)
+	grant := collectionRepairGrants(item.ExecutionReceipt)[0]
+	if err := validateStoredRecoveryGrant(grant, cp); err != nil {
+		return err
+	}
+	work, err := c.loadCollectionWork(ctx, item, cp)
+	if err != nil {
+		return err
+	}
+	ctx, err = c.collectionReadContext(ctx, item, cp, work)
+	if err != nil {
+		return err
+	}
+	if _, err := c.collectionRestorationRequest(ctx, cp); err != nil {
+		return err
+	}
+	if _, err := c.readCollectionBlobRecord(ctx, cp, "response", cp.Response); err != nil {
+		return err
+	}
+	return ctx.Err()
 }
 
 func validCollectionOutputLimitRecovery(a *ResultCollectionRecoveryAssessment) bool {

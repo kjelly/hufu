@@ -215,6 +215,10 @@ func (c *Coordinator) admitFailedWorkflowResultRepair(ctx context.Context) error
 	if id == "" {
 		return fmt.Errorf("workflow is failed; use an eligible explicit result-only repair or targeted reconciliation")
 	}
+	item := c.todoItemByID(id)
+	if PendingCollectionOutputLimit(item) != 0 {
+		return c.validatePendingCollectionOutputLimit(ctx, item)
+	}
 	_, err := resultRepairLocalCommitOnly(c.collectionWorkflowSnapshot(), id, true)
 	return err
 }

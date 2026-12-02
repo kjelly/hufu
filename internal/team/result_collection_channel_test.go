@@ -139,14 +139,16 @@ func TestResultCollectionResponseChannelsPreserveAdmissionAndBudget(t *testing.T
 
 func TestResultCollectionDistinguishesOutputLimitFromInvalidClaims(t *testing.T) {
 	for _, test := range []struct {
-		name   string
-		body   string
-		finish string
-		reason RepairFailureReason
-		calls  int32
+		name     string
+		body     string
+		finish   string
+		reason   RepairFailureReason
+		corrects bool
+		calls    int32
 	}{
-		{name: "empty at limit", finish: "length", reason: "collection_output_limit", calls: 1},
-		{name: "partial at limit", body: `{"status":"success","summary":"saved`, finish: "length", reason: "collection_output_limit", calls: 1},
+		{name: "empty at limit", finish: "length", reason: repairFailureCollectionOutputLimit, calls: 2},
+		{name: "partial at limit", body: `{"status":"success","summary":"saved`, finish: "length", reason: repairFailureCollectionOutputLimit, calls: 2},
+		{name: "ordinary correction after capped response", finish: "length", corrects: true, calls: 2},
 		{name: "partial without limit", body: `{"status":"success","summary":"saved`, finish: "stop", reason: RepairFailureInvalidSchema, calls: 2},
 		{name: "complete invalid at limit", body: `{"status":"invented"}`, finish: "length", reason: RepairFailureInvalidSchema, calls: 2},
 		{name: "complete valid at limit", body: `{"status":"success","summary":"saved report"}`, finish: "length", calls: 1},
@@ -158,10 +160,13 @@ func TestResultCollectionDistinguishesOutputLimitFromInvalidClaims(t *testing.T)
 					_, _ = fmt.Fprint(w, `{"model":"test","parameters":"num_ctx 131072","capabilities":["completion","tools"]}`)
 					return
 				}
-				calls.Add(1)
+				body, finish := test.body, test.finish
+				if calls.Add(1) == 2 && test.corrects {
+					body, finish = `{"status":"success","summary":"saved report"}`, "stop"
+				}
 				w.Header().Set("Content-Type", "text/event-stream")
-				_, _ = fmt.Fprintf(w, `data: {"id":"collector","object":"chat.completion.chunk","created":1,"model":"test","choices":[{"index":0,"delta":{"role":"assistant","content":%q},"finish_reason":null}]}`+"\n\n", test.body)
-				_, _ = fmt.Fprintf(w, `data: {"id":"collector","object":"chat.completion.chunk","created":1,"model":"test","choices":[{"index":0,"delta":{},"finish_reason":%q}]}`+"\n\ndata: [DONE]\n\n", test.finish)
+				_, _ = fmt.Fprintf(w, `data: {"id":"collector","object":"chat.completion.chunk","created":1,"model":"test","choices":[{"index":0,"delta":{"role":"assistant","content":%q},"finish_reason":null}]}`+"\n\n", body)
+				_, _ = fmt.Fprintf(w, `data: {"id":"collector","object":"chat.completion.chunk","created":1,"model":"test","choices":[{"index":0,"delta":{},"finish_reason":%q}]}`+"\n\ndata: [DONE]\n\n", finish)
 			}))
 			t.Cleanup(server.Close)
 			c, item, ctx, receipt := resultCollectionProviderFixture(t, server.URL+"/v1", true, func(c *Coordinator) {

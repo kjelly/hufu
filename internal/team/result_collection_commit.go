@@ -161,6 +161,10 @@ func (c *Coordinator) prepareCollectionClaims(ctx context.Context, expected *Res
 				return nil, sourceErr
 			}
 		}
+		// Preserve the ordinary format correction while its budget remains.
+		if expected.TurnsUsed < expected.TurnLimit {
+			return nil, err
+		}
 		return nil, classifyCollectionClaimsError(response, err)
 	}
 	var normalization *resultNormalization

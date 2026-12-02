@@ -496,6 +496,14 @@ func (c *Coordinator) AssessResumeResultCollection(ctx context.Context, source *
 		return nil, err
 	}
 	item := c.todoItemByID(taskID)
+	if PendingCollectionOutputLimit(item) != 0 {
+		ctx = WithSessionResume(WithResultOnlyRepair(ctx, taskID))
+		if err := c.validateResumeSources(ctx); err != nil {
+			return nil, err
+		}
+		grant := collectionRepairGrants(item.ExecutionReceipt)[0]
+		return cloneRecoveryAssessment(grant.Recovery), nil
+	}
 	if HasPendingLocalResultRestoration(item) {
 		ctx = WithSessionResume(WithResultOnlyRepair(ctx, taskID))
 		if !c.ResultRepairRequiresLocalCommit(ctx) {

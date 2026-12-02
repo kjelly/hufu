@@ -1,6 +1,7 @@
 package team
 
 import (
+	"context"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -98,8 +99,12 @@ func TestResultCollectionRecoversOutputExhaustionWithoutWorkerReplay(t *testing.
 		legacy       bool
 		outputTokens int
 		failRepair   bool
+		resumeTurn   bool
+		resumeGrant  bool
 	}{
 		{name: "provider finish reason", outputTokens: limit},
+		{name: "sealed response after ordinary restart", outputTokens: limit, resumeTurn: true},
+		{name: "restart after grant", outputTokens: limit, resumeGrant: true},
 		{name: "legacy matching final delta", legacy: true, outputTokens: limit},
 		{name: "legacy below limit", legacy: true, outputTokens: limit - 1},
 		{name: "legacy correction gets only one turn", legacy: true, outputTokens: limit, failRepair: true},
@@ -118,7 +123,7 @@ func TestResultCollectionRecoversOutputExhaustionWithoutWorkerReplay(t *testing.
 				}
 				call := calls.Add(1)
 				body, finish, wantLimit := complete, "stop", increased
-				if !tc.legacy && call == 1 {
+				if !tc.legacy && !tc.resumeTurn && call <= 2 {
 					body, finish, wantLimit = partial, "length", limit
 				} else if tc.failRepair {
 					body, finish = partial, "length"
@@ -142,17 +147,20 @@ func TestResultCollectionRecoversOutputExhaustionWithoutWorkerReplay(t *testing.
 			id := item.ID
 			def := c.session.Agents[item.Agent]
 			var failure *resultCollectionFailure
-			initialCalls, additional := int32(1), 0
-			if tc.legacy {
-				initialCalls, additional = 0, 1
+			initialCalls, additional := int32(2), 1
+			if tc.legacy || tc.resumeTurn {
+				initialCalls = 0
 				cp, err := c.beginResultCollection(ctx, id, receipt, "original report")
 				if err != nil {
 					t.Fatal(err)
 				}
-				for _, turn := range []struct {
+				for index, turn := range []struct {
 					body string
 					used int
 				}{{"", limit}, {partial, tc.outputTokens}} {
+					if tc.resumeTurn && index == 1 {
+						c.executionRunID = "ordinary-reservation-resume"
+					}
 					invocation := fmt.Sprintf("collector-%d", cp.TurnsUsed+1)
 					_, request, err := c.prepareCollectionInvocation(ctx, def, cp, invocation, "")
 					if err != nil {
@@ -161,6 +169,16 @@ func TestResultCollectionRecoversOutputExhaustionWithoutWorkerReplay(t *testing.
 					cp, err = c.reserveResultCollection(ctx, cp, invocation, request)
 					if err != nil {
 						t.Fatal(err)
+					}
+					if tc.resumeTurn && index == 1 {
+						sealCappedCollectorResponse(t, c, ctx, cp, turn.body, turn.used)
+						c.executionRunID = "ordinary-publication-resume"
+						err := c.collectWorkResult(WithSessionResume(ctx), def, cp)
+						failure, _ = errors.AsType[*resultCollectionFailure](err)
+						if failure == nil || failure.Reason != repairFailureCollectionOutputLimit {
+							t.Fatalf("restored collector failure = %v", err)
+						}
+						break
 					}
 					cp, err = c.recordCollectionResponseUsage(ctx, cp, []byte(turn.body), ExecutionUsage{OutputTokens: turn.used}, nil)
 					if err != nil {
@@ -171,7 +189,9 @@ func TestResultCollectionRecoversOutputExhaustionWithoutWorkerReplay(t *testing.
 						t.Fatal(err)
 					}
 				}
-				failure, _ = errors.AsType[*resultCollectionFailure](c.collectionFailure(ctx, cp, RepairFailureInvalidSchema, errors.New("unexpected end of JSON")))
+				if failure == nil {
+					failure, _ = errors.AsType[*resultCollectionFailure](c.collectionFailure(ctx, cp, RepairFailureInvalidSchema, errors.New("unexpected end of JSON")))
+				}
 			} else {
 				err := c.collectReturnedWork(ctx, def, receipt, "original report", "review")
 				failure, _ = errors.AsType[*resultCollectionFailure](err)
@@ -204,6 +224,26 @@ func TestResultCollectionRecoversOutputExhaustionWithoutWorkerReplay(t *testing.
 			if err := c.authorizeOperatorResultRepair(repair); err != nil {
 				t.Fatal(err)
 			}
+			if tc.resumeGrant {
+				c = reopenRecoveryCoordinator(t, c)
+				c.executionRunID = "resume-unused-output-grant"
+				if !pendingCollectionOutputLimitGrant(c.todoItemByID(id).ExecutionReceipt, currentResultCollection(c.todoItemByID(id))) {
+					t.Fatal("replay lost the unused grant")
+				}
+				if err := c.authorizeOperatorResultRepair(WithResultRepairMaxOutput(repair, increased+1)); err == nil {
+					t.Fatal("restart changed the existing grant's ceiling")
+				}
+				repair = WithSessionResume(repair)
+				if err := c.authorizeOperatorResultRepair(repair); err != nil {
+					t.Fatal(err)
+				}
+				cancelled, cancel := context.WithCancel(repair)
+				cancel()
+				if _, err := c.executeTask(cancelled, taskDefFromTodoItem(c.todoItemByID(id)), id); err == nil ||
+					PendingCollectionOutputLimit(c.todoItemByID(id)) != increased || calls.Load() != initialCalls {
+					t.Fatalf("cancellation spent the pending grant: %v", err)
+				}
+			}
 			worker := scriptWorker(textTurn("must not repeat saved work"))
 			c.workerAgentOverride = worker
 			_, err = c.executeTask(repair, taskDefFromTodoItem(c.todoItemByID(id)), id)
@@ -211,7 +251,8 @@ func TestResultCollectionRecoversOutputExhaustionWithoutWorkerReplay(t *testing.
 			cp := currentResultCollection(done)
 			if calls.Load() != initialCalls+1 || worker.Calls() != 0 || cp.Work != original.Work ||
 				cp.TurnsUsed != original.TurnsUsed+1 || cp.TurnLimit != original.TurnLimit+additional {
-				t.Fatal("recovery repeated work or changed its sealed work or turn budget")
+				t.Fatalf("repair status=%s, collector calls=%d (want %d), worker calls=%d, turns=%d/%d (want %d/%d), same work=%t, err=%v",
+					done.Status, calls.Load(), initialCalls+1, worker.Calls(), cp.TurnsUsed, cp.TurnLimit, original.TurnsUsed+1, original.TurnLimit+additional, cp.Work == original.Work, err)
 			}
 			reopened := reopenRecoveryCoordinator(t, c)
 			item = reopened.todoItemByID(id)
@@ -234,5 +275,27 @@ func TestResultCollectionRecoversOutputExhaustionWithoutWorkerReplay(t *testing.
 				t.Fatalf("recovered claims were not accepted: %v", err)
 			}
 		})
+	}
+}
+
+// Simulate the provider return committing before its Received journal event.
+func sealCappedCollectorResponse(t *testing.T, c *Coordinator, ctx context.Context, cp *ResultCollectionCheckpoint, text string, tokens int) {
+	t.Helper()
+	name, digest, err := c.collectionResponseDocument(cp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := resultCollectionBlob{Kind: "response", Data: []byte(text), OutputLimited: new(true)}
+	body, _, err := encodeCollectionBlob(cp, response)
+	if err != nil {
+		t.Fatal(err)
+	}
+	returned := returnedCollectionResponse{InvocationSHA256: digest, BodySHA256: sha256HexBytes(body), Body: body, Usage: ExecutionUsage{OutputTokens: tokens}}
+	encoded, err := json.Marshal(returned, json.Deterministic(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.sealCollectionDocument(ctx, name, encoded); err != nil {
+		t.Fatal(err)
 	}
 }

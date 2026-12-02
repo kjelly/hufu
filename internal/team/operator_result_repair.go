@@ -94,6 +94,9 @@ func (c *Coordinator) authorizeOperatorResultRepair(ctx context.Context) error {
 	if item == nil || item.ExecutionReceipt == nil {
 		return fmt.Errorf("task %q has no repair receipt", taskID)
 	}
+	if PendingCollectionOutputLimit(item) != 0 {
+		return c.validatePendingCollectionOutputLimit(ctx, item)
+	}
 	if HasPendingLocalResultRestoration(item) {
 		if !localCollectionCommitOnly(ctx) {
 			return fmt.Errorf("task %q requires local continuation of its authorized result: %w", taskID, errResultCollectionStale)
