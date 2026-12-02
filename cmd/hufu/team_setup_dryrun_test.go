@@ -3,11 +3,13 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kjelly/hufu/internal/team"
 )
@@ -45,22 +47,48 @@ spec:
 // homeYAML and projectYAML, when set, become the two hufu.yaml layers.
 func loadDryRunFixtureTeam(t *testing.T, name, teamYAML, homeYAML, projectYAML string) (tc *teamContext, stateRoot string) {
 	t.Helper()
+	root := setupDryRunProject(t, homeYAML, projectYAML)
+	teamSearch := filepath.Join(root, "teams")
+	teamDir := filepath.Join(teamSearch, name)
+	if err := os.MkdirAll(teamDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{
+		filepath.Join(teamDir, "team.yaml"):  teamYAML,
+		filepath.Join(teamDir, "analyst.md"): "---\nname: analyst\nrole: worker\n---\nPreview tasks.\n",
+	}
+	for path, content := range files {
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	registry := team.NewTeamRegistry([]string{teamSearch})
+	if err := registry.Discover(); err != nil {
+		t.Fatal(err)
+	}
+	tc, err := loadTeamByName(t.Context(), name, registry, "", "", nil, nil, nil, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tc.Close() })
+	return tc, filepath.Join(root, "state")
+}
+
+func setupDryRunProject(t *testing.T, homeYAML, projectYAML string) string {
+	t.Helper()
 	originalOpts := opts
 	t.Cleanup(func() { opts = originalOpts })
 
 	root := t.TempDir()
 	project := filepath.Join(root, "project")
-	homeConfig := filepath.Join(root, "home", ".config", "hufu")
-	teamSearch := filepath.Join(root, "teams")
-	teamDir := filepath.Join(teamSearch, name)
-	for _, dir := range []string{filepath.Join(project, ".git"), homeConfig, teamDir} {
+	home := filepath.Join(root, "home")
+	homeConfig := filepath.Join(home, ".config", "hufu")
+	for _, dir := range []string{filepath.Join(project, ".git"), homeConfig} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
 	files := map[string]string{
-		filepath.Join(teamDir, "team.yaml"):    teamYAML,
-		filepath.Join(teamDir, "analyst.md"):   "---\nname: analyst\nrole: worker\n---\nPreview tasks.\n",
 		filepath.Join(homeConfig, "hufu.yaml"): homeYAML,
 		filepath.Join(project, "hufu.yaml"):    projectYAML,
 	}
@@ -72,21 +100,11 @@ func loadDryRunFixtureTeam(t *testing.T, name, teamYAML, homeYAML, projectYAML s
 			t.Fatal(err)
 		}
 	}
-	stateRoot = filepath.Join(root, "state")
-	t.Setenv("HUFU_STATE_HOME", stateRoot)
-	t.Setenv("HOME", filepath.Join(root, "home"))
+	t.Setenv("HUFU_STATE_HOME", filepath.Join(root, "state"))
+	t.Setenv("HOME", home)
 	t.Chdir(project)
 	opts = runOptions{dryRun: true, canonicalRun: true}
-	registry := team.NewTeamRegistry([]string{teamSearch})
-	if err := registry.Discover(); err != nil {
-		t.Fatal(err)
-	}
-	tc, err := loadTeamByName(t.Context(), name, registry, "", "", nil, nil, nil, false, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = tc.coordinator.Close() })
-	return tc, stateRoot
+	return root
 }
 
 func TestLoadTeamDryRunResolvesRunInputsWithFrozenPolicy(t *testing.T) {
@@ -245,5 +263,76 @@ control-decisions:
 	}
 	if payload["decision_runtime"] == nil {
 		t.Fatalf("dry-run JSON missing decision_runtime: %s", jsonBuf.String())
+	}
+}
+
+func TestLoadTeamDryRunResolvesBundledOperatorStepRisk(t *testing.T) {
+	teamSearch, err := filepath.Abs("../../.agent-teams")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const endpoint = "http://127.0.0.1:12345/v1/systemone"
+	const keyEnv = "HUFU_TEST_STEP_RISK_KEY"
+	const models = "worker-model: ollama/fixture-worker\ncoordinator-model: ollama/fixture-coordinator\nsidecar-model: ollama/fixture-sidecar\n"
+	const sharedTransport = "decision-runtime:\n  systemone:\n    model: fixture-risk\n    endpoint: " + endpoint + "\n    api-key-env: " + keyEnv + "\n"
+	for _, tt := range []struct {
+		name               string
+		decisionYAML       string
+		timeout            time.Duration
+		timeoutFromDefault bool
+	}{
+		{name: "missing model"},
+		{name: "default timeout", decisionYAML: sharedTransport, timeout: 5 * time.Second, timeoutFromDefault: true},
+		{name: "configured timeout", decisionYAML: sharedTransport + "    timeout: 20s\n", timeout: 20 * time.Second},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			root := setupDryRunProject(t, models+tt.decisionYAML, "")
+			t.Setenv(keyEnv, "fixture-only")
+			registry := team.NewTeamRegistry([]string{teamSearch})
+			if err := registry.Discover(); err != nil {
+				t.Fatal(err)
+			}
+			tc, err := loadTeamByName(t.Context(), "operator", registry, "", "", nil, nil, nil, false, false)
+			if tc != nil {
+				t.Cleanup(func() { _ = tc.Close() })
+			}
+			if tt.decisionYAML == "" {
+				if err == nil || !strings.Contains(err.Error(), "decision-primitives.step-risk") || !strings.Contains(err.Error(), "systemone model is required") {
+					t.Fatalf("loadTeamByName() error = %v, want missing System One model for step-risk", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := tc.coordinator.DryRun(t.Context(), "preview")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.DecisionRuntime == nil {
+				t.Fatal("dry-run missing decision runtime")
+			}
+			primitives := result.DecisionRuntime.Primitives
+			index := slices.IndexFunc(primitives, func(p team.DryRunDecisionPrimitive) bool { return p.Name == "step-risk" })
+			if index < 0 {
+				t.Fatalf("dry-run missing step-risk in %+v", primitives)
+			}
+			got := primitives[index].Transport
+			if got.Backend != "systemone" || got.Model != "fixture-risk" || got.Endpoint != endpoint || got.APIKeyEnv != keyEnv || got.Timeout != tt.timeout {
+				t.Errorf("step-risk transport = %+v, want inherited System One transport with %v timeout", got, tt.timeout)
+			}
+			homeSource := filepath.Join(root, "home", ".config", "hufu", "hufu.yaml")
+			wantTimeoutSource := homeSource
+			if tt.timeoutFromDefault {
+				wantTimeoutSource = "default"
+			}
+			wantSources := map[string]string{
+				"backend": "entry", "model": homeSource, "endpoint": homeSource,
+				"authentication": homeSource, "timeout": wantTimeoutSource,
+			}
+			if !maps.Equal(got.Sources, wantSources) {
+				t.Errorf("step-risk sources = %v, want %v", got.Sources, wantSources)
+			}
+		})
 	}
 }

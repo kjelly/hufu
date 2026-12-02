@@ -123,8 +123,10 @@ team.yaml 可選用 `decision-primitives:` catalog，並在 worker `tools` 明�
 [Agent-team DecisionPrimitives](decision-primitives.md)。這不改變既有 `decision:` contract。
 
 team.yaml 也可選用 `decision-runtime:` 覆寫共用推論連線（backend、model、endpoint、
-api-key-env、timeout），所有 `runtime_*` 決策與未自行指定 backend 的
-`decision-primitives` entry 都會繼承。`control-decisions:` 只管 agent matcher、unattended
+api-key-env、timeout）。`runtime_*` 決策與 `decision-primitives` entry 會依有效
+backend 逐欄位繼承共用設定。省略 backend 時也繼承共用 backend。即使 entry
+明訂 `backend: systemone`，未覆寫的 System One 欄位仍會繼承；
+`sidecar` 與 `rule` 不套用 System One 專屬欄位。`control-decisions:` 只管 agent matcher、unattended
 `ask_user`、path reviewer 與 guard reviewer 四個控制點的 `off`／`active` 政策、
 `min-confidence` 與 per-point 覆寫；agent 不會取得新工具。見
 [Runtime control decisions](control-decisions.md)。

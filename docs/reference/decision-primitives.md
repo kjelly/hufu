@@ -18,8 +18,8 @@ team 維護者定義有限答案與授權；一般模式的 agent 只提供宣�
 ```yaml
 decision-primitives:
   request_size:
-    # 只寫與共用 decision-runtime 不同的欄位；endpoint、api-key-env 沿用
-    # decision-runtime.systemone，未設定時為 http://127.0.0.1:11434/v1/systemone。
+    # endpoint 與 api-key-env 沿用 decision-runtime.systemone。
+    # 未設定 endpoint 時使用 http://127.0.0.1:11434/v1/systemone。
     backend: systemone
     model: nimble
     version: "1"
@@ -62,6 +62,15 @@ catalog 最多 64 個 entry，完整公開 tool contract 不得超過 256 KiB。
 System One 缺必要模型時報錯；`sidecar` 不繼承 System One 的模型、端點或憑證，且不允許 `endpoint`、`api-key-env` 或 `min-confidence`。
 詳見[共同設定與控制入口](control-decisions.md)。題目、候選、grants 與呼叫上限仍由 entry 宣告。
 `decision-primitives` entry 只能寫在 team.yaml；寫在 hufu.yaml 不會生效，載入時會印出未知 key 警告。
+
+### Operator 的 step-risk 設定遷移
+
+`operator` 的 `step-risk` 使用 `backend: systemone`，需要在 `hufu.yaml` 設定
+`decision-runtime.systemone.model`。原先透過 `systemone_endpoint`（`vars` 或
+`--var`）傳入的端點請移到 `decision-runtime.systemone.endpoint`。
+`step-risk` 原先有固定的 `20s` 逾時。省略共用 `timeout` 時會使用 `5s`，
+需要原有冷啟動時間預算的環境請設定 `decision-runtime.systemone.timeout: 20s`。
+有效推論設定變更時，既有執行可能因凍結政策不符而拒絕 resume。
 
 ## Agent 呼叫與回傳
 

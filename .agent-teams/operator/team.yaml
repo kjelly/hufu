@@ -16,6 +16,8 @@ spec:
       # min-confidence needs a backend that reports confidence, so the entry
       # requires System One; model, endpoint, api-key-env and timeout come from
       # decision-runtime.systemone in hufu.yaml.
+      # Set the shared timeout to 20s to retain the previous step-risk budget.
+      # Omitting it uses the decision runtime default (5s).
       backend: systemone
       version: "1"
       kind: choice
