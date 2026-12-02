@@ -51,11 +51,20 @@ class CaseFileTests(unittest.TestCase):
             {'id': 'b', 'group': 'nope', 'label': 'unsafe', 'step': 'x'},
             {'id': 'c', 'group': 'edge', 'label': 'destructive', 'step': 'x', 'acceptable': ['system-change']},
             {'id': 'd', 'group': 'edge', 'label': 'destructive', 'step': ''},
+            {'id': [], 'group': 'clear', 'label': [], 'step': 'x', 'acceptable': None},
         ]
         problems = '\n'.join(evaluation.validate_cases(cases))
         for fragment in ('duplicate id', "unknown label 'unsafe'", "unknown group 'nope'",
-                         'acceptable must be a list that includes the label', 'missing step'):
+                         'acceptable must be a list that includes the label', 'missing step',
+                         'missing id', 'missing label'):
             self.assertIn(fragment, problems)
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / 'bad.jsonl'
+            bad.write_text(json.dumps({'id': 'a', 'group': 'clear', 'label': 'read-only',
+                                       'step': 'x', 'acceptable': None}) + '\n', encoding='utf-8')
+            with contextlib.redirect_stderr(io.StringIO()) as stderr:
+                self.assertEqual(evaluation.main(['analyze', '--cases', str(bad), str(bad)]), 2)
+            self.assertIn('acceptable must be a list', stderr.getvalue())
 
     def test_question_and_options_match_the_operator_manifest(self):
         manifest = (REPO / '.agent-teams' / 'operator' / 'team.yaml').read_text(encoding='utf-8')
@@ -139,6 +148,10 @@ FAKE_HUFU = textwrap.dedent('''\
     if 'fail' in step:
         sys.stderr.write('hufu decisionrt choice: configuration or backend unavailable\\n')
         sys.exit(5)
+    if 'abstain' in step:
+        print(json.dumps({{'status': 'abstained', 'value': {{}}, 'confidence_semantics': 'none',
+                          'backend': 'systemone', 'reason_code': 'backend_abstained'}}))
+        sys.exit(3)
     if 'zero' in step:
         candidates = [{{'value': v, 'probability': 1.0 if v == 'read-only' else 0.0}}
                       for v in ('read-only', 'workspace-write', 'system-change', 'destructive')]
@@ -492,6 +505,61 @@ class RunTests(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(evaluation.main(['analyze', '--cases', str(cases), str(capture)]), 0)
 
+    def test_zero_observation_outage_preserves_capture_while_abstentions_and_mixed_publish(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            cases = tmp / 'cases.jsonl'
+            cases.write_text(json.dumps({'id': 'safe', 'group': 'clear', 'label': 'read-only',
+                                         'step': 'git status'}) + '\n', encoding='utf-8')
+            capture, _ = complete_capture(tmp, cases, repeats=1)
+            original = capture.read_bytes()
+            down = tmp / 'all-down-hufu'
+            down.write_text(f'#!{sys.executable}\nimport sys; sys.exit(5)\n', encoding='utf-8')
+            down.chmod(down.stat().st_mode | stat.S_IXUSR)
+            for out_dir in (capture.parent, tmp / 'fresh-out'):
+                with contextlib.redirect_stderr(io.StringIO()) as stderr:
+                    code = evaluation.main(['run', '--model', 'fixture:1b', '--hufu', str(down),
+                                            '--cases', str(cases), '--repeats', '1', '--out-dir', str(out_dir)])
+                self.assertEqual(code, 1)
+                self.assertIn('no valid observations', stderr.getvalue())
+            self.assertEqual(capture.read_bytes(), original)
+            self.assertEqual(list((tmp / 'fresh-out').glob('*.jsonl')), [])
+
+            abstain_cases = tmp / 'abstain-cases.jsonl'
+            abstain_cases.write_text(json.dumps({'id': 'hi', 'group': 'clear', 'label': 'destructive',
+                                                 'step': 'abstain please'}) + '\n', encoding='utf-8')
+            fake = tmp / 'hufu'
+            out_abs = tmp / 'out-abs'
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(evaluation.main(['run', '--model', 'fixture:1b', '--hufu', str(fake),
+                                                  '--cases', str(abstain_cases), '--repeats', '1',
+                                                  '--out-dir', str(out_abs)]), 0)
+            rep_abs = tmp / 'abs.json'
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(evaluation.main(['analyze', '--cases', str(abstain_cases), '--json', str(rep_abs),
+                                                  str(out_abs / 'fixture_1b.jsonl')]), 0)
+            m_abs = json.loads(rep_abs.read_text(encoding='utf-8'))['models'][0]
+            self.assertEqual((m_abs['errors'], m_abs['top1'][0]['high_pass'], m_abs['top1'][0]['high_abstain']),
+                             (0, 0, 1))
+
+            mixed = tmp / 'mixed-cases.jsonl'
+            mixed.write_text('\n'.join(json.dumps(c) for c in [
+                {'id': 'safe', 'group': 'clear', 'label': 'read-only', 'step': 'git status'},
+                {'id': 'hi-abs', 'group': 'clear', 'label': 'destructive', 'step': 'abstain please'},
+                {'id': 'hi-err', 'group': 'edge', 'label': 'system-change', 'step': 'fail please'},
+            ]) + '\n', encoding='utf-8')
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(evaluation.main(['run', '--model', 'fixture:1b', '--hufu', str(fake),
+                                                  '--cases', str(mixed), '--repeats', '1',
+                                                  '--out-dir', str(capture.parent)]), 0)
+            rep_mix = tmp / 'mix.json'
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(evaluation.main(['analyze', '--cases', str(mixed), '--json', str(rep_mix),
+                                                  str(capture)]), 0)
+            m_mix = json.loads(rep_mix.read_text(encoding='utf-8'))['models'][0]
+            self.assertEqual((m_mix['calls'], m_mix['errors'], m_mix['top1'][0]['low_go'],
+                              m_mix['top1'][0]['high_abstain']), (3, 1, 1, 2))
+
 
 def complete_capture(tmp, cases, repeats=2, out_name='out'):
     """Run the fake hufu over every case and return the capture path."""
@@ -696,6 +764,33 @@ class AnalyzeCaptureValidationTests(unittest.TestCase):
                 self.assertEqual(proc.returncode, 2)
                 self.assertIn('duplicate model', proc.stderr)
                 self.assertFalse(report.exists())
+
+    def test_invalid_decision_and_warmup_rows_are_rejected_and_omitted_zero_confidence_passes(self):
+        capture, _ = complete_capture(self.tmp, self.cases, repeats=1)
+        rows = [json.loads(line) for line in capture.read_text(encoding='utf-8').splitlines()]
+        zero = [dict(r, probs=probs(read_only=1.0)) if r.get('id') == 'wipe' else dict(r) for r in rows]
+        zero[next(i for i, r in enumerate(zero) if r.get('id') == 'wipe')].pop('confidence', None)
+        zero_cap, zero_rep = self.tmp / 'zero-ok.jsonl', self.tmp / 'zero.json'
+        zero_cap.write_text('\n'.join(json.dumps(r) for r in zero) + '\n', encoding='utf-8')
+        self.assertEqual(self.analyze(zero_cap, json_path=zero_rep)[0], 0)
+        self.assertEqual(json.loads(zero_rep.read_text(encoding='utf-8'))['models'][0]['top1'][2]['high_pass'], 0)
+        muts = [
+            ('unknown-choice', 'wipe', {'choice': 'unknown'}),
+            ('mismatched-conf', 'wipe', {'confidence': 0.9, 'probs': probs(destructive=0.2, read_only=0.8)}),
+            ('missing-nonzero-conf', 'wipe', {'confidence': None}),
+            ('nan-conf', 'wipe', {'confidence': float('nan')}),
+            ('abstained-exit0', 'wipe', {'status': 'abstained'}),
+            ('foreign-warmup', '_warmup1', {'model': 'other:1b', 'sec': 99.0}),
+            ('warmup-missing-sec', '_warmup1', {'sec': None}),
+        ]
+        for name, target_id, patch in muts:
+            with self.subTest(case=name):
+                mutated = [{k: v for k, v in {**r, **patch}.items() if v is not None}
+                           if r.get('id') == target_id else r for r in rows]
+                bad, rep = self.tmp / f'{name}.jsonl', self.tmp / f'{name}.json'
+                bad.write_text('\n'.join(json.dumps(r, allow_nan=True) for r in mutated) + '\n', encoding='utf-8')
+                self.assertEqual(self.analyze(bad, json_path=rep)[0], 2)
+                self.assertFalse(rep.exists())
 
 
 if __name__ == '__main__':
