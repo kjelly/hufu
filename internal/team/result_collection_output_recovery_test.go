@@ -1,11 +1,13 @@
 package team
 
 import (
+	"context"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -100,9 +102,10 @@ func TestResultCollectionRecoversOutputExhaustionWithoutWorkerReplay(t *testing.
 		failRepair   bool
 		restart      bool
 		workflow     bool
+		cancel       bool
 	}{
 		{name: "provider finish reason", outputTokens: limit},
-		{name: "provider grant survives restart", outputTokens: limit, restart: true},
+		{name: "provider grant survives cancellation and restart", outputTokens: limit, restart: true, cancel: true},
 		{name: "historical grant survives restart", legacy: true, outputTokens: limit, restart: true, workflow: true},
 		{name: "legacy matching final delta", legacy: true, outputTokens: limit},
 		{name: "legacy below limit", legacy: true, outputTokens: limit - 1},
@@ -129,6 +132,9 @@ func TestResultCollectionRecoversOutputExhaustionWithoutWorkerReplay(t *testing.
 				}
 				if request["max_tokens"] != float64(wantLimit) {
 					t.Errorf("collector request limit = %v, want %d", request["max_tokens"], wantLimit)
+				}
+				if wantLimit == increased && !strings.Contains(fmt.Sprint(request["messages"]), collectionOutputLimitDiagnostic) {
+					t.Error("replacement collector request lost the output-limit diagnostic")
 				}
 				if tools, _ := request["tools"].([]any); len(tools) != 0 {
 					t.Error("collector exposed tools")
@@ -235,6 +241,18 @@ func TestResultCollectionRecoversOutputExhaustionWithoutWorkerReplay(t *testing.
 			c.executionRunID = "higher-limit-collection"
 			if err := c.authorizeOperatorResultRepair(repair); err != nil {
 				t.Fatal(err)
+			}
+			if tc.cancel {
+				cancelled, cancel := context.WithCancel(repair)
+				cancel()
+				pending := c.todoItemByID(id)
+				if _, err := c.resumeCollectedTask(cancelled, taskDefFromTodoItem(pending), pending); !errors.Is(err, context.Canceled) {
+					t.Fatalf("pre-reservation interruption = %v", err)
+				}
+				c.finalizeRemainingTasks(context.Canceled)
+				if !HasPendingCollectionOutputRepair(c.todoItemByID(id)) || calls.Load() != initialCalls {
+					t.Fatal("pre-reservation cancellation spent or discarded the authorized turn")
+				}
 			}
 			resume := repair
 			if tc.restart {

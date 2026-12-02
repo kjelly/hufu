@@ -72,6 +72,11 @@ func (c *Coordinator) resumeCollectedTask(ctx context.Context, task TaskDef, ite
 				// grant so a new explicit repair can finish local verification.
 				return
 			}
+			if (errors.Is(returnErr, context.Canceled) || errors.Is(returnErr, context.DeadlineExceeded)) && HasPendingCollectionOutputRepair(c.todoItemByID(item.ID)) {
+				// No reservation was made, so a subsequent operator repair can
+				// continue the existing grant after cancellation.
+				return
+			}
 			if ctx.Err() == context.Canceled && errors.Is(returnErr, context.Canceled) {
 				detail := c.FailureDetail(returnErr, FailureSourceContextCanceled)
 				returnErr = errors.Join(returnErr, c.PersistFailureWithClassAndStatusError(item.Agent, task.Goal, item.ID, detail, RetryNone, FailureCancelled, TaskError))

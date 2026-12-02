@@ -230,7 +230,7 @@ func (c *Coordinator) saveCollectionFormatFailure(ctx context.Context, checkpoin
 func collectionRepairDiagnostic(receipt *ExecutionReceipt, runID string, sourceRecollection *ResultCollectionRecoveryAssessment) string {
 	var diagnostic string
 	for _, grant := range collectionRepairGrants(receipt) {
-		if grant.Recovery != nil && (grant.RunID == runID || grant.Recovery == sourceRecollection) {
+		if grant.Recovery != nil && (grant.RunID == runID || grant.Recovery == sourceRecollection || pendingCollectionOutputLimitGrant(receipt, grant)) {
 			if grant.Recovery.OutputLimit != nil {
 				diagnostic += collectionOutputLimitDiagnostic + "\n"
 			}
