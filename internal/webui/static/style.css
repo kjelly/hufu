@@ -23,6 +23,8 @@ button:disabled { opacity: .55; cursor: default; }
 #submit:not(:disabled) { background: var(--accent); color: Canvas; }
 a { color: var(--accent); }
 article { padding: .9rem; border: 1px solid var(--border); border-radius: .5rem; margin-bottom: .65rem; overflow-wrap: anywhere; }
+article h3 { display: flex; align-items: baseline; flex-wrap: wrap; gap: .5rem; }
+.job-state { font-size: .875rem; border: 1px solid var(--border); border-radius: .35rem; padding: .15rem .4rem; }
 article p { margin: .4rem 0; }
 article button { margin: .35rem .5rem .25rem 0; }
 pre { font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }

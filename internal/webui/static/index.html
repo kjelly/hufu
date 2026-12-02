@@ -15,13 +15,17 @@
       <form id="task-form">
         <label>Team <select id="team" required></select></label>
         <label>Task <textarea id="prompt" rows="4" maxlength="16384" required></textarea></label>
-        <button id="submit" disabled>Run task</button>
+        <button id="submit" disabled>Queue task</button>
         <p id="submit-message" role="status"></p>
       </form>
     </section>
     <section>
       <h2>Web tasks</h2>
+      <p id="queue-paused" role="status" hidden>
+        Queue paused. Check the interrupted task on the host, then restart Hufu with <code>--acknowledge-interrupted</code>.
+      </p>
       <p id="job-message" role="status"></p>
+      <p id="cancel-message" role="status"></p>
       <div id="jobs"></div>
     </section>
     <section id="history">

@@ -198,6 +198,9 @@ to re-create an abstraction that already exists in the runtime.
 
 ## Archive
 
+- [Hufu Web 持久化任務佇列與配額冷卻續行](archive/implementation-plans/web-persistent-job-queue.md)
+  — 佇列、冷卻續行及兩筆 Ollama Cloud 真實驗收紀錄。
+
 - [Team YAML implementation record](implementation-plans/team-yaml-simplification.md)
   — completed coordinator lint correction, single-file presets, and inline
   workers; retained at the requested path with `Status: historical`.
