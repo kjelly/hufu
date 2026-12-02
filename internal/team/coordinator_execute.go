@@ -120,6 +120,9 @@ func (c *Coordinator) ExecuteTasks(ctx context.Context, tasks []TaskDef) (_ stri
 	if err != nil {
 		return "", c.rejectDelegationPolicy(err.Error())
 	}
+	if err := c.validateRunInputDispatchForms(tasks); err != nil {
+		return "", err
+	}
 	inventoryDispatch := slices.ContainsFunc(tasks, func(task TaskDef) bool { return task.EvidenceInventory != nil })
 	evidenceCtx := ctx
 	if inventoryDispatch {

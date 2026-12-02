@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -212,6 +213,14 @@ func (c *Coordinator) validateDependencyPayloads(ctx context.Context, todoID str
 func validateRequiredEvidenceContext(input WorkerContextInput, compiled CompiledContext) error {
 	if err := validateSelectedDependencyContext(input, compiled); err != nil {
 		return err
+	}
+	for _, expected := range input.RunInputEvidence {
+		if expected.Required && !slices.ContainsFunc(compiled.IncludedItems, func(item ContextItem) bool {
+			return item.ID == expected.ID && item.Required && !item.Compressed &&
+				item.Content == expected.Content && strings.Contains(compiled.Prompt, strings.TrimSpace(expected.Content))
+		}) {
+			return fmt.Errorf("required run input evidence %q was omitted, compressed or changed", expected.ID)
+		}
 	}
 	if !input.TaskDef.Execution.RequiresEvidence {
 		return nil

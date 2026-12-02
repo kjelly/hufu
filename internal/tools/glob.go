@@ -8,7 +8,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -61,6 +60,7 @@ func executeGlob(ctx context.Context, call fantasy.ToolCall, workDir string, cfg
 	}
 
 	effectiveCfg := cfgWithMergedPaths(cfg, ctx)
+	ctx = boundedSearchContext(ctx, effectiveCfg)
 	searchPath, err := resolveSearchRoot(args.Path, workDir, "search", effectiveCfg)
 	if err != nil {
 		return fantasy.NewTextErrorResponse(fmt.Sprintf("invalid path: %v", err)), nil
@@ -71,7 +71,7 @@ func executeGlob(ctx context.Context, call fantasy.ToolCall, workDir string, cfg
 	wsName := workspaceDirName(cfg)
 	excludeRecords := !pathHasComponent(searchPath, wsName)
 
-	paths, truncated, err := globFilesWithPolicy(ctx, args.Pattern, searchPath, defaultGlobLimit, wsName, excludeRecords, effectiveCfg.ArtifactPathPolicy)
+	paths, truncated, err := globFilesWithPolicy(ctx, args.Pattern, searchPath, defaultGlobLimit, wsName, excludeRecords, searchTraversalPolicy(effectiveCfg))
 	if err != nil {
 		return fantasy.NewTextErrorResponse(fmt.Sprintf("glob failed: %v", err)), nil
 	}
@@ -117,9 +117,11 @@ func globFilesWithPolicy(ctx context.Context, pattern, searchPath string, limit 
 func globWithRgPolicy(ctx context.Context, pattern, searchPath string, limit int, wsName string, excludeRecords bool, policy *ArtifactPathPolicy) ([]string, error) {
 	rgArgs := []string{
 		"--files",
-		"-L",
 		"--glob", pattern,
 		"--max-depth", "100",
+	}
+	if !boundedSearch(ctx) {
+		rgArgs = append(rgArgs, "-L")
 	}
 	if excludeRecords {
 		// Appended after the user pattern so the exclusion takes precedence.
@@ -128,7 +130,7 @@ func globWithRgPolicy(ctx context.Context, pattern, searchPath string, limit int
 		}
 	}
 
-	cmd := exec.CommandContext(ctx, "rg", rgArgs...)
+	cmd := searchRgCommand(ctx, rgArgs...)
 	cmd.Dir = searchPath
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

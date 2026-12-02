@@ -52,3 +52,90 @@ spec:
       - mise run test
       - mise run vet
       - mise run lint
+
+  inputs:
+    dev.request:
+      type: object
+      properties:
+        operation: {type: string, enum: [local_development, repair_review]}
+        repository: {type: string, min-length: 3, max-length: 140}
+        number: {type: integer, minimum: 1, maximum: 2147483647}
+        head: {type: string, min-length: 40, max-length: 40}
+        base: {type: string, min-length: 40, max-length: 40}
+        feedback:
+          type: array
+          max-items: 64
+          items:
+            type: object
+            properties:
+              id: {type: string, min-length: 1, max-length: 200}
+              kind: {type: string, enum: [thread, review]}
+              url: {type: string, min-length: 1, max-length: 2000}
+              path: {type: string, max-length: 4096}
+              line: {type: integer, minimum: 1}
+              outdated: {type: boolean}
+              comments:
+                type: array
+                min-items: 1
+                max-items: 100
+                items:
+                  type: object
+                  properties:
+                    id: {type: string, min-length: 1, max-length: 200}
+                    body: {type: string}
+                    url: {type: string, min-length: 1, max-length: 2000}
+                  required-properties: [id, body, url]
+                  additional-properties: false
+            required-properties: [id, kind, url, comments]
+            additional-properties: false
+      required-properties: [operation]
+      additional-properties: false
+      required: true
+      default: {operation: local_development}
+      resolver:
+        id: hufu-dev-review-v1
+        capability: review-repair
+        type: resolve_run_input
+        mode: semantic_json
+        source: invocation_prompt
+        side_effect: none
+        timeout: 45
+        use-coordinator-model: true
+        share-with-request: true
+        result-check:
+          property: operation
+          equals: repair_review
+          items: feedback
+          head: head
+          producer: implementation-engineer
+          verifier: verifier
+          results: review_feedback
+          verify-command: git --no-pager -c core.fsmonitor=false diff --no-ext-diff --no-textconv --check HEAD --
+          inspect-command: git --no-pager -c core.fsmonitor=false diff --no-ext-diff --no-textconv HEAD --
+          accepted-statuses: [fixed, already_addressed, no_change_needed]
+          changed-statuses: [fixed]
+        lookup-schema:
+          type: object
+          properties:
+            operation: {type: string, enum: [local_development, repair_review]}
+            repository: {type: string, min-length: 3, max-length: 140}
+            number: {type: integer, minimum: 1, maximum: 2147483647}
+          required-properties: [operation]
+          additional-properties: false
+        semantic-guidance: |
+          Use repair_review when the request asks to act on reviewer feedback
+          on exactly one existing GitHub pull request. Extract its explicit
+          PR number from #123, owner/repo#123 or a github.com PR URL. Include
+          repository if named, otherwise omit it. Return null for a missing
+          or ambiguous repair target, multiple requested PRs, an issue URL,
+          a non-GitHub.com target, a repair limited to a subset of PR feedback,
+          or a request to push, post or merge as part of the review repair.
+          Do not route these requests to local development.
+          For ordinary local development, design, debugging and review
+          requests use local_development and omit repository and number.
+  action-providers:
+    review-repair:
+      runtime: golang
+      source: ./review-repair
+      mode: trusted-static
+      timeout: 45

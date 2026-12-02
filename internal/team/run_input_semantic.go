@@ -28,8 +28,9 @@ type SemanticRunInputRequest struct {
 	Diagnostic    string
 	// Attempt is the 1-based try of this translation. A resolver may use a
 	// larger budget on a retry.
-	Attempt       int
-	LookupChoices []SemanticRunInputChoice
+	Attempt             int
+	LookupChoices       []SemanticRunInputChoice
+	UseCoordinatorModel bool
 }
 
 // SemanticRunInputResolver translates natural language into one JSON value
@@ -83,14 +84,15 @@ func (c *Coordinator) startSemanticRunInputBoundary(ctx context.Context) error {
 		// results and receipts before starting any provider transport.
 		return nil
 	}
-	if c == nil || c.session == nil || c.sidecarModel == "" {
+	if c == nil || c.session == nil {
 		return nil
 	}
-	if c.requestAcceptanceEnabled() {
+	if c.sidecarModel != "" && c.requestAcceptanceEnabled() {
 		return c.startProviderExecutionBoundary(ctx)
 	}
 	for _, definition := range c.session.RunInputDefinitions {
-		if definition.Resolver != nil && definition.Resolver.Mode == runInputResolverModeSemanticJSON {
+		if definition.Resolver != nil && definition.Resolver.Mode == runInputResolverModeSemanticJSON &&
+			(c.sidecarModel != "" || definition.Resolver.UseCoordinatorModel) {
 			return c.startProviderExecutionBoundary(ctx)
 		}
 	}
@@ -102,6 +104,15 @@ func (r coordinatorSemanticRunInputResolver) Resolve(ctx context.Context, reques
 		return nil, errSemanticRunInputUnavailable
 	}
 	s := r.coordinator.AgentPool().Sidecar()
+	if s == nil && r.coordinator.sidecarModel == "" && request.UseCoordinatorModel {
+		if coordinator := r.coordinator.GetOrchestratorDef(); coordinator != nil {
+			var err error
+			s, err = r.coordinator.newModelSidecar(r.coordinator.resolveAgentModel(coordinator, ""))
+			if err != nil {
+				return nil, fmt.Errorf("initialize the coordinator model for input resolution: %w", err)
+			}
+		}
+	}
 	if s == nil {
 		return nil, errSemanticRunInputUnavailable
 	}

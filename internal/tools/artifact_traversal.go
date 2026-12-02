@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -13,6 +15,16 @@ import (
 // the historical working-directory behavior; its descendants are filtered by
 // the traversal helpers below.
 func resolveSearchRoot(path, workDir, operation string, cfg ToolConfig) (string, error) {
+	if cfg.TaskPathScopeError != nil {
+		return "", pathDenied(cfg, cfg.TaskPathScopeError)
+	}
+	if cfg.TaskPathScope != nil && cfg.TaskPathScope.ReadBounded {
+		root, err := resolveScopedSearchRoot(path, workDir, cfg)
+		if err != nil {
+			return "", pathDenied(cfg, err)
+		}
+		return root, nil
+	}
 	if path != "" {
 		return checkPathOrConsent(path, workDir, operation, cfg)
 	}
@@ -24,6 +36,85 @@ func resolveSearchRoot(path, workDir, operation string, cfg ToolConfig) (string,
 		return "", err
 	}
 	return root, nil
+}
+
+func resolveScopedSearchRoot(path, workDir string, cfg ToolConfig) (string, error) {
+	if err := validateAgentTaskPathScope(cfg.TaskPathScope); err != nil {
+		return "", err
+	}
+	if workDir == "" {
+		workDir = "."
+	}
+	base, err := filepath.EvalSymlinks(workDir)
+	if err != nil {
+		return "", err
+	}
+	if path == "" {
+		path = "."
+	}
+	resolved, err := ResolveWorkspacePath(path, base, cfg.WorkspaceName)
+	if err != nil {
+		return "", err
+	}
+	resolved, err = filepath.Abs(resolved)
+	if err != nil {
+		return "", err
+	}
+	allowed := cfg.TaskPathScope.ReadPaths
+	if !pathAuthorizedByTaskScope(resolved, allowed) {
+		return "", fmt.Errorf("search root is outside the admitted task read scope")
+	}
+	canonical, err := filepath.EvalSymlinks(resolved)
+	if err != nil {
+		return "", err
+	}
+	if !pathAuthorizedByTaskScope(canonical, allowed) {
+		return "", fmt.Errorf("search root is outside the admitted task read scope")
+	}
+	info, err := os.Stat(canonical)
+	if err != nil {
+		return "", err
+	}
+	if info.IsDir() {
+		allowed = slices.DeleteFunc(slices.Clone(allowed), func(path string) bool {
+			return !strings.HasSuffix(path, string(filepath.Separator))
+		})
+		if !pathAuthorizedByTaskScope(canonical, allowed) {
+			return "", fmt.Errorf("search directory is outside the admitted task read scope")
+		}
+	}
+	if err := enforceArtifactPathPolicy(canonical, cfg); err != nil {
+		return "", err
+	}
+	return canonical, nil
+}
+
+// An empty blocked list still constrains traversal to the authorized root
+// when the task has a bounded read scope.
+func searchTraversalPolicy(cfg ToolConfig) *ArtifactPathPolicy {
+	if cfg.ArtifactPathPolicy == nil && cfg.TaskPathScope != nil && cfg.TaskPathScope.ReadBounded {
+		return &ArtifactPathPolicy{}
+	}
+	return cfg.ArtifactPathPolicy
+}
+
+func boundedSearchContext(ctx context.Context, cfg ToolConfig) context.Context {
+	if cfg.TaskPathScope != nil && cfg.TaskPathScope.ReadBounded {
+		return context.WithValue(ctx, AgentTaskPathScopeKey, *cfg.TaskPathScope)
+	}
+	return ctx
+}
+
+func boundedSearch(ctx context.Context) bool {
+	scope, _ := ctx.Value(AgentTaskPathScopeKey).(AgentTaskPathScope)
+	return scope.ReadBounded
+}
+
+func searchRgCommand(ctx context.Context, args ...string) *exec.Cmd {
+	if boundedSearch(ctx) {
+		args = append([]string{"--no-config", "--no-ignore-parent", "--no-ignore-global"}, args...)
+	}
+	return exec.CommandContext(ctx, "rg", args...)
 }
 
 // artifactTraversalCandidate returns the canonical path only when a

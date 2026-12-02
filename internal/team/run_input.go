@@ -89,15 +89,18 @@ type runInputResolverYAML struct {
 }
 
 type RunInputResolverSpec struct {
-	ID               string          `json:"id" yaml:"id"`
-	Capability       string          `json:"capability" yaml:"capability"`
-	Type             string          `json:"type" yaml:"type"`
-	Mode             string          `json:"mode,omitempty" yaml:"mode,omitempty"`
-	Source           string          `json:"source" yaml:"source"`
-	SideEffect       string          `json:"side_effect" yaml:"side_effect"`
-	Timeout          int             `json:"timeout" yaml:"timeout"`
-	SemanticGuidance string          `json:"semantic_guidance,omitempty" yaml:"semantic-guidance,omitempty"`
-	LookupSchema     *RunInputSchema `json:"lookup_schema,omitempty" yaml:"-"`
+	ID                  string               `json:"id" yaml:"id"`
+	Capability          string               `json:"capability" yaml:"capability"`
+	Type                string               `json:"type" yaml:"type"`
+	Mode                string               `json:"mode,omitempty" yaml:"mode,omitempty"`
+	Source              string               `json:"source" yaml:"source"`
+	SideEffect          string               `json:"side_effect" yaml:"side_effect"`
+	Timeout             int                  `json:"timeout" yaml:"timeout"`
+	SemanticGuidance    string               `json:"semantic_guidance,omitempty" yaml:"semantic-guidance,omitempty"`
+	LookupSchema        *RunInputSchema      `json:"lookup_schema,omitempty" yaml:"-"`
+	UseCoordinatorModel bool                 `json:"use_coordinator_model,omitempty" yaml:"use-coordinator-model,omitempty"`
+	ShareWithRequest    bool                 `json:"share_with_request,omitempty" yaml:"share-with-request,omitempty"`
+	ResultCheck         *runInputResultCheck `json:"result_check,omitempty" yaml:"result-check,omitempty"`
 }
 
 type RunInputDefinition struct {
@@ -175,6 +178,7 @@ type RunInputResolverRequest struct {
 	ResolverID     string          `json:"resolver_id"`
 	InvocationDir  string          `json:"invocation_dir,omitempty"`
 	Preview        bool            `json:"preview,omitzero"`
+	NoNet          bool            `json:"no_net,omitempty"`
 }
 
 type RunInputResolverEvidence struct {
@@ -242,6 +246,9 @@ func normalizeRunInputDefinitions(raw map[string]runInputDefinitionYAML) ([]RunI
 		}
 		if err := validateRunInputResolver(definition.Resolver); err != nil {
 			return nil, fmt.Errorf("inputs.%s.resolver: %w", name, err)
+		}
+		if err := validateRunInputResultCheck(definition); err != nil {
+			return nil, fmt.Errorf("inputs.%s.resolver.result-check: %w", name, err)
 		}
 		definitions = append(definitions, definition)
 	}
@@ -1103,6 +1110,12 @@ func cloneRunInputResolver(src *RunInputResolverSpec) *RunInputResolverSpec {
 	clone := *src
 	if src.LookupSchema != nil {
 		clone.LookupSchema = new(cloneRunInputSchema(*src.LookupSchema))
+	}
+	if src.ResultCheck != nil {
+		resultCheck := *src.ResultCheck
+		resultCheck.AcceptedStatuses = slices.Clone(resultCheck.AcceptedStatuses)
+		resultCheck.ChangedStatuses = slices.Clone(resultCheck.ChangedStatuses)
+		clone.ResultCheck = &resultCheck
 	}
 	return &clone
 }

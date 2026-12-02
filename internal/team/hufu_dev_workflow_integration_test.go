@@ -41,7 +41,7 @@ func prepareHufuDevIntegrationSession(t *testing.T, session *TeamSession, projec
 	}
 }
 
-func openHufuDevIntegrationCoordinator(t *testing.T, session *TeamSession, checkpoint *SessionData) *Coordinator {
+func openHufuDevIntegrationCoordinator(t *testing.T, session *TeamSession, checkpoint *SessionData, runIDs ...string) *Coordinator {
 	t.Helper()
 	c, err := NewCoordinator(session, session.Config.ProviderURL, "", nil, nil, RoleModels{}, 0, false, false, false, nil, nil, nil, false, "", false, false, nil, false, false)
 	if err != nil {
@@ -57,8 +57,19 @@ func openHufuDevIntegrationCoordinator(t *testing.T, session *TeamSession, check
 	}
 	c.SetSessionData(checkpoint)
 	c.executionRunID = "run-dev-integration"
+	if len(runIDs) != 0 {
+		c.executionRunID = runIDs[0]
+	}
 	c.initialPrompt = "Only write implementation.txt once; independently verify its content."
 	c.initEventStore()
+	if c.RunInputSnapshot() == nil {
+		c.SetRunInputAssignments([]RunInputAssignment{
+			{Name: "dev.request", RawValue: []byte(`{"operation":"local_development"}`), Source: RunInputSourceCLI},
+		})
+		if err := c.resolveRunInputsForInvocation(t.Context(), c.initialPrompt); err != nil {
+			t.Fatal(err)
+		}
+	}
 	return c
 }
 
@@ -66,7 +77,7 @@ func newHufuDevIntegrationCoordinator(t *testing.T, artifacts bool) (*Coordinato
 	return newHufuDevIntegrationCoordinatorWithRetries(t, artifacts, 0)
 }
 
-func newHufuDevIntegrationCoordinatorWithRetries(t *testing.T, artifacts bool, retries int) (*Coordinator, *atomic.Int32) {
+func newHufuDevIntegrationCoordinatorWithRetries(t *testing.T, artifacts bool, retries int, configure ...func(*TeamSession)) (*Coordinator, *atomic.Int32) {
 	t.Helper()
 	session := loadHufuDevQualityTeam(t)
 	requests := new(atomic.Int32)
@@ -78,6 +89,9 @@ func newHufuDevIntegrationCoordinatorWithRetries(t *testing.T, artifacts bool, r
 	}))
 	t.Cleanup(server.Close)
 	prepareHufuDevIntegrationSession(t, session, t.TempDir(), server.URL+"/v1", artifacts, retries)
+	for _, modify := range configure {
+		modify(session)
+	}
 	c := openHufuDevIntegrationCoordinator(t, session, nil)
 	if err := c.checkRunAdmission(); err != nil {
 		t.Fatal(err)

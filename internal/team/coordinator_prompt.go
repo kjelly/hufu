@@ -68,7 +68,7 @@ func (c *Coordinator) appendCanonicalRunInputsPrompt(b *strings.Builder) {
 		if input.Name == requestAcceptanceInput {
 			continue
 		}
-		value := input.CanonicalValue
+		value := c.coordinatorRunInputValue(input)
 		if redacted, err := utils.RedactJSONCompact(value); err == nil {
 			value = redacted
 		}

@@ -80,6 +80,9 @@ func (c *Coordinator) runSingleTask(ctx context.Context, task TaskDef, input *Me
 	if err := c.resolveRunInputsForInvocation(ctx, task.Goal); err != nil {
 		return "", err
 	}
+	if err := c.validateDirectRunInput(); err != nil {
+		return "", err
+	}
 	ctx = withoutCoordinatorRequestPreflight(ctx)
 	output, runErr := c.ExecuteTasks(ctx, []TaskDef{task})
 	items := c.taskTracker.TodoList().Items()

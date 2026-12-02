@@ -427,6 +427,10 @@ func (c *Coordinator) runDirectAgent(ctx context.Context, agentName string, task
 			c.finalizePublicInvocationFailure(err)
 			return nil, err
 		}
+		if err := c.validateDirectRunInput(); err != nil {
+			c.finalizePublicInvocationFailure(err)
+			return nil, err
+		}
 	}
 	agentDef, _, err := c.AgentPool().ResolveAgentName(agentName)
 	if err != nil {

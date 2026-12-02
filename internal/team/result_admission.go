@@ -226,6 +226,9 @@ func (a *localResultAdmission) validateClaims(ctx context.Context, input SubmitR
 		if err := a.bindResultEnvelope(ctx, compiled, input, &res, contract, recordFailure); err != nil {
 			return nil, err
 		}
+		if err := a.coordinator.validateRunInputVerifierResult(ctx, a.todoID, &res); err != nil {
+			return nil, rejectLocalResult(RepairFailureInvalidSchema, err)
+		}
 	} else if len(bytes.TrimSpace(input.StructuredPayload)) > 0 {
 		return nil, errors.New("structured_payload is not accepted for this task because it has no result contract; omit the field")
 	}

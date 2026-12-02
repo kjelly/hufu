@@ -725,6 +725,22 @@ func formatPendingTasks(items []*TodoItem) string {
 
 // runAcceptance runs the team's optional acceptance command / spec in the project dir.
 func (c *Coordinator) runTeamAcceptance(parentCtx context.Context) (*AcceptanceResult, error) {
+	res, err := c.runInputAcceptance(parentCtx)
+	if err != nil {
+		res = &AcceptanceResult{State: AcceptanceFailed, Errors: []string{err.Error()}}
+	} else if res == nil {
+		res, err = c.runTeamAcceptanceChecks(parentCtx)
+	}
+	switch res.State {
+	case AcceptancePassed:
+		c.recordMemoryRunOutcome("acceptance_passed", "positive", 1)
+	case AcceptanceFailed:
+		c.recordMemoryRunOutcome("acceptance_failed_causality_unknown", "", 0)
+	}
+	return res, err
+}
+
+func (c *Coordinator) runTeamAcceptanceChecks(parentCtx context.Context) (*AcceptanceResult, error) {
 	res := &AcceptanceResult{State: AcceptanceNotConfigured}
 	c.mu.RLock()
 	var spec *AcceptanceSpec
@@ -895,10 +911,8 @@ func (c *Coordinator) runTeamAcceptance(parentCtx context.Context) (*AcceptanceR
 	}
 
 	if !res.Passed {
-		c.recordMemoryRunOutcome("acceptance_failed_causality_unknown", "", 0)
 		return res, fmt.Errorf("acceptance check failed: %s", strings.Join(res.Errors, "; "))
 	}
-	c.recordMemoryRunOutcome("acceptance_passed", "positive", 1)
 	return res, nil
 }
 

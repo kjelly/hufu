@@ -72,6 +72,7 @@ func executeGrep(ctx context.Context, call fantasy.ToolCall, workDir string, cfg
 		limit = args.Limit
 	}
 	effectiveCfg := cfgWithMergedPaths(cfg, ctx)
+	ctx = boundedSearchContext(ctx, effectiveCfg)
 	searchPath, err := resolveSearchRoot(args.Path, workDir, "search", effectiveCfg)
 	if err != nil {
 		return fantasy.NewTextErrorResponse(fmt.Sprintf("invalid path: %v", err)), nil
@@ -87,8 +88,8 @@ func executeGrep(ctx context.Context, call fantasy.ToolCall, workDir string, cfg
 	}
 	wsName := workspaceDirName(cfg)
 	excludeRecords := !pathHasComponent(searchPath, wsName)
-	policy := effectiveCfg.ArtifactPathPolicy
-	policyActive := policy != nil && len(policy.BlockedPaths) > 0
+	policy := searchTraversalPolicy(effectiveCfg)
+	policyActive := policy != nil && (len(policy.BlockedPaths) > 0 || (effectiveCfg.TaskPathScope != nil && effectiveCfg.TaskPathScope.ReadBounded))
 
 	// No policy and exact-file searches retain the backend's direct operand
 	// semantics. resolveSearchRoot has already enforced an exact path.
@@ -162,7 +163,9 @@ func grepWithRgCandidates(ctx context.Context, args grepArgs, searchPath string,
 			baseArgs = append(baseArgs, "--glob="+g)
 		}
 	}
-	baseArgs = appendRgIgnoreFiles(baseArgs, searchPath)
+	if !boundedSearch(ctx) {
+		baseArgs = appendRgIgnoreFiles(baseArgs, searchPath)
+	}
 	if args.Path != "" && isDirectory(searchPath) {
 		// An explicitly named directory is a direct operand. Ignore rules from
 		// its parents must not hide the operand, while nested ignore files still
@@ -178,7 +181,7 @@ func grepWithRgCandidates(ctx context.Context, args grepArgs, searchPath string,
 	for _, batch := range grepPathBatches(operands, grepFixedArgumentBytes(baseArgs, args.Pattern), maxGrepArgumentBytes) {
 		rgArgs := append(append([]string(nil), baseArgs...), "-e", args.Pattern, "--")
 		rgArgs = append(rgArgs, batch...)
-		cmd := exec.CommandContext(ctx, "rg", rgArgs...)
+		cmd := searchRgCommand(ctx, rgArgs...)
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout = &stdout
 		cmd.Stderr = &stderr
@@ -218,12 +221,14 @@ func collectNativeRgCandidates(ctx context.Context, searchPath string, globs []s
 			rgArgs = append(rgArgs, "--glob", g)
 		}
 	}
-	rgArgs = appendRgIgnoreFiles(rgArgs, searchPath)
+	if !boundedSearch(ctx) {
+		rgArgs = appendRgIgnoreFiles(rgArgs, searchPath)
+	}
 	if explicitRoot && isDirectory(searchPath) {
 		rgArgs = append(rgArgs, "--no-ignore-parent")
 	}
 	rgArgs = append(rgArgs, searchPath)
-	cmd := exec.CommandContext(ctx, "rg", rgArgs...)
+	cmd := searchRgCommand(ctx, rgArgs...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -236,7 +241,7 @@ func collectNativeRgCandidates(ctx context.Context, searchPath string, globs []s
 		}
 		return nil, true, fmt.Errorf("rg file discovery failed: %s", stderr.String())
 	}
-	return filterNativeCandidates(bytes.Split(stdout.Bytes(), []byte{0}), policy), true, nil
+	return filterNativeCandidates(bytes.Split(stdout.Bytes(), []byte{0}), searchPath, policy), true, nil
 }
 
 // appendRgIgnoreFiles makes ripgrep apply repository-style ignore files even
@@ -345,14 +350,14 @@ func collectNativeFallbackCandidates(ctx context.Context, root, wsName string, e
 	return candidates, nil
 }
 
-func filterNativeCandidates(raw [][]byte, policy *ArtifactPathPolicy) []string {
+func filterNativeCandidates(raw [][]byte, root string, policy *ArtifactPathPolicy) []string {
 	candidates := make([]string, 0, len(raw))
 	for _, entry := range raw {
 		if len(entry) == 0 {
 			continue
 		}
-		path := string(entry)
-		if isArtifactPathBlocked(canonicalPathForAuthorization(path), policy) {
+		path, allowed := artifactTraversalCandidate(string(entry), root, policy)
+		if !allowed {
 			continue
 		}
 		candidates = append(candidates, path)

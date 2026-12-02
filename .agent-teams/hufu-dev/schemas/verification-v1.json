@@ -22,6 +22,20 @@
     "gaps": {
       "$ref": "#/$defs/texts"
     },
+    "review_feedback": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "status", "reason"],
+        "properties": {
+          "id": {"type": "string", "minLength": 1, "maxLength": 200},
+          "status": {"type": "string", "enum": ["fixed", "already_addressed", "no_change_needed", "unresolved"]},
+          "reason": {"$ref": "#/$defs/text"}
+        }
+      }
+    },
     "implementation_gap_assessments": {
       "type": "array",
       "maxItems": 50,

@@ -63,8 +63,7 @@ func newScopedFileAccess(cfg ToolConfig, path string, write bool) (*scopedFileAc
 	if err != nil {
 		return nil, fmt.Errorf("resource_scope_unreproducible: resolve mutable root: %w", err)
 	}
-	path = normalizeWorkspacePath(path, cfg.WorkspaceName)
-	absPath, err := resolvePathWithWorkDir(path, rootPath)
+	absPath, err := ResolveWorkspacePath(path, rootPath, cfg.WorkspaceName)
 	if err != nil {
 		return nil, err
 	}
