@@ -114,9 +114,10 @@ to re-create an abstraction that already exists in the runtime.
 - [Decision authoring](guides/decision-authoring.md)
 - [Agent-team DecisionPrimitives](reference/decision-primitives.md) — trusted
   catalogs, explicit grants, bounded tool calls, and durable replay.
-- [Runtime control decisions](reference/control-decisions.md) — off, shadow, and
-  active `systemone` modes for the agent matcher, unattended `ask_user`, path
-  reviewer, and guard reviewer, and how to read their evidence.
+- [Runtime control decisions](reference/control-decisions.md) — the shared
+  `decision-runtime` transport every runtime decision inherits, off/active
+  policy and per-point overrides for the agent matcher, unattended `ask_user`,
+  path reviewer, and guard reviewer, and how to read their evidence.
 - [Read-only runtime inspection](guides/inspect.md)
 - [Historical task results](guides/historical-results.md) — team-scoped offline
   result lookup and source-linked LLM history queries without run IDs.
