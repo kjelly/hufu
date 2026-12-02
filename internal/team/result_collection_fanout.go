@@ -92,7 +92,7 @@ func (c *Coordinator) prepareFanoutCollectionLeaf(ctx context.Context, item *Tod
 func (c *Coordinator) verifyFanoutCollectionProgress(ctx context.Context, item *TodoItem, cp *ResultCollectionCheckpoint, work *resultCollectionWork) error {
 	switch cp.State {
 	case ResultCollectionBlocked:
-		if !collectionGrantedForRun(collectionReceipt(item, cp), c.executionRunID) {
+		if !collectionMayContinueBlocked(collectionReceipt(item, cp), c.executionRunID) {
 			return errResultCollectionBlocked
 		}
 	case ResultCollectionCommitted:

@@ -19,7 +19,7 @@ func resultRepairWorkflowPhaseWithDeferrals(session *SessionData, taskID string,
 		return blockedCollectionWorkflowPhase(session, taskID, validateCollectionRecoveryTarget)
 	}
 	item := todoItemByID(session.Tasks, taskID)
-	if err := validateCollectionRecoveryTarget(item); err != nil {
+	if err := validateCollectionRecoveryTarget(item); err != nil && !HasPendingCollectionOutputRepair(item) {
 		return "", err
 	}
 	branchID := currentResultCollection(item).BranchID
@@ -32,7 +32,8 @@ func resultRepairWorkflowPhaseWithDeferrals(session *SessionData, taskID string,
 			if allowDeferred && collectionDispatchDeferred(candidate, item) {
 				continue
 			}
-			if candidate.Phase != item.Phase || validateCollectionRecoveryTarget(candidate) != nil {
+			pendingSelected := candidate.ID == taskID && HasPendingCollectionOutputRepair(candidate)
+			if candidate.Phase != item.Phase || !pendingSelected && validateCollectionRecoveryTarget(candidate) != nil {
 				return "", fmt.Errorf("failed workflow contains an unrelated unresolved task")
 			}
 			failed = append(failed, candidate)

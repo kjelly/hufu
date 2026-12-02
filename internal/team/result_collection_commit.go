@@ -161,7 +161,7 @@ func (c *Coordinator) prepareCollectionClaims(ctx context.Context, expected *Res
 				return nil, sourceErr
 			}
 		}
-		return nil, classifyCollectionClaimsError(response, err)
+		return nil, c.classifyCollectionClaimsError(ctx, expected, work, compiled, response, err)
 	}
 	var normalization *resultNormalization
 	if ref != nil && ref.Normalizer != "" && hasNormalizerDraft(modelNormalizerDraft(input)) {
@@ -190,13 +190,16 @@ func (c *Coordinator) prepareCollectionClaims(ctx context.Context, expected *Res
 	return next, nil
 }
 
-func classifyCollectionClaimsError(response *resultCollectionBlob, err error) error {
+func (c *Coordinator) classifyCollectionClaimsError(ctx context.Context, cp *ResultCollectionCheckpoint, work *resultCollectionWork, compiled *CompiledResultContract, response *resultCollectionBlob, err error) error {
 	if response.OutputLimited == nil || !*response.OutputLimited || !incompleteCollectionJSON(response.Data) {
 		return err
 	}
 	switch localResultRejectionReason(err) {
 	case RepairFailureInvalidSchema, RepairFailureResultMissing:
-		return rejectLocalResult(repairFailureCollectionOutputLimit, errors.New(collectionOutputLimitDiagnostic))
+		if c.canRecoverCappedCollection(ctx, cp, work, compiled, response) {
+			return rejectLocalResult(repairFailureCollectionOutputLimit, errors.New(collectionOutputLimitDiagnostic))
+		}
+		return rejectLocalResult(localResultRejectionReason(err), fmt.Errorf("%s: %w", collectionOutputLimitDiagnostic, err))
 	default:
 		return err
 	}

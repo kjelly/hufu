@@ -276,6 +276,9 @@ func (c *Coordinator) validateResumeRepairSources(ctx context.Context, taskID st
 		}
 	}
 	item := c.todoItemByID(taskID)
+	if grant := pendingCollectionOutputRepair(item); grant != nil {
+		return c.validatePendingCollectionOutputRepair(ctx, item, grant)
+	}
 	if HasPendingLocalResultRestoration(item) {
 		if !c.ResultRepairRequiresLocalCommit(ctx) {
 			return errResultCollectionStale

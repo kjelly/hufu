@@ -137,20 +137,30 @@ func validateCollectionRecoveryTarget(item *TodoItem) error {
 	if !cancelled && (item == nil || item.Status != TaskBlocked || item.FailureEvent == nil || item.FailureEvent.FailureClass != FailureProtocol) {
 		return fmt.Errorf("recovery requires a blocked protocol task or cancelled collection with completed work")
 	}
+	receipt := item.ExecutionReceipt
+	if receipt == nil {
+		return fmt.Errorf("recovery requires a shared local collection without model fanout")
+	}
+	if err := validateCollectionRecoveryScope(item, receipt, receipt.ResultCollection); err != nil {
+		return err
+	}
+	if (!cancelled && (receipt.RepairProvenance == nil || !receipt.RepairProvenance.Attempted)) || (receipt.RepairProvenance != nil && receipt.RepairProvenance.Success) || receipt.Attempt != receipt.ResultCollection.Attempt || (receipt.OccurrenceAttempt > 0 && receipt.OccurrenceAttempt != item.Retries+1) {
+		return fmt.Errorf("recovery requires the original failed collection receipt")
+	}
+	return validateResultCollectionCheckpoint(receipt.ResultCollection)
+}
+
+func validateCollectionRecoveryScope(item *TodoItem, receipt *ExecutionReceipt, cp *ResultCollectionCheckpoint) error {
+	if item == nil || receipt == nil || cp == nil || item.WorkerWorkspace.isolated() || cp.FanoutLeaf || receipt.ExecutionWorldID != "" || len(item.ExecutionTopology) > 1 {
+		return fmt.Errorf("recovery requires a shared local collection without model fanout")
+	}
 	if item.CheckpointPause || item.RecoveryState == RecoveryStateUnknown || item.RecoveryState == RecoveryStatePartial {
 		return fmt.Errorf("result-only recovery requires reconciliation of paused or uncertain side effects")
 	}
 	if item.DecisionProfile != "" && item.DecisionProfile != "off" {
 		return fmt.Errorf("result-only recovery does not support an active decision discipline; reconcile its governing decision first")
 	}
-	receipt := item.ExecutionReceipt
-	if item.WorkerWorkspace.isolated() || receipt == nil || receipt.ResultCollection == nil || receipt.ResultCollection.FanoutLeaf || receipt.ExecutionWorldID != "" || len(item.ExecutionTopology) > 1 {
-		return fmt.Errorf("recovery requires a shared local collection without model fanout")
-	}
-	if (!cancelled && (receipt.RepairProvenance == nil || !receipt.RepairProvenance.Attempted)) || (receipt.RepairProvenance != nil && receipt.RepairProvenance.Success) || receipt.Attempt != receipt.ResultCollection.Attempt || (receipt.OccurrenceAttempt > 0 && receipt.OccurrenceAttempt != item.Retries+1) {
-		return fmt.Errorf("recovery requires the original failed collection receipt")
-	}
-	return validateResultCollectionCheckpoint(receipt.ResultCollection)
+	return nil
 }
 
 // AssessResultCollectionRecovery performs no transitions, reservations, writes,
@@ -496,6 +506,12 @@ func (c *Coordinator) AssessResumeResultCollection(ctx context.Context, source *
 		return nil, err
 	}
 	item := c.todoItemByID(taskID)
+	if grant := pendingCollectionOutputRepair(item); grant != nil {
+		if err := c.validateResumeSources(WithSessionResume(WithResultOnlyRepair(ctx, taskID))); err != nil {
+			return nil, err
+		}
+		return cloneRecoveryAssessment(grant.Recovery), nil
+	}
 	if HasPendingLocalResultRestoration(item) {
 		ctx = WithSessionResume(WithResultOnlyRepair(ctx, taskID))
 		if !c.ResultRepairRequiresLocalCommit(ctx) {

@@ -98,8 +98,12 @@ func TestResultCollectionRecoversOutputExhaustionWithoutWorkerReplay(t *testing.
 		legacy       bool
 		outputTokens int
 		failRepair   bool
+		restart      bool
+		workflow     bool
 	}{
 		{name: "provider finish reason", outputTokens: limit},
+		{name: "provider grant survives restart", outputTokens: limit, restart: true},
+		{name: "historical grant survives restart", legacy: true, outputTokens: limit, restart: true, workflow: true},
 		{name: "legacy matching final delta", legacy: true, outputTokens: limit},
 		{name: "legacy below limit", legacy: true, outputTokens: limit - 1},
 		{name: "legacy correction gets only one turn", legacy: true, outputTokens: limit, failRepair: true},
@@ -135,10 +139,30 @@ func TestResultCollectionRecoversOutputExhaustionWithoutWorkerReplay(t *testing.
 			}))
 			t.Cleanup(server.Close)
 
-			c, item, ctx, receipt := resultCollectionProviderFixture(t, server.URL+"/v1", true, func(c *Coordinator) {
+			c, item, ctx, receipt := resultCollectionTaskFixture(t, server.URL+"/v1", true, func(spec *TodoSpec) {
+				if tc.workflow {
+					spec.Phase, spec.ContractID = PhaseVerify, "review"
+				}
+			}, func(c *Coordinator) {
 				c.session.Config.CollectorResponseChannel = agent.CollectorResponseTextJSON
 				c.session.Agents["worker"].Generation.MaxTokens = "32768"
+				if tc.workflow {
+					c.session.Config.Workflow = agent.WorkflowConfig{Phases: []string{"prepare", "verify"}}
+					c.session.Config.Policies.AllowPhaseSkip = true
+					c.session.ContractTasks = []TaskDef{{ID: "prepare", Agent: "worker", Phase: PhasePrepare}, {ID: "review", Agent: "worker", Phase: PhaseVerify}}
+					workflow, err := newRuntimeWorkflow(c.session)
+					if err != nil {
+						t.Fatal(err)
+					}
+					c.phaseWorkflow = workflow
+					c.SetSessionData(NewSession())
+				}
 			})
+			if tc.workflow {
+				if err := c.phaseWorkflow.restore(PhaseVerify, map[Phase]PhaseResult{PhasePrepare: {Status: PhaseStatusSuccess}}, "", NewRetryState()); err != nil {
+					t.Fatal(err)
+				}
+			}
 			id := item.ID
 			def := c.session.Agents[item.Agent]
 			var failure *resultCollectionFailure
@@ -182,7 +206,15 @@ func TestResultCollectionRecoversOutputExhaustionWithoutWorkerReplay(t *testing.
 			original := failure.Checkpoint
 			c.recordCollectionStopReceipt(id, failure)
 			c.PersistFailureWithClassAndStatus(item.Agent, item.Goal, id, failure.Error(), NeedsHuman, FailureProtocol, TaskBlocked)
-			c = reopenRecoveryCoordinator(t, c)
+			reopen := reopenRecoveryCoordinator
+			if tc.workflow {
+				if err := c.phaseWorkflow.observe(c.taskTracker.TodoList().Items()); err == nil {
+					t.Fatal("workflow did not fail on the blocked result")
+				}
+				c.saveCheckpoint()
+				reopen = reopenCollectedWorkflowCoordinator
+			}
+			c = reopen(t, c)
 			repair := WithResultOnlyRepair(t.Context(), id)
 			if a, err := c.AssessResultCollectionRecovery(repair, id); err != nil || a.Disposition != RecoveryBlocked {
 				t.Fatalf("preview without a higher output limit = %+v, %v", a, err)
@@ -204,16 +236,36 @@ func TestResultCollectionRecoversOutputExhaustionWithoutWorkerReplay(t *testing.
 			if err := c.authorizeOperatorResultRepair(repair); err != nil {
 				t.Fatal(err)
 			}
+			resume := repair
+			if tc.restart {
+				c = reopen(t, c)
+				c.executionRunID = "restart-after-grant"
+				if tc.workflow {
+					if err := c.admitFailedWorkflowResultRepair(repair); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := c.authorizeOperatorResultRepair(WithResultRepairMaxOutput(repair, increased+1)); err == nil {
+					t.Fatal("pending grant accepted a different output limit")
+				}
+				if err := c.authorizeOperatorResultRepair(repair); err != nil {
+					t.Fatal(err)
+				}
+				if !tc.workflow {
+					resume = t.Context()
+				}
+			}
 			worker := scriptWorker(textTurn("must not repeat saved work"))
 			c.workerAgentOverride = worker
-			_, err = c.executeTask(repair, taskDefFromTodoItem(c.todoItemByID(id)), id)
+			_, err = c.executeTask(resume, taskDefFromTodoItem(c.todoItemByID(id)), id)
 			done := c.todoItemByID(id)
 			cp := currentResultCollection(done)
-			if calls.Load() != initialCalls+1 || worker.Calls() != 0 || cp.Work != original.Work ||
+			if cp == nil || len(collectionRepairGrants(done.ExecutionReceipt)) != 1 ||
+				calls.Load() != initialCalls+1 || worker.Calls() != 0 || cp.Work != original.Work ||
 				cp.TurnsUsed != original.TurnsUsed+1 || cp.TurnLimit != original.TurnLimit+additional {
-				t.Fatal("recovery repeated work or changed its sealed work or turn budget")
+				t.Fatalf("recovery state=%s calls=%d worker=%d grants=%d checkpoint=%+v err=%v", done.Status, calls.Load(), worker.Calls(), len(collectionRepairGrants(done.ExecutionReceipt)), cp, err)
 			}
-			reopened := reopenRecoveryCoordinator(t, c)
+			reopened := reopen(t, c)
 			item = reopened.todoItemByID(id)
 			after := currentResultCollection(item)
 			if !sameCanonicalEvidence(after, cp) {
@@ -225,6 +277,11 @@ func TestResultCollectionRecoversOutputExhaustionWithoutWorkerReplay(t *testing.
 					t.Fatalf("failed repair acquired another turn: %+v, %v", a, err)
 				}
 				return
+			}
+			if tc.workflow {
+				if err := reopened.reconcileCollectedWorkflow(t.Context()); err != nil || reopened.phaseWorkflow.State() == PhaseFailed {
+					t.Fatalf("completed correction did not reopen workflow: %v", err)
+				}
 			}
 			if err != nil || item.Status != TaskDone {
 				t.Fatalf("recovered status = %s, %v", item.Status, err)

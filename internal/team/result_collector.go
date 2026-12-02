@@ -176,7 +176,7 @@ func (c *Coordinator) collectWorkResult(ctx context.Context, def *agent.AgentDef
 				return err
 			}
 		case ResultCollectionBlocked:
-			if !collectionGrantedForRun(collectionReceipt(c.todoItemByID(checkpoint.TaskID), checkpoint), c.executionRunID) {
+			if !collectionMayContinueBlocked(collectionReceipt(c.todoItemByID(checkpoint.TaskID), checkpoint), c.executionRunID) {
 				return &resultCollectionFailure{Reason: checkpoint.FailureReason, Checkpoint: checkpoint, Cause: errResultCollectionBlocked}
 			}
 		case ResultCollectionInFlight:

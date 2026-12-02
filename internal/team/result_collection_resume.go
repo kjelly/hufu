@@ -117,7 +117,7 @@ func (c *Coordinator) resumeCollectedTask(ctx context.Context, task TaskDef, ite
 	if err != nil {
 		return "", c.classifyCommittedCollectionRead(item, task, err)
 	}
-	if item.Status == TaskBlocked && !collectionGrantedForRun(collectionReceipt(item, checkpoint), c.executionRunID) {
+	if item.Status == TaskBlocked && !collectionMayContinueBlocked(collectionReceipt(item, checkpoint), c.executionRunID) {
 		return "", &resultCollectionFailure{Reason: checkpoint.FailureReason, Checkpoint: checkpoint, Cause: errResultCollectionBlocked}
 	}
 	def, _, err := c.AgentPool().ResolveAgentName(item.Agent)
