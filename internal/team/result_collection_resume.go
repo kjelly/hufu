@@ -65,40 +65,7 @@ func (c *Coordinator) resumeCollectedTask(ctx context.Context, task TaskDef, ite
 		return "", errResultCollectionStale
 	}
 	defer func(requestCtx context.Context) {
-		if returnErr != nil {
-			if localCollectionCommitOnly(requestCtx) && (context.Cause(requestCtx) != nil ||
-				errors.Is(returnErr, context.Canceled) || errors.Is(returnErr, context.DeadlineExceeded)) {
-				// Preserve the prepared or committed result under its existing
-				// grant so a new explicit repair can finish local verification.
-				return
-			}
-			if (errors.Is(returnErr, context.Canceled) || errors.Is(returnErr, context.DeadlineExceeded)) && HasPendingCollectionOutputRepair(c.todoItemByID(item.ID)) {
-				// No reservation was made, so a subsequent operator repair can
-				// continue the existing grant after cancellation.
-				return
-			}
-			if ctx.Err() == context.Canceled && errors.Is(returnErr, context.Canceled) {
-				detail := c.FailureDetail(returnErr, FailureSourceContextCanceled)
-				returnErr = errors.Join(returnErr, c.PersistFailureWithClassAndStatusError(item.Agent, task.Goal, item.ID, detail, RetryNone, FailureCancelled, TaskError))
-				return
-			}
-			if localResultRejectionReason(returnErr) == RepairFailureCommit {
-				return
-			}
-			c.recordCollectionStopReceipt(item.ID, returnErr)
-			current := c.todoItemByID(item.ID)
-			if current != nil && (current.Status == TaskBlocked || current.Status == TaskError) {
-				return
-			}
-			class := FailureProtocol
-			if failure, ok := errors.AsType[interface {
-				error
-				FailureClassOverride() TaskFailureClass
-			}](returnErr); ok {
-				class = failure.FailureClassOverride()
-			}
-			c.PersistFailureWithClassAndStatusAndOutput(item.Agent, task.Goal, item.ID, c.FailureDetail(returnErr, FailureSourceError), NeedsHuman, class, TaskBlocked, item.Output)
-		}
+		returnErr = c.settleResumedCollectionFailure(requestCtx, ctx, item, task, returnErr)
 	}(ctx)
 
 	if err := c.ensureExecutionPolicySnapshot(); err != nil {
@@ -178,6 +145,44 @@ func (c *Coordinator) resumeCollectedTask(ctx context.Context, task TaskDef, ite
 		return "", err
 	}
 	return c.finishProtocolRepair(ctx, current, task, def.Name, work.Receipt.Model, result, output)
+}
+
+func (c *Coordinator) settleResumedCollectionFailure(requestCtx, ctx context.Context, item *TodoItem, task TaskDef, err error) error {
+	if err == nil {
+		return nil
+	}
+	interrupted := errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+	if localCollectionCommitOnly(requestCtx) && (context.Cause(requestCtx) != nil || interrupted) {
+		// Preserve the prepared or committed result under its existing
+		// grant so a new explicit repair can finish local verification.
+		return err
+	}
+	if interrupted && HasPendingCollectionOutputRepair(c.todoItemByID(item.ID)) {
+		// No reservation was made, so a subsequent operator repair can
+		// continue the existing grant after cancellation.
+		return err
+	}
+	if ctx.Err() == context.Canceled && errors.Is(err, context.Canceled) {
+		detail := c.FailureDetail(err, FailureSourceContextCanceled)
+		return errors.Join(err, c.PersistFailureWithClassAndStatusError(item.Agent, task.Goal, item.ID, detail, RetryNone, FailureCancelled, TaskError))
+	}
+	if localResultRejectionReason(err) == RepairFailureCommit {
+		return err
+	}
+	c.recordCollectionStopReceipt(item.ID, err)
+	current := c.todoItemByID(item.ID)
+	if current != nil && (current.Status == TaskBlocked || current.Status == TaskError) {
+		return err
+	}
+	class := FailureProtocol
+	if failure, ok := errors.AsType[interface {
+		error
+		FailureClassOverride() TaskFailureClass
+	}](err); ok {
+		class = failure.FailureClassOverride()
+	}
+	c.PersistFailureWithClassAndStatusAndOutput(item.Agent, task.Goal, item.ID, c.FailureDetail(err, FailureSourceError), NeedsHuman, class, TaskBlocked, item.Output)
+	return err
 }
 
 func (c *Coordinator) collectResumedWorkResult(ctx context.Context, def *agent.AgentDef, checkpoint *ResultCollectionCheckpoint, workModel string) error {
