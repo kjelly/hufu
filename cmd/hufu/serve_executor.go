@@ -61,7 +61,7 @@ func (c webCLI) results(ctx context.Context, args []string) (json.RawMessage, er
 		return nil, webCommandError(err, stderr.buffer.String())
 	}
 	// The list command emits no stdout if discovery finds zero teams.
-	if stdout.buffer.Len() == 0 && args[0] == "list" {
+	if stdout.buffer.Len() == 0 && len(args) > 0 && args[0] == "list" {
 		return json.RawMessage("[]"), nil
 	}
 	if stdout.truncated || !json.Valid(stdout.buffer.Bytes()) {

@@ -215,13 +215,13 @@ func (q *jobQueue) settle(active *activeJob, completed jobCompletion) error {
 	job.InitialInvocationID = cmp.Or(job.InitialInvocationID, job.InvocationID)
 	observed, inspectErr := q.executor.InspectInvocation(ctx, job.Team, job.InvocationID)
 	var classified storedJob
-	known := inspectErr == nil && observed.State == InvocationFinished
+	known := inspectErr == nil && observed.State == InvocationFinished && job.InvocationID != ""
 	if known {
 		state, err := q.store.state(ctx, active.seq)
 		if err != nil {
 			return err
 		}
-		if state != cancelling || q.ctx.Err() != nil {
+		if state != cancelling {
 			classified = q.classifyFinishedInvocation(ctx, job, observed)
 		}
 	}
@@ -236,14 +236,10 @@ func (q *jobQueue) settle(active *activeJob, completed jobCompletion) error {
 	}
 	job.State = state
 	switch {
-	case classified.State != "" && (state != cancelling || q.ctx.Err() != nil):
+	case classified.State != "" && state != cancelling:
 		job = classified
 	case known:
-		applyInvocation(&job, observed)
-		job.State = finished
-		if state == cancelling && observed.Outcome == "cancelled" && q.ctx.Err() == nil {
-			job.State = cancelled
-		}
+		job = settleCancelledInvocation(job, observed)
 	default:
 		q.classifyExit(&job, observed, inspectErr, completed)
 	}
@@ -284,6 +280,15 @@ func applyInvocation(job *storedJob, observed InvocationStatus) {
 	job.Outcome, job.Result = observed.Outcome, redactedJobResult(observed.Result)
 }
 
+func settleCancelledInvocation(job storedJob, observed InvocationStatus) storedJob {
+	applyInvocation(&job, observed)
+	job.State = finished
+	if observed.Outcome == "cancelled" {
+		job.State = cancelled
+	}
+	return job
+}
+
 func markInterrupted(job *storedJob, err error, acknowledged bool) {
 	job.State, job.Acknowledged = interrupted, acknowledged
 	job.Progress = "Web task was interrupted before its final outcome could be confirmed."
@@ -321,7 +326,11 @@ func (q *jobQueue) reconcile(ctx context.Context, legacyPath string, acknowledge
 		case status.State == InvocationLeaseBusy:
 			return errors.New("a previous Web task still holds its workspace lock; stop the leftover Hufu process before restarting serve")
 		case inspectErr == nil && status.State == InvocationFinished && job.InvocationID != "":
-			job = q.classifyFinishedInvocation(ctx, job, status)
+			if state == cancelling {
+				job = settleCancelledInvocation(job, status)
+			} else {
+				job = q.classifyFinishedInvocation(ctx, job, status)
+			}
 		default:
 			markInterrupted(&job, inspectErr, false)
 		}

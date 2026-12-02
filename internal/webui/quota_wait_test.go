@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -412,5 +413,144 @@ func TestResumeStdoutFallbackDoesNotAttributeResultToPreviousRun(t *testing.T) {
 	if job.InitialInvocationID != originalInvocation || job.InvocationID != resumedInvocation ||
 		job.RunID != "" || job.BranchID != "" || job.Outcome != "completed" || job.Result != "new result" {
 		t.Fatalf("stdout fallback job = %+v", job)
+	}
+}
+
+func TestCancellingJobSettlesWithoutQuotaWaitAcrossShutdownAndRestart(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		mode           string
+		inspectOutcome string
+		wantState      jobState
+		wantPreflights int32
+	}{
+		{name: "shutdown with quota cooldown", mode: "shutdown", inspectOutcome: "partial", wantState: finished},
+		{name: "shutdown with cancelled outcome", mode: "shutdown", inspectOutcome: "cancelled", wantState: cancelled},
+		{name: "startup reconcile with quota cooldown", mode: "reconcile", inspectOutcome: "partial", wantState: finished},
+		{name: "startup reconcile with cancelled outcome", mode: "reconcile", inspectOutcome: "cancelled", wantState: cancelled},
+		{name: "cancel committed during entry preflight", mode: "preflight_race", inspectOutcome: "partial", wantState: finished, wantPreflights: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := testOptions(t)
+			clock := newTestClock()
+			opts.Clock = clock
+			until := clock.Now().Add(time.Hour)
+
+			var preflights, resumes atomic.Int32
+			inspect := func(ctx context.Context, team, id string) (InvocationStatus, error) {
+				status, err := quotaInspector(until)(ctx, team, id)
+				if id == originalInvocation && tc.inspectOutcome == "cancelled" {
+					status.Outcome = "cancelled"
+					status.StopReason = ""
+					status.QuotaCooldownUntil = time.Time{}
+				}
+				return status, err
+			}
+
+			switch tc.mode {
+			case "reconcile":
+				seedWebJobs(t, opts, Job{
+					ID: firstJob, State: cancelling,
+					InvocationID: originalInvocation, InitialInvocationID: originalInvocation,
+				})
+				opts.Commands.Executor = testExecutor{
+					inspect:   inspect,
+					preflight: func(context.Context, ResumeTarget) error { preflights.Add(1); return nil },
+					resume: func(context.Context, ResumeTarget, func(Update)) (RunResult, error) {
+						resumes.Add(1)
+						return RunResult{}, nil
+					},
+				}
+				server, _ := startTestServer(t, opts)
+				job := awaitJob(t, server, firstJob, tc.wantState)
+				clock.advance(2 * time.Hour)
+				if job.Outcome != tc.inspectOutcome || preflights.Load() != tc.wantPreflights || resumes.Load() != 0 {
+					t.Fatalf("reconciled cancelling job = %+v, preflights=%d, resumes=%d", job, preflights.Load(), resumes.Load())
+				}
+			case "shutdown":
+				started := make(chan struct{})
+				exit := make(chan struct{})
+				release := sync.OnceFunc(func() { close(exit) })
+				t.Cleanup(release)
+				opts.Commands.Executor = testExecutor{
+					initial: func(_ context.Context, _ Job, update func(Update)) (RunResult, error) {
+						update(Update{InvocationID: originalInvocation})
+						close(started)
+						<-exit
+						return RunResult{InvocationID: originalInvocation, Outcome: tc.inspectOutcome}, nil
+					},
+					inspect:   inspect,
+					preflight: func(context.Context, ResumeTarget) error { preflights.Add(1); return nil },
+					resume: func(context.Context, ResumeTarget, func(Update)) (RunResult, error) {
+						resumes.Add(1)
+						return RunResult{}, nil
+					},
+				}
+				ctx, cancel := context.WithCancel(t.Context())
+				server, err := New(ctx, opts)
+				if err != nil {
+					cancel()
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					cancel()
+					release()
+					_ = server.Wait()
+				})
+				requireStatus(t, submitJob(t, server, firstJob, "cancel during shutdown"), http.StatusAccepted)
+				awaitValue(t, started)
+				requireStatus(t, cancelTestJob(t, server, firstJob), http.StatusAccepted)
+				cancel()
+				release()
+				if err := server.Wait(); err != nil {
+					t.Fatal(err)
+				}
+				opts.Commands.Executor = testExecutor{
+					inspect: inspect,
+					resume: func(context.Context, ResumeTarget, func(Update)) (RunResult, error) {
+						resumes.Add(1)
+						return RunResult{}, nil
+					},
+				}
+				reopened, _ := startTestServer(t, opts)
+				job := awaitJob(t, reopened, firstJob, tc.wantState)
+				clock.advance(2 * time.Hour)
+				if job.Outcome != tc.inspectOutcome || preflights.Load() != tc.wantPreflights || resumes.Load() != 0 {
+					t.Fatalf("shutdown cancelling job = %+v, preflights=%d, resumes=%d", job, preflights.Load(), resumes.Load())
+				}
+			case "preflight_race":
+				preflightEntered := make(chan struct{})
+				releasePreflight := make(chan struct{})
+				release := sync.OnceFunc(func() { close(releasePreflight) })
+				t.Cleanup(release)
+				opts.Commands.Executor = testExecutor{
+					initial: func(_ context.Context, _ Job, update func(Update)) (RunResult, error) {
+						update(Update{InvocationID: originalInvocation})
+						return RunResult{InvocationID: originalInvocation, Outcome: "partial", StopReason: "budget_exceeded"}, nil
+					},
+					inspect: inspect,
+					preflight: func(context.Context, ResumeTarget) error {
+						preflights.Add(1)
+						close(preflightEntered)
+						<-releasePreflight
+						return nil
+					},
+					resume: func(context.Context, ResumeTarget, func(Update)) (RunResult, error) {
+						resumes.Add(1)
+						return RunResult{}, nil
+					},
+				}
+				server, _ := startTestServer(t, opts)
+				requireStatus(t, submitJob(t, server, firstJob, "cancel during preflight"), http.StatusAccepted)
+				awaitValue(t, preflightEntered)
+				requireStatus(t, cancelTestJob(t, server, firstJob), http.StatusAccepted)
+				release()
+				job := awaitJob(t, server, firstJob, tc.wantState)
+				clock.advance(2 * time.Hour)
+				if job.Outcome != tc.inspectOutcome || preflights.Load() != tc.wantPreflights || resumes.Load() != 0 {
+					t.Fatalf("preflight race cancelling job = %+v, preflights=%d, resumes=%d", job, preflights.Load(), resumes.Load())
+				}
+			}
+		})
 	}
 }
