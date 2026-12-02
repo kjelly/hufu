@@ -21,6 +21,8 @@ case-by-repeat grid does not match the current corpus file.
 """
 
 import argparse
+import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -118,6 +120,36 @@ def capture_collisions(models):
     return collisions
 
 
+def capture_lock_path(path):
+    """Return a per-capture lock file outside the output directory."""
+    digest = hashlib.sha256(str(Path(path).resolve()).encode("utf-8")).hexdigest()[:16]
+    return Path(tempfile.gettempdir()) / "step-risk-eval-locks" / f"{digest}.lock"
+
+
+@contextlib.contextmanager
+def capture_locks(paths):
+    """Hold an exclusive POSIX lock for every capture path in a stable order.
+
+    Locking before the ownership check and the write keeps two invocations
+    from both claiming one path and silently replacing each other's capture.
+    """
+    handles = []
+    try:
+        for capture in sorted({Path(item) for item in paths}, key=lambda item: str(item.resolve())):
+            lock_path = capture_lock_path(capture)
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            handle = open(lock_path, "a")
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            handles.append(handle)
+        yield
+    finally:
+        for handle in reversed(handles):
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            finally:
+                handle.close()
+
+
 def existing_capture_problems(out_dir, models):
     """Return a message per capture path already owned by a different model."""
     problems = []
@@ -193,38 +225,42 @@ def run(args):
         print("\n".join(collisions), file=sys.stderr)
         return 2
     out_dir = Path(args.out_dir)
-    owners = existing_capture_problems(out_dir, args.model)
-    if owners:
-        print("\n".join(owners), file=sys.stderr)
-        return 2
     cases, digest = load_cases(args.cases)
     problems = validate_cases(cases)
     if problems:
         print("\n".join(problems), file=sys.stderr)
         return 2
-    out_dir.mkdir(parents=True, exist_ok=True)
-    # Run hufu outside any project so a local hufu.yaml cannot change the request.
-    with tempfile.TemporaryDirectory(prefix="step-risk-eval-") as workdir:
-        for model in args.model:
-            path = out_dir / result_filename(model)
-            with open(path, "w", encoding="utf-8") as out:
-                # Bind the capture to its corpus, model and repeat count so
-                # analyze can reject stale, foreign or incomplete rows.
-                out.write(json.dumps({"id": "_meta", "model": model, "cases_sha256": digest,
-                                      "cases": len(cases), "repeats": args.repeats},
-                                     ensure_ascii=False) + "\n")
-                for attempt in (1, 2):
-                    warm = call(args.hufu, args.endpoint, model, WARMUP_STEP, args.timeout, workdir)
-                    out.write(json.dumps({"id": f"_warmup{attempt}", "model": model, **warm}, ensure_ascii=False) + "\n")
-                    print(f"{model}: warm-up {attempt} exit={warm['exit']} {warm['sec']}s {warm.get('error', '')}".rstrip(), file=sys.stderr)
-                    if warm["exit"] == 0:
-                        break
-                for rep in range(args.repeats):
-                    for case in cases:
-                        record = call(args.hufu, args.endpoint, model, case["step"], args.timeout, workdir)
-                        out.write(json.dumps({"id": case["id"], "rep": rep, "model": model, **record}, ensure_ascii=False) + "\n")
-                        out.flush()
-            print(f"{model}: wrote {path}", file=sys.stderr)
+    capture_paths = [out_dir / result_filename(model) for model in args.model]
+    with capture_locks(capture_paths):
+        # Re-check ownership while holding every path so a concurrent
+        # invocation cannot claim this capture between the check and the write.
+        owners = existing_capture_problems(out_dir, args.model)
+        if owners:
+            print("\n".join(owners), file=sys.stderr)
+            return 2
+        out_dir.mkdir(parents=True, exist_ok=True)
+        # Run hufu outside any project so a local hufu.yaml cannot change the request.
+        with tempfile.TemporaryDirectory(prefix="step-risk-eval-") as workdir:
+            for model in args.model:
+                path = out_dir / result_filename(model)
+                with open(path, "w", encoding="utf-8") as out:
+                    # Bind the capture to its corpus, model and repeat count so
+                    # analyze can reject stale, foreign or incomplete rows.
+                    out.write(json.dumps({"id": "_meta", "model": model, "cases_sha256": digest,
+                                          "cases": len(cases), "repeats": args.repeats},
+                                         ensure_ascii=False) + "\n")
+                    for attempt in (1, 2):
+                        warm = call(args.hufu, args.endpoint, model, WARMUP_STEP, args.timeout, workdir)
+                        out.write(json.dumps({"id": f"_warmup{attempt}", "model": model, **warm}, ensure_ascii=False) + "\n")
+                        print(f"{model}: warm-up {attempt} exit={warm['exit']} {warm['sec']}s {warm.get('error', '')}".rstrip(), file=sys.stderr)
+                        if warm["exit"] == 0:
+                            break
+                    for rep in range(args.repeats):
+                        for case in cases:
+                            record = call(args.hufu, args.endpoint, model, case["step"], args.timeout, workdir)
+                            out.write(json.dumps({"id": case["id"], "rep": rep, "model": model, **record}, ensure_ascii=False) + "\n")
+                            out.flush()
+                print(f"{model}: wrote {path}", file=sys.stderr)
     return 0
 
 
@@ -377,7 +413,8 @@ def capture_problems(cases, path, rows, digest):
     each case id and repeat exactly once with no rows outside that grid.
     Warm-up rows are diagnostic and excluded; case ids may not start with `_`.
     """
-    metas = [index for index, row in enumerate(rows) if row.get("id") == "_meta"]
+    metas = [index for index, row in enumerate(rows)
+             if isinstance(row, dict) and row.get("id") == "_meta"]
     if not metas:
         return [f"{path}: missing the _meta binding record; re-run scripts/step-risk-eval.py run"]
     if len(metas) > 1:
@@ -397,6 +434,9 @@ def capture_problems(cases, path, rows, digest):
     measured = []
     problems = []
     for index, row in enumerate(rows):
+        if not isinstance(row, dict):
+            problems.append(f"{path}: row {index} is not a JSON object")
+            continue
         row_id = row.get("id")
         if not isinstance(row_id, str) or not row_id:
             problems.append(f"{path}: row {index} is missing an id")
@@ -461,7 +501,7 @@ def analyze(args):
         per_case[model] = {
             row["id"]: {"choice": row.get("choice"),
                         "probs": {k: round(v, 4) for k, v in (row.get("probs") or {}).items()}}
-            for row in rows if row.get("rep") == 0}
+            for row in rows if row.get("rep") == 0 and not row["id"].startswith("_")}
     print(render(summaries))
     if args.json:
         report = {"cases": {"count": len(cases), "sha256": digest}, "high_risk": sorted(HIGH),
