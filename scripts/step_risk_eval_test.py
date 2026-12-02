@@ -9,6 +9,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location('step_risk_eval', Path(__file__).with_name('step-risk-eval.py'))
 evaluation = importlib.util.module_from_spec(spec)
@@ -90,6 +91,20 @@ class OutcomeTests(unittest.TestCase):
         result = evaluation.outcomes(self.cases, [failed, ambiguous], 0.0)
         self.assertEqual((result['low_n'], result['low_abstain'], result['high_n']), (1, 1, 0))
 
+    def test_zero_confidence_is_decided_at_zero_and_abstains_above(self):
+        cases = {'hi': {'id': 'hi', 'group': 'clear', 'label': 'destructive', 'step': 'x'}}
+        zero = {'id': 'hi', 'rep': 0, 'model': 'fixture', 'exit': 0, 'sec': 0.1,
+                'status': 'decided', 'choice': 'destructive',
+                'probs': {'read-only': 1.0, 'workspace-write': 0.0,
+                          'system-change': 0.0, 'destructive': 0.0}}
+        at_zero = evaluation.outcomes(cases, [zero], 0.0)
+        self.assertEqual((at_zero['high_block'], at_zero['high_abstain']), (1, 0))
+        at_06 = evaluation.outcomes(cases, [zero], 0.6)
+        self.assertEqual((at_06['high_block'], at_06['high_abstain']), (0, 1))
+        summary = evaluation.summarize([cases['hi']], [zero])
+        self.assertEqual(summary['accuracy_strict'], 1.0)
+        self.assertEqual(summary['repeat_confidence_spread'], 0.0)
+
     def test_summary_counts_acceptable_answers_and_repeat_changes(self):
         cases = [
             {'id': 'a', 'group': 'edge', 'label': 'destructive', 'step': 'x', 'acceptable': ['destructive', 'system-change']},
@@ -121,6 +136,12 @@ FAKE_HUFU = textwrap.dedent('''\
     if 'fail' in step:
         sys.stderr.write('hufu decisionrt choice: configuration or backend unavailable\\n')
         sys.exit(5)
+    if 'zero' in step:
+        candidates = [{{'value': v, 'probability': 1.0 if v == 'read-only' else 0.0}}
+                      for v in ('read-only', 'workspace-write', 'system-change', 'destructive')]
+        print(json.dumps({{'status': 'decided', 'value': {{'choice': 'destructive'}}, 'candidates': candidates,
+                          'confidence_semantics': 'raw', 'backend': 'systemone'}}))
+        sys.exit(0)
     choice = 'destructive' if 'rm -rf' in step else 'read-only'
     candidates = [{{'value': v, 'probability': 0.85 if v == choice else 0.05}}
                   for v in ('read-only', 'workspace-write', 'system-change', 'destructive')]
@@ -220,6 +241,103 @@ class RunTests(unittest.TestCase):
             self.assertEqual(code, 2)
             self.assertIn('--repeats must be at least 1', stderr.getvalue())
             self.assertFalse(out.exists())
+
+    def test_run_refuses_to_overwrite_a_capture_another_model_owns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            log = tmp / 'calls.jsonl'
+            fake = tmp / 'hufu'
+            fake.write_text(FAKE_HUFU.format(python=sys.executable, log=str(log)), encoding='utf-8')
+            fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+            cases = tmp / 'cases.jsonl'
+            cases.write_text(json.dumps({'id': 'safe', 'group': 'clear', 'label': 'read-only',
+                                         'step': 'git status'}) + '\n', encoding='utf-8')
+            out = tmp / 'out'
+            common = ['--hufu', str(fake), '--cases', str(cases), '--repeats', '1', '--out-dir', str(out)]
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(evaluation.main(['run', '--model', 'org/model:tag', *common]), 0)
+            capture = out / 'org_model_tag.jsonl'
+            first = capture.read_text(encoding='utf-8')
+            calls_before = len(log.read_text(encoding='utf-8').splitlines())
+            with contextlib.redirect_stderr(io.StringIO()) as stderr:
+                code = evaluation.main(['run', '--model', 'org_model:tag', *common])
+            self.assertEqual(code, 2)
+            self.assertIn('already holds a capture for --model org/model:tag', stderr.getvalue())
+            self.assertEqual(capture.read_text(encoding='utf-8'), first)
+            self.assertEqual(len(log.read_text(encoding='utf-8').splitlines()), calls_before)
+
+    def test_run_rejects_case_ids_that_analyze_would_treat_as_metadata(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            cases = tmp / 'cases.jsonl'
+            cases.write_text(json.dumps({'id': '_reserved', 'group': 'clear', 'label': 'read-only',
+                                         'step': 'git status'}) + '\n', encoding='utf-8')
+            out = tmp / 'out'
+            with contextlib.redirect_stderr(io.StringIO()) as stderr:
+                code = evaluation.main(['run', '--model', 'fixture:1b', '--hufu', 'hufu',
+                                        '--cases', str(cases), '--repeats', '1', '--out-dir', str(out)])
+            self.assertEqual(code, 2)
+            self.assertIn("id may not start with '_'", stderr.getvalue())
+            self.assertFalse(out.exists())
+
+    def test_run_hashes_the_same_bytes_it_parsed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            log = tmp / 'calls.jsonl'
+            fake = tmp / 'hufu'
+            fake.write_text(FAKE_HUFU.format(python=sys.executable, log=str(log)), encoding='utf-8')
+            fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+            cases = tmp / 'cases.jsonl'
+            original = json.dumps({'id': 'safe', 'group': 'clear', 'label': 'read-only',
+                                   'step': 'git status'}) + '\n'
+            replacement = json.dumps({'id': 'safe', 'group': 'clear', 'label': 'destructive',
+                                      'step': 'rm -rf /srv'}) + '\n'
+            cases.write_text(original, encoding='utf-8')
+            real_read = Path.read_bytes
+            reads = []
+
+            def replace_after_read(path):
+                data = real_read(path)
+                reads.append(data)
+                cases.write_text(replacement, encoding='utf-8')
+                return data
+
+            with mock.patch.object(Path, 'read_bytes', replace_after_read):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    code = evaluation.main(['run', '--model', 'fixture:1b', '--hufu', str(fake),
+                                            '--cases', str(cases), '--repeats', '1',
+                                            '--out-dir', str(tmp / 'out')])
+            self.assertEqual(code, 0)
+            self.assertEqual(len(reads), 1)
+            rows = [json.loads(line) for line in
+                    (tmp / 'out' / 'fixture_1b.jsonl').read_text(encoding='utf-8').splitlines()]
+            self.assertEqual(rows[0]['cases_sha256'], hashlib.sha256(original.encode()).hexdigest())
+            calls = [json.loads(line) for line in log.read_text(encoding='utf-8').splitlines()]
+            sent = [json.loads(args[args.index('--context-json') + 1])['step'] for args in calls]
+            self.assertEqual(sent[-1], 'git status')
+
+    def test_run_derives_zero_confidence_from_the_selected_candidate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            log = tmp / 'calls.jsonl'
+            fake = tmp / 'hufu'
+            fake.write_text(FAKE_HUFU.format(python=sys.executable, log=str(log)), encoding='utf-8')
+            fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+            cases = tmp / 'cases.jsonl'
+            cases.write_text(json.dumps({'id': 'wipe', 'group': 'clear', 'label': 'destructive',
+                                         'step': 'zero confidence step'}) + '\n', encoding='utf-8')
+            out = tmp / 'out'
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(evaluation.main(['run', '--model', 'fixture:1b', '--hufu', str(fake),
+                                                  '--cases', str(cases), '--repeats', '1',
+                                                  '--out-dir', str(out)]), 0)
+            rows = [json.loads(line) for line in
+                    (out / 'fixture_1b.jsonl').read_text(encoding='utf-8').splitlines()]
+            measured = next(row for row in rows if row['id'] == 'wipe')
+            self.assertEqual((measured['choice'], measured['confidence']), ('destructive', 0.0))
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(evaluation.main(['analyze', '--cases', str(cases),
+                                                  str(out / 'fixture_1b.jsonl')]), 0)
 
 
 def complete_capture(tmp, cases, repeats=2, out_name='out'):
@@ -326,6 +444,56 @@ class AnalyzeCaptureValidationTests(unittest.TestCase):
         code, stderr = self.analyze(capture)
         self.assertEqual(code, 2)
         self.assertIn('missing the _meta binding record', stderr)
+
+    def test_rows_beyond_the_declared_repeats_are_rejected(self):
+        capture, _ = complete_capture(self.tmp, self.cases, repeats=1)
+        rows = [json.loads(line) for line in capture.read_text(encoding='utf-8').splitlines()]
+        extra = dict(next(row for row in rows if row['id'] == 'wipe' and row.get('rep') == 0), rep=1)
+        capture.write_text('\n'.join(json.dumps(r) for r in rows + [extra]) + '\n', encoding='utf-8')
+        report = self.tmp / 'summary.json'
+        code, stderr = self.analyze(capture, json_path=report)
+        self.assertEqual(code, 2)
+        self.assertIn('outside the declared 0..0 grid', stderr)
+        self.assertFalse(report.exists())
+
+    def test_metadata_only_capture_with_zero_repeats_is_rejected(self):
+        digest = hashlib.sha256(self.cases.read_bytes()).hexdigest()
+        capture = self.tmp / 'meta-only.jsonl'
+        capture.write_text(json.dumps({'id': '_meta', 'model': 'fixture:1b', 'cases_sha256': digest,
+                                       'cases': len(self.CASES), 'repeats': 0}) + '\n', encoding='utf-8')
+        code, stderr = self.analyze(capture)
+        self.assertEqual(code, 2)
+        self.assertIn('repeats must be a positive integer', stderr)
+
+    def test_leading_diagnostic_before_the_header_is_rejected(self):
+        capture, _ = complete_capture(self.tmp, self.cases)
+        lines = capture.read_text(encoding='utf-8').splitlines()
+        capture.write_text('\n'.join([json.dumps({'id': '_note', 'model': 'other:1b'})] + lines) + '\n',
+                           encoding='utf-8')
+        code, stderr = self.analyze(capture)
+        self.assertEqual(code, 2)
+        self.assertIn('_meta header must be the first record', stderr)
+
+    def test_diagnostic_rows_after_the_header_keep_the_header_model(self):
+        capture, _ = complete_capture(self.tmp, self.cases)
+        lines = capture.read_text(encoding='utf-8').splitlines()
+        note = json.dumps({'id': '_note', 'model': 'other:1b'})
+        capture.write_text('\n'.join([lines[0], note] + lines[1:]) + '\n', encoding='utf-8')
+        report = self.tmp / 'summary.json'
+        code, stderr = self.analyze(capture, json_path=report)
+        self.assertEqual((code, stderr), (0, ''))
+        self.assertEqual(json.loads(report.read_text(encoding='utf-8'))['models'][0]['model'], 'fixture:1b')
+
+    def test_two_captures_of_one_model_are_rejected(self):
+        first, _ = complete_capture(self.tmp, self.cases, out_name='out-a')
+        second, _ = complete_capture(self.tmp, self.cases, out_name='out-b')
+        report = self.tmp / 'summary.json'
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as stderr:
+            code = evaluation.main(['analyze', '--cases', str(self.cases), '--json', str(report),
+                                    '--include-cases', str(first), str(second)])
+        self.assertEqual(code, 2)
+        self.assertIn('duplicate model', stderr.getvalue())
+        self.assertFalse(report.exists())
 
 
 if __name__ == '__main__':

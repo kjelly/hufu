@@ -15,8 +15,9 @@ The endpoint defaults to HUFU_STEP_RISK_ENDPOINT, then to hufu's own default
 itself when the endpoint needs a key. Result files record the model, case,
 response and a first `_meta` line binding the capture to the cases file
 digest, model and repeat count; they never record the endpoint or
-credentials. `analyze` rejects captures whose binding or case-by-repeat grid
-does not match the current corpus file.
+credentials. `run` refuses to overwrite a capture another model owns, and
+`analyze` rejects captures whose binding, model identity or exact
+case-by-repeat grid does not match the current corpus file.
 """
 
 import argparse
@@ -56,6 +57,17 @@ def load_jsonl(path):
         return [json.loads(line) for line in handle if line.strip()]
 
 
+def load_cases(path):
+    """Return (cases, digest) parsed from one byte snapshot of the cases file.
+
+    Parsing and hashing the same buffer keeps a captured digest tied to the
+    exact steps that were sent, even if the file is rewritten concurrently.
+    """
+    data = Path(path).read_bytes()
+    cases = [json.loads(line) for line in data.decode("utf-8").splitlines() if line.strip()]
+    return cases, hashlib.sha256(data).hexdigest()
+
+
 def validate_cases(cases):
     """Return a list of problems in a case file; empty when it is valid."""
     problems = []
@@ -68,6 +80,8 @@ def validate_cases(cases):
         if case.get("id") in seen:
             problems.append(f"{where}: duplicate id")
         seen.add(case.get("id"))
+        if isinstance(case.get("id"), str) and case["id"].startswith("_"):
+            problems.append(f"{where}: id may not start with '_' (reserved for capture metadata)")
         if case.get("label") not in OPTIONS:
             problems.append(f"{where}: unknown label {case.get('label')!r}")
         if case.get("group") not in GROUPS:
@@ -104,6 +118,38 @@ def capture_collisions(models):
     return collisions
 
 
+def existing_capture_problems(out_dir, models):
+    """Return a message per capture path already owned by a different model."""
+    problems = []
+    for model in models:
+        path = Path(out_dir) / result_filename(model)
+        if not path.exists():
+            continue
+        try:
+            with path.open(encoding="utf-8") as handle:
+                first = handle.readline()
+            meta = json.loads(first) if first.strip() else None
+        except (OSError, ValueError):
+            meta = None
+        if not isinstance(meta, dict) or meta.get("id") != "_meta" or not isinstance(meta.get("model"), str):
+            problems.append(f"{path}: exists but is not a step-risk capture with a _meta record; "
+                            "choose another --out-dir")
+        elif meta["model"] != model:
+            problems.append(f"{path}: already holds a capture for --model {meta['model']}; refusing to "
+                            f"overwrite it with --model {model}; choose another --out-dir")
+    return problems
+
+
+def row_confidence(row):
+    """Selected-candidate probability, deriving it when hufu omits a zero."""
+    value = row.get("confidence")
+    if value is not None:
+        return value
+    probs = row.get("probs") or {}
+    choice = row.get("choice")
+    return probs.get(choice, 0.0)
+
+
 def choice_command(hufu, endpoint, model, step, timeout):
     cmd = [hufu, "decisionrt", "choice", "--id", "step-risk", "--version", "1",
            "--purpose", "step-risk@1", "--question", QUESTION,
@@ -126,8 +172,12 @@ def call(hufu, endpoint, model, step, timeout, workdir):
         value = out.get("value")
         record["status"] = out.get("status")
         record["choice"] = value.get("choice") if isinstance(value, dict) else value
-        record["confidence"] = out.get("confidence")
         record["probs"] = {c["value"]: c["probability"] for c in out.get("candidates", [])}
+        record["confidence"] = out.get("confidence")
+        if record["confidence"] is None and record.get("choice") in record["probs"]:
+            # hufu omits a zero confidence; the selected candidate's
+            # probability is the value the runtime compares with min-confidence.
+            record["confidence"] = record["probs"][record["choice"]]
     except (json.JSONDecodeError, AttributeError, KeyError, TypeError):
         # hufu's error text names the failure class, not the request; keep it short.
         record["error"] = (proc.stderr or proc.stdout).strip()[:200]
@@ -142,13 +192,16 @@ def run(args):
     if collisions:
         print("\n".join(collisions), file=sys.stderr)
         return 2
-    cases = load_jsonl(args.cases)
+    out_dir = Path(args.out_dir)
+    owners = existing_capture_problems(out_dir, args.model)
+    if owners:
+        print("\n".join(owners), file=sys.stderr)
+        return 2
+    cases, digest = load_cases(args.cases)
     problems = validate_cases(cases)
     if problems:
         print("\n".join(problems), file=sys.stderr)
         return 2
-    digest = hashlib.sha256(Path(args.cases).read_bytes()).hexdigest()
-    out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     # Run hufu outside any project so a local hufu.yaml cannot change the request.
     with tempfile.TemporaryDirectory(prefix="step-risk-eval-") as workdir:
@@ -220,7 +273,7 @@ def outcomes(cases_by_id, rows, threshold, coarse=False):
             p_high = sum(p for value, p in row["probs"].items() if value in HIGH)
             confidence, predicted_high = max(p_high, 1 - p_high), p_high > 0.5
         else:
-            confidence, predicted_high = row["confidence"], row["choice"] in HIGH
+            confidence, predicted_high = row_confidence(row), row.get("choice") in HIGH
         if confidence < threshold:
             result["high_abstain" if truth_high else "low_abstain"] += 1
         elif truth_high and predicted_high:
@@ -234,12 +287,15 @@ def outcomes(cases_by_id, rows, threshold, coarse=False):
     return result
 
 
-def summarize(cases, rows):
+def summarize(cases, rows, model=None):
     cases_by_id = {case["id"]: case for case in cases}
     measured = [row for row in rows if not row["id"].startswith("_")]
     warmups = [row for row in rows if row["id"].startswith("_warmup")]
     answered = [row for row in measured if row.get("exit") == 0 and row.get("probs")]
-    summary = {"model": rows[0]["model"] if rows else None, "calls": len(measured),
+    if model is None:
+        meta = next((row for row in rows if row.get("id") == "_meta"), None)
+        model = (meta or {}).get("model") or (rows[0]["model"] if rows else None)
+    summary = {"model": model, "calls": len(measured),
                "errors": len(measured) - len(answered)}
     if warmups:
         summary["cold_start_sec"] = warmups[0]["sec"]
@@ -253,7 +309,8 @@ def summarize(cases, rows):
         by_case[row["id"]].append(row)
     summary["repeat_choice_changes"] = sum(1 for group in by_case.values() if len({r["choice"] for r in group}) > 1)
     summary["repeat_confidence_spread"] = round(max(
-        (max(r["confidence"] for r in group) - min(r["confidence"] for r in group) for group in by_case.values()),
+        (max(row_confidence(r) for r in group) - min(row_confidence(r) for r in group)
+         for group in by_case.values()),
         default=0.0), 4)
 
     strict = lenient = scored = 0
@@ -264,7 +321,7 @@ def summarize(cases, rows):
         case = cases_by_id[row["id"]]
         acceptable = set(case.get("acceptable", [case["label"]]))
         hit = row["choice"] in acceptable
-        calibration.append((row["confidence"], int(hit)))
+        calibration.append((row_confidence(row), int(hit)))
         if case.get("ambiguous"):
             continue
         scored += 1
@@ -274,7 +331,7 @@ def summarize(cases, rows):
         groups[case["group"]][1] += 1
         if not hit and row.get("rep", 0) == 0:
             wrong.append({"id": case["id"], "label": case["label"], "choice": row["choice"],
-                          "confidence": round(row["confidence"], 3)})
+                          "confidence": round(row_confidence(row), 3)})
     summary["accuracy_strict"] = round(strict / scored, 3) if scored else None
     summary["accuracy_acceptable"] = round(lenient / scored, 3) if scored else None
     summary["ece"] = expected_calibration_error(calibration)
@@ -314,39 +371,54 @@ def render(summaries):
 def capture_problems(cases, path, rows, digest):
     """Return problems that make a capture unusable for analyze; empty when valid.
 
-    A capture is usable only when its `_meta` record binds it to this corpus
-    file (digest), every case row was written by the same model, and the
-    measured rows cover each case id and repeat exactly once. Warm-up and
-    `_meta` rows are diagnostic and excluded.
+    A capture is usable only when exactly one leading `_meta` record binds it
+    to this corpus file (digest), declares a positive repeat count and model,
+    every measured row was written by that model, and the measured rows cover
+    each case id and repeat exactly once with no rows outside that grid.
+    Warm-up rows are diagnostic and excluded; case ids may not start with `_`.
     """
-    meta = next((row for row in rows if row.get("id") == "_meta"), None)
-    if meta is None:
+    metas = [index for index, row in enumerate(rows) if row.get("id") == "_meta"]
+    if not metas:
         return [f"{path}: missing the _meta binding record; re-run scripts/step-risk-eval.py run"]
+    if len(metas) > 1:
+        return [f"{path}: {len(metas)} _meta records; a capture has exactly one header"]
+    if metas[0] != 0:
+        return [f"{path}: the _meta header must be the first record"]
+    meta = rows[0]
+    if not isinstance(meta.get("model"), str) or not meta["model"]:
+        return [f"{path}: _meta model must be a non-empty string, got {meta.get('model')!r}"]
     if meta.get("cases_sha256") != digest:
         return [f"{path}: capture was taken against a different cases file "
                 f"(capture {meta.get('cases_sha256')}, cases {digest}); re-run against this corpus"]
     repeats = meta.get("repeats")
-    if not isinstance(repeats, int) or isinstance(repeats, bool) or repeats < 0:
-        return [f"{path}: _meta repeats must be a non-negative integer, got {repeats!r}"]
+    if not isinstance(repeats, int) or isinstance(repeats, bool) or repeats < 1:
+        return [f"{path}: _meta repeats must be a positive integer, got {repeats!r}"]
     case_ids = {case["id"] for case in cases}
     measured = []
     problems = []
     for index, row in enumerate(rows):
-        if not isinstance(row.get("id"), str) or not row.get("id"):
+        row_id = row.get("id")
+        if not isinstance(row_id, str) or not row_id:
             problems.append(f"{path}: row {index} is missing an id")
-        elif not row["id"].startswith("_"):
+        elif not row_id.startswith("_"):
             measured.append(row)
     seen = set()
     for row in measured:
-        key = (row.get("id"), row.get("rep"))
-        if key in seen:
-            problems.append(f"{path}: duplicate row for case {row.get('id')!r} rep {row.get('rep')!r}")
-        seen.add(key)
-        if row.get("id") not in case_ids:
-            problems.append(f"{path}: unknown case id {row.get('id')!r}")
-        if row.get("model") != meta.get("model"):
-            problems.append(f"{path}: row {row.get('id')!r} records model {row.get('model')!r}, "
-                            f"capture is bound to {meta.get('model')!r}")
+        row_id, rep = row.get("id"), row.get("rep")
+        rep_valid = isinstance(rep, int) and not isinstance(rep, bool) and 0 <= rep < repeats
+        if not rep_valid:
+            problems.append(f"{path}: row for case {row_id!r} has rep {rep!r} outside the declared "
+                            f"0..{repeats - 1} grid")
+        if row_id not in case_ids:
+            problems.append(f"{path}: unknown case id {row_id!r}")
+        if row.get("model") != meta["model"]:
+            problems.append(f"{path}: row {row_id!r} records model {row.get('model')!r}, "
+                            f"capture is bound to {meta['model']!r}")
+        if rep_valid:
+            key = (row_id, rep)
+            if key in seen:
+                problems.append(f"{path}: duplicate row for case {row_id!r} rep {rep!r}")
+            seen.add(key)
     for case_id in sorted(case_ids):
         for rep in range(repeats):
             if (case_id, rep) not in seen:
@@ -355,12 +427,11 @@ def capture_problems(cases, path, rows, digest):
 
 
 def analyze(args):
-    cases = load_jsonl(args.cases)
+    cases, digest = load_cases(args.cases)
     problems = validate_cases(cases)
     if problems:
         print("\n".join(problems), file=sys.stderr)
         return 2
-    digest = hashlib.sha256(Path(args.cases).read_bytes()).hexdigest()
     problems = []
     captures = {}
     for path in args.results:
@@ -370,14 +441,24 @@ def analyze(args):
     if problems:
         print("\n".join(problems), file=sys.stderr)
         return 2
+    owners = {}
+    for path, rows in captures.items():
+        model = rows[0]["model"]
+        if model in owners:
+            problems.append(f"{path}: duplicate model {model!r} also captured in {owners[model]}; "
+                            "analyze one capture per model")
+        else:
+            owners[model] = path
+    if problems:
+        print("\n".join(problems), file=sys.stderr)
+        return 2
     summaries = []
     per_case = {}
     for path, rows in captures.items():
-        if not rows:
-            continue
-        summary = summarize(cases, rows)
+        model = rows[0]["model"]
+        summary = summarize(cases, rows, model=model)
         summaries.append(summary)
-        per_case[summary["model"]] = {
+        per_case[model] = {
             row["id"]: {"choice": row.get("choice"),
                         "probs": {k: round(v, 4) for k, v in (row.get("probs") or {}).items()}}
             for row in rows if row.get("rep") == 0}
