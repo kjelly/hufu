@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 import math
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -321,6 +322,59 @@ class AnalyzeCaptureValidationTests(unittest.TestCase):
         parsed = json.loads(report.read_text(encoding='utf-8'), parse_constant=_reject_nan_constant)
         self.assertEqual(parsed['models'][0]['latency_p50_sec'], 1e308)
         self.assertEqual(parsed['models'][0]['latency_p95_sec'], 1e308)
+
+    def test_report_destination_cannot_overwrite_capture_or_cases_direct_or_symlink(self):
+        capture, _ = complete_capture(self.tmp, self.cases, repeats=1, out_name='dest-out')
+        original_cases = self.cases.read_bytes()
+        original_capture = capture.read_bytes()
+        sym_capture = self.tmp / 'sym-capture.jsonl'
+        sym_cases = self.tmp / 'sym-cases.jsonl'
+        in_capture_sym = self.tmp / 'in-capture.jsonl'
+        in_cases_sym = self.tmp / 'in-cases.jsonl'
+        hard_capture = self.tmp / 'hard-capture.jsonl'
+        hard_cases = self.tmp / 'hard-cases.jsonl'
+        sym_capture.symlink_to(capture)
+        sym_cases.symlink_to(self.cases)
+        in_capture_sym.symlink_to(capture)
+        in_cases_sym.symlink_to(self.cases)
+        os.link(capture, hard_capture)
+        os.link(self.cases, hard_cases)
+
+        collisions = [
+            ('direct-capture', str(self.cases), str(capture), str(capture), self.tmp),
+            ('direct-cases', str(self.cases), str(capture), str(self.cases), self.tmp),
+            ('relative-capture', str(self.cases), capture.name, f'./{capture.name}', capture.parent),
+            ('symlink-json-capture', str(self.cases), str(capture), str(sym_capture), self.tmp),
+            ('symlink-json-cases', str(self.cases), str(capture), str(sym_cases), self.tmp),
+            ('symlink-input-capture', str(self.cases), str(in_capture_sym), str(capture), self.tmp),
+            ('symlink-input-cases', str(in_cases_sym), str(capture), str(self.cases), self.tmp),
+            ('hardlink-capture', str(self.cases), str(capture), str(hard_capture), self.tmp),
+            ('hardlink-cases', str(self.cases), str(capture), str(hard_cases), self.tmp),
+            ('empty-json', str(self.cases), str(capture), '', self.tmp),
+        ]
+        for name, cases_arg, capture_arg, json_arg, cwd in collisions:
+            with self.subTest(case=name):
+                proc = subprocess.run(
+                    [sys.executable, str(evaluation.__file__), 'analyze',
+                     '--cases', cases_arg, '--json', json_arg, capture_arg],
+                    cwd=cwd, capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(proc.returncode, 2, proc.stderr)
+                self.assertEqual(capture.read_bytes(), original_capture)
+                self.assertEqual(self.cases.read_bytes(), original_cases)
+
+        separate = self.tmp / 'separate-report.json'
+        ok = subprocess.run(
+            [sys.executable, str(evaluation.__file__), 'analyze',
+             '--cases', str(self.cases), '--json', str(separate), '--include-cases', str(capture)],
+            cwd=self.tmp, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        doc = json.loads(separate.read_text(encoding='utf-8'))
+        self.assertEqual(doc['cases']['count'], len(self.CASES))
+        self.assertEqual(doc['models'][0]['model'], 'fixture:1b')
+        self.assertEqual(capture.read_bytes(), original_capture)
+        self.assertEqual(self.cases.read_bytes(), original_cases)
 
 
 if __name__ == '__main__':

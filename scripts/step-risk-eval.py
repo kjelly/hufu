@@ -136,24 +136,14 @@ def capture_collisions(models):
 
 
 def capture_lock_path(path):
-    """Return the lock file beside the resolved capture file.
-
-    Keeping the lock in the capture's own namespace means every process that
-    can write the capture shares it, regardless of its TMPDIR or host.
-    """
+    """Return the lock file beside the resolved capture file (shared across TMPDIRs)."""
     resolved = Path(path).resolve()
     return resolved.with_name(resolved.name + ".lock")
 
 
 @contextlib.contextmanager
 def capture_locks(paths):
-    """Hold an exclusive POSIX lock for every resolved capture path.
-
-    Paths are deduplicated and ordered by their resolved spelling so aliases
-    cannot self-deadlock, and the locks are held before the ownership check
-    and through the write so two invocations cannot silently replace each
-    other's capture.
-    """
+    """Hold an exclusive POSIX lock for every resolved capture path in stable order."""
     handles = []
     try:
         for target in sorted({str(Path(item).resolve()) for item in paths}):
@@ -403,8 +393,6 @@ def _staged_output(path):
 def write_capture(path, model, cases, digest, args, workdir):
     """Collect one model's capture into a same-filesystem temp file and publish atomically."""
     with _staged_output(path) as out:
-        # Bind the capture to its corpus, model and repeat count so
-        # analyze can reject stale, foreign or incomplete rows.
         out.write(json.dumps({"id": "_meta", "model": model, "cases_sha256": digest,
                               "cases": len(cases), "repeats": args.repeats}, ensure_ascii=False) + "\n")
         for attempt in (1, 2):
@@ -421,10 +409,7 @@ def write_capture(path, model, cases, digest, args, workdir):
                 out.write(json.dumps({"id": case["id"], "rep": rep, "model": model, **record}, ensure_ascii=False) + "\n")
                 out.flush()
         if observations == 0:
-            raise CaptureOutageError(
-                f"{model}: collection yielded no valid observations across {len(cases) * args.repeats} call(s); "
-                "preserving any existing capture"
-            )
+            raise CaptureOutageError(f"{model}: collection yielded no valid observations across {len(cases) * args.repeats} call(s); preserving any existing capture")
 
 
 def _load_validated_cases(path):
@@ -440,22 +425,50 @@ def _load_validated_cases(path):
     return cases, digest, 0
 
 
+def _same_target(dest, source):
+    dest_resolved, source_resolved = Path(dest).resolve(), Path(source).resolve()
+    if dest_resolved == source_resolved:
+        return True
+    try:
+        return os.path.samefile(dest_resolved, source_resolved)
+    except OSError:
+        return False
+
+
+def report_destination_problems(json_path, cases_path, result_paths):
+    """Return problems when --json aliases the corpus or any input capture."""
+    if json_path is None:
+        return []
+    if not json_path.strip():
+        return ["--json path must be non-empty"]
+    try:
+        if _same_target(json_path, cases_path):
+            return [f"{json_path}: report destination resolves to cases file {cases_path}; choose a separate --json path"]
+        for result_path in result_paths:
+            if _same_target(json_path, result_path):
+                return [f"{json_path}: report destination resolves to input capture {result_path}; choose a separate --json path"]
+    except (OSError, RuntimeError) as exc:
+        return [f"{json_path}: invalid report destination: {exc}"]
+    return []
+
+
 def run(args):
     if any(not model or not model.strip() for model in args.model):
         return _fail(["--model must be a non-empty string"])
     if args.repeats < 1:
         return _fail(["--repeats must be at least 1"])
-    collisions = capture_collisions(args.model)
-    if collisions:
+    if collisions := capture_collisions(args.model):
         return _fail(collisions)
     out_dir = Path(args.out_dir)
-    aliases = capture_alias_problems(out_dir, args.model)
-    if aliases:
+    if aliases := capture_alias_problems(out_dir, args.model):
         return _fail(aliases)
     cases, digest, err = _load_validated_cases(args.cases)
     if err:
         return err
     capture_paths = [out_dir / result_filename(model) for model in args.model]
+    for path in capture_paths:
+        if _same_target(path, args.cases) or _same_target(capture_lock_path(path), args.cases):
+            return _fail([f"{path}: capture path resolves to --cases {args.cases}; choose another --out-dir"])
     try:
         # Lock files live beside the captures, so create the output directory
         # before taking them. Ownership is still checked after the locks are held.
@@ -621,16 +634,8 @@ def render(summaries):
 
 
 def capture_problems(cases, path, rows, digest):
-    """Return problems that make a capture unusable for analyze; empty when valid.
-
-    A capture is usable only when exactly one leading `_meta` record binds it
-    to this corpus file (digest), declares a positive repeat count and model,
-    every measured row was written by that model, and the measured rows cover
-    each case id and repeat exactly once with no rows outside that grid.
-    Warm-up rows are diagnostic and excluded; case ids may not start with `_`.
-    """
-    metas = [index for index, row in enumerate(rows)
-             if isinstance(row, dict) and row.get("id") == "_meta"]
+    """Return problems that make a capture unusable for analyze; empty when valid."""
+    metas = [i for i, r in enumerate(rows) if isinstance(r, dict) and r.get("id") == "_meta"]
     if not metas:
         return [f"{path}: missing the _meta binding record; re-run scripts/step-risk-eval.py run"]
     if len(metas) > 1:
@@ -641,18 +646,13 @@ def capture_problems(cases, path, rows, digest):
     if not isinstance(meta.get("model"), str) or not meta["model"]:
         return [f"{path}: _meta model must be a non-empty string, got {meta.get('model')!r}"]
     if meta.get("cases_sha256") != digest:
-        return [f"{path}: capture was taken against a different cases file "
-                f"(capture {meta.get('cases_sha256')}, cases {digest}); re-run against this corpus"]
+        return [f"{path}: capture was taken against a different cases file (capture {meta.get('cases_sha256')}, cases {digest}); re-run against this corpus"]
     repeats = meta.get("repeats")
     if not isinstance(repeats, int) or isinstance(repeats, bool) or repeats < 1:
         return [f"{path}: _meta repeats must be a positive integer, got {repeats!r}"]
-    if "cases" in meta and (
-        not isinstance(meta["cases"], int) or isinstance(meta["cases"], bool) or meta["cases"] != len(cases)
-    ):
+    if "cases" in meta and (not isinstance(meta["cases"], int) or isinstance(meta["cases"], bool) or meta["cases"] != len(cases)):
         return [f"{path}: _meta cases must equal {len(cases)}, got {meta.get('cases')!r}"]
-    case_ids = {case["id"] for case in cases}
-    measured = []
-    problems = []
+    case_ids, measured, problems = {case["id"] for case in cases}, [], []
     for index, row in enumerate(rows):
         if not isinstance(row, dict):
             problems.append(f"{path}: row {index} is not a JSON object")
@@ -662,22 +662,19 @@ def capture_problems(cases, path, rows, digest):
             problems.append(f"{path}: row {index} is missing an id")
         elif row_id.startswith("_warmup"):
             if row.get("model") != meta["model"]:
-                problems.append(f"{path}: warm-up row {row_id!r} records model {row.get('model')!r}, "
-                                f"capture is bound to {meta['model']!r}")
+                problems.append(f"{path}: warm-up row {row_id!r} records model {row.get('model')!r}, capture is bound to {meta['model']!r}")
             if not isinstance(row.get("exit"), int) or isinstance(row.get("exit"), bool):
                 problems.append(f"{path}: warm-up row {row_id!r} has invalid exit")
             if not _is_valid_sec(row.get("sec")):
                 problems.append(f"{path}: warm-up row {row_id!r} has invalid sec")
         elif not row_id.startswith("_"):
             measured.append(row)
-    seen = set()
-    reps_by_case = defaultdict(set)
+    seen, reps_by_case = set(), defaultdict(set)
     for row in measured:
         row_id, rep = row.get("id"), row.get("rep")
         rep_valid = isinstance(rep, int) and not isinstance(rep, bool) and 0 <= rep < repeats
         if not rep_valid:
-            problems.append(f"{path}: row for case {row_id!r} has rep {rep!r} outside the declared "
-                            f"0..{repeats - 1} grid")
+            problems.append(f"{path}: row for case {row_id!r} has rep {rep!r} outside the declared 0..{repeats - 1} grid")
         known_case = row_id in case_ids
         if not known_case:
             problems.append(f"{path}: unknown case id {row_id!r}")
@@ -707,8 +704,7 @@ def capture_problems(cases, path, rows, digest):
             if reported >= MAX_MISSING_PROBLEMS:
                 break
         if missing > reported:
-            problems.append(f"{path}: {missing - reported} more missing row(s) "
-                            f"(expected {expected} unique case-by-repeat rows, got {len(seen)})")
+            problems.append(f"{path}: {missing - reported} more missing row(s) (expected {expected} unique case-by-repeat rows, got {len(seen)})")
     return problems
 
 
@@ -748,8 +744,9 @@ def analyze(args):
             owners[model] = path
     if problems:
         return _fail(problems)
-    summaries = []
-    per_case = {}
+    if dest_problems := report_destination_problems(args.json, args.cases, args.results):
+        return _fail(dest_problems)
+    summaries, per_case = [], {}
     for _, rows in captures:
         model = rows[0]["model"]
         summary = summarize(cases, rows, model=model)
@@ -759,7 +756,7 @@ def analyze(args):
                         "probs": {k: round(float(v), 4) for k, v in (row.get("probs") or {}).items()}}
             for row in rows if row.get("rep") == 0 and not row["id"].startswith("_")}
     print(render(summaries))
-    if args.json:
+    if args.json is not None:
         report = {"cases": {"count": len(cases), "sha256": digest}, "high_risk": sorted(HIGH),
                   "thresholds": list(THRESHOLDS), "models": summaries}
         if args.include_cases:
