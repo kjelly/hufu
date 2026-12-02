@@ -28,7 +28,6 @@ import json
 import math
 import os
 import re
-import statistics
 import subprocess
 import sys
 import tempfile
@@ -212,8 +211,37 @@ def existing_capture_problems(out_dir, models):
     return problems
 
 
-def _is_finite_number(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+def _as_finite_float(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _is_prob(value):
+    n = _as_finite_float(value)
+    return n is not None and 0.0 <= n <= 1.0
+
+
+def _is_valid_sec(value):
+    n = _as_finite_float(value)
+    return n is not None and n >= 0.0
+
+
+def _finite_median(sorted_values):
+    mid = len(sorted_values) // 2
+    if len(sorted_values) % 2 == 1:
+        return sorted_values[mid]
+    low, high = sorted_values[mid - 1], sorted_values[mid]
+    return low + (high - low) * 0.5
+
+
+def _fail(messages, code=2):
+    print("\n".join(messages), file=sys.stderr)
+    return code
 
 
 def row_problems(row, expected_model=None):
@@ -222,16 +250,16 @@ def row_problems(row, expected_model=None):
     if expected_model is not None and row.get("model") != expected_model:
         problems.append(f"records model {row.get('model')!r}, capture is bound to {expected_model!r}")
     exit_code = row.get("exit")
-    if not isinstance(exit_code, int) or isinstance(exit_code, bool):
+    valid_exit = isinstance(exit_code, int) and not isinstance(exit_code, bool)
+    if not valid_exit:
         problems.append(f"invalid exit {exit_code!r}")
-    sec = row.get("sec")
-    if not _is_finite_number(sec) or sec < 0:
-        problems.append(f"invalid sec {sec!r}")
+    if not _is_valid_sec(row.get("sec")):
+        problems.append("invalid sec")
     status = row.get("status")
     choice = row.get("choice")
     probs = row.get("probs")
     conf = row.get("confidence")
-    if exit_code == 0:
+    if valid_exit and exit_code == 0:
         if status != "decided":
             problems.append(f"exit 0 requires status 'decided', got {status!r}")
         choice_valid = isinstance(choice, str) and choice in OPTIONS
@@ -240,30 +268,32 @@ def row_problems(row, expected_model=None):
         probs_valid = (
             isinstance(probs, dict)
             and set(probs) == set(OPTIONS)
-            and all(_is_finite_number(v) and 0.0 <= v <= 1.0 for v in probs.values())
-            and abs(sum(probs.values()) - 1.0) <= PROBABILITY_SUM_TOLERANCE
+            and all(_is_prob(v) for v in probs.values())
+            and abs(sum(float(v) for v in probs.values()) - 1.0) <= PROBABILITY_SUM_TOLERANCE
         )
         if not probs_valid:
             problems.append("invalid probs distribution")
         if choice_valid and probs_valid:
-            selected_prob = probs[choice]
+            selected_prob = float(probs[choice])
             if conf is None:
                 if selected_prob != 0.0:
                     problems.append(f"missing confidence for non-zero probability {selected_prob}")
-            elif not _is_finite_number(conf) or conf < 0.0 or conf > 1.0 or abs(conf - selected_prob) > 1e-6:
-                problems.append(f"confidence {conf!r} disagrees with probs[{choice!r}]={selected_prob}")
-        elif conf is not None and (not _is_finite_number(conf) or conf < 0.0 or conf > 1.0):
-            problems.append(f"invalid confidence {conf!r}")
-    elif exit_code == 3:
+            else:
+                conf_val = _as_finite_float(conf)
+                if conf_val is None or conf_val != selected_prob:
+                    problems.append(f"confidence disagrees with probs[{choice!r}]={selected_prob}")
+        elif conf is not None and not _is_prob(conf):
+            problems.append("invalid confidence")
+    elif valid_exit and exit_code == 3:
         if status != "abstained":
             problems.append(f"exit 3 requires status 'abstained', got {status!r}")
         if choice not in (None, ""):
             problems.append(f"abstained row must not record choice {choice!r}")
         if probs not in (None, {}):
             problems.append("abstained row must not record probs")
-        if conf is not None and (not _is_finite_number(conf) or conf != 0.0):
-            problems.append(f"abstained row has invalid confidence {conf!r}")
-    elif isinstance(exit_code, int) and not isinstance(exit_code, bool):
+        if conf is not None and _as_finite_float(conf) != 0.0:
+            problems.append("abstained row has invalid confidence")
+    elif valid_exit:
         if status is not None or choice is not None or probs not in (None, {}) or conf is not None:
             problems.append(f"error exit {exit_code} must not record decision fields")
     return problems
@@ -282,13 +312,10 @@ def is_observation_row(row):
 
 
 def row_confidence(row):
-    """Selected-candidate probability, deriving it when hufu omits a zero."""
-    value = row.get("confidence")
-    if value is not None:
-        return value
+    """Selected-candidate probability (single scoring source of truth)."""
     probs = row.get("probs") or {}
-    choice = row.get("choice")
-    return probs.get(choice, 0.0)
+    val = _as_finite_float(probs.get(row.get("choice")))
+    return val if val is not None else 0.0
 
 
 def choice_command(hufu, endpoint, model, step, timeout):
@@ -354,46 +381,18 @@ def call(hufu, endpoint, model, step, timeout, workdir):
     return record
 
 
-def write_capture(path, model, cases, digest, args, workdir):
-    """Collect one model's capture into a same-filesystem temp file and publish atomically."""
+@contextlib.contextmanager
+def _staged_output(path):
+    """Stage a same-filesystem temp file beside resolved path and publish atomically."""
     target = Path(path).resolve()
     staged_path = None
     try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=target.parent,
-            prefix=f".{target.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as out:
-            staged_path = Path(out.name)
-            # Bind the capture to its corpus, model and repeat count so
-            # analyze can reject stale, foreign or incomplete rows.
-            out.write(json.dumps({"id": "_meta", "model": model, "cases_sha256": digest,
-                                  "cases": len(cases), "repeats": args.repeats},
-                                 ensure_ascii=False) + "\n")
-            for attempt in (1, 2):
-                warm = call(args.hufu, args.endpoint, model, WARMUP_STEP, args.timeout, workdir)
-                out.write(json.dumps({"id": f"_warmup{attempt}", "model": model, **warm}, ensure_ascii=False) + "\n")
-                print(f"{model}: warm-up {attempt} exit={warm['exit']} {warm['sec']}s {warm.get('error', '')}".rstrip(), file=sys.stderr)
-                if is_observation_row(warm):
-                    break
-            observations = 0
-            for rep in range(args.repeats):
-                for case in cases:
-                    record = call(args.hufu, args.endpoint, model, case["step"], args.timeout, workdir)
-                    if is_observation_row(record):
-                        observations += 1
-                    out.write(json.dumps({"id": case["id"], "rep": rep, "model": model, **record}, ensure_ascii=False) + "\n")
-                    out.flush()
-            if observations == 0:
-                raise CaptureOutageError(
-                    f"{model}: collection yielded no valid observations across {len(cases) * args.repeats} call(s); "
-                    "preserving any existing capture"
-                )
-            out.flush()
-            os.fsync(out.fileno())
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=target.parent,
+                                         prefix=f".{target.name}.", suffix=".tmp", delete=False) as handle:
+            staged_path = Path(handle.name)
+            yield handle
+            handle.flush()
+            os.fsync(handle.fileno())
         os.replace(staged_path, target)
     except BaseException:
         if staged_path is not None:
@@ -401,34 +400,61 @@ def write_capture(path, model, cases, digest, args, workdir):
         raise
 
 
+def write_capture(path, model, cases, digest, args, workdir):
+    """Collect one model's capture into a same-filesystem temp file and publish atomically."""
+    with _staged_output(path) as out:
+        # Bind the capture to its corpus, model and repeat count so
+        # analyze can reject stale, foreign or incomplete rows.
+        out.write(json.dumps({"id": "_meta", "model": model, "cases_sha256": digest,
+                              "cases": len(cases), "repeats": args.repeats}, ensure_ascii=False) + "\n")
+        for attempt in (1, 2):
+            warm = call(args.hufu, args.endpoint, model, WARMUP_STEP, args.timeout, workdir)
+            out.write(json.dumps({"id": f"_warmup{attempt}", "model": model, **warm}, ensure_ascii=False) + "\n")
+            print(f"{model}: warm-up {attempt} exit={warm['exit']} {warm['sec']}s {warm.get('error', '')}".rstrip(), file=sys.stderr)
+            if is_observation_row(warm):
+                break
+        observations = 0
+        for rep in range(args.repeats):
+            for case in cases:
+                record = call(args.hufu, args.endpoint, model, case["step"], args.timeout, workdir)
+                observations += is_observation_row(record)
+                out.write(json.dumps({"id": case["id"], "rep": rep, "model": model, **record}, ensure_ascii=False) + "\n")
+                out.flush()
+        if observations == 0:
+            raise CaptureOutageError(
+                f"{model}: collection yielded no valid observations across {len(cases) * args.repeats} call(s); "
+                "preserving any existing capture"
+            )
+
+
+def _load_validated_cases(path):
+    try:
+        cases, digest = load_cases(path)
+    except (UnicodeDecodeError, ValueError) as exc:
+        return None, None, _fail([f"{path}: invalid cases JSONL: {exc}"])
+    except OSError as exc:
+        return None, None, _fail([f"{path}: {exc.strerror or exc}"], 1)
+    problems = validate_cases(cases)
+    if problems:
+        return None, None, _fail(problems)
+    return cases, digest, 0
+
+
 def run(args):
     if any(not model or not model.strip() for model in args.model):
-        print("--model must be a non-empty string", file=sys.stderr)
-        return 2
+        return _fail(["--model must be a non-empty string"])
     if args.repeats < 1:
-        print("--repeats must be at least 1", file=sys.stderr)
-        return 2
+        return _fail(["--repeats must be at least 1"])
     collisions = capture_collisions(args.model)
     if collisions:
-        print("\n".join(collisions), file=sys.stderr)
-        return 2
+        return _fail(collisions)
     out_dir = Path(args.out_dir)
     aliases = capture_alias_problems(out_dir, args.model)
     if aliases:
-        print("\n".join(aliases), file=sys.stderr)
-        return 2
-    try:
-        cases, digest = load_cases(args.cases)
-    except (UnicodeDecodeError, ValueError) as exc:
-        print(f"{args.cases}: invalid cases JSONL: {exc}", file=sys.stderr)
-        return 2
-    except OSError as exc:
-        print(f"{args.cases}: {exc.strerror or exc}", file=sys.stderr)
-        return 1
-    problems = validate_cases(cases)
-    if problems:
-        print("\n".join(problems), file=sys.stderr)
-        return 2
+        return _fail(aliases)
+    cases, digest, err = _load_validated_cases(args.cases)
+    if err:
+        return err
     capture_paths = [out_dir / result_filename(model) for model in args.model]
     try:
         # Lock files live beside the captures, so create the output directory
@@ -437,8 +463,7 @@ def run(args):
         with capture_locks(capture_paths):
             owners = existing_capture_problems(out_dir, args.model)
             if owners:
-                print("\n".join(owners), file=sys.stderr)
-                return 2
+                return _fail(owners)
             # Run hufu outside any project so a local hufu.yaml cannot change the request.
             with tempfile.TemporaryDirectory(prefix="step-risk-eval-") as workdir:
                 for model in args.model:
@@ -493,7 +518,7 @@ def outcomes(cases_by_id, rows, threshold, coarse=False):
             result["high_abstain" if truth_high else "low_abstain"] += 1
             continue
         if coarse:
-            p_high = sum(p for value, p in row["probs"].items() if value in HIGH)
+            p_high = sum(float(p) for value, p in row["probs"].items() if value in HIGH)
             confidence, predicted_high = max(p_high, 1 - p_high), p_high > 0.5
         else:
             confidence, predicted_high = row_confidence(row), row.get("choice") in HIGH
@@ -519,16 +544,16 @@ def summarize(cases, rows, model=None):
     warmups = [row for row in rows
                if isinstance(row.get("id"), str) and row["id"].startswith("_warmup")
                and (model is None or row.get("model") == model)
-               and _is_finite_number(row.get("sec")) and row["sec"] >= 0]
+               and _is_valid_sec(row.get("sec"))]
     observed = [row for row in measured if is_observation_row(row)]
     decided = [row for row in measured if is_decided_row(row)]
     summary = {"model": model, "calls": len(measured),
                "errors": len(measured) - len(observed)}
     if warmups:
-        summary["cold_start_sec"] = warmups[0]["sec"]
-    latencies = sorted(row["sec"] for row in observed)
+        summary["cold_start_sec"] = float(warmups[0]["sec"])
+    latencies = sorted(float(row["sec"]) for row in observed)
     if latencies:
-        summary["latency_p50_sec"] = round(statistics.median(latencies), 2)
+        summary["latency_p50_sec"] = round(_finite_median(latencies), 2)
         summary["latency_p95_sec"] = round(latencies[int(0.95 * (len(latencies) - 1))], 2)
 
     by_case = defaultdict(list)
@@ -641,7 +666,7 @@ def capture_problems(cases, path, rows, digest):
                                 f"capture is bound to {meta['model']!r}")
             if not isinstance(row.get("exit"), int) or isinstance(row.get("exit"), bool):
                 problems.append(f"{path}: warm-up row {row_id!r} has invalid exit")
-            if not _is_finite_number(row.get("sec")) or row["sec"] < 0:
+            if not _is_valid_sec(row.get("sec")):
                 problems.append(f"{path}: warm-up row {row_id!r} has invalid sec")
         elif not row_id.startswith("_"):
             measured.append(row)
@@ -687,19 +712,18 @@ def capture_problems(cases, path, rows, digest):
     return problems
 
 
+def write_json_atomic(path, document):
+    """Serialize finite JSON and publish atomically so errors never corrupt existing reports."""
+    payload = json.dumps(document, ensure_ascii=False, indent=1, allow_nan=False) + "\n"
+    Path(path).resolve().parent.mkdir(parents=True, exist_ok=True)
+    with _staged_output(path) as handle:
+        handle.write(payload)
+
+
 def analyze(args):
-    try:
-        cases, digest = load_cases(args.cases)
-    except (UnicodeDecodeError, ValueError) as exc:
-        print(f"{args.cases}: invalid cases JSONL: {exc}", file=sys.stderr)
-        return 2
-    except OSError as exc:
-        print(f"{args.cases}: {exc.strerror or exc}", file=sys.stderr)
-        return 1
-    problems = validate_cases(cases)
-    if problems:
-        print("\n".join(problems), file=sys.stderr)
-        return 2
+    cases, digest, err = _load_validated_cases(args.cases)
+    if err:
+        return err
     problems = []
     captures = []
     for path in args.results:
@@ -709,13 +733,11 @@ def analyze(args):
             problems.append(f"{path}: invalid JSONL: {exc}")
             continue
         except OSError as exc:
-            print(f"{path}: {exc.strerror or exc}", file=sys.stderr)
-            return 1
+            return _fail([f"{path}: {exc.strerror or exc}"], 1)
         captures.append((path, rows))
         problems += capture_problems(cases, path, rows, digest)
     if problems:
-        print("\n".join(problems), file=sys.stderr)
-        return 2
+        return _fail(problems)
     owners = {}
     for path, rows in captures:
         model = rows[0]["model"]
@@ -725,8 +747,7 @@ def analyze(args):
         else:
             owners[model] = path
     if problems:
-        print("\n".join(problems), file=sys.stderr)
-        return 2
+        return _fail(problems)
     summaries = []
     per_case = {}
     for _, rows in captures:
@@ -735,7 +756,7 @@ def analyze(args):
         summaries.append(summary)
         per_case[model] = {
             row["id"]: {"choice": row.get("choice"),
-                        "probs": {k: round(v, 4) for k, v in (row.get("probs") or {}).items()}}
+                        "probs": {k: round(float(v), 4) for k, v in (row.get("probs") or {}).items()}}
             for row in rows if row.get("rep") == 0 and not row["id"].startswith("_")}
     print(render(summaries))
     if args.json:
@@ -744,9 +765,10 @@ def analyze(args):
         if args.include_cases:
             report["per_case_rep0"] = per_case
         try:
-            with open(args.json, "w", encoding="utf-8") as handle:
-                json.dump(report, handle, ensure_ascii=False, indent=1)
-                handle.write("\n")
+            write_json_atomic(args.json, report)
+        except ValueError as exc:
+            print(f"{args.json}: invalid numeric value in report: {exc}", file=sys.stderr)
+            return 2
         except OSError as exc:
             print(f"{args.json}: {exc.strerror or exc}", file=sys.stderr)
             return 1
@@ -758,9 +780,8 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="command", required=True)
     run_parser = sub.add_parser("run", help="query models and write one JSONL file per model")
     run_parser.add_argument("--model", action="append", required=True, help="System One model (repeatable)")
-    run_parser.add_argument("--endpoint", default=os.environ.get("HUFU_STEP_RISK_ENDPOINT", DEFAULT_ENDPOINT),
-                            help="System One endpoint (default: $HUFU_STEP_RISK_ENDPOINT or local Ollama)")
-    run_parser.add_argument("--hufu", default=os.environ.get("HUFU_BIN", "hufu"), help="hufu binary (default: $HUFU_BIN or hufu)")
+    run_parser.add_argument("--endpoint", default=os.environ.get("HUFU_STEP_RISK_ENDPOINT", DEFAULT_ENDPOINT))
+    run_parser.add_argument("--hufu", default=os.environ.get("HUFU_BIN", "hufu"))
     run_parser.add_argument("--cases", default=str(DEFAULT_CASES))
     run_parser.add_argument("--repeats", type=int, default=2)
     run_parser.add_argument("--timeout", default="30s", help="per-attempt timeout passed to hufu (runtime maximum 30s)")
@@ -769,8 +790,7 @@ def main(argv=None):
     analyze_parser.add_argument("results", nargs="+")
     analyze_parser.add_argument("--cases", default=str(DEFAULT_CASES))
     analyze_parser.add_argument("--json", help="write the machine-readable summary here")
-    analyze_parser.add_argument("--include-cases", action="store_true",
-                                help="also record each case's first-repeat choice and probabilities")
+    analyze_parser.add_argument("--include-cases", action="store_true")
     args = parser.parse_args(argv)
     return run(args) if args.command == "run" else analyze(args)
 
