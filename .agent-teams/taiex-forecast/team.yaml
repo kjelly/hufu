@@ -1,0 +1,106 @@
+apiVersion: hufu.io/v1alpha1
+kind: AgentTeam
+metadata:
+  name: taiex-forecast
+spec:
+  description: Forecasts the next TWSE trading session using verified web research and prior forecast results
+  goal-mode: outcome
+  result-transport: runtime
+  collector-response-channel: text_json
+  worker-model: ollama/minimax-m3:cloud
+  coordinator-model: ollama/minimax-m3:cloud
+  max-concurrent: 3
+  max-retries: 1
+  allow-free-text-results: false
+  workflow:
+    phases: [prepare, verify]
+  policies:
+    require_phase_success: true
+    allow_phase_skip: true
+  verification:
+    required: true
+  requires:
+    environment: [OLLAMA_API_KEY]
+  tools:
+    denied: [view, grep, glob, ls, write, edit, multiedit, bash, sudo, ssh, scp, lua, golang, download, fetch, agentic_fetch, web_fetch]
+
+  # The same read-only Chrome CDP protocol as web-research, with a separate tab
+  # for each role. Anchors keep the browser argument and permission contracts aligned.
+  mcp-servers:
+    taiex_news: &browser
+      type: chrome-cdp
+      url: http://127.0.0.1:9222
+      allowedTools: [browser_navigate, browser_snapshot]
+      toolPolicies:
+        browser_navigate:
+          sideEffect: none
+          filesystem: none
+          inputSchema:
+            type: object
+            additionalProperties: false
+            required: [url]
+            properties:
+              url: {type: string, maxLength: 4096, pattern: '^https?://[^\s]+$'}
+        browser_snapshot:
+          sideEffect: none
+          filesystem: none
+          inputSchema: {type: object, additionalProperties: false, properties: {}}
+    taiex_market: *browser
+    taiex_reflection: *browser
+
+  delegation:
+    bind-task-goal-contracts: true
+    allowed-workers: [news, market, reflection, forecaster]
+    no-redispatch-after-success: [news, market, reflection, forecaster]
+    share-request-with: [news, market, reflection, forecaster]
+    forbid-context-files: true
+  acceptance:
+    mode: blocking
+    require-no-unresolved-tasks: true
+    required-workers: [news, market, reflection, forecaster]
+  contracts:
+    - id: news-research
+      agent: news
+      phase: prepare
+      side_effect: none
+      recovery: retry
+      execution: &typed
+        requires-result: true
+        requires-grounded-result: true
+      verify-spec:
+        type: task_result_assert
+        task-result-assertions:
+          - {pointer: /structured_payload/value/track, op: equals, value: news}
+    - id: market-research
+      agent: market
+      phase: prepare
+      side_effect: none
+      recovery: retry
+      execution: *typed
+      verify-spec:
+        type: task_result_assert
+        task-result-assertions:
+          - {pointer: /structured_payload/value/track, op: equals, value: market}
+    - id: forecast-reflection
+      agent: reflection
+      phase: prepare
+      side_effect: none
+      recovery: retry
+      execution: *typed
+      verify-spec:
+        type: task_result_assert
+        task-result-assertions:
+          - {pointer: /structured_payload/value/track, op: equals, value: reflection}
+    - id: next-session-forecast
+      agent: forecaster
+      phase: verify
+      side_effect: none
+      recovery: retry
+      execution:
+        <<: *typed
+        requires-evidence: true
+        max-evidence-sources: 3
+      verify-spec:
+        type: task_result_assert
+        task-result-assertions:
+          - {pointer: /structured_payload/value/input_review, op: min_items, value: 3}

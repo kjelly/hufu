@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["review_complete", "status", "cutoff", "reasoning", "reflection_impact", "limitations", "input_review"],
+  "properties": {
+    "review_complete": {"const": true},
+    "status": {"enum": ["forecast", "insufficient_evidence"]},
+    "cutoff": {"type": "string", "format": "date-time", "pattern": "\\+08:00$"},
+    "category": {"enum": ["大漲", "漲", "跌", "大跌"]},
+    "probabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["大漲", "漲", "跌", "大跌"],
+      "properties": {
+        "大漲": {"$ref": "#/$defs/percentage"},
+        "漲": {"$ref": "#/$defs/percentage"},
+        "跌": {"$ref": "#/$defs/percentage"},
+        "大跌": {"$ref": "#/$defs/percentage"}
+      }
+    },
+    "reasoning": {"type": "string", "minLength": 1, "maxLength": 2200},
+    "reflection_impact": {"type": "string", "minLength": 1, "maxLength": 1600},
+    "limitations": {"type": "string", "minLength": 1, "maxLength": 1600},
+    "input_review": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["task_id", "payload_sha256", "track", "findings"],
+        "properties": {
+          "task_id": {"type": "string", "minLength": 1},
+          "payload_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+          "track": {"enum": ["news", "market", "reflection"]},
+          "findings": {"type": "array"}
+        }
+      },
+      "allOf": [
+        {"contains": {"properties": {"track": {"const": "news"}}}},
+        {"contains": {"properties": {"track": {"const": "market"}}}},
+        {"contains": {"properties": {"track": {"const": "reflection"}}}}
+      ]
+    }
+  },
+  "if": {"properties": {"status": {"const": "forecast"}}},
+  "then": {
+    "required": ["category", "probabilities"],
+    "properties": {
+      "input_review": {
+        "allOf": [
+          {
+            "contains": {
+              "properties": {
+                "track": {"const": "news"},
+                "findings": {"contains": {"$ref": "#/$defs/verified_news"}}
+              }
+            }
+          },
+          {
+            "contains": {
+              "properties": {
+                "track": {"const": "market"},
+                "findings": {
+                  "allOf": [
+                    {"contains": {"$ref": "#/$defs/verified_calendar"}, "maxContains": 1},
+                    {"contains": {"$ref": "#/$defs/verified_baseline"}, "maxContains": 1}
+                  ]
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  "else": {
+    "properties": {
+      "category": false,
+      "probabilities": false
+    }
+  },
+  "$defs": {
+    "percentage": {"type": "integer", "minimum": 0, "maximum": 100},
+    "verified_news": {
+      "properties": {"kind": {"const": "news"}, "assessment": {"const": "verified"}}
+    },
+    "verified_calendar": {
+      "properties": {"kind": {"const": "calendar"}, "assessment": {"const": "verified"}}
+    },
+    "verified_baseline": {
+      "properties": {"kind": {"const": "baseline"}, "assessment": {"const": "verified"}}
+    }
+  },
+  "x-hufu-evidence-inputs": {
+    "runtime_owned": true,
+    "items_pointer": "/input_review",
+    "task_id_pointer": "/task_id",
+    "hash_pointer": "/payload_sha256",
+    "complete_pointer": "/review_complete",
+    "value_bindings": {"/track": "/track", "/findings": "/findings"}
+  },
+  "x-hufu-final-report": "# 臺灣加權指數次一交易日預測\n\n資料截止（臺北時間） {{.cutoff}}\n\n{{if eq .status \"forecast\"}}{{range .input_review}}{{if eq .track \"market\"}}{{range .findings}}{{if and (eq .assessment \"verified\") (eq .kind \"calendar\")}}**{{.date_or_time}} 預測 {{$.category}}**{{end}}{{end}}{{range .findings}}{{if and (eq .assessment \"verified\") (eq .kind \"baseline\")}}\n\n基準 {{.date_or_time}} 官方收盤 {{.close}} 點{{end}}{{end}}{{end}}{{end}}\n\n| 大漲 | 漲 | 跌 | 大跌 |\n| ---: | ---: | ---: | ---: |\n| {{index .probabilities \"大漲\"}}% | {{index .probabilities \"漲\"}}% | {{index .probabilities \"跌\"}}% | {{index .probabilities \"大跌\"}}% |\n{{else}}**證據不足，無法產出四分類預測。**\n{{end}}\n## 判斷依據\n\n{{.reasoning}}\n\n## 復盤如何影響本次判斷\n\n{{.reflection_impact}}\n\n## 限制\n\n{{.limitations}}\n\n## 已查核來源\n{{range .input_review}}{{range .findings}}{{if eq .assessment \"verified\"}}\n- {{.date_or_time}} {{.claim}}{{range .sources}} · [{{.publisher}}]({{.url}}){{end}}{{end}}{{end}}{{end}}\n"
+}
