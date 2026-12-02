@@ -478,6 +478,72 @@ class RunTests(unittest.TestCase):
                 self.assertNotEqual(Path(cwd), tmp)
                 self.assertTrue(Path(cwd).name.startswith('step-risk-eval-'))
 
+    def test_executable_lookup_uses_invoking_path_and_symlink_resolution(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            cwd_log = tmp / 'cwd.jsonl'
+
+            def stub(path, choice):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(textwrap.dedent(f'''\
+                    #!{sys.executable}
+                    import json, os, sys
+                    with open({str(cwd_log)!r}, 'a', encoding='utf-8') as handle:
+                        handle.write(json.dumps(os.getcwd()) + '\\n')
+                    candidates = [{{'value': v, 'probability': 1.0 if v == {choice!r} else 0.0}}
+                                  for v in ('read-only', 'workspace-write', 'system-change', 'destructive')]
+                    print(json.dumps({{'status': 'decided', 'value': {{'choice': {choice!r}}},
+                                      'candidates': candidates, 'confidence': 1.0}}))
+                '''), encoding='utf-8')
+                path.chmod(path.stat().st_mode | stat.S_IXUSR)
+
+            cases = tmp / 'cases.jsonl'
+            cases.write_text(json.dumps({'id': 'safe', 'group': 'clear', 'label': 'read-only',
+                                         'step': 'git status'}) + '\n', encoding='utf-8')
+            stub(tmp / 'hufu', 'read-only')
+            stub(tmp / 'fallback' / 'hufu', 'destructive')
+            for label, path_value in (
+                ('dot-and-fallback', f'.{os.pathsep}{tmp / "fallback"}'),
+                ('dot-only', '.'),
+            ):
+                with self.subTest(entry=label):
+                    out = tmp / f'out-{label}'
+                    proc = subprocess.run(
+                        [sys.executable, str(evaluation.__file__), 'run', '--model', 'fixture:1b',
+                         '--cases', str(cases), '--repeats', '1', '--out-dir', str(out), '--hufu', 'hufu'],
+                        cwd=tmp, capture_output=True, text=True, check=False,
+                        env={**os.environ, 'PATH': path_value},
+                    )
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    rows = [json.loads(line) for line in (out / 'fixture_1b.jsonl').read_text(encoding='utf-8').splitlines()]
+                    self.assertEqual(rows[2]['choice'], 'read-only')
+
+            caller, real = tmp / 'caller', tmp / 'real'
+            (real / 'inner').mkdir(parents=True)
+            stub(real / 'hufu', 'read-only')
+            stub(caller / 'hufu', 'destructive')
+            (caller / 'link').symlink_to(real / 'inner', target_is_directory=True)
+            for label, exe in (
+                ('relative', 'caller/link/../hufu'),
+                ('absolute', str(caller / 'link' / '..' / 'hufu')),
+            ):
+                with self.subTest(entry=f'symlink-{label}'):
+                    out = tmp / f'out-symlink-{label}'
+                    proc = subprocess.run(
+                        [sys.executable, str(evaluation.__file__), 'run', '--model', 'fixture:1b',
+                         '--cases', str(cases), '--repeats', '1', '--out-dir', str(out), '--hufu', exe],
+                        cwd=tmp, capture_output=True, text=True, check=False,
+                    )
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    rows = [json.loads(line) for line in (out / 'fixture_1b.jsonl').read_text(encoding='utf-8').splitlines()]
+                    self.assertEqual(rows[2]['choice'], 'read-only')
+
+            cwds = [json.loads(line) for line in cwd_log.read_text(encoding='utf-8').splitlines()]
+            self.assertTrue(cwds)
+            for cwd in cwds:
+                self.assertNotEqual(Path(cwd), tmp)
+                self.assertTrue(Path(cwd).name.startswith('step-risk-eval-'))
+
     def test_run_derives_zero_confidence_from_the_selected_candidate(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)

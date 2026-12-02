@@ -5,8 +5,7 @@
 question and options as `.agent-teams/operator/team.yaml`, and `analyze` sweeps
 thresholds offline. The endpoint defaults to HUFU_STEP_RISK_ENDPOINT (or local
 Ollama); hufu reads HUFU_SYSTEMONE_API_KEY itself and result files never record
-the endpoint or credentials. Captures bind to the cases digest, model and repeat
-count; `analyze` rejects a different corpus, model or case-by-repeat grid.
+the endpoint or credentials. Captures bind to the cases digest, model and repeat count; `analyze` rejects a different corpus, model or case-by-repeat grid.
 """
 
 import argparse
@@ -17,6 +16,7 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -215,10 +215,11 @@ def warmup_attempt(row):
 
 
 def resolve_hufu_path(value):
-    """Make an explicit relative path absolute; a bare name stays a PATH lookup."""
+    """Resolve the executable against the invoking PATH/filesystem before the child moves cwd."""
     if os.sep in value or (os.altsep and os.altsep in value):
-        return os.path.abspath(value)
-    return value
+        return os.path.realpath(value)
+    found = shutil.which(value)
+    return os.path.realpath(found) if found else value
 
 
 def _finite_median(sorted_values):
@@ -253,8 +254,7 @@ def row_problems(row, expected_model=None):
         if not choice_valid:
             problems.append(f"unknown or missing choice {choice!r}")
         probs_valid = (isinstance(probs, dict) and set(probs) == set(OPTIONS)
-                       and all(_is_prob(v) for v in probs.values())
-                       and abs(sum(float(v) for v in probs.values()) - 1.0) <= PROBABILITY_SUM_TOLERANCE)
+                       and all(_is_prob(v) for v in probs.values()) and abs(sum(float(v) for v in probs.values()) - 1.0) <= PROBABILITY_SUM_TOLERANCE)
         if not probs_valid:
             problems.append("invalid probs distribution")
         if choice_valid and probs_valid:
@@ -505,8 +505,7 @@ def _new_outcome(threshold):
 def outcomes(cases_by_id, rows, threshold, coarse=False):
     """Classify rows at one threshold; coarse=True thresholds the combined high-risk probability.
     Top-1 mirrors the operator: below min-confidence abstains, a decided
-    system-change/destructive answer blocks, and any other decided answer
-    proceeds. Ambiguous cases are excluded.
+    system-change/destructive answer blocks; any other decided answer proceeds. Ambiguous cases are excluded.
     """
     result = _new_outcome(threshold)
     passes = []
