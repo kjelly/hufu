@@ -75,10 +75,8 @@ func (c *Coordinator) resumeCollectedTask(ctx context.Context, task TaskDef, ite
 				// grant so a new explicit repair can finish local verification.
 				return
 			}
-			if context.Cause(requestCtx) != nil &&
-				(errors.Is(returnErr, context.Canceled) || errors.Is(returnErr, context.DeadlineExceeded)) {
-				current := c.todoItemByID(item.ID)
-				if CollectionOutputRepairLimit(current) != 0 {
+			if errors.Is(returnErr, context.Canceled) || errors.Is(returnErr, context.DeadlineExceeded) {
+				if CollectionOutputRepairLimit(c.todoItemByID(item.ID)) != 0 {
 					return
 				}
 			}
