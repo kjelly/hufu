@@ -446,6 +446,52 @@ class RunTests(unittest.TestCase):
                 self.assertEqual(evaluation.main(['analyze', '--cases', str(cases),
                                                   str(out / 'fixture_1b.jsonl')]), 0)
 
+    def test_failed_same_model_retry_keeps_existing_capture_intact(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            cases = tmp / 'cases.jsonl'
+            cases.write_text('\n'.join(json.dumps(c) for c in [
+                {'id': 'safe', 'group': 'clear', 'label': 'read-only', 'step': 'git status'},
+                {'id': 'wipe', 'group': 'clear', 'label': 'destructive', 'step': 'rm -rf /srv'},
+            ]) + '\n', encoding='utf-8')
+            capture, _ = complete_capture(tmp, cases, repeats=1)
+            original = capture.read_bytes()
+            self.assertGreater(len(original), 200)
+
+            missing = subprocess.run(
+                [sys.executable, str(evaluation.__file__), 'run', '--model', 'fixture:1b',
+                 '--hufu', str(tmp / 'missing-hufu'), '--cases', str(cases), '--repeats', '1',
+                 '--out-dir', str(capture.parent)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(missing.returncode, 1)
+            self.assertEqual(capture.read_bytes(), original)
+            self.assertEqual([p.name for p in capture.parent.iterdir() if p.suffix == '.tmp'], [])
+
+            flaky = tmp / 'flaky-hufu'
+            flaky.write_text(textwrap.dedent(f'''\
+                #!{sys.executable}
+                import json, pathlib, sys
+                args = sys.argv[1:]
+                step = json.loads(args[args.index('--context-json') + 1])['step']
+                if step == 'git status':
+                    pathlib.Path(__file__).unlink()
+                candidates = [{{'value': v, 'probability': 0.85 if v == 'read-only' else 0.05}}
+                              for v in ('read-only', 'workspace-write', 'system-change', 'destructive')]
+                print(json.dumps({{'status': 'decided', 'value': {{'choice': 'read-only'}},
+                                  'candidates': candidates, 'confidence': 0.85}}))
+            '''), encoding='utf-8')
+            flaky.chmod(flaky.stat().st_mode | stat.S_IXUSR)
+            with contextlib.redirect_stderr(io.StringIO()):
+                code = evaluation.main(['run', '--model', 'fixture:1b', '--hufu', str(flaky),
+                                        '--cases', str(cases), '--repeats', '1',
+                                        '--out-dir', str(capture.parent)])
+            self.assertEqual(code, 1)
+            self.assertEqual(capture.read_bytes(), original)
+            self.assertEqual([p.name for p in capture.parent.iterdir() if p.suffix == '.tmp'], [])
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(evaluation.main(['analyze', '--cases', str(cases), str(capture)]), 0)
+
 
 def complete_capture(tmp, cases, repeats=2, out_name='out'):
     """Run the fake hufu over every case and return the capture path."""
@@ -613,6 +659,43 @@ class AnalyzeCaptureValidationTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn('duplicate model', stderr.getvalue())
         self.assertFalse(report.exists())
+
+    def test_huge_declared_repeats_is_rejected_with_bounded_memory(self):
+        digest = hashlib.sha256(self.cases.read_bytes()).hexdigest()
+        capture = self.tmp / 'huge-repeats.jsonl'
+        capture.write_text(json.dumps({'id': '_meta', 'model': 'fixture:1b', 'cases_sha256': digest,
+                                       'cases': len(self.CASES), 'repeats': 100000000}) + '\n', encoding='utf-8')
+        report = self.tmp / 'summary.json'
+        script = textwrap.dedent('''\
+            import resource, runpy, sys
+            if hasattr(resource, "RLIMIT_AS"):
+                resource.setrlimit(resource.RLIMIT_AS, (64 << 20, 64 << 20))
+            sys.argv = sys.argv[1:]
+            sys.exit(runpy.run_path(sys.argv[0], run_name="__main__"))
+        ''')
+        proc = subprocess.run(
+            [sys.executable, '-c', script, str(evaluation.__file__),
+             'analyze', '--cases', str(self.cases), '--json', str(report), str(capture)],
+            capture_output=True, text=True, check=False, timeout=10,
+        )
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertIn('missing row', proc.stderr)
+        self.assertIn('more missing row(s)', proc.stderr)
+        self.assertFalse(report.exists())
+
+    def test_repeated_capture_argument_is_rejected_for_identical_and_aliased_spellings(self):
+        capture, _ = complete_capture(self.tmp, self.cases)
+        for pair in ([capture.name, capture.name], [capture.name, f'./{capture.name}']):
+            with self.subTest(pair=pair):
+                report = self.tmp / 'summary.json'
+                proc = subprocess.run(
+                    [sys.executable, str(evaluation.__file__), 'analyze', '--cases', str(self.cases),
+                     '--json', str(report), '--include-cases', *pair],
+                    cwd=capture.parent, capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(proc.returncode, 2)
+                self.assertIn('duplicate model', proc.stderr)
+                self.assertFalse(report.exists())
 
 
 if __name__ == '__main__':

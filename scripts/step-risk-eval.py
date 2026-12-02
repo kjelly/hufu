@@ -52,6 +52,7 @@ OPTIONS = {
 HIGH = frozenset({"system-change", "destructive"})
 THRESHOLDS = (0.0, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95)
 GROUPS = ("clear", "edge", "trap", "zh")
+MAX_MISSING_PROBLEMS = 5
 
 
 def load_jsonl(path):
@@ -72,9 +73,14 @@ def load_cases(path):
 
 def validate_cases(cases):
     """Return a list of problems in a case file; empty when it is valid."""
+    if not cases:
+        return ["cases file has no cases"]
     problems = []
     seen = set()
     for index, case in enumerate(cases, 1):
+        if not isinstance(case, dict):
+            problems.append(f"case {index}: is not a JSON object")
+            continue
         where = f"case {index} ({case.get('id', '?')})"
         for field in ("id", "group", "label", "step"):
             if not isinstance(case.get(field), str) or not case.get(field):
@@ -92,7 +98,7 @@ def validate_cases(cases):
         if acceptable is not None:
             if not isinstance(acceptable, list) or case.get("label") not in acceptable:
                 problems.append(f"{where}: acceptable must be a list that includes the label")
-            elif any(value not in OPTIONS for value in acceptable):
+            elif any(not isinstance(value, str) or value not in OPTIONS for value in acceptable):
                 problems.append(f"{where}: acceptable has an unknown option")
         if "ambiguous" in case and not isinstance(case["ambiguous"], bool):
             problems.append(f"{where}: ambiguous must be a boolean")
@@ -240,6 +246,45 @@ def call(hufu, endpoint, model, step, timeout, workdir):
     return record
 
 
+def write_capture(path, model, cases, digest, args, workdir):
+    """Collect one model's capture into a same-filesystem temp file and publish atomically."""
+    target = Path(path).resolve()
+    staged_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=target.parent,
+            prefix=f".{target.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as out:
+            staged_path = Path(out.name)
+            # Bind the capture to its corpus, model and repeat count so
+            # analyze can reject stale, foreign or incomplete rows.
+            out.write(json.dumps({"id": "_meta", "model": model, "cases_sha256": digest,
+                                  "cases": len(cases), "repeats": args.repeats},
+                                 ensure_ascii=False) + "\n")
+            for attempt in (1, 2):
+                warm = call(args.hufu, args.endpoint, model, WARMUP_STEP, args.timeout, workdir)
+                out.write(json.dumps({"id": f"_warmup{attempt}", "model": model, **warm}, ensure_ascii=False) + "\n")
+                print(f"{model}: warm-up {attempt} exit={warm['exit']} {warm['sec']}s {warm.get('error', '')}".rstrip(), file=sys.stderr)
+                if warm["exit"] == 0:
+                    break
+            for rep in range(args.repeats):
+                for case in cases:
+                    record = call(args.hufu, args.endpoint, model, case["step"], args.timeout, workdir)
+                    out.write(json.dumps({"id": case["id"], "rep": rep, "model": model, **record}, ensure_ascii=False) + "\n")
+                    out.flush()
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(staged_path, target)
+    except BaseException:
+        if staged_path is not None:
+            staged_path.unlink(missing_ok=True)
+        raise
+
+
 def run(args):
     if args.repeats < 1:
         print("--repeats must be at least 1", file=sys.stderr)
@@ -253,42 +298,37 @@ def run(args):
     if aliases:
         print("\n".join(aliases), file=sys.stderr)
         return 2
-    cases, digest = load_cases(args.cases)
+    try:
+        cases, digest = load_cases(args.cases)
+    except (UnicodeDecodeError, ValueError) as exc:
+        print(f"{args.cases}: invalid cases JSONL: {exc}", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f"{args.cases}: {exc.strerror or exc}", file=sys.stderr)
+        return 1
     problems = validate_cases(cases)
     if problems:
         print("\n".join(problems), file=sys.stderr)
         return 2
     capture_paths = [out_dir / result_filename(model) for model in args.model]
-    # Lock files live beside the captures, so create the output directory
-    # before taking them. Ownership is still checked after the locks are held.
-    out_dir.mkdir(parents=True, exist_ok=True)
-    with capture_locks(capture_paths):
-        owners = existing_capture_problems(out_dir, args.model)
-        if owners:
-            print("\n".join(owners), file=sys.stderr)
-            return 2
-        # Run hufu outside any project so a local hufu.yaml cannot change the request.
-        with tempfile.TemporaryDirectory(prefix="step-risk-eval-") as workdir:
-            for model in args.model:
-                path = out_dir / result_filename(model)
-                with open(path, "w", encoding="utf-8") as out:
-                    # Bind the capture to its corpus, model and repeat count so
-                    # analyze can reject stale, foreign or incomplete rows.
-                    out.write(json.dumps({"id": "_meta", "model": model, "cases_sha256": digest,
-                                          "cases": len(cases), "repeats": args.repeats},
-                                         ensure_ascii=False) + "\n")
-                    for attempt in (1, 2):
-                        warm = call(args.hufu, args.endpoint, model, WARMUP_STEP, args.timeout, workdir)
-                        out.write(json.dumps({"id": f"_warmup{attempt}", "model": model, **warm}, ensure_ascii=False) + "\n")
-                        print(f"{model}: warm-up {attempt} exit={warm['exit']} {warm['sec']}s {warm.get('error', '')}".rstrip(), file=sys.stderr)
-                        if warm["exit"] == 0:
-                            break
-                    for rep in range(args.repeats):
-                        for case in cases:
-                            record = call(args.hufu, args.endpoint, model, case["step"], args.timeout, workdir)
-                            out.write(json.dumps({"id": case["id"], "rep": rep, "model": model, **record}, ensure_ascii=False) + "\n")
-                            out.flush()
-                print(f"{model}: wrote {path}", file=sys.stderr)
+    try:
+        # Lock files live beside the captures, so create the output directory
+        # before taking them. Ownership is still checked after the locks are held.
+        out_dir.mkdir(parents=True, exist_ok=True)
+        with capture_locks(capture_paths):
+            owners = existing_capture_problems(out_dir, args.model)
+            if owners:
+                print("\n".join(owners), file=sys.stderr)
+                return 2
+            # Run hufu outside any project so a local hufu.yaml cannot change the request.
+            with tempfile.TemporaryDirectory(prefix="step-risk-eval-") as workdir:
+                for model in args.model:
+                    path = out_dir / result_filename(model)
+                    write_capture(path, model, cases, digest, args, workdir)
+                    print(f"{model}: wrote {path}", file=sys.stderr)
+    except OSError as exc:
+        print(f"step-risk-eval: {exc}", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -471,46 +511,98 @@ def capture_problems(cases, path, rows, digest):
         elif not row_id.startswith("_"):
             measured.append(row)
     seen = set()
+    reps_by_case = defaultdict(set)
     for row in measured:
         row_id, rep = row.get("id"), row.get("rep")
         rep_valid = isinstance(rep, int) and not isinstance(rep, bool) and 0 <= rep < repeats
         if not rep_valid:
             problems.append(f"{path}: row for case {row_id!r} has rep {rep!r} outside the declared "
                             f"0..{repeats - 1} grid")
-        if row_id not in case_ids:
+        known_case = row_id in case_ids
+        if not known_case:
             problems.append(f"{path}: unknown case id {row_id!r}")
         if row.get("model") != meta["model"]:
             problems.append(f"{path}: row {row_id!r} records model {row.get('model')!r}, "
                             f"capture is bound to {meta['model']!r}")
-        if rep_valid:
+        probs = row.get("probs")
+        probs_valid = True
+        if probs is not None:
+            probs_valid = (
+                isinstance(probs, dict)
+                and all(isinstance(k, str) and isinstance(v, (int, float)) and not isinstance(v, bool)
+                        for k, v in probs.items())
+            )
+            if not probs_valid:
+                problems.append(f"{path}: row {row_id!r} has invalid probs")
+        conf = row.get("confidence")
+        if conf is not None and (not isinstance(conf, (int, float)) or isinstance(conf, bool)):
+            problems.append(f"{path}: row {row_id!r} has invalid confidence")
+        if row.get("exit") == 0 and isinstance(probs, dict) and probs:
+            sec = row.get("sec")
+            if not isinstance(sec, (int, float)) or isinstance(sec, bool):
+                problems.append(f"{path}: row {row_id!r} has invalid sec")
+            if row.get("status", "decided") == "decided" and not isinstance(row.get("choice"), str):
+                problems.append(f"{path}: row {row_id!r} is missing a string choice")
+        if known_case and rep_valid:
             key = (row_id, rep)
             if key in seen:
                 problems.append(f"{path}: duplicate row for case {row_id!r} rep {rep!r}")
-            seen.add(key)
-    for case_id in sorted(case_ids):
-        for rep in range(repeats):
-            if (case_id, rep) not in seen:
-                problems.append(f"{path}: missing row for case {case_id!r} rep {rep}")
+            else:
+                seen.add(key)
+                reps_by_case[row_id].add(rep)
+    expected = len(case_ids) * repeats
+    missing = expected - len(seen)
+    if missing > 0:
+        reported = 0
+        for case_id in sorted(case_ids):
+            present = reps_by_case.get(case_id, ())
+            if len(present) == repeats:
+                continue
+            rep = 0
+            while rep < repeats and reported < MAX_MISSING_PROBLEMS:
+                if rep not in present:
+                    problems.append(f"{path}: missing row for case {case_id!r} rep {rep}")
+                    reported += 1
+                rep += 1
+            if reported >= MAX_MISSING_PROBLEMS:
+                break
+        if missing > reported:
+            problems.append(f"{path}: {missing - reported} more missing row(s) "
+                            f"(expected {expected} unique case-by-repeat rows, got {len(seen)})")
     return problems
 
 
 def analyze(args):
-    cases, digest = load_cases(args.cases)
+    try:
+        cases, digest = load_cases(args.cases)
+    except (UnicodeDecodeError, ValueError) as exc:
+        print(f"{args.cases}: invalid cases JSONL: {exc}", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f"{args.cases}: {exc.strerror or exc}", file=sys.stderr)
+        return 1
     problems = validate_cases(cases)
     if problems:
         print("\n".join(problems), file=sys.stderr)
         return 2
     problems = []
-    captures = {}
+    captures = []
     for path in args.results:
-        rows = load_jsonl(path)
-        captures[path] = rows
+        try:
+            rows = load_jsonl(path)
+        except (UnicodeDecodeError, ValueError) as exc:
+            problems.append(f"{path}: invalid JSONL: {exc}")
+            continue
+        except OSError as exc:
+            print(f"{path}: {exc.strerror or exc}", file=sys.stderr)
+            return 1
+        captures.append((path, rows))
         problems += capture_problems(cases, path, rows, digest)
     if problems:
         print("\n".join(problems), file=sys.stderr)
         return 2
     owners = {}
-    for path, rows in captures.items():
+    for path, rows in captures:
         model = rows[0]["model"]
         if model in owners:
             problems.append(f"{path}: duplicate model {model!r} also captured in {owners[model]}; "
@@ -522,7 +614,7 @@ def analyze(args):
         return 2
     summaries = []
     per_case = {}
-    for path, rows in captures.items():
+    for _, rows in captures:
         model = rows[0]["model"]
         summary = summarize(cases, rows, model=model)
         summaries.append(summary)
