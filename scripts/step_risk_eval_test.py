@@ -436,6 +436,48 @@ class RunTests(unittest.TestCase):
             sent = [json.loads(args[args.index('--context-json') + 1])['step'] for args in calls]
             self.assertEqual(sent[-1], 'rm -rf /srv')
 
+    def test_relative_hufu_path_is_resolved_before_the_isolated_working_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            log = tmp / 'calls.jsonl'
+            cwd_log = tmp / 'cwd.jsonl'
+            fake = tmp / 'hufu'
+            fake.write_text(textwrap.dedent(f'''\
+                #!{sys.executable}
+                import json, os, sys
+                with open({str(log)!r}, 'a', encoding='utf-8') as handle:
+                    handle.write(json.dumps(sys.argv[1:]) + '\\n')
+                with open({str(cwd_log)!r}, 'a', encoding='utf-8') as handle:
+                    handle.write(json.dumps(os.getcwd()) + '\\n')
+                candidates = [{{'value': v, 'probability': 1.0 if v == 'read-only' else 0.0}}
+                              for v in ('read-only', 'workspace-write', 'system-change', 'destructive')]
+                print(json.dumps({{'status': 'decided', 'value': {{'choice': 'read-only'}},
+                                  'candidates': candidates, 'confidence': 1.0}}))
+            '''), encoding='utf-8')
+            fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+            cases = tmp / 'cases.jsonl'
+            cases.write_text(json.dumps({'id': 'safe', 'group': 'clear', 'label': 'read-only',
+                                         'step': 'git status'}) + '\n', encoding='utf-8')
+            for label, extra_args, extra_env in (
+                ('flag', ['--hufu', './hufu'], {}),
+                ('env', [], {'HUFU_BIN': './hufu'}),
+            ):
+                with self.subTest(entry=label):
+                    out = tmp / f'out-{label}'
+                    proc = subprocess.run(
+                        [sys.executable, str(evaluation.__file__), 'run', '--model', 'fixture:1b',
+                         '--cases', str(cases), '--repeats', '1', '--out-dir', str(out), *extra_args],
+                        cwd=tmp, capture_output=True, text=True, check=False,
+                        env={**os.environ, **extra_env},
+                    )
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    self.assertTrue((out / 'fixture_1b.jsonl').exists())
+            cwds = [json.loads(line) for line in cwd_log.read_text(encoding='utf-8').splitlines()]
+            self.assertTrue(cwds)
+            for cwd in cwds:
+                self.assertNotEqual(Path(cwd), tmp)
+                self.assertTrue(Path(cwd).name.startswith('step-risk-eval-'))
+
     def test_run_derives_zero_confidence_from_the_selected_candidate(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)

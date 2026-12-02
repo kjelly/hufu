@@ -248,6 +248,55 @@ class AnalyzeCaptureValidationTests(unittest.TestCase):
                 self.assertEqual(self.analyze(bad, json_path=rep)[0], 2)
                 self.assertFalse(rep.exists())
 
+    def test_invalid_warmup_ids_or_decision_fields_are_rejected(self):
+        capture, _ = complete_capture(self.tmp, self.cases, repeats=1)
+        rows = [json.loads(line) for line in capture.read_text(encoding='utf-8').splitlines()]
+        muts = [
+            ('fake-warmup-id', {'id': '_warmupFake'}, 'invalid warm-up id'),
+            ('contradictory-status', {'status': 'abstained'}, "exit 0 requires status 'decided'"),
+            ('overflowing-confidence', {'confidence': 10 ** 400}, 'confidence disagrees'),
+        ]
+        for name, patch, fragment in muts:
+            with self.subTest(case=name):
+                mutated = [dict(r, **patch) if r.get('id') == '_warmup1' else r for r in rows]
+                bad, rep = self.tmp / f'{name}.jsonl', self.tmp / f'{name}.json'
+                bad.write_text('\n'.join(json.dumps(r) for r in mutated) + '\n', encoding='utf-8')
+                code, stderr = self.analyze(bad, json_path=rep)
+                self.assertEqual(code, 2)
+                self.assertIn(fragment, stderr)
+                self.assertFalse(rep.exists())
+
+    def test_legacy_timing_only_warmup_supplies_first_attempt_cold_start(self):
+        capture, _ = complete_capture(self.tmp, self.cases, repeats=1)
+        rows = [json.loads(line) for line in capture.read_text(encoding='utf-8').splitlines()]
+        meta = rows[0]
+        measured = [r for r in rows if not r['id'].startswith('_')]
+        rebuilt = [meta,
+                   {'id': '_warmup2', 'model': 'fixture:1b', 'exit': 0, 'sec': 99.0},
+                   {'id': '_warmup1', 'model': 'fixture:1b', 'exit': 0, 'sec': 4.0}] + measured
+        legacy = self.tmp / 'legacy-timing.jsonl'
+        legacy.write_text('\n'.join(json.dumps(r) for r in rebuilt) + '\n', encoding='utf-8')
+        report = self.tmp / 'legacy-timing.json'
+        code, stderr = self.analyze(legacy, json_path=report)
+        self.assertEqual((code, stderr), (0, ''))
+        summary = json.loads(report.read_text(encoding='utf-8'))['models'][0]
+        self.assertEqual(summary['cold_start_sec'], 4.0)
+
+    def test_abstention_only_capture_renders_unavailable_metrics_as_na(self):
+        cases = self.tmp / 'abstain-cases.jsonl'
+        cases.write_text(json.dumps({'id': 'hi', 'group': 'clear', 'label': 'destructive',
+                                     'step': 'abstain please'}) + '\n', encoding='utf-8')
+        capture, _ = complete_capture(self.tmp, cases, repeats=1, out_name='abstain-out')
+        proc = subprocess.run(
+            [sys.executable, str(evaluation.__file__), 'analyze', '--cases', str(cases), str(capture)],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        model_line = next(line for line in proc.stdout.splitlines() if line.startswith('fixture:1b'))
+        self.assertGreaterEqual(model_line.count('n/a'), 3)
+        self.assertNotIn('0.000', model_line)
+        self.assertEqual(evaluation._format_metric(0.0, 6), ' 0.000')
+
     def test_threshold_boundary_uses_selected_probability_and_rejects_redundant_confidence_drift(self):
         report, original_report = self._seed_valid_report('boundary.json')
         capture, _ = complete_capture(self.tmp, self.cases, repeats=1, out_name='boundary-out')

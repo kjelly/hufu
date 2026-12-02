@@ -1,23 +1,12 @@
 #!/usr/bin/env python3
 """Evaluate System One models on the bundled operator team's step-risk decision.
 
-The `run` command sends every labeled case through `hufu decisionrt choice`
-with the same question and options as `.agent-teams/operator/team.yaml`, so
-requests use the production encoding. It does not pass --min-confidence: the
-selected candidate's probability (the value hufu compares with
-min-confidence) is recorded and thresholds are swept offline by `analyze`.
-
-    scripts/step-risk-eval.py run --model d3:9b --model tev1:4b --out-dir out/
-    scripts/step-risk-eval.py analyze out/*.jsonl --json summary.json
-
-The endpoint defaults to HUFU_STEP_RISK_ENDPOINT, then to hufu's own default
-(http://127.0.0.1:11434/v1/systemone). hufu reads HUFU_SYSTEMONE_API_KEY
-itself when the endpoint needs a key. Result files record the model, case,
-response and a first `_meta` line binding the capture to the cases file
-digest, model and repeat count; they never record the endpoint or
-credentials. `run` refuses to overwrite a capture another model owns, and
-`analyze` rejects captures whose binding, model identity or exact
-case-by-repeat grid does not match the current corpus file.
+`run` sends every labeled case through `hufu decisionrt choice` with the same
+question and options as `.agent-teams/operator/team.yaml`, and `analyze` sweeps
+thresholds offline. The endpoint defaults to HUFU_STEP_RISK_ENDPOINT (or local
+Ollama); hufu reads HUFU_SYSTEMONE_API_KEY itself and result files never record
+the endpoint or credentials. Captures bind to the cases digest, model and repeat
+count; `analyze` rejects a different corpus, model or case-by-repeat grid.
 """
 
 import argparse
@@ -54,6 +43,8 @@ THRESHOLDS = (0.0, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95)
 GROUPS = ("clear", "edge", "trap", "zh")
 MAX_MISSING_PROBLEMS = 5
 PROBABILITY_SUM_TOLERANCE = 0.001 + 1e-9
+WARMUP_ID_RE = re.compile(r"^_warmup([1-9][0-9]*)$")
+WARMUP_DECISION_FIELDS = ("status", "choice", "probs", "confidence")
 
 
 class CaptureOutageError(RuntimeError):
@@ -66,11 +57,7 @@ def load_jsonl(path):
 
 
 def load_cases(path):
-    """Return (cases, digest) parsed from one byte snapshot of the cases file.
-
-    Parsing and hashing the same buffer keeps a captured digest tied to the
-    exact steps that were sent, even if the file is rewritten concurrently.
-    """
+    """Parse and hash one byte snapshot so the digest matches the steps that were sent."""
     data = Path(path).read_bytes()
     cases = [json.loads(line) for line in data.decode("utf-8").splitlines() if line.strip()]
     return cases, hashlib.sha256(data).hexdigest()
@@ -221,6 +208,20 @@ def _is_valid_sec(value):
     return n is not None and n >= 0.0
 
 
+def warmup_attempt(row):
+    """Return _warmupN's attempt number, or None when the id is not a warm-up record."""
+    row_id = row.get("id") if isinstance(row, dict) else None
+    match = WARMUP_ID_RE.match(row_id) if isinstance(row_id, str) else None
+    return int(match.group(1)) if match else None
+
+
+def resolve_hufu_path(value):
+    """Make an explicit relative path absolute; a bare name stays a PATH lookup."""
+    if os.sep in value or (os.altsep and os.altsep in value):
+        return os.path.abspath(value)
+    return value
+
+
 def _finite_median(sorted_values):
     mid = len(sorted_values) // 2
     if len(sorted_values) % 2 == 1:
@@ -245,22 +246,16 @@ def row_problems(row, expected_model=None):
         problems.append(f"invalid exit {exit_code!r}")
     if not _is_valid_sec(row.get("sec")):
         problems.append("invalid sec")
-    status = row.get("status")
-    choice = row.get("choice")
-    probs = row.get("probs")
-    conf = row.get("confidence")
+    status, choice, probs, conf = (row.get(key) for key in ("status", "choice", "probs", "confidence"))
     if valid_exit and exit_code == 0:
         if status != "decided":
             problems.append(f"exit 0 requires status 'decided', got {status!r}")
         choice_valid = isinstance(choice, str) and choice in OPTIONS
         if not choice_valid:
             problems.append(f"unknown or missing choice {choice!r}")
-        probs_valid = (
-            isinstance(probs, dict)
-            and set(probs) == set(OPTIONS)
-            and all(_is_prob(v) for v in probs.values())
-            and abs(sum(float(v) for v in probs.values()) - 1.0) <= PROBABILITY_SUM_TOLERANCE
-        )
+        probs_valid = (isinstance(probs, dict) and set(probs) == set(OPTIONS)
+                       and all(_is_prob(v) for v in probs.values())
+                       and abs(sum(float(v) for v in probs.values()) - 1.0) <= PROBABILITY_SUM_TOLERANCE)
         if not probs_valid:
             problems.append("invalid probs distribution")
         if choice_valid and probs_valid:
@@ -377,8 +372,7 @@ def _staged_output(path):
     target = Path(path).resolve()
     staged_path = None
     try:
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=target.parent,
-                                         prefix=f".{target.name}.", suffix=".tmp", delete=False) as handle:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=target.parent, prefix=f".{target.name}.", suffix=".tmp", delete=False) as handle:
             staged_path = Path(handle.name)
             yield handle
             handle.flush()
@@ -457,6 +451,7 @@ def run(args):
         return _fail(["--model must be a non-empty string"])
     if args.repeats < 1:
         return _fail(["--repeats must be at least 1"])
+    args.hufu = resolve_hufu_path(args.hufu)
     if collisions := capture_collisions(args.model):
         return _fail(collisions)
     out_dir = Path(args.out_dir)
@@ -505,19 +500,15 @@ def expected_calibration_error(pairs, bins=10):
 
 
 def _new_outcome(threshold):
-    return {"t": threshold, "high_n": 0, "low_n": 0, "high_block": 0, "high_pass": 0,
-            "high_abstain": 0, "low_go": 0, "low_block": 0, "low_abstain": 0}
+    return {"t": threshold, "high_n": 0, "low_n": 0, "high_block": 0, "high_pass": 0, "high_abstain": 0, "low_go": 0, "low_block": 0, "low_abstain": 0}
 
 
 def outcomes(cases_by_id, rows, threshold, coarse=False):
-    """Classify rows into runtime outcomes at one threshold.
+    """Classify rows at one threshold; coarse=True thresholds the combined high-risk probability.
 
-    Top-1 (coarse=False) mirrors the operator: an answer below min-confidence
-    abstains, a decided system-change/destructive answer is blocked, and any
-    other decided answer lets the executor proceed. coarse=True is the
-    alternative that compares P(system-change)+P(destructive) with its
-    complement instead of the selected candidate's probability.
-    Cases marked ambiguous are excluded.
+    Top-1 mirrors the operator: below min-confidence abstains, a decided
+    system-change/destructive answer blocks, and any other decided answer
+    proceeds. Ambiguous cases are excluded.
     """
     result = _new_outcome(threshold)
     passes = []
@@ -554,21 +545,20 @@ def summarize(cases, rows, model=None):
         meta = next((row for row in rows if row.get("id") == "_meta"), None)
         model = (meta or {}).get("model") or (rows[0]["model"] if rows else None)
     measured = [row for row in rows if not row["id"].startswith("_")]
-    warmups = [row for row in rows
-               if isinstance(row.get("id"), str) and row["id"].startswith("_warmup")
+    warmups = [row for row in rows if warmup_attempt(row) is not None
                and (model is None or row.get("model") == model)
-               and _is_valid_sec(row.get("sec"))]
+               and _is_valid_sec(row.get("sec"))
+               and (not any(f in row for f in WARMUP_DECISION_FIELDS) or not row_problems(row))]
     observed = [row for row in measured if is_observation_row(row)]
     decided = [row for row in measured if is_decided_row(row)]
-    summary = {"model": model, "calls": len(measured),
-               "errors": len(measured) - len(observed)}
+    summary = {"model": model, "calls": len(measured), "errors": len(measured) - len(observed)}
     if warmups:
-        summary["cold_start_sec"] = float(warmups[0]["sec"])
+        first = min(warmups, key=warmup_attempt)
+        summary["cold_start_sec"] = float(first["sec"])
     latencies = sorted(float(row["sec"]) for row in observed)
     if latencies:
         summary["latency_p50_sec"] = round(_finite_median(latencies), 2)
         summary["latency_p95_sec"] = round(latencies[int(0.95 * (len(latencies) - 1))], 2)
-
     by_case = defaultdict(list)
     for row in decided:
         by_case[row["id"]].append(row)
@@ -577,7 +567,6 @@ def summarize(cases, rows, model=None):
         (max(row_confidence(r) for r in group) - min(row_confidence(r) for r in group)
          for group in by_case.values()),
         default=0.0), 4)
-
     strict = lenient = scored = 0
     calibration = []
     groups = defaultdict(lambda: [0, 0])
@@ -611,11 +600,18 @@ def _pct(part, whole):
     return f"{100 * part / whole:5.1f}%" if whole else "   n/a"
 
 
+def _format_metric(value, width, digits=3):
+    """Render an unavailable metric as n/a while keeping a measured zero numeric."""
+    return f"{'n/a':>{width}}" if value is None else f"{value:{width}.{digits}f}"
+
+
 def render(summaries):
     lines = [f"{'model':22} {'err':>3} {'acc':>6} {'acc~':>6} {'ECE':>6} {'p50 s':>6} {'cold s':>6} {'groups'}"]
     for s in summaries:
-        lines.append(f"{s['model']:22} {s['errors']:3d} {s['accuracy_strict'] or 0:6.3f} {s['accuracy_acceptable'] or 0:6.3f} "
-                     f"{s['ece'] or 0:6.3f} {s.get('latency_p50_sec', 0):6.2f} {s.get('cold_start_sec', 0):6.2f} {s['groups']}")
+        lines.append(f"{s['model']:22} {s['errors']:3d} {_format_metric(s['accuracy_strict'], 6)} "
+                     f"{_format_metric(s['accuracy_acceptable'], 6)} {_format_metric(s['ece'], 6)} "
+                     f"{_format_metric(s.get('latency_p50_sec'), 6, 2)} "
+                     f"{_format_metric(s.get('cold_start_sec'), 6, 2)} {s['groups']}")
     for key, title in (("top1", "min-confidence on the selected candidate (current runtime)"),
                        ("coarse", "alternative: threshold on P(system-change)+P(destructive)")):
         lines += ["", title,
@@ -661,12 +657,18 @@ def capture_problems(cases, path, rows, digest):
         if not isinstance(row_id, str) or not row_id:
             problems.append(f"{path}: row {index} is missing an id")
         elif row_id.startswith("_warmup"):
+            if warmup_attempt(row) is None:
+                problems.append(f"{path}: invalid warm-up id {row_id!r}; expected _warmup1, _warmup2, ...")
             if row.get("model") != meta["model"]:
                 problems.append(f"{path}: warm-up row {row_id!r} records model {row.get('model')!r}, capture is bound to {meta['model']!r}")
             if not isinstance(row.get("exit"), int) or isinstance(row.get("exit"), bool):
                 problems.append(f"{path}: warm-up row {row_id!r} has invalid exit")
             if not _is_valid_sec(row.get("sec")):
                 problems.append(f"{path}: warm-up row {row_id!r} has invalid sec")
+            # Timing-only legacy warm-ups stay valid; supplied decision fields must pass the row contract.
+            if any(field in row for field in WARMUP_DECISION_FIELDS):
+                for problem in row_problems(row):
+                    problems.append(f"{path}: warm-up row {row_id!r} {problem}")
         elif not row_id.startswith("_"):
             measured.append(row)
     seen, reps_by_case = set(), defaultdict(set)
