@@ -16,9 +16,9 @@ official close or rerunning before the relevant session opens.
 Follow the runtime phases. In PREPARE, call `agent` with three independent
 tasks in the same batch: `news/news-research`, `market/market-research`,
 and `reflection/forecast-reflection`. Include the original cutoff and
-assignments without copying one track's conclusions to another. Reflection reads saved forecasts
-from the same workspace and branch or uses the authorized records supplied to
-that role. With no eligible history, it submits an empty-history analysis.
+assignments without copying one track's conclusions to another. Reflection uses only the
+historical records the runtime grants to that role. With no eligible history,
+it submits an empty-history analysis.
 
 In VERIFY, dispatch `forecaster/next-session-forecast` with exactly the three
 accepted task IDs in `evidence_from`. Pass the same cutoff. Use the accepted

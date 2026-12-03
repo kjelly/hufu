@@ -1,8 +1,6 @@
 ---
 description: Produces a four-way TAIEX forecast from source-bound research and reflection
-preset: readonly
-tools:
-  denied: [view, grep, glob, ls, team_info]
+tools: submit_result
 side_effect: none
 recovery: retry
 delegation: disabled

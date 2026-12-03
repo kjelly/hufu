@@ -34,7 +34,7 @@
       "allOf": [
         {
           "if": {"properties": {"kind": {"enum": ["calendar", "baseline"]}}},
-          "then": {"properties": {"date_or_time": {"format": "date"}}}
+          "then": {"properties": {"date_or_time": {"format": "date", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}}}
         },
         {
           "if": {"properties": {"kind": {"const": "baseline"}}},

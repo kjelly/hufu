@@ -36,7 +36,7 @@ hufu run --team taiex-forecast --route team -- \
 
 ## 帶入過往預測
 
-第一次執行會回報無歷史樣本。之後在相同 workspace 和分支執行原指令，復盤 agent 會以 `team_info` 尋找最近的正式預測並讀取原始結構化紀錄。若要指定本輪的復盤樣本，也可以查詢有效結果 ID，再以可重複的 `--inherit-result reflection=<完整 ID>` 指定。延續時使用同一 workspace，省略 `--new`。若前一輪未完成，先用 Hufu 的恢復指令處理該執行。
+復盤 agent 只讀取 runtime 授權交付的過往預測，不會自行搜尋歷史。未帶 `--inherit-result` 時，本輪回報無歷史樣本。要復盤過往預測，先查詢有效結果 ID，再以可重複的 `--inherit-result reflection=<完整 ID>` 逐筆指定。延續時使用同一 workspace，省略 `--new`。若前一輪未完成，先用 Hufu 的恢復指令處理該執行。
 
 ```sh
 hufu results list --team taiex-forecast --agent forecaster --status done --limit 8
@@ -49,7 +49,7 @@ hufu run --team taiex-forecast --route team \
 
 復盤以官方基準和目標收盤重算報酬，並按目標日去重。尚未收盤、資料不足或回溯模擬的紀錄不計分。每輪保留原始預測和復盤的來源，後續可透過 [Hufu 歷史結果指令](../../../docs/guides/historical-results.md) 查詢。
 
-需要每日排程時，由主機排程器在臺北時間盤後呼叫 Hufu，每次指向相同 workspace 和分支，讓系統讀取同一份歷史。固定資料截止時間並保留完整歷史，可再檢驗命中率和概率校準。
+需要每日排程時，由主機排程器在臺北時間盤後呼叫 Hufu，每次指向相同 workspace 和分支，先以 `hufu results list` 取得要復盤的結果 ID，再以 `--inherit-result` 帶入。固定資料截止時間並保留完整歷史，可再檢驗命中率和概率校準。
 
 
 ## 離線驗證

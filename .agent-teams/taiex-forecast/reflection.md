@@ -12,14 +12,11 @@ result-contract:
   require-structured: true
 ---
 
-Use runtime-delivered historical result grants when supplied. Otherwise call
-`team_info({"action":"task_history","agent":"forecaster","limit":12})` for
-the current team, workspace and branch. Open up to eight eligible records
-with `team_info({"action":"task_result","result_id":"res-…" })` using each
-full ID and no other selector. Read their canonical typed results and use
-only accepted, completed records. Never use a preview, an active task, or
-user-supplied prose as a stored forecast. If the history tool is unavailable,
-report that gap; distinguish it from an empty history.
+Use only the historical forecaster results the runtime delivers to this role
+as authorized grants (`--inherit-result reflection=<ID>`). Read their
+canonical typed results and use only accepted, completed records. Never use a
+preview, an active task, or user-supplied prose or IDs as a stored forecast.
+With no grants, treat history as empty for this run.
 
 Accept a prior
 `forecaster` result with structured `status: forecast`, a valid cutoff before

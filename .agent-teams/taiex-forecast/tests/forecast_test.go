@@ -12,8 +12,12 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
-func TestForecastRequiresAcceptedNewsAndMarketEvidence(t *testing.T) {
-	const path = "schemas/forecast-v1.json"
+// compileSchema compiles a team result schema both through Hufu's runtime
+// contract compiler and as a plain JSON Schema for direct validation. Like the
+// runtime, the plain compiler does not assert "format", so date shapes must be
+// enforced with patterns.
+func compileSchema(t *testing.T, path string) (*jsonschema.Schema, map[string]any) {
+	t.Helper()
 	raw, err := os.ReadFile("../" + path)
 	if err != nil {
 		t.Fatal(err)
@@ -21,7 +25,6 @@ func TestForecastRequiresAcceptedNewsAndMarketEvidence(t *testing.T) {
 	if _, err := team.CompileResultContractDocument(path, raw); err != nil {
 		t.Fatal(err)
 	}
-
 	var document map[string]any
 	if err := json.Unmarshal(raw, &document); err != nil {
 		t.Fatal(err)
@@ -34,6 +37,41 @@ func TestForecastRequiresAcceptedNewsAndMarketEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return schema, document
+}
+
+func TestResearchMarketDatesUseISODates(t *testing.T) {
+	schema, _ := compileSchema(t, "schemas/research-v1.json")
+	for _, test := range []struct {
+		name        string
+		kind        string
+		day         string
+		wantInvalid bool
+	}{
+		{name: "baseline date", kind: "baseline", day: "2026-12-02"},
+		{name: "calendar date", kind: "calendar", day: "2026-12-03"},
+		{name: "baseline prose date", kind: "baseline", day: "last friday", wantInvalid: true},
+		{name: "calendar timestamp", kind: "calendar", day: "2026-12-03T09:00:00+08:00", wantInvalid: true},
+		{name: "news timestamp", kind: "news", day: "2026-12-02T15:00:00+08:00"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			finding := map[string]any{
+				"kind": test.kind, "assessment": "verified", "claim": "fixture", "date_or_time": test.day,
+				"sources": []any{map[string]any{"url": "https://example.org/a", "publisher": "fixture", "quote": "q", "page_status": "fetched"}},
+			}
+			if test.kind == "baseline" {
+				finding["close"] = 25000
+			}
+			value := map[string]any{"track": "market", "summary": "fixture", "limitations": "fixture", "findings": []any{finding}}
+			if err := schema.Validate(value); (err != nil) != test.wantInvalid {
+				t.Fatalf("schema validation: %v, want invalid = %t", err, test.wantInvalid)
+			}
+		})
+	}
+}
+
+func TestForecastRequiresAcceptedNewsAndMarketEvidence(t *testing.T) {
+	schema, document := compileSchema(t, "schemas/forecast-v1.json")
 	report := template.Must(template.New("report").Option("missingkey=error").
 		Parse(document["x-hufu-final-report"].(string)))
 
@@ -44,6 +82,7 @@ func TestForecastRequiresAcceptedNewsAndMarketEvidence(t *testing.T) {
 		baseline    string
 		status      string
 		category    string
+		cutoff      string
 		wantInvalid bool
 	}{
 		{name: "forecast", news: "verified", calendar: "verified", baseline: "verified", status: "forecast", category: "漲"},
@@ -52,6 +91,7 @@ func TestForecastRequiresAcceptedNewsAndMarketEvidence(t *testing.T) {
 		{name: "unverified calendar", news: "verified", calendar: "unverified", baseline: "verified", status: "forecast", category: "漲", wantInvalid: true},
 		{name: "unverified close", news: "verified", calendar: "verified", baseline: "unverified", status: "forecast", category: "漲", wantInvalid: true},
 		{name: "evidence gap", news: "unverified", calendar: "verified", baseline: "verified", status: "insufficient_evidence"},
+		{name: "cutoff must be an RFC 3339 Taipei time", news: "verified", calendar: "verified", baseline: "verified", status: "forecast", category: "漲", cutoff: "garbage+08:00", wantInvalid: true},
 		{name: "evidence gap cannot publish a category", news: "unverified", calendar: "verified", baseline: "verified", status: "insufficient_evidence", category: "漲", wantInvalid: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -65,10 +105,14 @@ func TestForecastRequiresAcceptedNewsAndMarketEvidence(t *testing.T) {
 				return map[string]any{"task_id": track, "payload_sha256": strings.Repeat("a", 64),
 					"track": track, "findings": append([]any{}, findings...)}
 			}
+			cutoff := test.cutoff
+			if cutoff == "" {
+				cutoff = "2026-12-02T17:00:00+08:00"
+			}
 			base := finding("baseline", test.baseline, "2026-12-02")
 			base["close"] = 25000
 			value := map[string]any{
-				"review_complete": true, "status": test.status, "cutoff": "2026-12-02T17:00:00+08:00",
+				"review_complete": true, "status": test.status, "cutoff": cutoff,
 				"reasoning": "fixture", "reflection_impact": "no history", "limitations": "fixture",
 				"input_review": []any{
 					input("news", finding("news", test.news, "2026-12-02T15:00:00+08:00")),
@@ -95,7 +139,7 @@ func TestForecastRequiresAcceptedNewsAndMarketEvidence(t *testing.T) {
 				if !strings.Contains(text, "2026-12-03 預測 漲") || !strings.Contains(text, "25000 點") {
 					t.Fatalf("report lost the verified market dates or close: %s", text)
 				}
-			} else if !strings.Contains(text, "證據不足") || strings.Contains(text, "https://example.org/news") {
+			} else if !strings.Contains(text, "證據不足") || strings.Contains(text, "https://example.org/news") || strings.Contains(text, "| 大漲 |") {
 				t.Fatalf("report promoted unverified evidence: %s", text)
 			}
 		})

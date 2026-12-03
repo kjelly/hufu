@@ -58,6 +58,9 @@ spec:
     mode: blocking
     require-no-unresolved-tasks: true
     required-workers: [news, market, reflection, forecaster]
+    # A research track that records an inaccessible source or an empty history
+    # reports completed_with_gaps; that still completes its stage.
+    required-workers-accept-gaps: true
   contracts:
     - id: news-research
       agent: news
