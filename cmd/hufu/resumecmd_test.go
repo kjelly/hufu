@@ -194,3 +194,80 @@ func TestResumeRecoveryAssessmentOutputPreservesUnknownAndBlocked(t *testing.T) 
 		})
 	}
 }
+
+func TestResumeRecoveryAssessmentKeepsAuthorizedProgressSeparate(t *testing.T) {
+	original := opts
+	t.Cleanup(func() { opts = original })
+	opts.outputFormat = "json"
+
+	assessment := &team.ResultCollectionRecoveryAssessment{
+		TaskID:           "review",
+		Disposition:      team.RecoveryResumeCollection,
+		Checkpoint:       &team.ResultCollectionCheckpoint{Revision: 5, TurnsUsed: 2, TurnLimit: 2},
+		CheckpointSHA256: "original-checkpoint",
+		Fingerprint:      "original-fingerprint",
+		TurnsUsed:        2,
+		AdditionalTurns:  1,
+		MaxOutputTokens:  65536,
+	}
+	render := func(t *testing.T) map[string]any {
+		t.Helper()
+		var output bytes.Buffer
+		cmd := &cobra.Command{}
+		cmd.SetOut(&output)
+		if err := printResultRecoveryAssessment(cmd, assessment); err != nil {
+			t.Fatal(err)
+		}
+		var value map[string]any
+		if err := json.Unmarshal(output.Bytes(), &value); err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	before := render(t)
+	if _, ok := before["authorized_progress"]; ok {
+		t.Fatal("initial assessment includes authorized progress")
+	}
+	if before["additional_turns"] != float64(1) {
+		t.Fatalf("initial assessment additional turns = %v, want 1", before["additional_turns"])
+	}
+	originalCheckpoint, ok := before["checkpoint"].(map[string]any)
+	if !ok || originalCheckpoint["revision"] != float64(5) || originalCheckpoint["turn_limit"] != float64(2) {
+		t.Fatalf("original checkpoint = %+v, want revision 5 and turn limit 2", before["checkpoint"])
+	}
+
+	for _, tc := range []struct {
+		name      string
+		revision  int
+		used      int
+		remaining int
+	}{
+		{name: "before reservation", revision: 6, used: 2, remaining: 1},
+		{name: "after reservation", revision: 7, used: 3, remaining: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assessment.AuthorizedCheckpoint = &team.ResultCollectionCheckpoint{Revision: tc.revision, TurnsUsed: tc.used, TurnLimit: 3}
+			after := render(t)
+			if _, ok := after["grant"]; ok {
+				t.Fatal("authorized preview includes the legacy grant envelope")
+			}
+			progress, ok := after["authorized_progress"].(map[string]any)
+			if !ok {
+				t.Fatal("authorized preview is missing progress")
+			}
+			if _, ok := progress["additional_turns"]; ok {
+				t.Fatal("authorized progress includes additional_turns")
+			}
+			checkpoint, ok := progress["checkpoint"].(map[string]any)
+			if !ok || checkpoint["revision"] != float64(tc.revision) || checkpoint["turn_limit"] != float64(3) ||
+				progress["turns_used"] != float64(tc.used) ||
+				progress["remaining_turns"] != float64(tc.remaining) {
+				t.Fatalf("authorized progress = %+v", progress)
+			}
+			delete(after, "authorized_progress")
+			if !reflect.DeepEqual(after, before) {
+				t.Fatalf("authorized preview changed the original assessment: got %+v, want %+v", after, before)
+			}
+		})
+	}
+}

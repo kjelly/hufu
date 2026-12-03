@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/kjelly/hufu/internal/agent"
 )
@@ -97,19 +98,21 @@ func TestResultCollectionRecoversOutputExhaustionWithoutWorkerReplay(t *testing.
 	const partial = `{"status":"success","summary":"truncated`
 	const complete = `{"status":"success","summary":"original report"}`
 	for _, tc := range []struct {
-		name         string
-		legacy       bool
-		outputTokens int
-		failRepair   bool
-		resumeTurn   bool
-		restartAfter string
-		workflow     bool
+		name           string
+		legacy         bool
+		outputTokens   int
+		failRepair     bool
+		resumeTurn     bool
+		restartAfter   string
+		cancelInFlight bool
+		workflow       bool
 	}{
 		{name: "provider finish reason", outputTokens: limit},
 		{name: "sealed response after ordinary restart", outputTokens: limit, resumeTurn: true},
 		{name: "restart after grant", outputTokens: limit, restartAfter: "grant"},
 		{name: "restart after sealed correction", outputTokens: limit, restartAfter: "returned"},
 		{name: "restart after lost correction", outputTokens: limit, restartAfter: "lost"},
+		{name: "restart after collector cancellation", outputTokens: limit, restartAfter: "lost", cancelInFlight: true},
 		{name: "failed workflow", outputTokens: limit, workflow: true},
 		{name: "failed workflow restart after grant", outputTokens: limit, restartAfter: "grant", workflow: true},
 		{name: "legacy matching final delta", legacy: true, outputTokens: limit},
@@ -118,6 +121,7 @@ func TestResultCollectionRecoversOutputExhaustionWithoutWorkerReplay(t *testing.
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
+			cancelCorrection := make(chan context.CancelFunc, 1)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/v1/chat/completions" {
 					_, _ = fmt.Fprint(w, `{"model":"test","parameters":"num_ctx 262144","capabilities":["completion","tools"]}`)
@@ -143,6 +147,13 @@ func TestResultCollectionRecoversOutputExhaustionWithoutWorkerReplay(t *testing.
 				}
 				if tools, _ := request["tools"].([]any); len(tools) != 0 {
 					t.Error("collector exposed tools")
+				}
+				if tc.cancelInFlight && call == 3 {
+					// Cancel only after the collector's request reaches the server.
+					cancel := <-cancelCorrection
+					cancel()
+					<-r.Context().Done()
+					return
 				}
 				w.Header().Set("Content-Type", "text/event-stream")
 				_, _ = fmt.Fprintf(w, `data: {"id":"collector","object":"chat.completion.chunk","created":1,"model":"test","choices":[{"index":0,"delta":{"role":"assistant","content":%q},"finish_reason":null}]}`+"\n\n", body)
@@ -264,7 +275,21 @@ func TestResultCollectionRecoversOutputExhaustionWithoutWorkerReplay(t *testing.
 			}
 			repair = WithSessionResume(repair)
 			expectedCalls := initialCalls + 1
-			if tc.restartAfter == "returned" || tc.restartAfter == "lost" {
+			worker := scriptWorker(textTurn("must not repeat saved work"))
+			if tc.cancelInFlight {
+				c.workerAgentOverride = worker
+				cancelled, cancel := context.WithTimeout(repair, 10*time.Second)
+				cancelCorrection <- cancel
+				_, err := c.executeTask(cancelled, taskDefFromTodoItem(c.todoItemByID(id)), id)
+				cancel()
+				current := c.todoItemByID(id)
+				cp := currentResultCollection(current)
+				if !errors.Is(err, context.Canceled) || CollectionOutputRepairLimit(current) != increased ||
+					calls.Load() != expectedCalls || worker.Calls() != 0 || cp == nil ||
+					cp.State != ResultCollectionInFlight || cp.TurnsUsed != 3 || cp.Response != nil || cp.Work != original.Work {
+					t.Fatalf("cancelled correction has checkpoint %+v, collector calls %d, worker calls %d: %v", cp, calls.Load(), worker.Calls(), err)
+				}
+			} else if tc.restartAfter == "returned" || tc.restartAfter == "lost" {
 				cp := currentResultCollection(c.todoItemByID(id))
 				resume, err := c.restoreCollectionContext(repair, cp)
 				if err != nil {
@@ -286,6 +311,7 @@ func TestResultCollectionRecoversOutputExhaustionWithoutWorkerReplay(t *testing.
 			}
 			if tc.restartAfter != "" {
 				c = reopen(t, c)
+				c.workerAgentOverride = worker
 				c.executionRunID = "resume-authorized-correction"
 				if err := c.admitFailedWorkflowResultRepair(WithSessionResume(t.Context())); err == nil {
 					t.Fatal("failed workflow accepted an unselected correction")
@@ -301,7 +327,7 @@ func TestResultCollectionRecoversOutputExhaustionWithoutWorkerReplay(t *testing.
 				}
 				if tc.restartAfter == "lost" {
 					finalizeOrdinaryResume(t, c, id)
-					if CollectionOutputRepairLimit(c.todoItemByID(id)) != increased || calls.Load() != initialCalls {
+					if CollectionOutputRepairLimit(c.todoItemByID(id)) != increased || calls.Load() != expectedCalls {
 						t.Fatal("ordinary resume settled or replayed the reserved correction")
 					}
 					c.finalizeRemainingTasks(context.Canceled)
@@ -311,12 +337,12 @@ func TestResultCollectionRecoversOutputExhaustionWithoutWorkerReplay(t *testing.
 					_, err := c.executeTask(repair, taskDefFromTodoItem(c.todoItemByID(id)), id)
 					lost := c.todoItemByID(id)
 					cp := currentResultCollection(lost)
-					if err == nil || lost.Status != TaskBlocked || cp.State != ResultCollectionBlocked || cp.TurnsUsed != 3 ||
-						calls.Load() != initialCalls || CollectionOutputRepairLimit(lost) != 0 {
-						t.Fatalf("lost correction status=%s state=%s turns=%d calls=%d: %v", lost.Status, cp.State, cp.TurnsUsed, calls.Load(), err)
+					if err == nil || cp == nil || lost.Status != TaskBlocked || cp.State != ResultCollectionBlocked || cp.TurnsUsed != 3 ||
+						calls.Load() != expectedCalls || CollectionOutputRepairLimit(lost) != 0 || cp.Work != original.Work || worker.Calls() != 0 {
+						t.Fatalf("lost correction has checkpoint %+v, collector calls %d, worker calls %d: %v", cp, calls.Load(), worker.Calls(), err)
 					}
 					a, err := c.AssessResultCollectionRecovery(WithResultRepairMaxOutput(WithResultOnlyRepair(t.Context(), id), increased+1), id)
-					if err != nil || a.Disposition != RecoveryBlocked {
+					if err != nil || a.Disposition != RecoveryBlocked || calls.Load() != expectedCalls {
 						t.Fatalf("lost correction acquired another turn: %+v, %v", a, err)
 					}
 					return
@@ -345,7 +371,6 @@ func TestResultCollectionRecoversOutputExhaustionWithoutWorkerReplay(t *testing.
 					t.Fatalf("forced interruption stranded the authorized correction: %v", err)
 				}
 			}
-			worker := scriptWorker(textTurn("must not repeat saved work"))
 			c.workerAgentOverride = worker
 			_, err = c.executeTask(repair, taskDefFromTodoItem(c.todoItemByID(id)), id)
 			done := c.todoItemByID(id)

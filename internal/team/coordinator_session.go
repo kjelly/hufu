@@ -1365,7 +1365,7 @@ func (c *Coordinator) ResumeInterruptedTasks(ctx context.Context) (int, error) {
 					if c.sessionData == nil {
 						return count, fmt.Errorf("criterion checkpoint recovery requires session data")
 					}
-					c.recordCriterionCheckpoints(current, c.sessionData.CriterionResults)
+					c.recordCriterionCheckpoints(current, c.criterionResultsSnapshot())
 					if err := c.validateCriterionCheckpoint(current); err != nil {
 						detail := fmt.Sprintf("fresh criterion checkpoint rejected: %v", err)
 						c.PersistFailureWithClassAndStatus(it.Agent, it.Desc, it.ID, detail, NeedsHuman, FailureVerify, TaskBlocked)

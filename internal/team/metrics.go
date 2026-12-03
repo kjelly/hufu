@@ -63,7 +63,7 @@ func (c *Coordinator) Metrics() RunMetrics {
 	metrics.MaxTurnsWithoutProgress = rc.MaxTurnsWithoutProgress
 	metrics.MaxTasksWithoutProgress = rc.MaxTasksWithoutProgress
 	if c.sessionData != nil {
-		for _, result := range c.sessionData.CriterionResults {
+		for _, result := range c.criterionResultsSnapshot() {
 			if result.State == CriterionPassed {
 				metrics.AcceptanceCriteriaPassed++
 			}

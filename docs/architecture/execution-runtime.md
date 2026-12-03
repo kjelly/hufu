@@ -1440,6 +1440,18 @@ for the task's admitted phase and the workflow stays closed until the result is
 accepted. After interruption, including run cancellation, use the same task and
 output limit to continue the grant. An ordinary resume cannot continue it and
 leaves the task unresolved with the grant intact, so that run cannot succeed.
+In `--dry-run --output json`, the top-level fields describe the original
+assessment. When the correction already has a grant, `authorized_progress`
+contains the current checkpoint and turn counts. Read
+`authorized_progress.remaining_turns` for the remaining authorized budget.
+
+Scripts that read the former authorized-preview envelope should read fields
+under `grant` directly at the top level. For the live values formerly at the
+top level, use `authorized_progress.checkpoint`,
+`authorized_progress.turns_used`, and `authorized_progress.remaining_turns`.
+The top-level `additional_turns` now comes from the original assessment and
+records the size of the grant.
+
 Reservation spends the turn before the provider call. A saved response can
 continue through admission and verification without another collector call.
 A lost response does not refund the turn; the

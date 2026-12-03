@@ -288,10 +288,7 @@ func (c *Coordinator) reEvaluateAffectedCriteria(ctx context.Context, item *Todo
 		c.recordDiagnosticCompletion(item)
 		return
 	}
-	before := make(map[string]CriterionState)
-	for _, r := range c.sessionData.CriterionResults {
-		before[r.ID] = r.State
-	}
+	before := c.criterionStates()
 	results, err := c.evaluateCriteria(ctx, c.acceptanceSpec.Criteria)
 	if err != nil {
 		return
@@ -493,10 +490,7 @@ func (c *Coordinator) failedCriteriaForTask(task TaskDef) []string {
 	if c == nil || c.sessionData == nil {
 		return append([]string(nil), task.Advances...)
 	}
-	states := make(map[string]CriterionState, len(c.sessionData.CriterionResults))
-	for _, result := range c.sessionData.CriterionResults {
-		states[result.ID] = result.State
-	}
+	states := c.criterionStates()
 	failed := make([]string, 0, len(task.Advances))
 	for _, id := range task.Advances {
 		if states[id] != CriterionPassed {
