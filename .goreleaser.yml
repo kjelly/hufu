@@ -65,3 +65,12 @@ release:
     active projection; it never rewrites or truncates event history. To roll
     back, stop Hufu and restore the complete pre-migration workspace backup.
     Do not delete or truncate individual migration events.
+
+    ## Result recovery preview JSON
+
+    For `hufu resume --dry-run --output json` with an existing result repair
+    grant, read fields formerly under `grant` directly at the top level.
+    Read the live checkpoint and turn counts from
+    `authorized_progress.checkpoint`, `authorized_progress.turns_used`, and
+    `authorized_progress.remaining_turns`. The top-level assessment records
+    the original checkpoint and the number of additional turns it authorized.

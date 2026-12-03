@@ -310,9 +310,9 @@ func printResultRecoveryAssessment(cmd *cobra.Command, a *team.ResultCollectionR
 			RemainingTurns int                              `json:"remaining_turns"`
 		}
 		preview := struct {
-			*team.ResultCollectionRecoveryAssessment `json:",inline"`
-			AuthorizedProgress                       *authorizedProgress `json:"authorized_progress,omitzero"`
-		}{ResultCollectionRecoveryAssessment: a}
+			Assessment         *team.ResultCollectionRecoveryAssessment `json:",embed"`
+			AuthorizedProgress *authorizedProgress                      `json:"authorized_progress,omitzero"`
+		}{Assessment: a}
 		if cp := a.AuthorizedCheckpoint; cp != nil {
 			preview.AuthorizedProgress = &authorizedProgress{
 				Checkpoint:     cp,
