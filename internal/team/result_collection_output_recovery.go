@@ -274,10 +274,9 @@ func (c *Coordinator) validateCollectionOutputRepairContinuation(ctx context.Con
 		return errResultCollectionStale
 	}
 	if cp.State == ResultCollectionInFlight {
-		returned, err := c.readReturnedCollectionResponse(cp)
-		if err == nil && returned == nil {
-			return fmt.Errorf("collector correction already reserved its only turn and has no durable response")
-		}
+		// Without a durable response, the collector settles the spent turn as
+		// blocked without another provider call or a refund.
+		_, err := c.readReturnedCollectionResponse(cp)
 		return err
 	}
 	_, err = c.readCollectionBlobRecord(ctx, cp, "response", cp.Response)

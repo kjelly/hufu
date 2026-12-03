@@ -292,18 +292,29 @@ func TestResultCollectionRecoversOutputExhaustionWithoutWorkerReplay(t *testing.
 				if err := c.authorizeOperatorResultRepair(WithResultRepairMaxOutput(repair, increased+1)); err == nil {
 					t.Fatal("restart changed the existing grant's ceiling")
 				}
-				err := c.admitFailedWorkflowResultRepair(repair)
-				if tc.restartAfter == "lost" {
-					if err == nil || calls.Load() != initialCalls || currentResultCollection(c.todoItemByID(id)).TurnsUsed != 3 {
-						t.Fatalf("restart accepted a lost response or refunded its turn: %v", err)
-					}
-					return
-				}
-				if err != nil {
+				if err := c.admitFailedWorkflowResultRepair(repair); err != nil {
 					t.Fatal(err)
 				}
 				if err := c.authorizeOperatorResultRepair(repair); err != nil {
 					t.Fatal(err)
+				}
+				if tc.restartAfter == "lost" {
+					c.finalizeRemainingTasks(context.Canceled)
+					if CollectionOutputRepairLimit(c.todoItemByID(id)) != increased {
+						t.Fatal("run cancellation discarded the reserved correction before it was settled")
+					}
+					_, err := c.executeTask(repair, taskDefFromTodoItem(c.todoItemByID(id)), id)
+					lost := c.todoItemByID(id)
+					cp := currentResultCollection(lost)
+					if err == nil || lost.Status != TaskBlocked || cp.State != ResultCollectionBlocked || cp.TurnsUsed != 3 ||
+						calls.Load() != initialCalls || CollectionOutputRepairLimit(lost) != 0 {
+						t.Fatalf("lost correction status=%s state=%s turns=%d calls=%d: %v", lost.Status, cp.State, cp.TurnsUsed, calls.Load(), err)
+					}
+					a, err := c.AssessResultCollectionRecovery(WithResultRepairMaxOutput(WithResultOnlyRepair(t.Context(), id), increased+1), id)
+					if err != nil || a.Disposition != RecoveryBlocked {
+						t.Fatalf("lost correction acquired another turn: %+v, %v", a, err)
+					}
+					return
 				}
 				if _, err := c.executeTask(WithSessionResume(t.Context()), taskDefFromTodoItem(c.todoItemByID(id)), id); err == nil ||
 					CollectionOutputRepairLimit(c.todoItemByID(id)) != increased || calls.Load() != initialCalls {
