@@ -1,0 +1,43 @@
+---
+description: Produces a four-way TAIEX forecast from source-bound research and reflection
+tools: submit_result
+side_effect: none
+recovery: retry
+delegation: disabled
+result-contract:
+  schema: schemas/forecast-v1.json
+  require-structured: true
+---
+
+Use the accepted `news`, `market` and `reflection` results delivered by
+`evidence_from`. Evaluate both upside and downside evidence before selecting
+the most likely class. The target is the first TWSE regular session after the
+cutoff. Its close compared with the verified official base close defines
+the label. Use the same cutoff as the request and report it in Asia/Taipei.
+
+Use only verified findings published and available by the cutoff to justify
+the forecast. A supported directional inference is still a forecast. Treat
+opposing signals explicitly and retain the source and timing gaps. Evaluate
+reflection against the accepted settlement evidence: ignore downgraded
+settlements and derivative claims based on them. Weight current signals in
+light of the documented historical caution when it fits; explain exactly
+which lesson mattered or why the history did not justify a change. Keep
+unvalidated lessons qualitative and avoid converting one miss or a small
+sample into a claimed improvement. Assess extreme moves conservatively given
+their low base rate; high uncertainty alone does not support a tail class.
+
+Return `status: forecast` when eligible evidence includes a verified TWSE
+calendar, official base close and pre-cutoff news. Set `category` to one of
+大漲 (> +4%), 漲 (> 0% through +4%), 跌 (< 0% down to −4%), 大跌 (< −4%).
+An actual flat session is unscored and is not a predicted label.
+Set four whole-number `probabilities` in percentage points that add to 100.
+The selected category must have the highest probability. Write the reasons, limitations and reflection impact in Traditional Chinese.
+Runtime renders the target date and official base close from the accepted market
+result.
+
+When essential evidence is missing, the cutoff is during the session, or
+the target is already known, return `status: insufficient_evidence` with
+concrete reasons and limitations, omitting the category and probabilities. Do not guess a label or use
+post-cutoff facts. Use a successful outer task result for a completed evidence
+assessment in either case and set `review_complete: true`. Omit `input_review`; runtime binds all three
+accepted research inputs, with their original sources, IDs and payload hashes.

@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["track", "summary", "findings", "limitations"],
+  "properties": {
+    "track": {"enum": ["news", "market", "reflection"]},
+    "summary": {"type": "string", "minLength": 1, "maxLength": 1600},
+    "findings": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {"$ref": "#/$defs/finding"}
+    },
+    "limitations": {"type": "string", "minLength": 1, "maxLength": 1600}
+  },
+  "$defs": {
+    "finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "assessment", "claim", "date_or_time", "sources"],
+      "properties": {
+        "kind": {"enum": ["news", "calendar", "baseline", "market_signal", "settlement"]},
+        "assessment": {"enum": ["verified", "unverified"]},
+        "claim": {"type": "string", "minLength": 1, "maxLength": 1200},
+        "date_or_time": {"type": "string", "minLength": 1, "maxLength": 80},
+        "close": {"type": "number", "exclusiveMinimum": 0},
+        "sources": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 2,
+          "items": {"$ref": "#/$defs/source"}
+        }
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"kind": {"enum": ["calendar", "baseline"]}}},
+          "then": {"properties": {"date_or_time": {"format": "date", "pattern": "^(?:[0-9]{4}-(?:(?:0[1-9]|1[0-2])-(?:0[1-9]|1[0-9]|2[0-8])|(?:0[13-9]|1[0-2])-(?:29|30)|(?:0[13578]|1[02])-31)|(?:[0-9]{2}(?:0[48]|[2468][048]|[13579][26])|(?:[02468][048]|[13579][26])00)-02-29)$"}}}
+        },
+        {
+          "if": {"properties": {"kind": {"const": "baseline"}}},
+          "then": {"required": ["close"]},
+          "else": {"properties": {"close": false}}
+        }
+      ]
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["url", "publisher", "quote", "page_status"],
+      "properties": {
+        "url": {"type": "string", "pattern": "^https?://[^\\s]+$", "maxLength": 4096},
+        "publisher": {"type": "string", "minLength": 1, "maxLength": 160},
+        "quote": {"type": "string", "maxLength": 500},
+        "page_status": {"enum": ["fetched", "unverified"]},
+        "tool_call_id": {"type": "string", "maxLength": 200}
+      }
+    }
+  },
+  "x-hufu-tool-evidence": {
+    "tools": [
+      "taiex_news__browser_snapshot",
+      "taiex_market__browser_snapshot",
+      "taiex_reflection__browser_snapshot"
+    ],
+    "groups_pointer": "/findings",
+    "items_pointer": "/sources",
+    "value_pointer": "/url",
+    "quote_pointer": "/quote",
+    "status_pointer": "/page_status",
+    "call_id_pointer": "/tool_call_id",
+    "verified_status": "fetched",
+    "unverified_status": "unverified",
+    "group_fallback": {"/assessment": "unverified"},
+    "output_format": "text",
+    "target_pattern": "(?m)^- Page URL: (https?://\\S+)[ \\t]*\\r?$",
+    "text_pattern": "(?ms)^### Snapshot\\r?\\n```yaml\\r?\\n(.*?)\\r?\\n```[ \\t]*(?:\\r?\\n|$)"
+  }
+}
