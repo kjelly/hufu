@@ -119,6 +119,7 @@ type WorkerContextInput struct {
 	// OriginalRequest is the run's request, shared as reference context with
 	// workers the team lists in delegation.share-request-with.
 	OriginalRequest      string
+	RunInputEvidence     []ContextItem
 	PreviousResponse     *ContextItem
 	ApprovedPlan         string
 	AgentInstructions    string
@@ -836,6 +837,7 @@ func workerNormativeContextItems(input WorkerContextInput) []ContextItem {
 	if request := strings.TrimSpace(input.OriginalRequest); request != "" {
 		items = append(items, originalRequestContextItem(request))
 	}
+	items = append(items, input.RunInputEvidence...)
 	if input.PreviousResponse != nil {
 		items = append(items, *input.PreviousResponse)
 	}

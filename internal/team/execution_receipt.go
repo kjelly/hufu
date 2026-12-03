@@ -222,18 +222,23 @@ type ExecutionReceipt struct {
 	// WorkStopReason distinguishes stopped work from normal return. Collection
 	// keeps the original work receipt (including its exit code) in its sealed
 	// work artifact; ExitCode here records the final attempt after collection.
-	WorkStopReason                string            `json:"work_stop_reason,omitempty"`
-	MediaInputDigest              string            `json:"media_input_digest,omitempty"`
-	RunID                         string            `json:"run_id"`
-	TaskID                        string            `json:"task_id"`
-	Attempt                       int               `json:"attempt"`
-	RunInputSnapshotID            string            `json:"run_input_snapshot_id,omitempty"`
-	RunInputSnapshotHash          string            `json:"run_input_snapshot_hash,omitempty"`
-	MaterializedActionPayloadHash string            `json:"materialized_action_payload_hash,omitempty"`
-	BoundInputs                   map[string]string `json:"bound_inputs,omitempty"`
-	ActionInvocationID            string            `json:"action_invocation_id,omitempty"`
-	RuntimeOutputsHash            string            `json:"runtime_outputs_hash,omitempty"`
-	RuntimeMediaHash              string            `json:"runtime_media_hash,omitempty"`
+	WorkStopReason                  string            `json:"work_stop_reason,omitempty"`
+	MediaInputDigest                string            `json:"media_input_digest,omitempty"`
+	RunID                           string            `json:"run_id"`
+	TaskID                          string            `json:"task_id"`
+	Attempt                         int               `json:"attempt"`
+	RunInputSnapshotID              string            `json:"run_input_snapshot_id,omitempty"`
+	RunInputSnapshotHash            string            `json:"run_input_snapshot_hash,omitempty"`
+	InputCheckoutFingerprint        string            `json:"input_checkout_fingerprint,omitempty"`
+	InputCheckoutInitialFingerprint string            `json:"input_checkout_initial_fingerprint,omitempty"`
+	InputCheckoutHasVisibleChange   bool              `json:"input_checkout_has_visible_change,omitempty"`
+	InputCheckoutEvidenceDigest     string            `json:"input_checkout_evidence_digest,omitempty"`
+	InputCheckoutAddedPaths         []string          `json:"input_checkout_added_paths,omitempty"`
+	MaterializedActionPayloadHash   string            `json:"materialized_action_payload_hash,omitempty"`
+	BoundInputs                     map[string]string `json:"bound_inputs,omitempty"`
+	ActionInvocationID              string            `json:"action_invocation_id,omitempty"`
+	RuntimeOutputsHash              string            `json:"runtime_outputs_hash,omitempty"`
+	RuntimeMediaHash                string            `json:"runtime_media_hash,omitempty"`
 	CatalogRuntimeFields
 	// OccurrenceAttempt is the occurrence-level attempt number (Retries+1),
 	// the same value lifecycle event payloads carry as "attempt". Attempt is

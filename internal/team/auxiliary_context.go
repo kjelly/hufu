@@ -138,6 +138,9 @@ func (c *Coordinator) compileAuxiliaryPrompt(ctx context.Context, purpose, rawPr
 	// with the transcript summary or replaced by a model's rejected submission.
 	if purpose == "result_repair" || purpose == "protocol_repair" {
 		if item := c.todoItemByID(todoID); item != nil {
+			if evidence := runInputCandidateEvidence(ctx); len(evidence) != 0 {
+				input.RunInputEvidence = append(c.sharedRunInputContext(item.Agent), evidence...)
+			}
 			input.TaskDef = taskDefFromTodoItem(item)
 			input.Constraints = input.TaskDef.Constraints
 			input.RuntimeContext = "Admitted task goal:\n" + input.TaskDef.Goal + "\n" + c.taskFinalizationBinding(todoID, false)

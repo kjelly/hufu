@@ -281,6 +281,9 @@ func (c *Coordinator) executeTask(parentCtx context.Context, task TaskDef, todoI
 			}
 		}
 	}
+	if err := c.validateRunInputTaskExecution(task, leafExecution); err != nil {
+		return "", err
+	}
 	if len(taskRequiredArtifactReads(task)) != 0 && (task.Sidecar || task.Action != nil || len(task.Execution.Steps) != 0 || len(task.Execution.ToolSequence) != 0 || len(task.ExecutionTopology) > 1 || leafExecution) {
 		return "", fmt.Errorf("required_reads_unsupported_execution: use a single normal worker with built-in view")
 	}
@@ -627,6 +630,12 @@ func (c *Coordinator) executeTask(parentCtx context.Context, task TaskDef, todoI
 	workerInput.ReportMemoryUses = memoryLearningEnabled(c.session.Config.MemoryLearning)
 	workerInput.OriginalRequest = c.originalRequestFor(agentName)
 	workerInput.RuntimeContext += c.requestAcceptancePrompt()
+	workerInput.RunInputEvidence = c.sharedRunInputContext(agentName)
+	parentCtx, err = c.bindRunInputTaskCheckout(parentCtx, agentName)
+	if err != nil {
+		return "", err
+	}
+	workerInput.RunInputEvidence = append(workerInput.RunInputEvidence, runInputCandidateEvidence(parentCtx)...)
 	legacyPrompt := strings.Join([]string{task.Goal, task.Constraints, approvedPlan, instructions, verificationCriteria, runtimeContext}, "\n\n")
 
 	var conversationHistory []fantasy.Message
@@ -906,6 +915,9 @@ retryLoop:
 				return "", backendErr
 			}
 			requiresProviderContext = backend.Kind() == execution.BackendKindLLM
+			if _, bound := parentCtx.Value(runInputCheckoutKey{}).(runInputCheckout); bound && !requiresProviderContext {
+				return "", c.blockTaskExecutionEnvelopePreflight(task, c.todoItemByID(todoID), errors.New("the frozen input requires a worker backend using Hufu's local tools"))
+			}
 		}
 		if requiresProviderContext {
 			var bindErr error
@@ -1204,6 +1216,11 @@ retryLoop:
 				taskCtx = context.WithValue(taskCtx, tools.ArtifactPathPolicyKey, policy)
 			}
 			taskCtx = contextArtifacts.install(taskCtx, resolvedTools)
+			taskCtx, err = bindRunInputToolScope(taskCtx)
+			if err != nil {
+				err = c.blockTaskExecutionEnvelopePreflight(task, c.todoItemByID(todoID), err)
+				return
+			}
 
 			workerDef := c.injectWorkerContext(taskCtx, agentDef)
 			gatedTools := c.gatePolicyTools(resolvedTools.Tools)
@@ -1424,24 +1441,35 @@ retryLoop:
 				transcriptRef = ref.ID
 			}
 		}
+		var checkoutErr error
+		parentCtx, checkoutErr = captureRunInputWriterCheckout(parentCtx)
+		if checkoutErr != nil {
+			err = errors.Join(err, checkoutErr)
+		}
+		checkout, _ := parentCtx.Value(runInputCheckoutKey{}).(runInputCheckout)
 		receipt := ExecutionReceipt{
-			MediaInputDigest:  task.MediaInputDigest,
-			RunID:             runID,
-			TaskID:            todoID,
-			Attempt:           attempt,
-			OccurrenceAttempt: c.taskAttempt(todoID),
-			ExecutionTarget:   receiptExecutionTarget(attemptTarget),
-			Usage:             receiptUsage(usageWithProgressTokens(steps, attemptTokens)),
-			Model:             resolvedModel,
-			ModelExecutionID:  contextManifest.ModelExecutionID,
-			StartedAt:         attemptStarted,
-			FinishedAt:        time.Now(),
-			ProducerID:        agentName,
-			ArtifactScope:     cloneArtifactAccessScope(attemptArtifactScope),
-			TranscriptRef:     transcriptRef,
-			Semantic:          cloneSemanticRetrievalIdentity(contextManifest.Semantic),
-			MemoryManifest:    cloneMemoryInjectionManifest(attemptManifest),
-			ContextManifest:   cloneContextInjectionManifest(&contextManifest),
+			MediaInputDigest:                task.MediaInputDigest,
+			InputCheckoutFingerprint:        checkout.fingerprint,
+			InputCheckoutInitialFingerprint: checkout.initial,
+			InputCheckoutHasVisibleChange:   checkout.hasVisibleChange,
+			InputCheckoutEvidenceDigest:     checkout.evidenceDigest(),
+			InputCheckoutAddedPaths:         slices.Clone(checkout.addedPaths),
+			RunID:                           runID,
+			TaskID:                          todoID,
+			Attempt:                         attempt,
+			OccurrenceAttempt:               c.taskAttempt(todoID),
+			ExecutionTarget:                 receiptExecutionTarget(attemptTarget),
+			Usage:                           receiptUsage(usageWithProgressTokens(steps, attemptTokens)),
+			Model:                           resolvedModel,
+			ModelExecutionID:                contextManifest.ModelExecutionID,
+			StartedAt:                       attemptStarted,
+			FinishedAt:                      time.Now(),
+			ProducerID:                      agentName,
+			ArtifactScope:                   cloneArtifactAccessScope(attemptArtifactScope),
+			TranscriptRef:                   transcriptRef,
+			Semantic:                        cloneSemanticRetrievalIdentity(contextManifest.Semantic),
+			MemoryManifest:                  cloneMemoryInjectionManifest(attemptManifest),
+			ContextManifest:                 cloneContextInjectionManifest(&contextManifest),
 			StepBudget: &StepBudgetUsage{
 				Used:      len(steps),
 				Limit:     stepBudget,
@@ -2297,6 +2325,9 @@ retryLoop:
 						verification, verr = c.verifyTaskDeliverableWithSpecAndResult(verifyCtx, agentDef, task, steps, typedRes)
 					}
 					if verification != nil {
+						if verification.ProjectFingerprint != "" {
+							receipt.VerifyResult = verification
+						}
 						c.noteObjectiveVerifierResult(todoID, verr == nil && isVerifySuccess(verification))
 						_ = c.taskTracker.TodoList().SetVerificationResult(todoID, verification)
 					}
@@ -3561,6 +3592,11 @@ func (c *Coordinator) resumeProtocolIncompleteTask(parentCtx context.Context, ta
 	if c == nil || item == nil {
 		return "", fmt.Errorf("protocol repair requires a task checkpoint")
 	}
+	var bindingErr error
+	parentCtx, bindingErr = c.restoreRunInputTaskCheckout(parentCtx, item)
+	if bindingErr != nil {
+		return "", bindingErr
+	}
 	// An isolated attempt's changes exist only in its world. Without that
 	// world the task cannot complete from its repair, whatever the repair
 	// provenance says; it is re-dispatched instead.
@@ -3965,6 +4001,10 @@ func (c *Coordinator) resumeProtocolIncompleteResult(parentCtx context.Context, 
 }
 
 func (c *Coordinator) finishProtocolRepair(ctx context.Context, item *TodoItem, task TaskDef, agentName, resolvedModel string, result *TaskResult, output string) (string, error) {
+	ctx, bindingErr := c.restoreRunInputTaskCheckout(ctx, c.todoItemByID(item.ID))
+	if bindingErr != nil {
+		return "", bindingErr
+	}
 	collection := isCommittedNormalizedCollection(item)
 	completionInput := coordinatorTaskOutput(output, result)
 	output = completionInput
@@ -4039,6 +4079,13 @@ func (c *Coordinator) finishProtocolRepair(ctx context.Context, item *TodoItem, 
 			verification, err = c.verifyTaskDeliverableWithSpecAndResult(ctx, nil, task, nil, result)
 		}
 		if verification != nil {
+			if verification.ProjectFingerprint != "" {
+				receipt := cloneExecutionReceipt(c.todoItemByID(item.ID).ExecutionReceipt)
+				receipt.VerifyResult = verification
+				if receiptErr := c.setAttemptReceipt(item.ID, &receipt); receiptErr != nil {
+					return "", receiptErr
+				}
+			}
 			if normalized {
 				c.noteObjectiveVerifierResult(item.ID, err == nil && isVerifySuccess(verification))
 			}
@@ -5797,7 +5844,7 @@ func (c *Coordinator) verifyTaskDeliverableWithSpecAndResult(parentCtx context.C
 	return c.runTaskDeliverableVerification(parentCtx, agentDef, task, steps, taskResult)
 }
 
-func (c *Coordinator) runTaskDeliverableVerification(parentCtx context.Context, agentDef *agent.AgentDef, task TaskDef, steps []fantasy.StepResult, taskResult *TaskResult) (*VerificationResult, error) {
+func (c *Coordinator) runTaskDeliverableVerification(parentCtx context.Context, agentDef *agent.AgentDef, task TaskDef, steps []fantasy.StepResult, taskResult *TaskResult) (result *VerificationResult, resultErr error) {
 	spec := task.VerifySpec
 	if spec == nil && task.Verify != "" {
 		spec = &agent.VerificationSpec{
@@ -5820,6 +5867,14 @@ func (c *Coordinator) runTaskDeliverableVerification(parentCtx context.Context, 
 	}
 	workDir := c.verificationWorkDir()
 	runDir := c.verificationWorkDirFor(parentCtx)
+	if err := validateRunInputVerification(parentCtx, runDir, &normalizedSpec); err != nil {
+		return nil, err
+	}
+	defer func() {
+		if resultErr == nil {
+			resultErr = bindRunInputVerification(parentCtx, runDir, result)
+		}
+	}()
 	timeout := c.verifyTaskTimeout()
 	verifyCtx, cancel := context.WithTimeout(parentCtx, timeout)
 	defer cancel()

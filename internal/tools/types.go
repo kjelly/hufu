@@ -64,7 +64,8 @@ var ArtifactPathPolicyKey = artifactPathPolicyKeyType{}
 type workflowBoundedBashKeyType struct{}
 
 type WorkflowBoundedBash struct {
-	Command string
+	Command        string
+	SkipProjectEnv bool
 }
 
 var WorkflowBoundedBashKey = workflowBoundedBashKeyType{}

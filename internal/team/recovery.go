@@ -258,6 +258,9 @@ func ResolveRecoveryPolicy(explicit RecoveryPolicy, class SideEffectClass, isUna
 // 2. run read-only reconcile tool or verify command if available
 // 3. classify state: complete, not_started, partial, unknown
 func (c *Coordinator) reconcileInterruptedTask(ctx context.Context, it *TodoItem) ReconcileResult {
+	if checks, _, err := c.activeRunInputChecks(); err != nil || len(checks) != 0 {
+		return ReconcileResult{Resolution: ResolutionUnknown, Source: ReconcileSourceNone}
+	}
 	if it.VerifySpec != nil {
 		res, err := c.verifyTaskDeliverableWithSpec(ctx, nil, taskDefFromTodoItem(it), nil)
 		return recoveryStateFromVerification(ReconcileSourceVerifySpec, res, err)

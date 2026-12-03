@@ -91,7 +91,7 @@ func executeLs(ctx context.Context, call fantasy.ToolCall, workDir string, cfg T
 		maxDepth = -1
 	}
 
-	entries, truncated, err := listDirectoryTreeWithPolicy(dirPath, ignorePatterns, maxDepth, maxLSFiles, effectiveCfg.ArtifactPathPolicy)
+	entries, truncated, err := listDirectoryTreeWithPolicy(dirPath, ignorePatterns, maxDepth, maxLSFiles, searchTraversalPolicy(effectiveCfg))
 	if err != nil {
 		return fantasy.NewTextErrorResponse(fmt.Sprintf("failed to list directory: %v", err)), nil
 	}

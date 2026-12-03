@@ -72,6 +72,10 @@ System One 缺必要模型時報錯；`sidecar` 不繼承 System One 的模型�
 需要原有冷啟動時間預算的環境請設定 `decision-runtime.systemone.timeout: 20s`。
 有效推論設定變更時，既有執行可能因凍結政策不符而拒絕 resume。
 
+選擇 `step-risk` 的模型與 `min-confidence` 前，請參考
+[step-risk 模型評估](step-risk-model-evaluation.md)，並可用
+`scripts/step-risk-eval.py` 對自己的 System One 端點重跑相同題組。
+
 ## Agent 呼叫與回傳
 
 ```json

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -118,6 +119,166 @@ func initGitRepo(t *testing.T, root string) {
 	cmd.Dir = root
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v\n%s", err, out)
+	}
+}
+
+func TestCheckoutFingerprintObservesCandidateAndExcludesRuntimeWrites(t *testing.T) {
+	root := t.TempDir()
+	initGitRepo(t, root)
+	commit := exec.CommandContext(t.Context(), "git", "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "PR head")
+	commit.Dir = root
+	if output, err := commit.CombinedOutput(); err != nil {
+		t.Fatalf("seed Git: %v: %s", err, output)
+	}
+	workspace := filepath.Join(root, "run-state")
+	if err := os.MkdirAll(filepath.Join(workspace, logsDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	workspaceArg := filepath.Join(root, "RUN-STATE")
+	if _, err := os.Stat(workspaceArg); os.IsNotExist(err) {
+		if err := os.Symlink("run-state", workspaceArg); err != nil {
+			t.Fatal(err)
+		}
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	write := func(path, value string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(value), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	candidate := filepath.Join(workspace, "candidate.txt")
+	other := filepath.Join(root, "source-data")
+	if err := os.Mkdir(other, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	otherFile := filepath.Join(other, "runtime.sqlite")
+	write(otherFile, "ordinary project data")
+	runtimeDB := filepath.Join(workspace, "runtime.sqlite")
+	write(runtimeDB, "initial checkpoint")
+	alias := filepath.Join(workspace, "RUNTIME.SQLITE")
+	if _, err := os.Stat(alias); os.IsNotExist(err) {
+		if err := os.Link(runtimeDB, alias); err != nil {
+			t.Fatal(err)
+		}
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "outside")
+	link := filepath.Join(root, "link")
+	write(outside, "outside")
+	write(candidate, "candidate")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(root, "pipe"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fingerprint := func() string {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		value, err := checkedProjectFingerprint(ctx, root, workspaceArg, "fixture-team")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	before := fingerprint()
+	write(outside, "changed outside")
+	write(filepath.Join(workspace, "runtime.sqlite"), "event")
+	write(filepath.Join(workspace, "context.sqlite-wal"), "memory")
+	write(filepath.Join(workspace, stmFile), "working memory")
+	write(LTMPath(workspace, "fixture-team"), "long-term memory")
+	write(filepath.Join(workspace, "context-shadow-traces.jsonl"), "context telemetry")
+	write(filepath.Join(workspace, "memory-ranking-traces.jsonl"), "memory telemetry")
+	write(filepath.Join(workspace, logsDir, "activity.log"), "log")
+	if after := fingerprint(); after != before {
+		t.Fatal("outside symlink target or runtime writes changed candidate identity")
+	}
+	write(candidate, "changed inside")
+	afterCandidate := fingerprint()
+	if afterCandidate == before {
+		t.Fatal("candidate under workspace disappeared from fingerprint")
+	}
+	write(otherFile, "changed project data")
+	afterProjectFile := fingerprint()
+	if afterProjectFile == afterCandidate {
+		t.Fatal("unrelated runtime-looking project file was excluded from the fingerprint")
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside+"-other", link); err != nil {
+		t.Fatal(err)
+	}
+	if after := fingerprint(); after == afterProjectFile {
+		t.Fatal("retargeted symlink did not change candidate identity")
+	}
+}
+
+func TestCheckoutFingerprintChecksUntrackedAdditions(t *testing.T) {
+	root := t.TempDir()
+	initGitRepo(t, root)
+	for path, content := range map[string]string{"clean": "clean\n", "trailing": "trailing \n", "-": "clean\n"} {
+		if err := os.WriteFile(filepath.Join(root, path), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := verifyUntrackedCheckoutPaths(t.Context(), root, []string{"clean", "-"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "-"), []byte("trailing \n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"trailing", "missing", "-"} {
+		if err := verifyUntrackedCheckoutPaths(t.Context(), root, []string{path}); err == nil {
+			t.Fatalf("Git check unexpectedly passed for %q", path)
+		}
+	}
+}
+
+func TestCheckoutFingerprintBindsReadableBinaryClassifiedText(t *testing.T) {
+	root := t.TempDir()
+	initGitRepo(t, root)
+	write := func(path, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, path), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(".gitattributes", "asset.txt -diff\n")
+	write("asset.txt", "original\n")
+	write("source.go", "package original\n")
+	write("opaque.dat", "original\x00blob\n")
+	add := exec.CommandContext(t.Context(), "git", "add", "--", ".")
+	add.Dir = root
+	if output, err := add.CombinedOutput(); err != nil {
+		t.Fatalf("git add: %v: %s", err, output)
+	}
+	commitCheckoutFixture(t, root)
+	observeEvidence := func() (string, error) {
+		t.Helper()
+		observation, err := observeProjectCheckout(t.Context(), root, "", "fixture-team")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return observation.verifierEvidence(t.Context(), root, nil)
+	}
+	write("asset.txt", "changed\n")
+	evidence, err := observeEvidence()
+	if err != nil || !strings.Contains(evidence, `"raw_tracked_files":[{"path":"asset.txt","text":"changed\n","head_text":"original\n"}]`) {
+		t.Fatalf("binary-classified text missing from verifier evidence: %s (%v)", evidence, err)
+	}
+	write("source.go", "before\x00after\n")
+	if _, err := observeEvidence(); err == nil || !strings.Contains(err.Error(), `file "source.go" changed or cannot be presented as text`) {
+		t.Fatalf("verifier received unsupported binary content: %v", err)
+	}
+	write("source.go", "package original\n")
+	write("opaque.dat", "candidate is text\n")
+	if _, err := observeEvidence(); err == nil || !strings.Contains(err.Error(), `original file "opaque.dat" cannot be presented as text`) {
+		t.Fatalf("verifier admitted a binary preimage: %v", err)
 	}
 }
 

@@ -46,6 +46,9 @@ func (c *Coordinator) prepareInvocationInputs(ctx context.Context, prompt string
 	if err := c.resolveRunInputsForInvocation(ctx, prompt); err != nil {
 		return err
 	}
+	if err := c.checkRunInputCheckout(ctx); err != nil {
+		return err
+	}
 	if err := c.admitResumeSources(ctx, !localCommit); err != nil {
 		return err
 	}
@@ -305,6 +308,7 @@ func (c *Coordinator) callRunInputResolver(ctx context.Context, prompt string, e
 		request.InvocationDir = c.runInputInvocationDir
 		c.mu.RUnlock()
 		request.Preview = stage == "lookup-preview"
+		request.NoNet = c.noNet
 	}
 	response, err := provider.ResolveRunInput(resolverCtx, request)
 	if err != nil {
@@ -413,6 +417,7 @@ func (c *Coordinator) resolveSemanticRunInputCandidate(ctx context.Context, prom
 		InputName: definition.Name, Prompt: prompt, Schema: definition.Schema, SchemaHash: schemaHash,
 		ResolverID: resolver.ID, ExplicitValue: slices.Clone(explicit), Guidance: resolver.SemanticGuidance,
 		PreviousValue: slices.Clone(previous), Diagnostic: diagnostic, LookupChoices: choices,
+		UseCoordinatorModel: resolver.UseCoordinatorModel,
 	}
 	request.Attempt = 1
 	raw, err := resolveSemanticRunInputOnce(ctx, semanticResolver, resolver, request)

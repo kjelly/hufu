@@ -20,6 +20,9 @@ func (c *Coordinator) validateDelegationPolicy(tasks []TaskDef) error {
 	}
 	policy := c.session.Config.Delegation
 	items := c.taskTracker.TodoList().Items()
+	if err := c.validateRunInputDispatch(tasks, items); err != nil {
+		return err
+	}
 	initialPending := c.initialDelegationPending()
 	if initialPending && !c.initialDelegationAttempted.CompareAndSwap(false, true) {
 		return c.rejectDelegationPolicy("the configured initial delegation was already attempted; start a new run instead of re-dispatching it")

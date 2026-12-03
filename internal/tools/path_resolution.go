@@ -7,8 +7,16 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+
+	"golang.org/x/text/unicode/norm"
 )
+
+// ResolveWorkspacePath resolves the same path spellings as scoped file tools.
+func ResolveWorkspacePath(path, workDir, workspaceName string) (string, error) {
+	return resolvePathWithWorkDir(normalizeWorkspacePath(path, workspaceName), workDir)
+}
 
 func resolvePathWithWorkDir(path, workDir string) (string, error) {
 	path = expandUserPath(path)
@@ -291,13 +299,27 @@ func isArtifactPathBlocked(path string, policy *ArtifactPathPolicy) bool {
 		return false
 	}
 	canonicalPath := canonicalPathForAuthorization(path)
+	var pathParts []string
+	if policy.MatchBlockedPathAliases {
+		pathParts = normalizedPathComponents(canonicalPath)
+	}
 	for _, blocked := range policy.BlockedPaths {
 		blocked = canonicalPathForAuthorization(blocked)
 		if canonicalPath == blocked || strings.HasPrefix(canonicalPath, blocked+string(filepath.Separator)) {
 			return true
 		}
+		if len(pathParts) != 0 {
+			blockedParts := normalizedPathComponents(blocked)
+			if len(pathParts) >= len(blockedParts) && slices.EqualFunc(pathParts[:len(blockedParts)], blockedParts, strings.EqualFold) {
+				return true
+			}
+		}
 	}
 	return false
+}
+
+func normalizedPathComponents(path string) []string {
+	return strings.Split(norm.NFC.String(path), string(filepath.Separator))
 }
 
 func resolveAndValidateWritePathWithConsent(path string, cfg ToolConfig) (string, error) {

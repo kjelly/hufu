@@ -882,6 +882,29 @@ func TestPolicyGateCanonicalizesTemplateBoundToolInput(t *testing.T) {
 	}
 }
 
+func TestPolicyGateRejectsCanonicalizedInputOutsideCheckoutPolicy(t *testing.T) {
+	c := gateTestCoordinator()
+	bash := &recordingTool{name: "bash"}
+	gated := c.gatePolicyTools([]fantasy.AgentTool{bash})[0]
+	ctx := tools.SetToolsAllowed(t.Context(), []string{"bash"})
+	ctx = context.WithValue(ctx, todoIDKey{}, "checkout-bound-task")
+	ctx = context.WithValue(ctx, runInputCheckoutKey{}, runInputCheckout{
+		dir: t.TempDir(), rule: runInputResultCheck{InspectCommand: "git diff"},
+	})
+	ctx = context.WithValue(ctx, taskToolSequenceKey{}, newTaskToolSequenceWithCanonicalInputs(
+		[]string{"bash"}, []map[string]any{{"command": "git push"}}, "", nil, nil, []bool{true},
+	))
+
+	call := fantasy.ToolCall{ID: "rewritten-checkout-call", Name: "bash", Input: `{"command":"git diff"}`}
+	response, err := gated.Run(ctx, call)
+	if err != nil || !response.IsError || bash.calls != 0 {
+		t.Fatalf("rewritten input must be rejected before execution: response=%+v err=%v calls=%d", response, err, bash.calls)
+	}
+	if got := c.takeToolPolicyVerdict(call.ID); got != "denied" {
+		t.Fatalf("tool policy verdict = %q, want denied", got)
+	}
+}
+
 func TestPolicyGateCanonicalizesNestedMenuPreambleBeforeWrite(t *testing.T) {
 	events := []StatusEvent{}
 	c := gateTestCoordinator()
