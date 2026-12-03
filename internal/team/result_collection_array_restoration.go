@@ -358,7 +358,7 @@ func (c *Coordinator) collectionArrayRestoration(ctx context.Context, cp *Result
 	if err != nil || claims == nil {
 		return nil, nil, err
 	}
-	prepared, limit, err := encodeCollectionBlob(cp, "claims", claims, nil, nil)
+	prepared, limit, err := encodeCollectionBlob(cp, resultCollectionBlob{Kind: "claims", Data: claims})
 	if err != nil || len(prepared) > limit {
 		return nil, nil, err
 	}

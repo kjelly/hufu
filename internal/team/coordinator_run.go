@@ -2017,6 +2017,12 @@ func (c *Coordinator) finalizeRemainingTasks(causes ...error) {
 	for _, item := range items {
 		switch item.Status {
 		case TaskInProgress, TaskPaused, TaskVerifying, TaskProtocolIncomplete:
+			if CollectionOutputRepairLimit(item) != 0 {
+				// A run that ends before an authorized collector correction
+				// keeps its grant and any sealed response for the same
+				// explicit repair to continue.
+				continue
+			}
 			failureClass := FailureExecution
 			if cancelled {
 				failureClass = FailureCancelled
@@ -2063,6 +2069,11 @@ func (c *Coordinator) finalizeNormalCompletion() {
 				changed = true
 			}
 		case TaskInProgress, TaskPaused, TaskVerifying, TaskProtocolIncomplete:
+			if CollectionOutputRepairLimit(item) != 0 {
+				// An ordinary resume cannot continue the authorized correction;
+				// leave it unresolved for the explicit repair that can.
+				continue
+			}
 			c.PersistFailureWithClassAndStatus(item.Agent, item.Desc, item.ID, "coordinator finished before task completed", RetryNone, FailureExecution, TaskError)
 			changed = true
 		}

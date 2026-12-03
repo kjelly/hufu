@@ -60,7 +60,7 @@ func validateResultRepairTarget(item *TodoItem) error {
 			}
 		}
 		switch reason {
-		case RepairFailureInvalidSchema, RepairFailureResultMissing, repairFailurePreparation, repairFailureCollectionUnavailable, repairFailureCollectionBudget:
+		case RepairFailureInvalidSchema, RepairFailureResultMissing, repairFailurePreparation, repairFailureCollectionUnavailable, repairFailureCollectionBudget, repairFailureCollectionOutputLimit:
 			return nil
 		case RepairFailureCommit:
 			return nil
@@ -93,6 +93,9 @@ func (c *Coordinator) authorizeOperatorResultRepair(ctx context.Context) error {
 	}
 	if item == nil || item.ExecutionReceipt == nil {
 		return fmt.Errorf("task %q has no repair receipt", taskID)
+	}
+	if CollectionOutputRepairLimit(item) != 0 {
+		return c.validateCollectionOutputRepairContinuation(ctx, item)
 	}
 	if HasPendingLocalResultRestoration(item) {
 		if !localCollectionCommitOnly(ctx) {

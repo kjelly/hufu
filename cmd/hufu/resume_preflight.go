@@ -21,6 +21,14 @@ func validateResumeRepairTarget(source *team.ResumeSource, taskID string) error 
 		}
 	}
 	for _, item := range source.Session.Tasks {
+		if item != nil && item.ID == taskID {
+			if limit := team.CollectionOutputRepairLimit(item); limit != 0 {
+				if resumeRepairMaxTokens != limit || resumeRepairModel != "" || len(resumeRepairReferences) != 0 {
+					return fmt.Errorf("task %q has an authorized collector correction; use --repair-max-tokens %d with its original target", taskID, limit)
+				}
+				return nil
+			}
+		}
 		if item != nil && item.ID == taskID && team.HasPendingLocalResultRestoration(item) {
 			if resumeRepairModel != "" || resumeRepairMaxTokens != 0 || len(resumeRepairReferences) > 0 {
 				return fmt.Errorf("task %q has a local result continuation with a frozen target and claims", taskID)

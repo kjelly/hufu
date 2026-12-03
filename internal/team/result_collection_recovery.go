@@ -25,7 +25,8 @@ const (
 	resultRecoveryArraySetRestorationRevision                                     = 21
 	resultRecoveryWorksetArrayRevision                                            = 22
 	resultRecoveryOpenDeferralsRevision                                           = 23
-	resultRecoveryValidatorRevision                                               = resultRecoveryOpenDeferralsRevision
+	resultRecoveryOutputLimitRevision                                             = resultRecoveryOpenDeferralsRevision + 1
+	resultRecoveryValidatorRevision                                               = resultRecoveryOutputLimitRevision
 	collectionSchemaBudgetCheck                                                   = "collection_schema_budget"
 )
 
@@ -62,8 +63,12 @@ type ResultCollectionRecoveryAssessment struct {
 	ReferenceChoices      []AcceptedReferenceChoice           `json:"reference_choices,omitempty"`
 	ReferenceClaimsSHA256 string                              `json:"reference_claims_sha256,omitempty"`
 	ArrayRestoration      *ResultCollectionArrayRestoration   `json:"array_restoration,omitempty"`
+	OutputLimit           *collectionOutputLimitProof         `json:"output_limit,omitempty"`
 	Fingerprint           string                              `json:"fingerprint"`
-	preparedArrayClaims   []byte
+	// Preview-only progress for a previously issued grant. The saved
+	// assessment still describes the event that originally authorized it.
+	AuthorizedCheckpoint *ResultCollectionCheckpoint `json:"-"`
+	preparedArrayClaims  []byte
 }
 
 func (a *ResultCollectionRecoveryAssessment) requirePreparedLocalCommit(check func(string, error) bool) {
@@ -101,6 +106,9 @@ func cloneRecoveryAssessment(a *ResultCollectionRecoveryAssessment) *ResultColle
 	if a.ArrayRestoration != nil {
 		copy.ArrayRestoration = new(*a.ArrayRestoration)
 		copy.ArrayRestoration.Pointers = slices.Clone(a.ArrayRestoration.Pointers)
+	}
+	if a.OutputLimit != nil {
+		copy.OutputLimit = new(*a.OutputLimit)
 	}
 	copy.preparedArrayClaims = nil
 	return &copy
@@ -341,10 +349,10 @@ func boundCollectionSchemaRecovery(a *ResultCollectionRecoveryAssessment, receip
 	// A granted correction can lose its response before the ordinary format
 	// checkpoint records it. The saved grant still proves what was reserved.
 	consumedGrant := slices.ContainsFunc(collectionRepairGrants(receipt), func(grant ResultRepairGrant) bool {
-		return grant.Recovery != nil && grant.Recovery.Disposition == RecoveryRepairClaims &&
+		return grant.Recovery != nil && (grant.Recovery.Disposition == RecoveryRepairClaims || grant.Recovery.OutputLimit != nil) &&
 			grant.Recovery.Checkpoint != nil && grant.Recovery.Checkpoint.Work == cp.Work && cp.TurnsUsed > grant.AfterAttempts
 	})
-	if !isCollectionSchemaRecovery(a) && (a.Disposition != RecoveryResumeCollection || !consumedGrant) {
+	if a.OutputLimit != nil || !isCollectionSchemaRecovery(a) && (a.Disposition != RecoveryResumeCollection || !consumedGrant) {
 		return
 	}
 	// A correction reserved before an interruption has already consumed its
@@ -363,7 +371,7 @@ func isCollectionSchemaRecovery(a *ResultCollectionRecoveryAssessment) bool {
 }
 
 func recoveryCanUseCollectorTurn(a *ResultCollectionRecoveryAssessment) bool {
-	return a.AdditionalTurns > 0 || a.ValidatorRevision >= resultRecoveryBoundedSchemaRevision && usesRemainingCollectionSchemaTurn(a, collectionSchemaBudgetCheck)
+	return a.OutputLimit != nil || a.AdditionalTurns > 0 || a.ValidatorRevision >= resultRecoveryBoundedSchemaRevision && usesRemainingCollectionSchemaTurn(a, collectionSchemaBudgetCheck)
 }
 
 func collectionWorkCompleted(receipt *ExecutionReceipt, cancelled bool) bool {
@@ -407,6 +415,15 @@ func validateRecoveryDisposition(a *ResultCollectionRecoveryAssessment) error {
 		a.ContinuesWorkflow || !proof.validCheckpoint(a) ||
 		proof.PredecessorEventID == "" || proof.CorrectionEventID == "" || proof.ResponseEventID == "" ||
 		!proof.validPointers(a.ValidatorRevision) || !validCollectionRef(&proof.Prepared)) {
+		return errResultCollectionStale
+	}
+	if a.OutputLimit != nil {
+		if !validCollectionOutputLimitRecovery(a) {
+			return errResultCollectionStale
+		}
+		return nil
+	}
+	if a.Checkpoint.FailureReason == repairFailureCollectionOutputLimit && a.Disposition != RecoveryCommitLocal {
 		return errResultCollectionStale
 	}
 	if a.ValidatorRevision >= resultRecoveryBoundedSchemaRevision && isCollectionSchemaRecovery(a) &&
@@ -482,6 +499,17 @@ func (c *Coordinator) AssessResumeResultCollection(ctx context.Context, source *
 		return nil, err
 	}
 	item := c.todoItemByID(taskID)
+	if CollectionOutputRepairLimit(item) != 0 {
+		ctx = WithSessionResume(WithResultOnlyRepair(ctx, taskID))
+		if err := c.validateResumeSources(ctx); err != nil {
+			return nil, err
+		}
+		cp := currentResultCollection(item)
+		grant := collectionOutputLimitGrant(item.ExecutionReceipt, cp)
+		assessment := cloneRecoveryAssessment(grant.Recovery)
+		assessment.AuthorizedCheckpoint = cp
+		return assessment, nil
+	}
 	if HasPendingLocalResultRestoration(item) {
 		ctx = WithSessionResume(WithResultOnlyRepair(ctx, taskID))
 		if !c.ResultRepairRequiresLocalCommit(ctx) {
@@ -627,6 +655,13 @@ func validateCollectionRecoveryReplay(events []RunEvent) error {
 			digest, err := collectionDigest(prior)
 			if err != nil || prior == nil || digest != payload.Grant.Recovery.CheckpointSHA256 {
 				return fmt.Errorf("recovery grant at %s has stale prior checkpoint", event.ID)
+			}
+			if proof := payload.Grant.Recovery.OutputLimit; proof != nil {
+				history, used := collectionOutputLimitHistory(events[:index], prior)
+				if history.ReservationEventID != proof.ReservationEventID || history.ResponseEventID != proof.ResponseEventID ||
+					(prior.FailureReason == RepairFailureInvalidSchema && used != proof.OriginalMaxOutputTokens) {
+					return fmt.Errorf("recovery grant at %s has stale output-limit evidence", event.ID)
+				}
 			}
 			if proof := payload.Grant.Recovery.ArrayRestoration; proof != nil {
 				history := collectionArrayRestorationHistory(events[:index], prior)

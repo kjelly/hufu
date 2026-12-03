@@ -133,7 +133,7 @@ func (c *Coordinator) collectWorkResult(ctx context.Context, def *agent.AgentDef
 	}
 	receipt := collectionReceipt(c.todoItemByID(checkpoint.TaskID), checkpoint)
 	sourceRecollection := grantedSourceFieldRecollection(receipt, checkpoint)
-	diagnostic := collectionRepairDiagnostic(receipt, c.executionRunID, sourceRecollection)
+	diagnostic := collectionRepairDiagnostic(receipt, checkpoint, c.executionRunID, sourceRecollection)
 	for {
 		if err := ctx.Err(); err != nil {
 			return &resultCollectionFailure{Reason: repairFailureCollectionUnavailable, Checkpoint: checkpoint, Cause: err}
@@ -176,7 +176,7 @@ func (c *Coordinator) collectWorkResult(ctx context.Context, def *agent.AgentDef
 				return err
 			}
 		case ResultCollectionBlocked:
-			if !collectionGrantedForRun(collectionReceipt(c.todoItemByID(checkpoint.TaskID), checkpoint), c.executionRunID) {
+			if !collectionCanReserveBlockedTurn(ctx, receipt, checkpoint, c.executionRunID) {
 				return &resultCollectionFailure{Reason: checkpoint.FailureReason, Checkpoint: checkpoint, Cause: errResultCollectionBlocked}
 			}
 		case ResultCollectionInFlight:
@@ -227,10 +227,13 @@ func (c *Coordinator) saveCollectionFormatFailure(ctx context.Context, checkpoin
 	return next, nil
 }
 
-func collectionRepairDiagnostic(receipt *ExecutionReceipt, runID string, sourceRecollection *ResultCollectionRecoveryAssessment) string {
+func collectionRepairDiagnostic(receipt *ExecutionReceipt, checkpoint *ResultCollectionCheckpoint, runID string, sourceRecollection *ResultCollectionRecoveryAssessment) string {
 	var diagnostic string
 	for _, grant := range collectionRepairGrants(receipt) {
-		if grant.Recovery != nil && (grant.RunID == runID || grant.Recovery == sourceRecollection) {
+		if grant.Recovery != nil && (grant.RunID == runID || grant.Recovery == sourceRecollection || pendingCollectionOutputLimitGrant(receipt, checkpoint)) {
+			if grant.Recovery.OutputLimit != nil {
+				diagnostic += collectionOutputLimitDiagnostic + "\n"
+			}
 			for _, check := range grant.Recovery.Checks {
 				if !check.Passed {
 					diagnostic += check.Diagnostic + "\n"

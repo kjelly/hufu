@@ -46,7 +46,8 @@ func collectionTurnLimit(receipt *ExecutionReceipt) (int, error) {
 		}
 		if bound == nil || grant.RunID == "" || grant.BranchID != bound.BranchID || grant.TranscriptRef != receipt.TranscriptRef ||
 			grant.Model != "" || grant.AfterAttempts < 0 || grant.AfterAttempts > checkpoint.TurnsUsed ||
-			(grant.AdditionalAttempts != 0 && grant.AdditionalAttempts != 2) {
+			(grant.AdditionalAttempts != 0 && grant.AdditionalAttempts != 2 &&
+				(grant.AdditionalAttempts != 1 || grant.Recovery == nil || grant.Recovery.OutputLimit == nil)) {
 			return 0, errResultCollectionStale
 		}
 		if grant.Recovery != nil {
@@ -129,7 +130,7 @@ func (c *Coordinator) reserveResultCollection(ctx context.Context, expected *Res
 			return errResultCollectionStale
 		}
 		if next.State == ResultCollectionBlocked {
-			if !collectionGrantedForRun(receipt, c.executionRunID) || next.Prepared != nil {
+			if !collectionCanReserveBlockedTurn(ctx, receipt, expected, c.executionRunID) || next.Prepared != nil {
 				return errResultCollectionBlocked
 			}
 		}
@@ -233,10 +234,6 @@ func collectionRejectionDigest(raw []byte) (string, error) {
 	return sha256HexBytes(raw), nil
 }
 
-func (c *Coordinator) recordCollectionResponse(ctx context.Context, expected *ResultCollectionCheckpoint, response []byte) (*ResultCollectionCheckpoint, error) {
-	return c.recordCollectionResponseUsage(ctx, expected, response, ExecutionUsage{}, nil)
-}
-
 func (c *Coordinator) blockResultCollection(ctx context.Context, expected *ResultCollectionCheckpoint, reason RepairFailureReason) (*ResultCollectionCheckpoint, error) {
 	return c.updateResultCollection(ctx, expected, func(next *ResultCollectionCheckpoint, receipt *ExecutionReceipt) error {
 		if reason == "" || next.State == ResultCollectionCommitted {
@@ -251,6 +248,15 @@ func (c *Coordinator) blockResultCollection(ctx context.Context, expected *Resul
 		receipt.RepairProvenance.FailureReason = reason
 		return nil
 	})
+}
+
+func collectionCanReserveBlockedTurn(ctx context.Context, receipt *ExecutionReceipt, checkpoint *ResultCollectionCheckpoint, runID string) bool {
+	if collectionGrantedForRun(receipt, runID) {
+		return true
+	}
+	resuming, _ := ctx.Value(sessionResumeKey{}).(bool)
+	grant := collectionOutputLimitGrant(receipt, checkpoint)
+	return resuming && grant != nil && selectsCollectionOutputRepair(ctx, checkpoint.TaskID, grant.Recovery.MaxOutputTokens)
 }
 
 func collectionGrantedForRun(receipt *ExecutionReceipt, runID string) bool {

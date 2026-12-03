@@ -3,7 +3,10 @@ package team
 import (
 	"bytes"
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
+	"io"
 	"strings"
 )
 
@@ -61,6 +64,20 @@ func collectionSourceInspectionJSON(raw string) string {
 		}
 	}
 	return raw
+}
+
+// A complete object still goes through ordinary schema and source admission,
+// even if the provider reported reaching its limit after writing it.
+func incompleteCollectionJSON(raw []byte) bool {
+	body := strings.TrimSpace(collectionSourceInspectionJSON(string(raw)))
+	if body == "" {
+		return true
+	}
+	if !strings.HasPrefix(body, "{") {
+		return false
+	}
+	_, err := jsontext.NewDecoder(strings.NewReader(body)).ReadValue()
+	return errors.Is(err, io.ErrUnexpectedEOF)
 }
 
 // The response channel stores rejected arguments verbatim. A malformed outer
