@@ -305,10 +305,9 @@ func init() {
 func printResultRecoveryAssessment(cmd *cobra.Command, a *team.ResultCollectionRecoveryAssessment) error {
 	if opts.outputFormat == "json" {
 		type authorizedProgress struct {
-			Checkpoint      *team.ResultCollectionCheckpoint `json:"checkpoint"`
-			TurnsUsed       int                              `json:"turns_used"`
-			RemainingTurns  int                              `json:"remaining_turns"`
-			AdditionalTurns int                              `json:"additional_turns"`
+			Checkpoint     *team.ResultCollectionCheckpoint `json:"checkpoint"`
+			TurnsUsed      int                              `json:"turns_used"`
+			RemainingTurns int                              `json:"remaining_turns"`
 		}
 		preview := struct {
 			*team.ResultCollectionRecoveryAssessment `json:",inline"`
