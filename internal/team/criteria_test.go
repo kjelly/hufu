@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -591,5 +592,77 @@ func TestSetGoalModeRejectsExistingVacuousAcceptance(t *testing.T) {
 	}
 	if got := c.GoalMode(); got != GoalModeExploratory {
 		t.Fatalf("failed mode switch changed goal mode to %q", got)
+	}
+}
+
+// TestCriterionResultReadersSynchronizeWithEvaluation keeps the scheduler,
+// failure routing, and metrics readers on the session lock while a task
+// goroutine replaces the criterion results. Run under -race.
+func TestCriterionResultReadersSynchronizeWithEvaluation(t *testing.T) {
+	t.Parallel()
+	c := newTestCoordinator(t)
+	c.projectDir = t.TempDir()
+	c.sessionData = NewSession()
+	criteria := []AcceptanceCriterion{{ID: "artifact", Required: true, Verify: VerificationSpec{Type: VerifyFileExists, Path: "report.txt"}}}
+	task := TaskDef{Kind: TaskKindOutcome, Advances: []string{"artifact"}}
+	item := &TodoItem{ID: "1", Kind: TaskKindOutcome, Advances: []string{"artifact"}}
+
+	readers := []struct {
+		name string
+		read func() error
+	}{
+		{"scheduler retry routing", func() error {
+			if failed := c.failedCriteriaForTask(task); len(failed) != 1 || failed[0] != "artifact" {
+				return fmt.Errorf("failedCriteriaForTask = %v, want [artifact]", failed)
+			}
+			return nil
+		}},
+		{"failure classification", func() error {
+			if got := c.failedCriterionForTask(item); got != "artifact" {
+				return fmt.Errorf("failedCriterionForTask = %q, want artifact", got)
+			}
+			return nil
+		}},
+		{"metrics", func() error {
+			if passed := c.Metrics().AcceptanceCriteriaPassed; passed != 0 {
+				return fmt.Errorf("AcceptanceCriteriaPassed = %d, want 0", passed)
+			}
+			return nil
+		}},
+	}
+
+	const iterations = 200
+	start := make(chan struct{})
+	errs := make(chan error, len(readers)+1)
+	var wg sync.WaitGroup
+	wg.Add(len(readers) + 1)
+	go func() {
+		defer wg.Done()
+		<-start
+		for i := 0; i < iterations; i++ {
+			if _, err := c.evaluateCriteria(context.Background(), criteria); err != nil {
+				errs <- fmt.Errorf("evaluateCriteria: %w", err)
+				return
+			}
+		}
+	}()
+	for _, reader := range readers {
+		reader := reader
+		go func() {
+			defer wg.Done()
+			<-start
+			for i := 0; i < iterations; i++ {
+				if err := reader.read(); err != nil {
+					errs <- fmt.Errorf("%s: %w", reader.name, err)
+					return
+				}
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Error(err)
 	}
 }

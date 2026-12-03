@@ -41,6 +41,28 @@ func (c *Coordinator) sessionCreatedAt() string {
 	return createdAt
 }
 
+// criterionResultsSnapshot copies the latest criterion results under the
+// session read lock. Parallel task goroutines replace CriterionResults while
+// the scheduler and metrics read it, so callers must not range over the live
+// slice header directly.
+func (c *Coordinator) criterionResultsSnapshot() []CriterionResult {
+	var results []CriterionResult
+	c.viewSessionData(func(sd *SessionData) {
+		results = append([]CriterionResult(nil), sd.CriterionResults...)
+	})
+	return results
+}
+
+// criterionStates maps each criterion ID to its latest synchronized state.
+func (c *Coordinator) criterionStates() map[string]CriterionState {
+	results := c.criterionResultsSnapshot()
+	states := make(map[string]CriterionState, len(results))
+	for _, result := range results {
+		states[result.ID] = result.State
+	}
+	return states
+}
+
 // persistSession saves the live session state, holding sessionMu for the
 // duration of SaveSession so the json.Marshal inside it cannot race a
 // concurrent writer. The session store is resolved before the lock is taken:

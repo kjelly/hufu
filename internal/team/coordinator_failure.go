@@ -569,10 +569,7 @@ func (c *Coordinator) failedCriterionForTask(item *TodoItem) string {
 		return ""
 	}
 	if c != nil && c.sessionData != nil {
-		states := make(map[string]CriterionState, len(c.sessionData.CriterionResults))
-		for _, result := range c.sessionData.CriterionResults {
-			states[result.ID] = result.State
-		}
+		states := c.criterionStates()
 		for _, id := range item.Advances {
 			if state, ok := states[id]; ok && state != CriterionPassed {
 				return id
