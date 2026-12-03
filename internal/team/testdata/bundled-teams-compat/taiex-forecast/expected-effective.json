@@ -1,0 +1,158 @@
+{
+  "team": {
+    "name": "taiex-forecast",
+    "description": "Forecasts the next TWSE trading session using verified web research and prior forecast results",
+    "max_rounds": 10,
+    "timeout": 600,
+    "verify_timeout": 120,
+    "max_retries": 1,
+    "max_concurrent": 3,
+    "acceptance_spec": {
+      "required_workers": [
+        "news",
+        "market",
+        "reflection",
+        "forecaster"
+      ],
+      "require_no_unresolved_tasks": true,
+      "mode": "blocking"
+    },
+    "goal_mode": "outcome",
+    "tools_denied": [
+      "view",
+      "grep",
+      "glob",
+      "ls",
+      "write",
+      "edit",
+      "multiedit",
+      "bash",
+      "sudo",
+      "ssh",
+      "scp",
+      "lua",
+      "golang",
+      "download",
+      "fetch",
+      "agentic_fetch",
+      "web_fetch"
+    ],
+    "workflow": {
+      "phases": [
+        "prepare",
+        "verify"
+      ]
+    },
+    "policies": {
+      "require_phase_success": true,
+      "allow_phase_skip": true
+    },
+    "verification": {
+      "required": true
+    },
+    "delegation": {
+      "AllowedWorkers": [
+        "news",
+        "market",
+        "reflection",
+        "forecaster"
+      ],
+      "InitialBatch": null,
+      "RequireExactInitialBatch": false,
+      "InitialCoordinatorTool": "",
+      "BindInitialTaskContracts": false,
+      "BindTaskGoalContracts": true,
+      "NoRedispatchAfterSuccess": [
+        "news",
+        "market",
+        "reflection",
+        "forecaster"
+      ],
+      "ForbidContextFiles": true,
+      "TaskGoalInvariants": null,
+      "CapabilityRouting": null,
+      "RequireTaskContract": null,
+      "ShareRequestWith": [
+        "news",
+        "market",
+        "reflection",
+        "forecaster"
+      ]
+    }
+  },
+  "agents": [
+    {
+      "name": "coordinator",
+      "role": "coordinator",
+      "tools": "ask_user",
+      "max_retries": -1
+    },
+    {
+      "name": "forecaster",
+      "role": "worker",
+      "side_effect": "none",
+      "recovery": "retry",
+      "max_retries": -1
+    },
+    {
+      "name": "Helper",
+      "role": "worker",
+      "tools": "view,write,edit,multiedit,grep,glob,ls,random,math",
+      "max_retries": -1
+    },
+    {
+      "name": "market",
+      "role": "worker",
+      "tools": "web_search,taiex_market__browser_navigate,taiex_market__browser_snapshot",
+      "side_effect": "none",
+      "recovery": "retry",
+      "max_retries": -1
+    },
+    {
+      "name": "news",
+      "role": "worker",
+      "tools": "web_search,taiex_news__browser_navigate,taiex_news__browser_snapshot",
+      "side_effect": "none",
+      "recovery": "retry",
+      "max_retries": -1
+    },
+    {
+      "name": "reflection",
+      "role": "worker",
+      "tools": "web_search,math,taiex_reflection__browser_navigate,taiex_reflection__browser_snapshot",
+      "side_effect": "none",
+      "recovery": "retry",
+      "max_retries": -1
+    }
+  ],
+  "tasks": [
+    {
+      "id": "news-research",
+      "agent": "news",
+      "phase": "PREPARE",
+      "side_effect": "none",
+      "recovery": "retry"
+    },
+    {
+      "id": "market-research",
+      "agent": "market",
+      "phase": "PREPARE",
+      "side_effect": "none",
+      "recovery": "retry"
+    },
+    {
+      "id": "forecast-reflection",
+      "agent": "reflection",
+      "phase": "PREPARE",
+      "side_effect": "none",
+      "recovery": "retry"
+    },
+    {
+      "id": "next-session-forecast",
+      "agent": "forecaster",
+      "phase": "VERIFY",
+      "side_effect": "none",
+      "recovery": "retry"
+    }
+  ]
+}
