@@ -304,22 +304,24 @@ func init() {
 
 func printResultRecoveryAssessment(cmd *cobra.Command, a *team.ResultCollectionRecoveryAssessment) error {
 	if opts.outputFormat == "json" {
-		if cp := a.AuthorizedCheckpoint; cp != nil {
-			body, err := json.Marshal(struct {
-				Grant           *team.ResultCollectionRecoveryAssessment `json:"grant"`
-				Checkpoint      *team.ResultCollectionCheckpoint         `json:"checkpoint"`
-				Disposition     team.ResultCollectionRecoveryDisposition `json:"disposition"`
-				TurnsUsed       int                                      `json:"turns_used"`
-				RemainingTurns  int                                      `json:"remaining_turns"`
-				AdditionalTurns int                                      `json:"additional_turns"`
-			}{Grant: a, Checkpoint: cp, Disposition: a.Disposition, TurnsUsed: cp.TurnsUsed, RemainingTurns: cp.TurnLimit - cp.TurnsUsed}, json.Deterministic(true))
-			if err != nil {
-				return err
-			}
-			_, err = fmt.Fprintln(cmd.OutOrStdout(), string(body))
-			return err
+		type authorizedProgress struct {
+			Checkpoint      *team.ResultCollectionCheckpoint `json:"checkpoint"`
+			TurnsUsed       int                              `json:"turns_used"`
+			RemainingTurns  int                              `json:"remaining_turns"`
+			AdditionalTurns int                              `json:"additional_turns"`
 		}
-		body, err := json.Marshal(a, json.Deterministic(true))
+		preview := struct {
+			*team.ResultCollectionRecoveryAssessment `json:",inline"`
+			AuthorizedProgress                       *authorizedProgress `json:"authorized_progress,omitzero"`
+		}{ResultCollectionRecoveryAssessment: a}
+		if cp := a.AuthorizedCheckpoint; cp != nil {
+			preview.AuthorizedProgress = &authorizedProgress{
+				Checkpoint:     cp,
+				TurnsUsed:      cp.TurnsUsed,
+				RemainingTurns: cp.TurnLimit - cp.TurnsUsed,
+			}
+		}
+		body, err := json.Marshal(preview, json.Deterministic(true))
 		if err != nil {
 			return err
 		}

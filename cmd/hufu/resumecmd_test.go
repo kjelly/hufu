@@ -194,3 +194,54 @@ func TestResumeRecoveryAssessmentOutputPreservesUnknownAndBlocked(t *testing.T) 
 		})
 	}
 }
+
+func TestResumeRecoveryAssessmentKeepsAuthorizedProgressSeparate(t *testing.T) {
+	original := opts
+	t.Cleanup(func() { opts = original })
+	opts.outputFormat = "json"
+
+	assessment := &team.ResultCollectionRecoveryAssessment{
+		TaskID:           "review",
+		Disposition:      team.RecoveryResumeCollection,
+		Checkpoint:       &team.ResultCollectionCheckpoint{Revision: 5, TurnsUsed: 2, TurnLimit: 2},
+		CheckpointSHA256: "original-checkpoint",
+		Fingerprint:      "original-fingerprint",
+		TurnsUsed:        2,
+		AdditionalTurns:  1,
+		MaxOutputTokens:  65536,
+	}
+	render := func() map[string]any {
+		t.Helper()
+		var output bytes.Buffer
+		cmd := &cobra.Command{}
+		cmd.SetOut(&output)
+		if err := printResultRecoveryAssessment(cmd, assessment); err != nil {
+			t.Fatal(err)
+		}
+		var value map[string]any
+		if err := json.Unmarshal(output.Bytes(), &value); err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	before := render()
+	if _, ok := before["authorized_progress"]; ok {
+		t.Fatal("initial assessment includes authorized progress")
+	}
+
+	assessment.AuthorizedCheckpoint = &team.ResultCollectionCheckpoint{Revision: 7, TurnsUsed: 3, TurnLimit: 3}
+	after := render()
+	progress, ok := after["authorized_progress"].(map[string]any)
+	if !ok {
+		t.Fatal("authorized preview is missing progress")
+	}
+	checkpoint, ok := progress["checkpoint"].(map[string]any)
+	if !ok || checkpoint["revision"] != float64(7) || progress["turns_used"] != float64(3) ||
+		progress["remaining_turns"] != float64(0) || progress["additional_turns"] != float64(0) {
+		t.Fatalf("authorized progress = %+v", progress)
+	}
+	delete(after, "authorized_progress")
+	if !reflect.DeepEqual(after, before) {
+		t.Fatalf("authorized preview changed the original assessment: got %+v, want %+v", after, before)
+	}
+}
