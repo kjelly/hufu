@@ -7,6 +7,7 @@
     "timeout": 1200,
     "verify_timeout": 120,
     "max_retries": 0,
+    "max_concurrent": 2,
     "unattended": true,
     "max_wall_clock": 1200,
     "acceptance_spec": {
@@ -29,6 +30,16 @@
               "pointer": "/requested_input_hash",
               "op": "equals_input_hash",
               "input": "pr.target"
+            },
+            {
+              "pointer": "/review_models",
+              "op": "equals_input",
+              "input": "pr.review-models"
+            },
+            {
+              "pointer": "/review_models_input_hash",
+              "op": "equals_input_hash",
+              "input": "pr.review-models"
             },
             {
               "pointer": "/satisfied",
