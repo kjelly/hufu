@@ -93,11 +93,14 @@ func executeBash(ctx context.Context, call fantasy.ToolCall, cfg ToolConfig) (fa
 	}
 
 	args.Command = normalizeBashCommand(args.Command, effCfg.WorkspaceName)
+	bounded, _ := ctx.Value(WorkflowBoundedBashKey).(WorkflowBoundedBash)
 	if len(effCfg.AllowedWritePaths) > 0 {
-		bounded, ok := ctx.Value(WorkflowBoundedBashKey).(WorkflowBoundedBash)
-		if !ok || bounded.Command == "" || args.Command != bounded.Command {
+		if bounded.Command == "" || args.Command != bounded.Command {
 			return fantasy.NewTextErrorResponse("bash tool is disabled in this runtime workflow to enforce write isolation — use structured write/edit tools instead"), nil
 		}
+	}
+	if bounded.SkipProjectEnv && args.Command == bounded.Command {
+		effCfg.Direnv = false
 	}
 	if readOnly, _ := ctx.Value(AgentReadOnlyExecutionKey).(bool); readOnly {
 		// Enforce the task's capability contract before validating the requested

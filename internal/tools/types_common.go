@@ -127,6 +127,9 @@ type ArtifactOpener func(ctx context.Context, ref string) (io.ReadCloser, error)
 type ArtifactPathPolicy struct {
 	BlockedPaths             []string
 	FailClosedForUnsupported bool
+	// MatchBlockedPathAliases also protects case and Unicode spelling
+	// variants of blocked roots when the task may span aliased filesystems.
+	MatchBlockedPathAliases bool
 	// DenyUnsupportedDeclaredTools rejects external and MCP adapters that do
 	// not participate in the artifact-path policy while preserving the normal
 	// built-in tool surface for unbound workers.

@@ -465,6 +465,63 @@ With `lookup-schema`, a structured explicit input skips semantic translation
 and passes through the provider for validation. The provider may return the
 same value or an error. On resume, Hufu uses the frozen input snapshot.
 
+Lookup requests include `no_net: true` when the operator disables network
+access. A network-backed resolver can reject that route while still resolving
+local requests. With `use-coordinator-model: true`, a semantic resolver can
+use the coordinator's selected model when a sidecar model is unavailable.
+
+Set `share-with-request: true` to deliver a frozen value as required
+historical evidence to workers named in `delegation.share-request-with`.
+This evidence is inserted into worker context as JSON after CLI prompt
+processing and cannot grant tool authority.
+
+A resolver may declare a `result-check` for a local Git checkout workflow.
+The rule activates when the frozen string `property` equals `equals`. It names
+two additional frozen fields, `head` for the expected Git HEAD and `items` for
+an array of objects with unique `id` values. Only resolver-owned evidence can
+activate the check. The coordinator sees the item count. Workers with the
+sharing permission receive the entire array as evidence.
+
+With nonempty items, dispatch admits one `producer` task and one `verifier`
+task. Attempts retry on the same task occurrence. The rule's `verify-command`
+is the exact team-owned `command_exit` check with mode `success` for both
+tasks. Worker tools are scoped to the local checkout. The producer has
+file editing tools, the verifier has read tools, and both may use the
+optional exact read-only `inspect-command`.
+Direct worker invocation is rejected for an active result check, so the
+producer and verifier always run through the coordinated task lifecycle.
+Only ordinary checkout-bound workers are admitted, using configured recovery
+without reconciliation commands. Tool authorization applies to the effective
+arguments after any runtime rewriting.
+
+The verifier must cite the completed producer task with `evidence_from`.
+Its structured `results` array must contain one disposition per frozen item
+before a successful result is stored. A complete disposition outside
+`accepted-statuses` remains evidence and blocks acceptance. A disposition listed in
+`changed-statuses` requires a new Git-visible change after the producer starts
+from a clean tracked worktree and index. The writer cannot overwrite existing
+untracked files or write inside nested worktrees represented by opaque Git
+directory entries. Hufu checks the frozen input HEAD before allowing each
+scoped mutation and while observing the checkout. Filesystem identity also
+protects alternative spellings of existing untracked, ignored, and runtime
+control paths. Candidate capture checks the original untracked inventory.
+The writer's receipt records both checkout fingerprints and new Git-visible
+untracked paths.
+Both objective checks cover these paths. The verifier receives the bounded
+tracked patch and contents of the untracked paths as required evidence.
+Capture rejects raw tracked changes that have no path in the Git patch.
+When Git filtering changes a tracked file's bytes or Git classifies its change
+as binary, verification receives its actual working-tree text in
+`raw_tracked_files`. For binary-classified changes it also receives the original
+text at the frozen HEAD in `head_text`. Both versions must be readable as text.
+Its receipt records the evidence digest along with the same fingerprint and
+inventory. Acceptance
+uses the current invocation or canonically admitted receipts from the same
+resume lineage and input snapshot. Result-only recovery reuses the original
+observation. Hufu compares the current checkout when it accepts the result.
+While this rule is active, checkout-backed evidence is the team acceptance gate.
+An empty item array is accepted after validating the checkout, without dispatch.
+
 ## Runtime environment
 
 Hufu adds invocation identity to the adapter environment when available:

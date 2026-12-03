@@ -134,6 +134,11 @@ func TestBashRuntimeWorkflowAllowsOnlyCanonicalBoundedCommand(t *testing.T) {
 	if err != nil || resp.IsError || !strings.Contains(resp.Content, "bounded") {
 		t.Fatalf("canonical bounded command response=%+v err=%v, want successful bounded output", resp, err)
 	}
+	withoutProjectEnv := context.WithValue(ctx, WorkflowBoundedBashKey, WorkflowBoundedBash{Command: "printf bounded", SkipProjectEnv: true})
+	resp, err = executeBash(withoutProjectEnv, fantasy.ToolCall{Input: `{"command":"printf bounded"}`}, ToolConfig{Direnv: true})
+	if err != nil || resp.IsError || !strings.Contains(resp.Content, "bounded") {
+		t.Fatalf("configured inspector loaded the project env: %+v, %v", resp, err)
+	}
 
 	resp, err = executeBash(ctx, fantasy.ToolCall{Input: `{"command":"printf escaped"}`}, ToolConfig{})
 	if err != nil || !resp.IsError || !strings.Contains(resp.Content, "disabled in this runtime workflow") {

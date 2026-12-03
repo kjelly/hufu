@@ -459,6 +459,16 @@ func (t *policyGatedTool) Run(ctx context.Context, call fantasy.ToolCall) (respo
 		effectiveInput = transformedInput
 	}
 	call.Input = effectiveInput
+	if !runInputWorkerToolAllowed(ctx, t.Info().Name, call.Input) {
+		const denial = "the frozen input permits local file tools and the configured checkout inspection only; writes require Git-visible candidate paths and cannot overwrite pre-existing untracked files"
+		tools.ReportToolExecutionDisposition(ctx, tools.ToolExecutionDisposition{
+			Kind: "policy_denied", ReasonCode: "run_input_tool_scope_denied",
+			ToolName: t.Info().Name, ToolCallID: call.ID, Executed: false,
+		})
+		t.coordinator.setToolPolicyVerdict(call.ID, "denied")
+		sequence.markFailedAt(reservedSlot, t.Info().Name, denial)
+		return fantasy.NewTextErrorResponse(denial), nil
+	}
 
 	// Execution discipline (docs/architecture/decision-runtime.md §29-§32).
 	// Both checks are no-ops unless the task armed a discipline, which only

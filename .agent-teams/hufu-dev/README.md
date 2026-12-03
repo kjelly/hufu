@@ -2,6 +2,26 @@
 
 hufu-dev 由兩位唯讀 specialist、一位 implementation writer 與一位唯讀 verifier 組成。四個 worker 必須依各自的 result-contract 提交 structured_payload；schema 合法性只保證欄位形狀，不證明命令曾執行。完成仍受 canonical status、獨立 verifier 與 blocking test/vet/lint acceptance 約束。
 
+## 修正 PR 的 review 意見
+
+在你信任、且已 checkout 到 PR 最新 HEAD 的 Git 工作樹根目錄執行。啟動修正前，追蹤檔和暫存區須乾淨。
+Hufu 會保留原有的未追蹤檔案。
+使用可信的團隊定義、Hufu 和 Git 設定，
+並準備已登入的 `gh`、Git 和 mise。把 `123` 換成 PR 編號，也可以貼上 GitHub PR 網址。
+
+```bash
+hufu run --team hufu-dev --new "修正 kjelly/hufu#123 的 review 意見"
+```
+
+Hufu 會核對本地 HEAD，讀取未解決的行內討論與已提交的 review 內文，並將確認需要的
+改動留在工作目錄。獨立 verifier 會根據 Git 差異、新增檔案的內容及 Git 轉換前的文字逐項檢查。
+可用 `git diff HEAD` 檢視差異，並以 `git status --short` 查看新增檔案。
+發布前由操作者執行 `mise run test`、`mise run vet` 和 `mise run lint`，並決定是否提交、推送及回覆 GitHub 討論。
+
+目前支援 `kjelly/hufu` 自家分支上仍開啟的 PR。建議用專用工作目錄避免混入其他修改。
+本地 HEAD 不符、GitHub 取證期間 PR 版本變動，或 review 資料讀取不完整時，
+Hufu 會在修正前回報原因。工作目錄須能載入包含此功能的 `hufu-dev` 團隊定義。
+
 ## Context artifacts：離線 fixture 的範圍
 
 Bundled team.yaml 沒有啟用 context-artifacts。以下是臨時 team copy 可使用的完整測試政策，不是預設配置變更或上線指令：

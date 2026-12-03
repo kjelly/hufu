@@ -174,6 +174,7 @@ type VerificationResult struct {
 	Overturned           bool                        `json:"overturned,omitempty"`
 	OverturnReason       string                      `json:"overturn_reason,omitempty"`
 	Fingerprint          string                      `json:"fingerprint,omitempty"`
+	ProjectFingerprint   string                      `json:"project_fingerprint,omitempty"`
 	EvaluatedAt          time.Time                   `json:"evaluated_at,omitempty"`
 	Spec                 *VerificationSpec           `json:"spec,omitempty"`
 	TaskOutputAssertions []TaskOutputAssertionResult `json:"task_output_assertions,omitempty"`
@@ -1872,6 +1873,7 @@ func cloneExecutionReceipt(receipt *ExecutionReceipt) ExecutionReceipt {
 	copyR := *receipt
 	copyR.ResultCollection = cloneResultCollectionCheckpoint(receipt.ResultCollection)
 	copyR.BoundInputs = cloneStringMap(receipt.BoundInputs)
+	copyR.InputCheckoutAddedPaths = slices.Clone(receipt.InputCheckoutAddedPaths)
 	if receipt.ExitCode != nil {
 		exitCode := *receipt.ExitCode
 		copyR.ExitCode = &exitCode

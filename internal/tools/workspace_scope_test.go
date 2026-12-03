@@ -4,6 +4,7 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -81,6 +82,113 @@ func TestCfgWithMergedPathsIntersectsConfiguredRuntimeAndTaskScopes(t *testing.T
 	})
 	if got := cfgWithMergedPaths(cfg, disjoint); got.TaskPathScopeError == nil {
 		t.Fatal("disjoint runtime write ceiling was accepted")
+	}
+}
+
+func TestSearchToolsEnforceBoundedTaskReads(t *testing.T) {
+	parent := t.TempDir()
+	t.Chdir(parent)
+	checkout, sibling := filepath.Join(parent, "checkout"), filepath.Join(parent, "sibling")
+	for path, body := range map[string]string{
+		filepath.Join(checkout, "inside.txt"): "search-token inside\n",
+		filepath.Join(sibling, "outside.txt"): "search-token outside\n",
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	alias := filepath.Join(checkout, "alias")
+	if err := os.Symlink(sibling, alias); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(parent, "rg.conf")
+	if err := os.WriteFile(config, []byte("--follow\n--glob=!inside.txt\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("RIPGREP_CONFIG_PATH", config)
+	scope := AgentTaskPathScope{ReadPaths: []string{checkout + string(filepath.Separator)}, ReadBounded: true, Digest: "search-scope"}
+	ctx := SetToolsAllowed(t.Context(), []string{"grep", "glob", "ls"})
+	consent := NewPathConsent()
+	consent.remembered = []string{sibling}
+	for _, tt := range []struct {
+		name, pattern string
+		build         func(...ToolOption) fantasy.AgentTool
+	}{
+		{"grep", "search-token", NewGrepTool},
+		{"glob", "**/*.txt", NewGlobTool},
+		{"ls", "", NewLsTool},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, tc := range []struct {
+				name, workDir, path string
+				bounded             AgentTaskPathScope
+				deny                bool
+			}{
+				{"default checkout", checkout, "", scope, false},
+				{"explicit checkout", parent, "checkout", scope, false},
+				{"default outside", parent, "", scope, true},
+				{"explicit outside", checkout, sibling, scope, true},
+				{"relative escape", checkout, "../sibling", scope, true},
+				{"symlink escape", checkout, alias, scope, true},
+				{"invalid scope", checkout, "", AgentTaskPathScope{ReadPaths: scope.ReadPaths, ReadBounded: true}, true},
+				{"exact path cannot grant directory search", checkout, "", AgentTaskPathScope{ReadPaths: []string{checkout}, ReadBounded: true, Digest: "exact"}, true},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					tool := tt.build(WithWorkDir(tc.workDir), WithAllowedPaths([]string{parent}), WithPathConsent(consent))
+					input, err := json.Marshal(map[string]string{"path": tc.path, "pattern": tt.pattern})
+					if err != nil {
+						t.Fatal(err)
+					}
+					task := context.WithValue(ctx, AgentTaskPathScopeKey, tc.bounded)
+					response, err := tool.Run(task, fantasy.ToolCall{Name: tt.name, Input: string(input)})
+					if err != nil || response.IsError != tc.deny || strings.Contains(response.Content, "outside.txt") ||
+						(!tc.deny && !strings.Contains(response.Content, "inside.txt")) {
+						t.Fatalf("response = %#v, err = %v", response, err)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestScopedGrepCanonicalizesNativeCandidates(t *testing.T) {
+	root := t.TempDir()
+	inside := filepath.Join(root, "inside.txt")
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	for _, path := range []string{inside, outside} {
+		if err := os.WriteFile(path, []byte("search-token"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	good, bad := filepath.Join(root, "good.txt"), filepath.Join(root, "bad.txt")
+	if err := os.Symlink(inside, good); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, bad); err != nil {
+		t.Fatal(err)
+	}
+	paths := filterNativeCandidates([][]byte{[]byte(good), []byte(bad)}, root, &ArtifactPathPolicy{})
+	if len(paths) != 1 || paths[0] != inside {
+		t.Fatalf("authorized native operands = %q", paths)
+	}
+}
+
+func TestArtifactPathPolicyMatchesCaseAndUnicodeAliases(t *testing.T) {
+	root := t.TempDir()
+	policy := &ArtifactPathPolicy{
+		BlockedPaths:            []string{filepath.Join(root, ".git"), filepath.Join(root, "Caf\u00e9")},
+		MatchBlockedPathAliases: true,
+	}
+	for _, path := range []string{".GiT/config", "cafe\u0301/runtime.sqlite"} {
+		if !isArtifactPathBlocked(filepath.Join(root, path), policy) {
+			t.Errorf("blocked descendant spelling admitted: %s", path)
+		}
+	}
+	if isArtifactPathBlocked(filepath.Join(root, ".git-example"), policy) {
+		t.Fatal("an adjacent path with a shared prefix was incorrectly blocked")
 	}
 }
 
