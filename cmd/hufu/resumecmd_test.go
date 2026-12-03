@@ -231,6 +231,10 @@ func TestResumeRecoveryAssessmentKeepsAuthorizedProgressSeparate(t *testing.T) {
 	if before["additional_turns"] != float64(1) {
 		t.Fatalf("initial assessment additional turns = %v, want 1", before["additional_turns"])
 	}
+	originalCheckpoint, ok := before["checkpoint"].(map[string]any)
+	if !ok || originalCheckpoint["revision"] != float64(5) || originalCheckpoint["turn_limit"] != float64(2) {
+		t.Fatalf("original checkpoint = %+v, want revision 5 and turn limit 2", before["checkpoint"])
+	}
 
 	for _, tc := range []struct {
 		name      string
@@ -244,6 +248,9 @@ func TestResumeRecoveryAssessmentKeepsAuthorizedProgressSeparate(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			assessment.AuthorizedCheckpoint = &team.ResultCollectionCheckpoint{Revision: tc.revision, TurnsUsed: tc.used, TurnLimit: 3}
 			after := render(t)
+			if _, ok := after["grant"]; ok {
+				t.Fatal("authorized preview includes the legacy grant envelope")
+			}
 			progress, ok := after["authorized_progress"].(map[string]any)
 			if !ok {
 				t.Fatal("authorized preview is missing progress")
@@ -252,7 +259,8 @@ func TestResumeRecoveryAssessmentKeepsAuthorizedProgressSeparate(t *testing.T) {
 				t.Fatal("authorized progress includes additional_turns")
 			}
 			checkpoint, ok := progress["checkpoint"].(map[string]any)
-			if !ok || checkpoint["revision"] != float64(tc.revision) || progress["turns_used"] != float64(tc.used) ||
+			if !ok || checkpoint["revision"] != float64(tc.revision) || checkpoint["turn_limit"] != float64(3) ||
+				progress["turns_used"] != float64(tc.used) ||
 				progress["remaining_turns"] != float64(tc.remaining) {
 				t.Fatalf("authorized progress = %+v", progress)
 			}
