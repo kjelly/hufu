@@ -35,19 +35,19 @@ hufu run --team hufu-pr --new --input 'pr.target={"action":"triage_ci","reposito
 ```
 
 For a dual-model code review, supply two distinct backend-qualified targets
-through the typed `pr.review-models` input. Register both targets in the
+with tool-calling support through the typed `pr.review-models` input. Register both targets in the
 `model-list` in your Hufu configuration so they are admitted when the run
 starts.
 
 ```yaml
 model-list:
   - id: ollama/qwen3:8b
-  - id: ollama/gemma3:12b
+  - id: ollama/llama3.1:8b
 ```
 
 ```bash
 hufu run --team hufu-pr --new \
-  --input 'pr.review-models=["ollama/qwen3:8b","ollama/gemma3:12b"]' \
+  --input 'pr.review-models=["ollama/qwen3:8b","ollama/llama3.1:8b"]' \
   'Review kjelly/hufu#51'
 ```
 
