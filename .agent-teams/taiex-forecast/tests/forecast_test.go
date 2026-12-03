@@ -3,10 +3,13 @@ package taiexforecast_test
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"text/template"
+	"time"
 
 	"github.com/kjelly/hufu/internal/team"
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -52,6 +55,11 @@ func TestResearchMarketDatesUseISODates(t *testing.T) {
 		{name: "calendar date", kind: "calendar", day: "2026-12-03"},
 		{name: "baseline prose date", kind: "baseline", day: "last friday", wantInvalid: true},
 		{name: "calendar timestamp", kind: "calendar", day: "2026-12-03T09:00:00+08:00", wantInvalid: true},
+		{name: "baseline impossible date", kind: "baseline", day: "2026-99-99", wantInvalid: true},
+		{name: "calendar impossible date", kind: "calendar", day: "2026-13-01", wantInvalid: true},
+		{name: "calendar day past month end", kind: "calendar", day: "2026-04-31", wantInvalid: true},
+		{name: "baseline non-leap february 29", kind: "baseline", day: "2026-02-29", wantInvalid: true},
+		{name: "baseline leap day", kind: "baseline", day: "2028-02-29"},
 		{name: "news timestamp", kind: "news", day: "2026-12-02T15:00:00+08:00"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -92,6 +100,10 @@ func TestForecastRequiresAcceptedNewsAndMarketEvidence(t *testing.T) {
 		{name: "unverified close", news: "verified", calendar: "verified", baseline: "unverified", status: "forecast", category: "漲", wantInvalid: true},
 		{name: "evidence gap", news: "unverified", calendar: "verified", baseline: "verified", status: "insufficient_evidence"},
 		{name: "cutoff must be an RFC 3339 Taipei time", news: "verified", calendar: "verified", baseline: "verified", status: "forecast", category: "漲", cutoff: "garbage+08:00", wantInvalid: true},
+		{name: "cutoff with impossible date and time", news: "verified", calendar: "verified", baseline: "verified", status: "forecast", category: "漲", cutoff: "2026-99-99T99:99:99+08:00", wantInvalid: true},
+		{name: "cutoff day past month end", news: "verified", calendar: "verified", baseline: "verified", status: "forecast", category: "漲", cutoff: "2026-02-30T17:00:00+08:00", wantInvalid: true},
+		{name: "cutoff hour 24", news: "verified", calendar: "verified", baseline: "verified", status: "forecast", category: "漲", cutoff: "2026-12-02T24:00:00+08:00", wantInvalid: true},
+		{name: "cutoff with fractional seconds", news: "verified", calendar: "verified", baseline: "verified", status: "forecast", category: "漲", cutoff: "2026-12-02T17:00:00.5+08:00"},
 		{name: "evidence gap cannot publish a category", news: "unverified", calendar: "verified", baseline: "verified", status: "insufficient_evidence", category: "漲", wantInvalid: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -143,5 +155,52 @@ func TestForecastRequiresAcceptedNewsAndMarketEvidence(t *testing.T) {
 				t.Fatalf("report promoted unverified evidence: %s", text)
 			}
 		})
+	}
+}
+
+// TestDatePatternsMatchCalendar checks the market-date and cutoff patterns
+// against Go's calendar for every year, month and day digit pair in a range
+// that spans the Gregorian century rules, because the runtime does not assert
+// JSON Schema "format" and the patterns are the only date check.
+func TestDatePatternsMatchCalendar(t *testing.T) {
+	_, research := compileSchema(t, "schemas/research-v1.json")
+	_, forecast := compileSchema(t, "schemas/forecast-v1.json")
+	finding := research["$defs"].(map[string]any)["finding"].(map[string]any)
+	marketDate := finding["allOf"].([]any)[0].(map[string]any)["then"].(map[string]any)["properties"].(map[string]any)["date_or_time"].(map[string]any)
+	cutoff := forecast["properties"].(map[string]any)["cutoff"].(map[string]any)
+	datePattern := regexp.MustCompile(marketDate["pattern"].(string))
+	cutoffPattern := regexp.MustCompile(cutoff["pattern"].(string))
+
+	for year := 1896; year <= 2404; year++ {
+		for month := 0; month <= 13; month++ {
+			for day := 0; day <= 32; day++ {
+				value := fmt.Sprintf("%04d-%02d-%02d", year, month, day)
+				_, err := time.Parse(time.DateOnly, value)
+				if got, want := datePattern.MatchString(value), err == nil; got != want {
+					t.Fatalf("market date %s: pattern match = %t, calendar valid = %t", value, got, want)
+				}
+				stamp := value + "T17:00:00+08:00"
+				if got, want := cutoffPattern.MatchString(stamp), err == nil; got != want {
+					t.Fatalf("cutoff %s: pattern match = %t, calendar valid = %t", stamp, got, want)
+				}
+			}
+		}
+	}
+	for _, test := range []struct {
+		clock string
+		want  bool
+	}{
+		{clock: "00:00:00", want: true},
+		{clock: "23:59:59", want: true},
+		{clock: "09:30:00.125", want: true},
+		{clock: "24:00:00"},
+		{clock: "23:60:00"},
+		{clock: "23:59:60"},
+		{clock: "9:30:00"},
+	} {
+		stamp := "2026-12-02T" + test.clock + "+08:00"
+		if got := cutoffPattern.MatchString(stamp); got != test.want {
+			t.Errorf("cutoff %s: pattern match = %t, want %t", stamp, got, test.want)
+		}
 	}
 }
