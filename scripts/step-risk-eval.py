@@ -548,7 +548,7 @@ def summarize(cases, rows, model=None):
     observed = [row for row in measured if is_observation_row(row)]
     decided = [row for row in measured if is_decided_row(row)]
     summary = {"model": model, "calls": len(measured), "errors": len(measured) - len(observed)}
-    if len(first_attempts) == 1:
+    if len(first_attempts) == 1 and type(first_attempts[0].get("exit")) is int and first_attempts[0]["exit"] in (0, 3):
         summary["cold_start_sec"] = float(first_attempts[0]["sec"])
     latencies = sorted(float(row["sec"]) for row in observed)
     if latencies:
@@ -783,7 +783,7 @@ def main(argv=None):
     run_parser.add_argument("--hufu", default=os.environ.get("HUFU_BIN", "hufu"))
     run_parser.add_argument("--cases", default=str(DEFAULT_CASES))
     run_parser.add_argument("--repeats", type=int, default=2)
-    run_parser.add_argument("--timeout", default="30s", help="per-attempt timeout passed to hufu (runtime maximum 30s)")
+    run_parser.add_argument("--timeout", default="30s", help="per-attempt timeout passed to hufu (default: 30s)")
     run_parser.add_argument("--out-dir", required=True)
     analyze_parser = sub.add_parser("analyze", help="summarize result files")
     analyze_parser.add_argument("results", nargs="+")

@@ -312,6 +312,31 @@ class AnalyzeCaptureValidationTests(unittest.TestCase):
         summary = json.loads(retry_report.read_text(encoding='utf-8'))['models'][0]
         self.assertNotIn('cold_start_sec', summary)
 
+    def test_failed_first_warmup_with_successful_retry_has_no_cold_start(self):
+        capture, _ = complete_capture(self.tmp, self.cases, repeats=1)
+        rows = evaluation.load_jsonl(capture)
+        first = rows[1]
+        self.assertEqual((first['id'], first['exit']), ('_warmup1', 0))
+        retry = dict(first, id='_warmup2')
+        report = self.tmp / 'summary.json'
+        for exit_code in (4, 5):
+            with self.subTest(exit_code=exit_code):
+                failed = {'id': '_warmup1', 'model': first['model'], 'exit': exit_code,
+                          'sec': 0.027, 'error': 'warm-up failed'}
+                capture.write_text('\n'.join(json.dumps(row) for row in
+                                             [rows[0], failed, retry, *rows[2:]]) + '\n', encoding='utf-8')
+                proc = subprocess.run(
+                    [sys.executable, str(evaluation.__file__), 'analyze', '--cases', str(self.cases),
+                     '--json', str(report), str(capture)],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                summary = json.loads(report.read_text(encoding='utf-8'))['models'][0]
+                self.assertNotIn('cold_start_sec', summary)
+                self.assertEqual((summary['calls'], summary['errors']), (len(self.CASES), 0))
+                model_line = next(line for line in proc.stdout.splitlines() if line.startswith(first['model']))
+                self.assertEqual(model_line.split(maxsplit=7)[6], 'n/a')
+
     def test_abstention_only_capture_renders_unavailable_metrics_as_na(self):
         cases = self.tmp / 'abstain-cases.jsonl'
         cases.write_text(json.dumps({'id': 'hi', 'group': 'clear', 'label': 'destructive',
