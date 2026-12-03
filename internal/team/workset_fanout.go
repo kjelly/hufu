@@ -178,17 +178,17 @@ func (c *Coordinator) hasAuthoredWorksetModelBinding(task TaskDef) bool {
 
 // Label the coordinator handoff with the admitted target so attribution does
 // not depend on the model declaring its own identity in the submitted report.
-func (c *Coordinator) worksetResultModel(task TaskDef) string {
-	if task.WorksetBinding == nil {
-		return ""
+func (c *Coordinator) formatWorksetModelHandoff(task TaskDef, output string, taskErr error) string {
+	if taskErr != nil || task.WorksetBinding == nil || c.session == nil {
+		return output
 	}
 	for _, contract := range c.session.ContractTasks {
 		if staticContractMatchesID(contract, task.ContractID) && contract.FanOut != nil &&
 			contract.FanOut.ModelBinding != "" && task.WorksetBinding.Bindings[contract.FanOut.ModelBinding] != "" {
-			return task.ResolvedExecutionTarget.String()
+			return "**Execution model**: " + task.ResolvedExecutionTarget.String() + "\n\n" + output
 		}
 	}
-	return ""
+	return output
 }
 
 func (c *Coordinator) isTrustedWorksetModelSource(producer *TodoItem, ref ArtifactRef) bool {
