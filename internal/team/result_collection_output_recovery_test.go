@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -299,6 +300,10 @@ func TestResultCollectionRecoversOutputExhaustionWithoutWorkerReplay(t *testing.
 					t.Fatal(err)
 				}
 				if tc.restartAfter == "lost" {
+					finalizeOrdinaryResume(t, c, id)
+					if CollectionOutputRepairLimit(c.todoItemByID(id)) != increased || calls.Load() != initialCalls {
+						t.Fatal("ordinary resume settled or replayed the reserved correction")
+					}
 					c.finalizeRemainingTasks(context.Canceled)
 					if CollectionOutputRepairLimit(c.todoItemByID(id)) != increased {
 						t.Fatal("run cancellation discarded the reserved correction before it was settled")
@@ -326,11 +331,18 @@ func TestResultCollectionRecoversOutputExhaustionWithoutWorkerReplay(t *testing.
 					CollectionOutputRepairLimit(c.todoItemByID(id)) != increased || calls.Load() != initialCalls {
 					t.Fatalf("cancellation stranded the authorized correction: %v", err)
 				}
-				for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+				finalizeOrdinaryResume(t, c, id)
+				if CollectionOutputRepairLimit(c.todoItemByID(id)) != increased || calls.Load() != initialCalls {
+					t.Fatal("ordinary resume completion stranded the authorized correction")
+				}
+				for _, cause := range []error{context.Canceled, context.DeadlineExceeded, ErrInvocationStalled, errors.New("coordinator failed")} {
 					c.finalizeRemainingTasks(cause)
 					if CollectionOutputRepairLimit(c.todoItemByID(id)) != increased || calls.Load() != initialCalls {
 						t.Fatalf("run termination (%v) stranded the authorized correction", cause)
 					}
+				}
+				if err := c.terminalizeEmergencyInterruptedTasks(); err != nil || CollectionOutputRepairLimit(c.todoItemByID(id)) != increased {
+					t.Fatalf("forced interruption stranded the authorized correction: %v", err)
 				}
 			}
 			worker := scriptWorker(textTurn("must not repeat saved work"))
@@ -369,6 +381,24 @@ func TestResultCollectionRecoversOutputExhaustionWithoutWorkerReplay(t *testing.
 				t.Fatalf("recovered claims were not accepted: %v", err)
 			}
 		})
+	}
+}
+
+// An ordinary resume cannot continue an authorized correction. Its normal
+// completion must leave the grant for the explicit repair.
+func finalizeOrdinaryResume(t *testing.T, c *Coordinator, id string) {
+	t.Helper()
+	if _, err := c.ResumeInterruptedTasks(WithSessionResume(t.Context())); err == nil {
+		t.Fatal("ordinary resume continued the authorized correction")
+	}
+	c.finalizeNormalCompletion()
+	if item := c.todoItemByID(id); item.Status == TaskError || item.Status == TaskBlocked {
+		t.Fatalf("ordinary resume finalized the authorized correction as %s", item.Status)
+	}
+	unresolved := UnresolvedTaskReferences(c.taskTracker.TodoList().Items())
+	outcome := EvaluateRunOutcome(RunEvaluationInput{UnresolvedTasks: unresolved})
+	if !slices.ContainsFunc(unresolved, func(ref TaskReference) bool { return ref.ID == id }) || IsRunOutcomeSuccess(outcome.Outcome) {
+		t.Fatalf("retained correction left the run %s with unresolved %+v", outcome.Outcome, unresolved)
 	}
 }
 

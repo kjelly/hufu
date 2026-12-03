@@ -781,6 +781,10 @@ func (c *Coordinator) terminalizeEmergencyInterruptedTasks() error {
 		}
 		switch item.Status {
 		case TaskInProgress, TaskPaused, TaskVerifying, TaskProtocolIncomplete:
+			if CollectionOutputRepairLimit(item) != 0 {
+				// The same explicit repair continues an interrupted grant.
+				continue
+			}
 			if err := c.PersistFailureWithClassAndStatusError(item.Agent, item.Desc, item.ID, detail, RetryNone, FailureCancelled, TaskError); err != nil {
 				transitionErr = errors.Join(transitionErr, err)
 				continue

@@ -1438,9 +1438,11 @@ output-token delta equals the limit in its sealed request. The original work
 and sources must still verify. In a failed workflow, the correction is compiled
 for the task's admitted phase and the workflow stays closed until the result is
 accepted. After interruption, including run cancellation, use the same task and
-output limit to continue the grant. Reservation spends the turn before the
-provider call. A saved response can continue through admission and verification
-without another collector call. A lost response does not refund the turn; the
+output limit to continue the grant. An ordinary resume cannot continue it and
+leaves the task unresolved with the grant intact, so that run cannot succeed.
+Reservation spends the turn before the provider call. A saved response can
+continue through admission and verification without another collector call.
+A lost response does not refund the turn; the
 same explicit repair records the task as blocked without another provider call.
 
 This recovery path excludes isolated and fanout work, and cannot change policy,
