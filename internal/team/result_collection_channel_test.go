@@ -139,16 +139,19 @@ func TestResultCollectionResponseChannelsPreserveAdmissionAndBudget(t *testing.T
 
 func TestResultCollectionDistinguishesOutputLimitFromInvalidClaims(t *testing.T) {
 	for _, test := range []struct {
-		name     string
-		body     string
-		finish   string
-		reason   RepairFailureReason
-		corrects bool
-		calls    int32
+		name        string
+		body        string
+		finish      string
+		providerCap bool
+		reason      RepairFailureReason
+		corrects    bool
+		calls       int32
 	}{
 		{name: "empty at limit", finish: "length", reason: repairFailureCollectionOutputLimit, calls: 2},
 		{name: "partial at limit", body: `{"status":"success","summary":"saved`, finish: "length", reason: repairFailureCollectionOutputLimit, calls: 2},
 		{name: "ordinary correction after capped response", finish: "length", corrects: true, calls: 2},
+		{name: "provider default keeps ordinary reason", finish: "length", providerCap: true, reason: RepairFailureInvalidSchema, calls: 2},
+		{name: "provider default keeps correction", finish: "length", providerCap: true, corrects: true, calls: 2},
 		{name: "partial without limit", body: `{"status":"success","summary":"saved`, finish: "stop", reason: RepairFailureInvalidSchema, calls: 2},
 		{name: "complete invalid at limit", body: `{"status":"invented"}`, finish: "length", reason: RepairFailureInvalidSchema, calls: 2},
 		{name: "complete valid at limit", body: `{"status":"success","summary":"saved report"}`, finish: "length", calls: 1},
@@ -159,6 +162,16 @@ func TestResultCollectionDistinguishesOutputLimitFromInvalidClaims(t *testing.T)
 				if r.URL.Path != "/v1/chat/completions" {
 					_, _ = fmt.Fprint(w, `{"model":"test","parameters":"num_ctx 131072","capabilities":["completion","tools"]}`)
 					return
+				}
+				var request struct {
+					MaxTokens *int `json:"max_tokens"`
+				}
+				if err := json.UnmarshalRead(r.Body, &request); err != nil {
+					t.Error(err)
+					return
+				}
+				if (request.MaxTokens == nil) != test.providerCap {
+					t.Errorf("collector request max_tokens = %v, provider default = %t", request.MaxTokens, test.providerCap)
 				}
 				body, finish := test.body, test.finish
 				if calls.Add(1) == 2 && test.corrects {
@@ -171,6 +184,9 @@ func TestResultCollectionDistinguishesOutputLimitFromInvalidClaims(t *testing.T)
 			t.Cleanup(server.Close)
 			c, item, ctx, receipt := resultCollectionProviderFixture(t, server.URL+"/v1", true, func(c *Coordinator) {
 				c.session.Config.CollectorResponseChannel = agent.CollectorResponseTextJSON
+				if !test.providerCap {
+					c.session.Agents["worker"].Generation.MaxTokens = "32768"
+				}
 			})
 			worker := scriptWorker(textTurn("must not repeat work"))
 			c.workerAgentOverride = worker

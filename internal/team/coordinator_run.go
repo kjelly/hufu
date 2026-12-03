@@ -2013,6 +2013,11 @@ func (c *Coordinator) finalizeRemainingTasks(causes ...error) {
 	for _, item := range items {
 		switch item.Status {
 		case TaskInProgress, TaskPaused, TaskVerifying, TaskProtocolIncomplete:
+			if (cancelled || errors.Is(cause, context.DeadlineExceeded)) && CollectionOutputRepairLimit(item) != 0 {
+				// An interrupted collector correction keeps its grant and any
+				// sealed response for the same explicit repair to continue.
+				continue
+			}
 			failureClass := FailureExecution
 			if cancelled {
 				failureClass = FailureCancelled

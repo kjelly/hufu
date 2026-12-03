@@ -239,6 +239,13 @@ func (c *Coordinator) prepareCollectionInvocation(ctx context.Context, def *agen
 	if channel == agent.CollectorResponseTextJSON {
 		collector.System = resultCollectorTextSystem
 	}
+	if c.phaseWorkflow != nil && c.phaseWorkflow.Enabled() && c.phaseWorkflow.State() == PhaseFailed {
+		// A result-only correction is compiled for its admitted task. The failed
+		// workflow stays closed until that result is accepted.
+		metadata, _ := invocationMetadataFromContext(ctx)
+		metadata.Phase = taskContextPhase(taskDefFromTodoItem(c.todoItemByID(checkpoint.TaskID)))
+		ctx = withInvocationMetadata(ctx, metadata)
+	}
 	prompt, manifest, err := c.compileAuxiliaryPrompt(ctx, "result_collection", rawPrompt, true)
 	if err != nil {
 		return nil, nil, err

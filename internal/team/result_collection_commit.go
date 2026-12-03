@@ -165,7 +165,7 @@ func (c *Coordinator) prepareCollectionClaims(ctx context.Context, expected *Res
 		if expected.TurnsUsed < expected.TurnLimit {
 			return nil, err
 		}
-		return nil, classifyCollectionClaimsError(response, err)
+		return nil, c.classifyCollectionClaimsError(ctx, expected, response, err)
 	}
 	var normalization *resultNormalization
 	if ref != nil && ref.Normalizer != "" && hasNormalizerDraft(modelNormalizerDraft(input)) {
@@ -194,13 +194,18 @@ func (c *Coordinator) prepareCollectionClaims(ctx context.Context, expected *Res
 	return next, nil
 }
 
-func classifyCollectionClaimsError(response *resultCollectionBlob, err error) error {
+// Report collection_output_limit only when higher-limit recovery can be
+// assessed. Other capped responses keep their ordinary rejection reason.
+func (c *Coordinator) classifyCollectionClaimsError(ctx context.Context, cp *ResultCollectionCheckpoint, response *resultCollectionBlob, err error) error {
 	if response.OutputLimited == nil || !*response.OutputLimited || !incompleteCollectionJSON(response.Data) {
 		return err
 	}
-	switch localResultRejectionReason(err) {
+	switch reason := localResultRejectionReason(err); reason {
 	case RepairFailureInvalidSchema, RepairFailureResultMissing:
-		return rejectLocalResult(repairFailureCollectionOutputLimit, errors.New(collectionOutputLimitDiagnostic))
+		if c.collectionOutputLimitRecoverable(ctx, cp, response) {
+			return rejectLocalResult(repairFailureCollectionOutputLimit, errors.New(collectionOutputLimitDiagnostic))
+		}
+		return rejectLocalResult(reason, fmt.Errorf("%s: %w", collectionOutputLimitDiagnostic, err))
 	default:
 		return err
 	}

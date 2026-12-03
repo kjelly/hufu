@@ -114,6 +114,32 @@ func collectionOutputLimitHistory(events []RunEvent, cp *ResultCollectionCheckpo
 	return collectionOutputLimitProof{}, 0
 }
 
+// A provider default, a recovery-ineligible scope or an earlier grant cannot
+// use the higher-limit correction, so those responses keep ordinary handling.
+func (c *Coordinator) collectionOutputLimitRecoverable(ctx context.Context, cp *ResultCollectionCheckpoint, response *resultCollectionBlob) bool {
+	item := c.todoItemByID(cp.TaskID)
+	receipt := collectionReceipt(item, cp)
+	if item == nil || receipt == nil || response.ResponseRedacted || cp.TurnLimit != resultCollectionDefaultTurns ||
+		cp.LegacySubmission != nil || cp.ContractUpgrade != nil || cp.FanoutLeaf || item.WorkerWorkspace.isolated() ||
+		receipt.ExecutionWorldID != "" || len(item.ExecutionTopology) > 1 || len(collectionRepairGrants(receipt)) != 0 {
+		return false
+	}
+	request, err := c.collectionRestorationRequest(ctx, cp)
+	if err != nil || request.ResponseChannel != agent.CollectorResponseTextJSON {
+		return false
+	}
+	limit := frozenCollectionOutputLimit(request)
+	return limit > 0 && limit < maxResultRepairOutputTokens
+}
+
+func frozenCollectionOutputLimit(request frozenCollectionRequest) int {
+	limit, err := strconv.Atoi(request.Generation.MaxTokens)
+	if err != nil {
+		limit, _ = strconv.Atoi(request.TeamGeneration.MaxTokens)
+	}
+	return limit
+}
+
 func outputLimitRecoveryTurns(cp *ResultCollectionCheckpoint) (int, bool) {
 	if cp.State != ResultCollectionBlocked || cp.TurnLimit != resultCollectionDefaultTurns || cp.Response == nil ||
 		cp.Prepared != nil || cp.LegacySubmission != nil || cp.ContractUpgrade != nil {
@@ -146,10 +172,7 @@ func (c *Coordinator) assessCollectionOutputLimit(ctx context.Context, a *Result
 	if !check("output_limit_request", err) {
 		return true
 	}
-	original, err := strconv.Atoi(request.Generation.MaxTokens)
-	if err != nil {
-		original, _ = strconv.Atoi(request.TeamGeneration.MaxTokens)
-	}
+	original := frozenCollectionOutputLimit(request)
 	events, err := c.readActiveLineageEvents(ctx)
 	if !check("output_limit_lineage", err) {
 		return true

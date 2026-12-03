@@ -1426,13 +1426,18 @@ repairs retain the original target, settled verdicts and complete source payload
 source limitations remain in their source records and result summary.
 
 A text collector preserves the output-limit signal for incomplete JSON. It uses
-its ordinary format correction while a turn remains and reports
-`collection_output_limit` when that budget is spent. A complete JSON object goes
-through ordinary admission. Preview one higher-limit correction with
+its ordinary format correction while a turn remains. When that budget is spent,
+it reports `collection_output_limit` only if the sealed request has a configured
+output limit and the collection is eligible for this recovery. A provider
+default limit or an ineligible collection keeps its ordinary rejection reason.
+A complete JSON object goes through ordinary admission. Preview one
+higher-limit correction with
 `--repair-result <task-id> --repair-max-tokens <higher-limit> --dry-run`. Older
 checkpoints can also qualify when the incomplete final response's recorded
 output-token delta equals the limit in its sealed request. The original work
-and sources must still verify. After interruption, use the same task and
+and sources must still verify. In a failed workflow, the correction is compiled
+for the task's admitted phase and the workflow stays closed until the result is
+accepted. After interruption, including run cancellation, use the same task and
 output limit to continue the grant. Reservation spends the turn before the
 provider call. A saved response can continue through admission and verification
 without another collector call. A lost response does not refund the turn.
