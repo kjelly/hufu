@@ -377,9 +377,9 @@ func (c *Coordinator) ExecuteTasks(ctx context.Context, tasks []TaskDef) (_ stri
 		if resolveErr != nil {
 			c.report(c.newEvent("step").withMessage(fmt.Sprintf("warning: could not resolve agent %q: %v", t.Agent, resolveErr)))
 		} else if agentDef != nil {
-			overrideModel := c.selectTaskModel(t, agentDef)
-			if len(c.modelList) == 0 {
-				overrideModel = ""
+			overrideModel := t.worksetModel
+			if overrideModel == "" && len(c.modelList) > 0 {
+				overrideModel = c.selectTaskModel(t, agentDef)
 			}
 			resolvedModel = c.resolveAgentModel(agentDef, overrideModel)
 		} else {

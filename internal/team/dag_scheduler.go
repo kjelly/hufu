@@ -1039,6 +1039,7 @@ func (s *dagScheduler) runTask(ctx context.Context, td TaskDef, tid string, idx 
 			LogicalToolsetDigest: logicalToolsetDigest, ResourceScopeDigest: envelope.ResourceScopeDigest,
 		})
 	}
+	output = c.formatWorksetModelHandoff(td, output, err)
 	result := agentTaskResult{agentName: td.Agent, todoID: tid, task: desc, output: output, err: err, idx: idx}
 	if err == nil && td.PlanFirst && td.PlanID == "" {
 		c.pendingPlansMu.Lock()

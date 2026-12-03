@@ -34,6 +34,30 @@ over the prompt. The `action` values are
 hufu run --team hufu-pr --new --input 'pr.target={"action":"triage_ci","repository":"kjelly/hufu","number":51}' "Check CI failures for kjelly/hufu#51"
 ```
 
+For a dual-model code review, supply two distinct backend-qualified targets
+with tool-calling support through the typed `pr.review-models` input. Register both targets in the
+`model-list` in your Hufu configuration so they are admitted when the run
+starts.
+
+```yaml
+model-list:
+  - id: ollama/qwen3:8b
+  - id: ollama/llama3.1:8b
+```
+
+```bash
+hufu run --team hufu-pr --new \
+  --input 'pr.review-models=["ollama/qwen3:8b","ollama/llama3.1:8b"]' \
+  'Review kjelly/hufu#51'
+```
+
+The `reviewer` executes both passes concurrently against the same frozen PR
+evidence, subject to provider concurrency limits. Each pass must submit a
+valid evidence-backed report. The coordinator combines both reports and
+attributes findings to the models that raised them. A failed pass blocks
+completion. Omit this input to use the regular single-model review. Summaries,
+CI diagnosis and merge-readiness assessments use the regular model selection.
+
 | Action | Evidence |
 | --- | --- |
 | Summarize | PR title, author description, branch names and GitHub change totals |

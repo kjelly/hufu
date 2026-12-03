@@ -129,6 +129,16 @@ retry limits, remediation context, and recovery behavior still apply. Contract
 hashes and the execution policy snapshot pin the declarations and retry policy;
 changing them requires a new run rather than resuming an older policy.
 
+## Workset model binding
+
+A read-only static task contract can set `fan_out.model-binding` to the name
+of a string binding in its workset items. The source must be an artifact from
+a successful trusted-static Go action. An empty binding uses ordinary worker
+model selection. A nonempty binding must name a backend-qualified direct
+language-model target admitted in the run execution policy. The runtime
+freezes each item's resolved target in its task occurrence and applies normal
+concurrency limits. Use a worker with no execution route or `extra-models`.
+
 ## Dependency result view: configuration foundation
 
 `dependency-result-view` is static contract policy, available only with static

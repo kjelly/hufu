@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +13,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"charm.land/fantasy"
+	"github.com/kjelly/hufu/internal/config"
+	"github.com/kjelly/hufu/internal/tools"
 )
 
 func TestHufuPRResolvesCheckoutTargets(t *testing.T) {
@@ -77,7 +84,9 @@ func TestHufuPRResolvesCheckoutTargets(t *testing.T) {
 
 			if test.preview {
 				snapshot, err := c.previewRunInputs(t.Context(), test.prompt)
-				if err != nil || snapshot.Inputs[0].Source != RunInputSourceCLI {
+				if err != nil || !slices.ContainsFunc(snapshot.Inputs, func(input ResolvedRunInput) bool {
+					return input.Name == "pr.target" && input.Source == RunInputSourceCLI
+				}) {
 					t.Fatalf("preview = %#v, %v", snapshot, err)
 				}
 			} else {
@@ -189,12 +198,16 @@ func assertPRLookupEvidence(t *testing.T, c *Coordinator, repo, logPath string) 
 	if err := ValidateRunInputSnapshot(snapshot); err != nil {
 		t.Fatal(err)
 	}
-	input := snapshot.Inputs[0]
+	index := slices.IndexFunc(snapshot.Inputs, func(input ResolvedRunInput) bool { return input.Name == "pr.target" })
+	if index < 0 {
+		t.Fatal("missing pr.target input")
+	}
+	input := snapshot.Inputs[index]
 	want := fmt.Sprintf(`{"action":"review","number":62,"repository":"%s"}`, repo)
 	if string(input.CanonicalValue) != want {
 		t.Fatalf("frozen input = %s, want %s", input.CanonicalValue, want)
 	}
-	index := slices.IndexFunc(c.session.ContractTasks, func(task TaskDef) bool { return task.ID == "fetch-pr" })
+	index = slices.IndexFunc(c.session.ContractTasks, func(task TaskDef) bool { return task.ID == "fetch-pr" })
 	if index < 0 {
 		t.Fatal("missing fetch-pr contract")
 	}
@@ -229,4 +242,166 @@ type prLookupModel func(context.Context, SemanticRunInputRequest) (json.RawMessa
 
 func (m prLookupModel) Resolve(ctx context.Context, request SemanticRunInputRequest) (json.RawMessage, error) {
 	return m(ctx, request)
+}
+
+func TestHufuPRReviewsOneSnapshotConcurrentlyWithTwoModels(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture GitHub CLI uses a POSIX shell")
+	}
+	checkout, logPath := fakePRLookupCheckout(t, nil)
+	_, source, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller failed")
+	}
+	session, err := LoadTeam(filepath.Join(filepath.Dir(source), "..", "..", ".agent-teams", "hufu-pr"), nil, nil, DefaultProviderRegistry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session.Workspace = t.TempDir()
+	if err := session.SetCompatibilityWorkspaceScope(checkout); err != nil {
+		t.Fatal(err)
+	}
+	session.Config.WorkerModel = "ollama/primary"
+	session.Config.CoordinatorModel = "ollama/primary"
+	session.Config.Generation.ContextWindow = 131072
+	collected := make(chan string, 8)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			_, _ = fmt.Fprint(w, `{"parameters":"num_ctx 131072","capabilities":["completion","tools"]}`)
+			return
+		}
+		var request struct {
+			Model    string `json:"model"`
+			Messages any    `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			http.Error(w, "invalid request", http.StatusBadRequest)
+			return
+		}
+		if !strings.Contains(fmt.Sprint(request.Messages), resultCollectorTextSystem) {
+			t.Error("expected the data-only collector")
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+			return
+		}
+		collected <- request.Model
+		report := fmt.Sprintf(`{"status":"success","summary":%q,"structured_payload":{"report":%q,"findings":[],"limitations":[]}}`, request.Model+" reviewed", request.Model+" report")
+		writeNativeRepairStream(t, w, map[string]any{"content": report}, "stop", request.Model)
+	}))
+	t.Cleanup(server.Close)
+
+	modelsInPolicy := []config.ModelEntry{{ID: "ollama/primary"}, {ID: "ollama/secondary"}}
+	c, err := NewCoordinator(session, server.URL+"/v1", "", nil, modelsInPolicy, RoleModels{}, session.Config.MaxConcurrent, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	c.providerBoundaryStart = func(context.Context, string) error { return nil }
+	c.SetRunInputInvocationDir(checkout)
+	c.SetRunInputAssignments([]RunInputAssignment{
+		{Name: "pr.target", RawValue: []byte(`{"action":"review","repository":"kjelly/hufu","number":62}`), Source: RunInputSourceCLI},
+		{Name: "pr.review-models", RawValue: []byte(`["ollama/primary","ollama/secondary"]`), Source: RunInputSourceCLI},
+	})
+	c.SetSessionData(NewSession())
+	ctx, endRun := c.beginInvocationExecutionRun(t.Context())
+	t.Cleanup(endRun)
+	if err := c.AdmitExecutionPolicy(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.resolveRunInputsForInvocation(ctx, "Review kjelly/hufu#62"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.phaseWorkflow.Start(); err != nil {
+		t.Fatal(err)
+	}
+	dispatch := func(ctx context.Context, id string) (string, error) {
+		return c.ExecuteTasks(ctx, []TaskDef{{Agent: "reviewer", ContractID: id, Goal: id}})
+	}
+	if output, err := dispatch(ctx, "fetch-pr"); err != nil {
+		t.Fatalf("fetch-pr: %v (%s)", err, output)
+	}
+	workers := make(chan *TodoItem, 2)
+	release := make(chan struct{})
+	c.workerAgentOverride = scriptWorker(scriptedTurn{stream: func(ctx context.Context, _ fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
+		id, _ := ctx.Value(todoIDKey{}).(string)
+		item := c.todoItemByID(id)
+		workers <- item
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		ref := item.WorksetBinding.Inputs[0]
+		view := c.gatePolicyTools([]fantasy.AgentTool{tools.NewArtifactViewTool(tools.WithArtifactOpener(c.openArtifactRef))})[0]
+		read, err := view.Run(ctx, fantasy.ToolCall{ID: "read-pr", Name: "view_artifact", Input: fmt.Sprintf(`{"artifact_ref":%q,"byte_offset":0,"byte_limit":16384}`, ref.ID)})
+		if err != nil || read.IsError {
+			return nil, fmt.Errorf("read PR artifact: %s (%v)", read.Content, err)
+		}
+		return textAgentResult("Read the complete PR evidence."), nil
+	}})
+
+	reviewCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	type dispatchResult struct {
+		output string
+		err    error
+	}
+	done := make(chan dispatchResult, 1)
+	go func() {
+		output, err := dispatch(reviewCtx, "analyze-pr")
+		done <- dispatchResult{output, err}
+	}()
+	var items []*TodoItem
+	for range 2 {
+		select {
+		case item := <-workers:
+			items = append(items, item)
+		case result := <-done:
+			t.Fatalf("analyze-pr ended before both models started: %v (%s)", result.err, result.output)
+		case <-reviewCtx.Done():
+			result := <-done
+			t.Fatalf("expected both models to overlap, saw %d: %v (%s)", len(items), result.err, result.output)
+		}
+	}
+	close(release)
+	result := <-done
+	if result.err != nil {
+		t.Fatalf("analyze-pr: %v (%s)", result.err, result.output)
+	}
+	for _, label := range []string{"**Execution model**: ollama/primary", "**Execution model**: ollama/secondary", "primary report", "secondary report"} {
+		if !strings.Contains(result.output, label) {
+			t.Fatalf("analyze-pr did not return %q to the coordinator: %s", label, result.output)
+		}
+	}
+	models := []string{items[0].ExecutionTarget.String(), items[1].ExecutionTarget.String()}
+	slices.Sort(models)
+	if !slices.Equal(models, []string{"ollama/primary", "ollama/secondary"}) ||
+		items[0].Agent != "reviewer" || items[1].Agent != "reviewer" ||
+		items[0].WorksetBinding.WorksetID != items[1].WorksetBinding.WorksetID ||
+		items[0].WorksetBinding.Inputs[0].ID != items[1].WorksetBinding.Inputs[0].ID {
+		t.Fatalf("expected one review workset with one evidence artifact and two distinct targets, got %v", models)
+	}
+	close(collected)
+	var collectorModels []string
+	for model := range collected {
+		collectorModels = append(collectorModels, model)
+	}
+	slices.Sort(collectorModels)
+	if !slices.Equal(collectorModels, []string{"primary", "secondary"}) {
+		t.Fatalf("collector targets = %v", collectorModels)
+	}
+	for _, item := range items {
+		verified := c.todoItemByID(item.ID)
+		if verified.Status != TaskDone || !isVerifySuccess(verified.VerifyResult) || verified.TypedResult == nil || verified.TypedResult.StructuredPayload == nil {
+			t.Fatalf("%s did not produce a verified structured report: %s (%s)", item.ExecutionTarget, verified.Status, verified.Detail)
+		}
+	}
+	acceptance, err := c.runTeamAcceptance(ctx)
+	if err != nil || acceptance == nil || !acceptance.Passed {
+		t.Fatalf("dual review did not satisfy blocking acceptance: %+v (%v)", acceptance, err)
+	}
+	calls, err := os.ReadFile(logPath)
+	if err != nil || strings.Count(string(calls), "/pulls/62/files") != 1 {
+		t.Fatalf("expected one GitHub patch collection: %s (%v)", calls, err)
+	}
 }

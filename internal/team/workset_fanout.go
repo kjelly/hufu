@@ -7,7 +7,11 @@ import (
 	"encoding/hex"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
+
+	"github.com/kjelly/hufu/internal/execution"
+	"github.com/kjelly/hufu/internal/golangruntime"
 )
 
 func usesStructuredWorkset(task TaskDef) bool {
@@ -50,6 +54,19 @@ func (c *Coordinator) expandStructuredFanOutTask(ctx context.Context, task TaskD
 	for _, item := range manifest.Items {
 		rowTask := task
 		rowTask.FanOut = nil
+		if spec.ModelBinding != "" {
+			model, ok := item.Bindings[spec.ModelBinding]
+			if !ok {
+				return nil, fmt.Errorf("workset item %q is missing model binding %q", item.Key, spec.ModelBinding)
+			}
+			if model != "" {
+				selector, err := execution.ParseExecutionSelector(model)
+				if err != nil || selector.Backend == "" {
+					return nil, fmt.Errorf("workset item %q requires a backend-qualified model", item.Key)
+				}
+				rowTask.worksetModel = execution.ExecutionTarget{Backend: selector.Backend, Model: selector.Model}.String()
+			}
+		}
 		rowTask.Goal = fanOutPlaceholderPattern.ReplaceAllStringFunc(spec.GoalTemplate, func(match string) string {
 			return item.Bindings[match[1:len(match)-1]]
 		})
@@ -75,6 +92,9 @@ func (c *Coordinator) readStructuredWorksetSource(ctx context.Context, task Task
 		return nil, ArtifactRef{}, err
 	}
 	spec := task.FanOut
+	if spec.ModelBinding != "" && !c.hasAuthoredWorksetModelBinding(task) {
+		return nil, ArtifactRef{}, fmt.Errorf("model-binding requires a static read-only task contract with an action-produced workset")
+	}
 	if strings.TrimSpace(spec.SourceArtifact.TaskID) != "" || strings.TrimSpace(spec.SourceArtifact.Artifact) != "" {
 		if c == nil || c.session == nil {
 			return nil, ArtifactRef{}, fmt.Errorf("source_artifact requires a coordinator workspace")
@@ -97,6 +117,9 @@ func (c *Coordinator) readStructuredWorksetSource(ctx context.Context, task Task
 		}
 		if err := c.validateCurrentProducerArtifactOccurrence(ctx, ref, runtimeTaskID, result); err != nil {
 			return nil, ArtifactRef{}, fmt.Errorf("source_artifact %q has invalid current producer occurrence: %w", ref.ID, err)
+		}
+		if spec.ModelBinding != "" && !c.isTrustedWorksetModelSource(c.todoItemByID(runtimeTaskID), ref) {
+			return nil, ArtifactRef{}, fmt.Errorf("model-binding source requires a successful trusted-static action receipt")
 		}
 		currentOccurrence := ref
 		store, err := OpenFileArtifactStoreReadOnly(c.session.Workspace, c.session.Workspace)
@@ -142,6 +165,41 @@ func (c *Coordinator) readStructuredWorksetSource(ctx context.Context, task Task
 		ref = putResult.ArtifactRef
 	}
 	return data, ref, nil
+}
+
+func (c *Coordinator) hasAuthoredWorksetModelBinding(task TaskDef) bool {
+	return c != nil && c.session != nil && c.session.Config.Delegation.BindTaskGoalContracts &&
+		task.ContractID != "" && task.FanOut.SourceArtifact.TaskID != "" &&
+		slices.ContainsFunc(c.session.ContractTasks, func(contract TaskDef) bool {
+			return strings.EqualFold(contract.ID, task.ContractID) && strings.EqualFold(contract.Agent, task.Agent) &&
+				contract.SideEffect == SideEffectNone && contract.FanOut != nil && *contract.FanOut == *task.FanOut
+		})
+}
+
+// Label the coordinator handoff with the admitted target so attribution does
+// not depend on the model declaring its own identity in the submitted report.
+func (c *Coordinator) formatWorksetModelHandoff(task TaskDef, output string, taskErr error) string {
+	if taskErr != nil || task.WorksetBinding == nil || c.session == nil {
+		return output
+	}
+	for _, contract := range c.session.ContractTasks {
+		if staticContractMatchesID(contract, task.ContractID) && contract.FanOut != nil &&
+			contract.FanOut.ModelBinding != "" && task.WorksetBinding.Bindings[contract.FanOut.ModelBinding] != "" {
+			return "**Execution model**: " + task.ResolvedExecutionTarget.String() + "\n\n" + output
+		}
+	}
+	return output
+}
+
+func (c *Coordinator) isTrustedWorksetModelSource(producer *TodoItem, ref ArtifactRef) bool {
+	if producer == nil || producer.Action == nil || producer.ExecutionReceipt == nil || producer.Status != TaskDone {
+		return false
+	}
+	config := c.session.Config.ActionProviders[producer.Action.Capability]
+	receipt := producer.ExecutionReceipt
+	return config.Runtime == "golang" && config.Mode == golangruntime.TrustedStaticMode &&
+		receipt.Succeeded() && receipt.ActionInvocationID != "" &&
+		receipt.RunID == ref.RunID && receipt.TaskID == ref.TaskID && receipt.Attempt == ref.Attempt
 }
 
 func readWorksetManifestArtifact(ctx context.Context, store *FileArtifactStore, ref ArtifactRef) ([]byte, error) {

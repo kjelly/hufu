@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"charm.land/fantasy"
+	"github.com/kjelly/hufu/internal/agent"
 	runtimeTools "github.com/kjelly/hufu/internal/tools"
 )
 
@@ -438,5 +439,64 @@ func TestStructuredFanOutReportsDeclarationConflict(t *testing.T) {
 	_, err = c.validateWorksetInputs(t.Context(), WorksetManifest{Items: []WorksetItem{{Key: "one", Inputs: []ArtifactRef{input}}}}, "producer")
 	if err == nil || !strings.Contains(err.Error(), "conflicting declarations") {
 		t.Fatalf("fan-out lost original conflict: %v", err)
+	}
+}
+
+func TestWorksetArtifactModelBindingRequiresAuthoredTrustedSource(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name       string
+		binding    string
+		unauthored bool
+		untrusted  bool
+		wantError  string
+		wantModel  string
+	}{
+		{name: "explicit target", binding: "local/fixture", wantModel: "ollama/fixture"},
+		{name: "empty inherits default"},
+		{name: "bare target", binding: "fixture", wantError: "backend-qualified"},
+		{name: "worker-produced artifact", binding: "ollama/fixture", untrusted: true, wantError: "trusted-static action receipt"},
+		{name: "dynamic model binding", binding: "ollama/fixture", unauthored: true, wantError: "static read-only task contract"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, c, producer, store := newWorksetArtifactFixture(t)
+			ref, err := store.Put(t.Context(), PutArtifactRequest{
+				Content: fmt.Appendf(nil, `{"schema_version":2,"items":[{"key":"one","bindings":{"model":%q}}]}`, test.binding),
+				Path:    "manifest.json", Kind: "workset_manifest", RunID: "run-1",
+				TaskID: producer.ID, Attempt: producer.TypedResult.Attempt, Agent: producer.Agent,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			producer.TypedResult.Artifacts = []ArtifactRef{ref.ArtifactRef}
+			if !test.untrusted {
+				producer.Action = &Action{Capability: "prepare"}
+				producer.ExecutionReceipt = &ExecutionReceipt{
+					RunID: "run-1", TaskID: producer.ID, Attempt: producer.TypedResult.Attempt,
+					ActionInvocationID: "prepare-1", ExitCode: new(0),
+				}
+				c.session.Config.ActionProviders = map[string]agent.ActionProviderConfig{
+					"prepare": {Runtime: "golang", Mode: "trusted-static"},
+				}
+			}
+			contract := TaskDef{ID: "consume", ContractID: "consume", Agent: "worker", SideEffect: SideEffectNone, FanOut: &FanOutSpec{
+				SourceArtifact: FactRef{TaskID: "producer", Artifact: ref.ID},
+				GoalTemplate:   "Process the assigned item", ModelBinding: "model",
+			}}
+			if !test.unauthored {
+				c.session.Config.Delegation.BindTaskGoalContracts = true
+				c.session.ContractTasks = []TaskDef{contract}
+			}
+			rows, err := c.expandFanOutTasks(t.Context(), []TaskDef{contract})
+			if test.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), test.wantError) || len(rows) != 0 {
+					t.Fatalf("expansion = %v, %v, want %q and no admitted rows", rows, err, test.wantError)
+				}
+				return
+			}
+			if err != nil || len(rows) != 1 || rows[0].worksetModel != test.wantModel {
+				t.Fatalf("expansion = %v, %v, want one row with model %q", rows, err, test.wantModel)
+			}
+		})
 	}
 }

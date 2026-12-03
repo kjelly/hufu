@@ -156,8 +156,11 @@ type TaskDef struct {
 	// from coordinator/task input; the leaf receives an explicit single-model
 	// agent/session and must not re-resolve the parent occurrence.
 	executionModelOverride string
-	Sidecar                bool `json:"sidecar,omitempty"`
-	Summarize              bool `json:"summarize,omitempty"`
+	// worksetModel is selected by an authored model binding during expansion.
+	// Admission freezes it as the child's ordinary execution target.
+	worksetModel string
+	Sidecar      bool `json:"sidecar,omitempty"`
+	Summarize    bool `json:"summarize,omitempty"`
 	// OutputMode controls how the worker's output is returned to the
 	// coordinator. "verbatim" captures tool activity in a runner-owned
 	// transcript artifact and returns only its manifest, keeping raw output out
@@ -309,6 +312,7 @@ type FanOutSpec struct {
 	Source         string  `json:"source" yaml:"source,omitempty"`
 	SourceArtifact FactRef `json:"source_artifact,omitempty" yaml:"source-artifact,omitempty"`
 	GoalTemplate   string  `json:"goal_template" yaml:"goal-template"`
+	ModelBinding   string  `json:"model_binding,omitempty" yaml:"model-binding,omitempty"`
 }
 
 // ResourceClaimMode describes how a task uses a shared resource.

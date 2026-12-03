@@ -76,6 +76,9 @@ func (c *Coordinator) expandFanOutTasks(ctx context.Context, tasks []TaskDef) ([
 			expanded = append(expanded, rows...)
 			continue
 		}
+		if t.FanOut.ModelBinding != "" {
+			return nil, fmt.Errorf("tasks[%d].fan_out: model-binding requires an action-produced workset", i)
+		}
 		rows, err := expandFanOutTask(workspace, t)
 		if err != nil {
 			return nil, fmt.Errorf("tasks[%d].fan_out: %w", i, err)
