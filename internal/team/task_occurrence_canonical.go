@@ -49,6 +49,16 @@ func (c *Coordinator) canonicalizeTaskOccurrence(task TaskDef, def *agent.AgentD
 	if err != nil {
 		return task, err
 	}
+	if task.worksetModel != "" {
+		if task.SideEffect != SideEffectNone || task.Action != nil || task.Sidecar ||
+			(def != nil && (len(def.ExtraModels) != 0 || c.executionRouteFor(def) != nil)) {
+			return task, fmt.Errorf("workset model binding requires a read-only worker without extra models or an execution route")
+		}
+		if _, err := c.collectionPolicy(target); err != nil {
+			return task, fmt.Errorf("workset model %q must be a direct language model configured in the run execution policy: %w", target, err)
+		}
+		task.worksetModel = ""
+	}
 	task.ResolvedExecutionTarget = target
 	if execution.IsOllamaBackend(target.Backend) {
 		task.SubagentProvider = localSubagentProviderName

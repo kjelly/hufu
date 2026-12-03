@@ -6,6 +6,7 @@ unattended: true
 max-rounds: 12
 max-steps: 45
 max-retries: 0
+max-concurrent: 2
 timeout: 1200
 max-duration: 1200
 allow-free-text-results: false
@@ -14,6 +15,12 @@ tools:
   denied: [view, grep, glob, ls, load_skill]
 
 inputs:
+  pr.review-models:
+    type: array
+    default: []
+    max-items: 2
+    items: {type: string, min-length: 3, max-length: 160}
+
   pr.target:
     type: object
     required: true
@@ -93,6 +100,8 @@ acceptance:
       assertions:
         - {pointer: /requested, op: equals_input, input: pr.target}
         - {pointer: /requested_input_hash, op: equals_input_hash, input: pr.target}
+        - {pointer: /review_models, op: equals_input, input: pr.review-models}
+        - {pointer: /review_models_input_hash, op: equals_input_hash, input: pr.review-models}
         - {pointer: /satisfied, op: equals, value: true}
         - {pointer: /head_sha, op: non_empty}
         - {pointer: /base_sha, op: non_empty}
@@ -110,9 +119,10 @@ contracts:
     action:
       capability: read-github-pr
       type: fetch_github_pr
-      payload: '{"target":{}}'
+      payload: '{"target":{},"review_models":[]}'
       input-bindings:
         - {input: pr.target, target: /target}
+        - {input: pr.review-models, target: /review_models}
     verify-spec:
       type: task_result_assert
       task-result-assertions:
@@ -126,6 +136,7 @@ contracts:
     result-contract: {schema: schemas/pr-report-v1.json, require-structured: true}
     fan_out:
       source-artifact: {task_id: fetch-pr, artifact: GitHub PR workset}
+      model-binding: review_model
       goal-template: 'Execute the read-only {pr_action} task for {pr_url} using the bound evidence.'
     constraints: |
       Answer only the frozen action in the receipt-verified scope.

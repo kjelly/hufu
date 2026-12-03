@@ -242,6 +242,9 @@ func validateFanOutTaskContract(field string, task TaskDef) []ContractFinding {
 	if hasArtifact && (sourceTaskID == "" || artifactName == "") {
 		findings = append(findings, errorFinding(field+".fan-out.source-artifact", FindingWorksetReceiptSource, "source-artifact requires both task_id and artifact"))
 	}
+	if fanOut.ModelBinding != "" && (!hasArtifact || hasSource || task.SideEffect != SideEffectNone) {
+		findings = append(findings, errorFinding(field+".fan-out.model-binding", FindingWorksetReceiptSource, "model-binding requires a read-only task and an action-produced source-artifact"))
+	}
 	if hasArtifact && strings.TrimSpace(fanOut.SourceArtifact.Fact) != "" {
 		findings = append(findings, errorFinding(field+".fan-out.source-artifact.fact", FindingWorksetReceiptSource, "source-artifact may reference an artifact only, not a fact"))
 	}

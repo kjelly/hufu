@@ -122,7 +122,7 @@ func TestReviewMasksCredentialsBeforePublishingEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	workspace := t.TempDir()
-	got, err := writeEvidence(workspace, scope, append(header, diff...))
+	got, err := writeEvidence(workspace, scope, append(header, diff...), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +210,7 @@ func TestFetchPullRequestEvidence(t *testing.T) {
 				}
 				return json.Marshal(observed)
 			}
-			got, err := fetchPR(t.Context(), pr, workspace, runner)
+			got, err := fetchPR(t.Context(), pr, workspace, runner, nil)
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("expected %q, got %v", tc.wantErr, err)
@@ -262,7 +262,7 @@ func TestReviewPublishesEvidenceWhenPatchExceedsBudget(t *testing.T) {
 		return json.Marshal(metadata)
 	}
 	workspace := t.TempDir()
-	got, err := fetchPR(t.Context(), pr, workspace, run)
+	got, err := fetchPR(t.Context(), pr, workspace, run, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,5 +276,29 @@ func TestReviewPublishesEvidenceWhenPatchExceedsBudget(t *testing.T) {
 		!strings.Contains(string(data), "Recorded GitHub checks: 1 passed, 0 failed, 0 pending, 0 other") ||
 		strings.Contains(string(data), "largelargelarge") {
 		t.Fatalf("bounded review evidence = %d bytes, read error = %v", len(data), err)
+	}
+}
+
+func TestReviewModelSelection(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		action string
+		models []string
+		want   []string
+		valid  bool
+	}{
+		{name: "default", action: operationReview, valid: true},
+		{name: "two targets", action: operationReview, models: []string{"LOCAL/a", "ollama/b"}, want: []string{"ollama/a", "ollama/b"}, valid: true},
+		{name: "one target", action: operationReview, models: []string{"ollama/a"}},
+		{name: "alias duplicate", action: operationReview, models: []string{"local/a", "ollama/a"}},
+		{name: "bare model", action: operationReview, models: []string{"a", "ollama/b"}},
+		{name: "summarize", action: operationSummary, models: []string{"ollama/a", "ollama/b"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := reviewModelTargets(test.action, test.models)
+			if (err == nil) != test.valid || !reflect.DeepEqual(got, test.want) {
+				t.Fatalf("reviewModelTargets(%s, %v) = %v, %v", test.action, test.models, got, err)
+			}
+		})
 	}
 }

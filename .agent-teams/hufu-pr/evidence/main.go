@@ -33,6 +33,7 @@ const (
 )
 
 var (
+	reviewModel    = regexp.MustCompile(`^([a-zA-Z0-9][a-zA-Z0-9._-]*)/([a-zA-Z0-9][a-zA-Z0-9._:/@+-]*)$`)
 	repositoryName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}/[a-zA-Z0-9_.-]{1,100}$`)
 	gitSHA         = regexp.MustCompile(`^[a-f0-9]{40}$`)
 	hunkHeader     = regexp.MustCompile(`^@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@`)
@@ -127,6 +128,8 @@ type changedFile struct {
 type prScope struct {
 	Requested        target      `json:"requested"`
 	RequestedHash    string      `json:"requested_input_hash"`
+	ReviewModels     []string    `json:"review_models"`
+	ReviewModelsHash string      `json:"review_models_input_hash"`
 	Satisfied        bool        `json:"satisfied"`
 	URL              string      `json:"url"`
 	BaseSHA          string      `json:"base_sha"`
@@ -208,7 +211,8 @@ func Run(ctx context.Context, in io.Reader, out io.Writer) error {
 		return fmt.Errorf("unsupported PR adapter action")
 	}
 	var payload struct {
-		Target target `json:"target"`
+		Target       target   `json:"target"`
+		ReviewModels []string `json:"review_models"`
 	}
 	if err := json.Unmarshal([]byte(req.Payload), &payload); err != nil {
 		return fmt.Errorf("invalid PR action payload")
@@ -220,7 +224,7 @@ func Run(ctx context.Context, in io.Reader, out io.Writer) error {
 	if !filepath.IsAbs(workspace) {
 		return fmt.Errorf("PR action requires its invocation workspace")
 	}
-	accepted, err := fetchPR(ctx, payload.Target, workspace, runGitHub)
+	accepted, err := fetchPR(ctx, payload.Target, workspace, runGitHub, payload.ReviewModels)
 	if err != nil {
 		return err
 	}
@@ -229,12 +233,25 @@ func Run(ctx context.Context, in io.Reader, out io.Writer) error {
 
 type githubCommand func(context.Context, string, []string) ([]byte, error)
 
-func fetchPR(ctx context.Context, pr target, workspace string, run githubCommand) (result, error) {
+func fetchPR(ctx context.Context, pr target, workspace string, run githubCommand, requestedModels []string) (result, error) {
+	models, err := reviewModelTargets(pr.Action, requestedModels)
+	if err != nil {
+		return result{}, err
+	}
 	before, err := readPR(ctx, pr, workspace, run)
 	if err != nil {
 		return result{}, err
 	}
 	scope := newScope(pr, before)
+	if len(requestedModels) > 0 {
+		raw, err := json.Marshal(requestedModels)
+		if err != nil {
+			return result{}, err
+		}
+		hash := sha256.Sum256(raw)
+		scope.ReviewModels = requestedModels
+		scope.ReviewModelsHash = "sha256:" + hex.EncodeToString(hash[:])
+	}
 	header, err := evidenceHeader(&scope, before)
 	if err != nil {
 		return result{}, err
@@ -266,7 +283,7 @@ func fetchPR(ctx context.Context, pr target, workspace string, run githubCommand
 			return result{}, fmt.Errorf("PR base or head changed during evidence collection; start a new run")
 		}
 	}
-	return writeEvidence(workspace, scope, append(header, section...))
+	return writeEvidence(workspace, scope, append(header, section...), models)
 }
 
 func collectDiff(ctx context.Context, workspace string, scope *prScope, budget int, run githubCommand) (string, error) {
@@ -318,10 +335,12 @@ func newScope(pr target, observed pullRequest) prScope {
 	// Sorted object keys match Hufu's canonical JSON for this integer and ASCII slug.
 	input := fmt.Appendf(nil, `{"action":%q,"number":%d,"repository":%q}`, pr.Action, pr.Number, pr.Repository)
 	digest := sha256.Sum256(input)
+	modelsDigest := sha256.Sum256([]byte("[]"))
 	return prScope{
 		Requested: pr, URL: observed.URL, BaseSHA: observed.BaseSHA, HeadSHA: observed.HeadSHA,
 		ChangedFiles: observed.ChangedFiles, UnavailableFiles: []string{}, Checks: countChecks(observed.Checks),
 		RequestedHash: "sha256:" + hex.EncodeToString(digest[:]), Satisfied: true,
+		ReviewModels: []string{}, ReviewModelsHash: "sha256:" + hex.EncodeToString(modelsDigest[:]),
 		Gaps: []string{}, Readiness: "not_assessed",
 	}
 }
@@ -463,7 +482,32 @@ func evidenceHeader(scope *prScope, observed pullRequest) ([]byte, error) {
 	return data, nil
 }
 
-func writeEvidence(workspace string, scope prScope, data []byte) (result, error) {
+func reviewModelTargets(action string, models []string) ([]string, error) {
+	if len(models) == 0 {
+		return nil, nil
+	}
+	if action != operationReview || len(models) != 2 {
+		return nil, fmt.Errorf("pr.review-models requires exactly two models and the review action")
+	}
+	targets := make([]string, 0, 2)
+	for _, model := range models {
+		parts := reviewModel.FindStringSubmatch(model)
+		if parts == nil || len(model) > 160 {
+			return nil, fmt.Errorf("pr.review-models requires backend-qualified model selectors")
+		}
+		backend := strings.ToLower(parts[1])
+		if backend == "local" {
+			backend = "ollama"
+		}
+		targets = append(targets, backend+"/"+parts[2])
+	}
+	if targets[0] == targets[1] {
+		return nil, fmt.Errorf("pr.review-models requires two distinct models")
+	}
+	return targets, nil
+}
+
+func writeEvidence(workspace string, scope prScope, data []byte, models []string) (result, error) {
 	redacted := utils.RedactSecrets(string(data))
 	if redacted != string(data) {
 		scope.Gaps = append(scope.Gaps, "Recognizable credentials were masked before publication.")
@@ -480,15 +524,26 @@ func writeEvidence(workspace string, scope prScope, data []byte) (result, error)
 		ArtifactID: evidence.ID, SHA256: evidence.SHA256, ByteSize: int64(evidence.Bytes),
 		Ranges: []tools.ArtifactByteRange{{Start: 0, End: int64(evidence.Bytes)}},
 	}
-	manifest, err := json.Marshal(map[string]any{
-		"schema_version": 2,
-		"items": []map[string]any{{
-			"key":            fmt.Sprintf("%s#%d", scope.Requested.Repository, scope.Requested.Number),
-			"bindings":       map[string]string{"pr_url": scope.URL, "pr_action": scope.Requested.Action},
+	if len(models) == 0 {
+		models = []string{""}
+	}
+	items := make([]map[string]any, 0, len(models))
+	for index, model := range models {
+		key := fmt.Sprintf("%s#%d", scope.Requested.Repository, scope.Requested.Number)
+		if model != "" {
+			key = fmt.Sprintf("%s/model-%d", key, index+1)
+		}
+		items = append(items, map[string]any{
+			"key": key,
+			"bindings": map[string]string{
+				"pr_url": scope.URL, "pr_action": scope.Requested.Action,
+				"review_model": model,
+			},
 			"inputs":         []artifact{evidence},
 			"required_reads": []tools.ArtifactReadCoverage{coverage},
-		}},
-	})
+		})
+	}
+	manifest, err := json.Marshal(map[string]any{"schema_version": 2, "items": items})
 	if err != nil {
 		return result{}, err
 	}
