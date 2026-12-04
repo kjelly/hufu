@@ -191,6 +191,13 @@ canonicalization. The displayed fingerprint uses redacted arguments and a
 process-local key that is never stored. Fingerprints from different processes
 can differ for identical arguments. Repeated deterministic `submit_result` rejections are grouped by
 failure category and report a protocol failure fingerprint instead.
+A runtime-collection worker with `none` side effects whose terminal step
+called no tool and either reached the output limit or returned no text gets
+one tool-free continuation on the same transcript while its step budget
+allows. Only the terminal step counts: earlier narration does not deliver the
+report. If the report is still cut off or empty, the current receipt records
+`work_stop_reason: report_incomplete` and collection must use `partial`,
+`blocked` or `failed`, never `success` or `completed_with_gaps`.
 When a bounded `return_result` argument envelope is rejected, its complete
 SDK-delivered arguments are redacted and retained in the immutable response
 blob, alongside a runtime-owned `response_issue` with the JSON Pointer,

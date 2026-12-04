@@ -197,6 +197,8 @@ func TestRuntimeResultInputDeclarationsFailClosed(t *testing.T) {
 		`[{"target":"/missing","source_task":"prepare-outputs","output":"observation"}]`,
 		`[{"target":"/observation","source_task":"prepare-outputs","output":""}]`,
 		`[{"target":"/observation","source_task":"prepare-outputs","output":"observation"},{"target":"/observation/count","source_task":"prepare-outputs","output":"observation"}]`,
+		`[{"target":"/observation","source_kind":"work_declaration","output":""}]`,
+		`[{"target":"/observation","source_kind":"work_declaration","source_task":"prepare-outputs","output":"observation"}]`,
 		`[]`, `null`,
 	} {
 		t.Run(change, func(t *testing.T) {

@@ -44,7 +44,7 @@ func compileResultRuntimeInputs(root map[string]any) ([]resultRuntimeInputSpec, 
 		if len(spec.SourceTask) > maxTaskResultPointerBytes || len(spec.Output) > maxTaskResultPointerBytes {
 			return nil, fmt.Errorf("runtime input %d requires bounded source_task and output names", i)
 		}
-		if spec.SourceKind != "workset_binding" && spec.SourceKind != "const" && spec.SourceTask == "" {
+		if spec.SourceKind != "workset_binding" && spec.SourceKind != "const" && spec.SourceKind != workDeclarationSourceKind && spec.SourceTask == "" {
 			return nil, fmt.Errorf("runtime input %d requires source_task", i)
 		}
 		switch spec.SourceKind {
@@ -63,6 +63,10 @@ func compileResultRuntimeInputs(root map[string]any) ([]resultRuntimeInputSpec, 
 		case "workset_binding":
 			if spec.SourceTask != "" || spec.Output == "" || len(spec.Output) > maxWorksetKeyBytes {
 				return nil, fmt.Errorf("workset runtime input %d requires output and must omit source_task", i)
+			}
+		case workDeclarationSourceKind:
+			if spec.SourceTask != "" || spec.Output == "" {
+				return nil, fmt.Errorf("work declaration runtime input %d requires output and must omit source_task", i)
 			}
 		default:
 			return nil, fmt.Errorf("runtime input %d has an unsupported source_kind", i)
@@ -116,7 +120,7 @@ func validateRuntimeInputSources(session *TeamSession, contracts map[string]*Com
 	}
 	for id, compiled := range contracts {
 		for _, spec := range compiled.runtimeInputs {
-			if spec.SourceKind == "workset_binding" || spec.SourceKind == "const" {
+			if spec.SourceKind == "workset_binding" || spec.SourceKind == "const" || spec.SourceKind == workDeclarationSourceKind {
 				continue
 			}
 			source, exists := sources[strings.ToLower(spec.SourceTask)]
@@ -137,6 +141,18 @@ func validateRuntimeInputSources(session *TeamSession, contracts map[string]*Com
 		}
 		if task.Action != nil {
 			return fmt.Errorf("runtime result inputs require a model-submitted result, not action task %q", task.ID)
+		}
+		if hasWorkDeclarationInputs(contracts[ref.ID]) {
+			if err := staticWorkDeclarationTransportError(session, task.Agent, &task); err != nil {
+				return fmt.Errorf("schema %q: %w", ref.ID, err)
+			}
+		}
+	}
+	for name, ref := range agents {
+		if hasWorkDeclarationInputs(contracts[ref.ID]) {
+			if err := staticWorkDeclarationTransportError(session, name, nil); err != nil {
+				return fmt.Errorf("schema %q: %w", ref.ID, err)
+			}
 		}
 	}
 	return nil
@@ -174,6 +190,11 @@ func (c *Coordinator) resultRuntimeInputValuesWithContext(ctx context.Context, c
 					value = binding
 				}
 			}
+		case workDeclarationSourceKind:
+			if taskID == "" {
+				return nil, fmt.Errorf("work declaration runtime input requires its owning task")
+			}
+			value, err = c.workDeclarationValue(ctx, taskID, spec.Output)
 		case "runtime_media":
 			value, err = owner.resolveRuntimeMediaValue(ctx, spec.SourceTask)
 		default:

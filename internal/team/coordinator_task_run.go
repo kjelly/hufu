@@ -1258,7 +1258,13 @@ retryLoop:
 					return
 				}
 			}
-			_, inputErr := c.resultRuntimeInputValuesWithContext(taskCtx, compiledResult, todoID)
+			// Work declarations are bound from the sealed report after this turn;
+			// an attempt that will not seal one cannot satisfy them.
+			if declarationErr := workDeclarationAttemptError(task, compiledResult, attemptTarget, transport); declarationErr != nil {
+				err = c.blockTaskExecutionEnvelopePreflight(task, c.todoItemByID(todoID), declarationErr)
+				return
+			}
+			_, inputErr := c.resultRuntimeInputValuesWithContext(taskCtx, withoutWorkDeclarationInputs(compiledResult), todoID)
 			if inputErr != nil {
 				err = c.blockTaskExecutionEnvelopePreflight(task, c.todoItemByID(todoID), inputErr)
 				return
@@ -1278,7 +1284,7 @@ retryLoop:
 			var runtimeInputLookup func(*CompiledResultContract) (map[string]any, error)
 			if compiledResult != nil && len(compiledResult.runtimeInputs) > 0 {
 				runtimeInputLookup = func(spec *CompiledResultContract) (map[string]any, error) {
-					return c.resultRuntimeInputValuesWithContext(taskCtx, spec, todoID)
+					return c.resultRuntimeInputValuesWithContext(taskCtx, withoutWorkDeclarationInputs(spec), todoID)
 				}
 			}
 			if c.workerAgentOverride != nil {
@@ -1599,6 +1605,14 @@ retryLoop:
 			err = nil
 			c.report(c.newEvent("step").withAgent(agentName).withTodoID(todoID).withMessage("tool loop stopped work; collecting retained evidence without work tools"))
 		}
+		// Any bounded continuation has already run. A report that is still cut
+		// off or empty is collected as stopped work, never as a delivered one.
+		reportIncomplete := runtimeCollection && err == nil && !terminalBlocked && !stoppedToolLoop && !deprecatedReport &&
+			resolvedSideEffect == SideEffectNone && terminalReportMissing(steps)
+		if reportIncomplete {
+			receipt.WorkStopReason = workStopReportIncomplete
+			c.report(c.newEvent("step").withAgent(agentName).withTodoID(todoID).withMessage("worker report is cut off or empty; collecting it as stopped work"))
+		}
 		if runtimeCollection && err == nil && !terminalBlocked {
 			workUsageBudget := attemptTokens.snapshotForUsage()
 			c.recordAttemptUsage(todoID, attempt, usageWithProgressTokens(steps, workUsageBudget))
@@ -1620,6 +1634,9 @@ retryLoop:
 				}
 				if stoppedToolLoop {
 					stopReason = workStopToolLoop
+				}
+				if reportIncomplete {
+					stopReason = workStopReportIncomplete
 				}
 				collectionCtx = context.WithValue(collectionCtx, resultCollectionStopKey{}, stopReason)
 				collectionCtx = withInvocationMetadata(collectionCtx, invocationMetadataFromManifest(&contextManifest))
@@ -5669,31 +5686,33 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 	// the whole stream would duplicate an external side effect. Admission above
 	// is the only repair boundary; provider feedback is recorded by the caller's
 	// normal failure path and is never used to replay this stream.
-	// A task that requires a result but stopped without a tool call has
-	// stalled, not finished: Fantasy's loop correctly ends a turn once a step
-	// requests no tools, but Hufu's protocol for this task still needs either
-	// more evidence-gathering or a submit_result. Ask for exactly one bounded
-	// continuation in the SAME turn -- cheap compared to the fresh attempt
-	// (new transcript, redo every tool call) that protocol failure would
-	// otherwise require. Gated on RequiresResult: a task that is happy with a
-	// plain-text answer ending a turn with no tool call is simply done, not
-	// stalled, and must never be nudged. Neither is a planning worker that has
-	// submitted its plan: the nudge would have it execute before review.
+	// Fantasy ends the turn when the last step calls no tools. A worker that
+	// still owes a tool submission, or a read-only worker whose report was
+	// cut off or empty, gets one bounded continuation on the same transcript.
+	// A planning worker that already submitted its plan must stop for review.
 	requiresResult, _ := ctx.Value(taskRequiresResultKey{}).(bool)
 	runtimeResult, _ := ctx.Value(workerRuntimeResultKey{}).(bool)
-	if err == nil && result != nil && todoID != "" && requiresResult && !runtimeResult && c.GetTaskResult(todoID) == nil && !c.planSubmittedFor(todoID) && stalledWithoutToolCall(result.Steps) {
+	if err == nil && ctx.Err() == nil && result != nil && todoID != "" && requiresResult && c.GetTaskResult(todoID) == nil && !c.planSubmittedFor(todoID) && stalledWithoutToolCall(result.Steps) {
+		continuationPrompt := stallContinuationPrompt(result.Steps)
+		stallReason := "model stopped without a tool call or submit_result"
+		if stalledAtOutputLimit(result.Steps) {
+			stallReason = "model output reached the token limit before a tool call or submit_result"
+		}
+		missingReport := false
+		if runtimeResult {
+			item := c.todoItemByID(todoID)
+			missingReport = item != nil && item.SideEffect == SideEffectNone && terminalReportMissing(result.Steps)
+			continuationPrompt = "Deliver a concise final report now in the task's requested format. Use the evidence already in this conversation. Keep reasoning brief and write the answer directly. No tools are available. State any material gaps without inventing findings."
+			stallReason = "read-only worker returned without a complete report"
+		}
 		// A worker that already exhausted its step budget is handled by the
 		// existing wrap-up/finalization path (PrepareStep's stepBudgetCheckpoint
 		// above); nudging here would just add steps beyond the budget it was
 		// given instead of letting that mechanism run its course.
 		stepBudget, hasStepBudget := ctx.Value(workerStepBudgetKey{}).(int)
 		budgetExhausted := hasStepBudget && stepBudget > 0 && len(result.Steps) >= stepBudget
-		if !budgetExhausted {
-			stallReason := "model stopped without a tool call or submit_result"
-			if stalledAtOutputLimit(result.Steps) {
-				stallReason = "model output reached the token limit before a tool call or submit_result"
-			}
-			reportFn(c.newEvent("text").withAgent(agentName).withTodoID(todoID).withMessage(stallReason + " on a task that requires one; requesting one same-turn continuation before falling back to a fresh attempt"))
+		if !budgetExhausted && (!runtimeResult || missingReport) {
+			reportFn(c.newEvent("text").withAgent(agentName).withTodoID(todoID).withMessage(stallReason + "; requesting one continuation within the same attempt"))
 			continuationMessages := append([]fantasy.Message(nil), history...)
 			if strings.TrimSpace(admissionPrompt) != "" {
 				continuationMessages = append(continuationMessages, fantasy.NewUserMessage(admissionPrompt))
@@ -5701,16 +5720,35 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 			for _, step := range result.Steps {
 				continuationMessages = append(continuationMessages, step.Messages...)
 			}
-			continuationMessages = append(continuationMessages, fantasy.NewUserMessage(stallContinuationPrompt(result.Steps)))
+			continuationMessages = append(continuationMessages, fantasy.NewUserMessage(continuationPrompt))
 			nudgeCall := streamCall
 			nudgeCall.Prompt = ""
 			nudgeCall.Messages = continuationMessages
-			nudgeCall.StopWhen = append(append([]fantasy.StopCondition(nil), streamCall.StopWhen...), fantasy.StepCountIs(2))
+			// A report continuation writes text only, so one step is enough.
+			continuationSteps := 2
+			if missingReport {
+				continuationSteps = 1
+			}
+			nudgeCall.StopWhen = append(append([]fantasy.StopCondition(nil), streamCall.StopWhen...), fantasy.StepCountIs(continuationSteps))
+			if missingReport {
+				nudgeCall.ToolChoice = new(fantasy.ToolChoiceNone)
+				nudgeCall.PrepareStep = func(ctx context.Context, opts fantasy.PrepareStepFunctionOptions) (context.Context, fantasy.PrepareStepResult, error) {
+					ctx, prepared, err := streamCall.PrepareStep(ctx, opts)
+					prepared.ToolChoice = nudgeCall.ToolChoice
+					prepared.DisableAllTools = true
+					prepared.Tools = []fantasy.AgentTool{}
+					return ctx, prepared, err
+				}
+				nudgeCall.RepairToolCall = nil
+				nudgeCall.OnToolCall = func(fantasy.ToolCallContent) error {
+					return errors.New("tool calls are disabled during report continuation")
+				}
+			}
 			nudgeResult, nudgeErr := runStream(nudgeCall)
-			if nudgeResult != nil && len(nudgeResult.Steps) > 0 {
+			if nudgeResult != nil && (missingReport || len(nudgeResult.Steps) > 0) {
 				result.Steps = append(result.Steps, nudgeResult.Steps...)
-				last := nudgeResult.Steps[len(nudgeResult.Steps)-1]
-				if strings.TrimSpace(nudgeResult.Response.Content.Text()) != "" || len(last.Content.ToolCalls()) > 0 {
+				if strings.TrimSpace(nudgeResult.Response.Content.Text()) != "" ||
+					(len(nudgeResult.Steps) > 0 && !stalledWithoutToolCall(nudgeResult.Steps)) {
 					result.Response = nudgeResult.Response
 				}
 			}

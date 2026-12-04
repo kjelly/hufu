@@ -12,6 +12,8 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -244,7 +246,133 @@ func (m prLookupModel) Resolve(ctx context.Context, request SemanticRunInputRequ
 	return m(ctx, request)
 }
 
+// dualReviewCase drives both reviewers through one work turn. A scripted
+// worker returns terminal after reading the evidence and continuation for its
+// tool-free report continuation; Fantasy's response falls back to the latest
+// nonblank text, so narration can stand in for an empty terminal step. With
+// stream set, reviewers instead run through the provider fixture and the n-th
+// work request of each model receives stream[n].
+type dualReviewCase struct {
+	name         string
+	narration    string
+	terminal     fantasy.StepResult
+	continuation fantasy.StepResult
+	stream       []reviewerStreamTurn
+	maxSteps     int
+	// resumed expects one tool-free continuation per reviewer; report is the
+	// text the collector must receive.
+	resumed bool
+	report  string
+	// collectorStatus is the status the collector claims. collectorReportStatus,
+	// when set, is a report_status it supplies although the runtime owns it.
+	collectorStatus       string
+	collectorReportStatus string
+	// incomplete marks a stopped-work collection; accepted expects a verified
+	// report from both reviewers and passing blocking acceptance.
+	incomplete bool
+	accepted   bool
+}
+
+// declaredReport appends the reviewer's delivery declaration to a report.
+func declaredReport(report, status string) string {
+	return report + "\n\n```" + workDeclarationFence + "\n{\"report_status\": \"" + status + "\"}\n```"
+}
+
+// reviewerStreamTurn is one provider response to a reviewer work request.
+// read calls view_artifact for the assigned evidence; cut starts that call but
+// ends its arguments at the output limit.
+type reviewerStreamTurn struct {
+	read   bool
+	cut    bool
+	text   string
+	finish string
+}
+
+func reviewStep(text string, finish fantasy.FinishReason) fantasy.StepResult {
+	step := fantasy.StepResult{Response: fantasy.Response{FinishReason: finish}}
+	if text != "" {
+		step.Content = fantasy.ResponseContent{fantasy.TextContent{Text: text}}
+	}
+	return step
+}
+
+func reviewTurn(narration string, steps ...fantasy.StepResult) *fantasy.AgentResult {
+	result := &fantasy.AgentResult{Steps: steps}
+	for _, step := range steps {
+		if strings.TrimSpace(step.Content.Text()) != "" {
+			result.Response = step.Response
+		}
+	}
+	if strings.TrimSpace(result.Response.Content.Text()) == "" && narration != "" {
+		result.Response.Content = fantasy.ResponseContent{fantasy.TextContent{Text: narration}}
+	}
+	return result
+}
+
+func writeReviewerStream(t *testing.T, w http.ResponseWriter, model, evidence string, turn reviewerStreamTurn) {
+	t.Helper()
+	delta := map[string]any{"role": "assistant"}
+	if turn.text != "" {
+		delta["content"] = turn.text
+	}
+	call := func(id, arguments string) {
+		delta["tool_calls"] = []any{map[string]any{"index": 0, "id": id, "type": "function",
+			"function": map[string]any{"name": "view_artifact", "arguments": arguments}}}
+	}
+	if turn.read {
+		call("read-"+model, fmt.Sprintf(`{"artifact_ref":%q,"byte_offset":0,"byte_limit":16384}`, evidence))
+	}
+	if turn.cut {
+		call("cut-"+model, `{"artifact_ref":"`+evidence[:8])
+	}
+	writeNativeRepairStream(t, w, delta, turn.finish, model)
+}
+
 func TestHufuPRReviewsOneSnapshotConcurrentlyWithTwoModels(t *testing.T) {
+	const (
+		reviewed   = "Reviewed the patch behavior."
+		zeroReview = "Reviewed the error handling and tests in the patch; no actionable defect found."
+		progress   = "已讀取變更，準備開始審查"
+	)
+	delivered := reviewStep(declaredReport(reviewed, "delivered"), fantasy.FinishReasonStop)
+	read := reviewerStreamTurn{read: true, finish: "tool_calls"}
+	for _, tc := range []dualReviewCase{
+		{name: "capped_report_resumes", terminal: reviewStep("", fantasy.FinishReasonLength), continuation: delivered,
+			resumed: true, report: reviewed, collectorStatus: "success", accepted: true},
+		{name: "empty_terminal_step_after_narration_resumes", narration: "I will read the PR artifact.", terminal: reviewStep("", fantasy.FinishReasonStop),
+			continuation: delivered, resumed: true, report: reviewed, collectorStatus: "success", accepted: true},
+		{name: "concise_zero_finding_report_passes", terminal: reviewStep(declaredReport(zeroReview, "delivered"), fantasy.FinishReasonStop),
+			report: zeroReview, collectorStatus: "success", accepted: true},
+		{name: "progress_only_reply_rejects_claimed_delivery", terminal: reviewStep(progress, fantasy.FinishReasonStop),
+			report: progress, collectorStatus: "success", collectorReportStatus: "delivered"},
+		{name: "declaration_only_reply_is_rejected", terminal: reviewStep(declaredReport("", "delivered"), fantasy.FinishReasonStop),
+			collectorStatus: "success"},
+		{name: "progress_only_reply_rejects_claimed_success", terminal: reviewStep(progress, fantasy.FinishReasonStop),
+			report: progress, collectorStatus: "success"},
+		{name: "undeclared_status_value_is_rejected", terminal: reviewStep(declaredReport(reviewed, "done"), fantasy.FinishReasonStop),
+			report: reviewed, collectorStatus: "success"},
+		{name: "declared_unavailable_report_fails_acceptance", terminal: reviewStep("", fantasy.FinishReasonLength), resumed: true,
+			continuation: reviewStep(declaredReport("Evidence read; no analysis yet.", "unavailable"), fantasy.FinishReasonStop), collectorStatus: "success"},
+		{name: "empty_continuation_after_capped_fragment", terminal: reviewStep("Partial review of", fantasy.FinishReasonLength),
+			continuation: reviewStep("", fantasy.FinishReasonStop), resumed: true, collectorStatus: "partial", incomplete: true},
+		{name: "capped_continuation", terminal: reviewStep("", fantasy.FinishReasonLength),
+			continuation: reviewStep(declaredReport("Partial continuation", "delivered"), fantasy.FinishReasonLength), resumed: true, collectorStatus: "partial", incomplete: true},
+		{name: "incomplete_report_rejects_claimed_success", terminal: reviewStep("", fantasy.FinishReasonLength),
+			continuation: reviewStep("", fantasy.FinishReasonStop), resumed: true, collectorStatus: "success", collectorReportStatus: "delivered", incomplete: true},
+		{name: "streamed_cut_tool_call_resumes_without_tools", stream: []reviewerStreamTurn{read, {cut: true, finish: "length"}, {text: declaredReport(reviewed, "delivered"), finish: "stop"}},
+			resumed: true, report: reviewed, collectorStatus: "success", accepted: true},
+		{name: "streamed_last_allowed_step_capped", maxSteps: 2, stream: []reviewerStreamTurn{read, {text: "Partial review of", finish: "length"}},
+			collectorStatus: "partial", incomplete: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testHufuPRDualReview(t, tc)
+		})
+	}
+}
+
+func testHufuPRDualReview(t *testing.T, tc dualReviewCase) {
+	t.Helper()
+	accepted := tc.accepted
 	if runtime.GOOS == "windows" {
 		t.Skip("fixture GitHub CLI uses a POSIX shell")
 	}
@@ -264,6 +392,21 @@ func TestHufuPRReviewsOneSnapshotConcurrentlyWithTwoModels(t *testing.T) {
 	session.Config.WorkerModel = "ollama/primary"
 	session.Config.CoordinatorModel = "ollama/primary"
 	session.Config.Generation.ContextWindow = 131072
+	if tc.maxSteps > 0 {
+		session.Agents["reviewer"].MaxSteps = tc.maxSteps
+	}
+	var coordinator atomic.Pointer[Coordinator]
+	// evidence is the artifact every reviewer of the one workset reads.
+	evidence := func() string {
+		for _, item := range coordinator.Load().taskTracker.TodoList().Items() {
+			if item.WorksetBinding != nil && len(item.WorksetBinding.Inputs) > 0 {
+				return item.WorksetBinding.Inputs[0].ID
+			}
+		}
+		return ""
+	}
+	var workMu sync.Mutex
+	workRequests := map[string][]string{}
 	collected := make(chan string, 8)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/chat/completions" {
@@ -271,21 +414,46 @@ func TestHufuPRReviewsOneSnapshotConcurrentlyWithTwoModels(t *testing.T) {
 			return
 		}
 		var request struct {
-			Model    string `json:"model"`
-			Messages any    `json:"messages"`
+			Model    string          `json:"model"`
+			Messages json.RawMessage `json:"messages"`
+			Tools    json.RawMessage `json:"tools"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Error(err)
 			http.Error(w, "invalid request", http.StatusBadRequest)
 			return
 		}
-		if !strings.Contains(fmt.Sprint(request.Messages), resultCollectorTextSystem) {
-			t.Error("expected the data-only collector")
-			http.Error(w, "unexpected request", http.StatusBadRequest)
+		messages := string(request.Messages)
+		if !strings.Contains(messages, jsonStringContent(resultCollectorTextSystem)) {
+			workMu.Lock()
+			turn := len(workRequests[request.Model])
+			workRequests[request.Model] = append(workRequests[request.Model], messages+"\ntools="+string(request.Tools))
+			workMu.Unlock()
+			if turn >= len(tc.stream) {
+				t.Errorf("unexpected work request %d for %s", turn+1, request.Model)
+				http.Error(w, "unexpected request", http.StatusBadRequest)
+				return
+			}
+			writeReviewerStream(t, w, request.Model, evidence(), tc.stream[turn])
 			return
 		}
 		collected <- request.Model
-		report := fmt.Sprintf(`{"status":"success","summary":%q,"structured_payload":{"report":%q,"findings":[],"limitations":[]}}`, request.Model+" reviewed", request.Model+" report")
+		if tc.report != "" && !strings.Contains(messages, tc.report) {
+			t.Errorf("collector did not receive the worker report %q", tc.report)
+		}
+		if got := strings.Contains(messages, "## Work report incomplete"); got != tc.incomplete {
+			t.Errorf("collector incomplete-report notice = %t, want %t", got, tc.incomplete)
+		}
+		limitations := `[]`
+		if tc.collectorStatus != "success" {
+			limitations = `["No complete review was delivered"]`
+		}
+		reportStatus := ""
+		if tc.collectorReportStatus != "" {
+			reportStatus = fmt.Sprintf(`"report_status":%q,`, tc.collectorReportStatus)
+		}
+		report := fmt.Sprintf(`{"status":%q,"summary":%q,"structured_payload":{%s"report":%q,"findings":[],"limitations":%s}}`,
+			tc.collectorStatus, request.Model+" reviewed", reportStatus, request.Model+" report", limitations)
 		writeNativeRepairStream(t, w, map[string]any{"content": report}, "stop", request.Model)
 	}))
 	t.Cleanup(server.Close)
@@ -295,6 +463,7 @@ func TestHufuPRReviewsOneSnapshotConcurrentlyWithTwoModels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	coordinator.Store(c)
 	t.Cleanup(func() { _ = c.Close() })
 	c.providerBoundaryStart = func(context.Context, string) error { return nil }
 	c.SetRunInputInvocationDir(checkout)
@@ -322,23 +491,30 @@ func TestHufuPRReviewsOneSnapshotConcurrentlyWithTwoModels(t *testing.T) {
 	}
 	workers := make(chan *TodoItem, 2)
 	release := make(chan struct{})
-	c.workerAgentOverride = scriptWorker(scriptedTurn{stream: func(ctx context.Context, _ fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
-		id, _ := ctx.Value(todoIDKey{}).(string)
-		item := c.todoItemByID(id)
-		workers <- item
-		select {
-		case <-release:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-		ref := item.WorksetBinding.Inputs[0]
-		view := c.gatePolicyTools([]fantasy.AgentTool{tools.NewArtifactViewTool(tools.WithArtifactOpener(c.openArtifactRef))})[0]
-		read, err := view.Run(ctx, fantasy.ToolCall{ID: "read-pr", Name: "view_artifact", Input: fmt.Sprintf(`{"artifact_ref":%q,"byte_offset":0,"byte_limit":16384}`, ref.ID)})
-		if err != nil || read.IsError {
-			return nil, fmt.Errorf("read PR artifact: %s (%v)", read.Content, err)
-		}
-		return textAgentResult("Read the complete PR evidence."), nil
-	}})
+	var continuations atomic.Int32
+	if tc.stream == nil {
+		c.workerAgentOverride = scriptWorker(scriptedTurn{stream: func(ctx context.Context, call fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
+			if call.ToolChoice != nil && *call.ToolChoice == fantasy.ToolChoiceNone {
+				continuations.Add(1)
+				return reviewTurn("", tc.continuation), nil
+			}
+			id, _ := ctx.Value(todoIDKey{}).(string)
+			item := c.todoItemByID(id)
+			workers <- item
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			ref := item.WorksetBinding.Inputs[0]
+			view := c.gatePolicyTools([]fantasy.AgentTool{tools.NewArtifactViewTool(tools.WithArtifactOpener(c.openArtifactRef))})[0]
+			read, err := view.Run(ctx, fantasy.ToolCall{ID: "read-pr", Name: "view_artifact", Input: fmt.Sprintf(`{"artifact_ref":%q,"byte_offset":0,"byte_limit":16384}`, ref.ID)})
+			if err != nil || read.IsError {
+				return nil, fmt.Errorf("read PR artifact: %s (%v)", read.Content, err)
+			}
+			return reviewTurn(tc.narration, tc.terminal), nil
+		}})
+	}
 
 	reviewCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -352,19 +528,87 @@ func TestHufuPRReviewsOneSnapshotConcurrentlyWithTwoModels(t *testing.T) {
 		done <- dispatchResult{output, err}
 	}()
 	var items []*TodoItem
-	for range 2 {
-		select {
-		case item := <-workers:
-			items = append(items, item)
-		case result := <-done:
-			t.Fatalf("analyze-pr ended before both models started: %v (%s)", result.err, result.output)
-		case <-reviewCtx.Done():
-			result := <-done
-			t.Fatalf("expected both models to overlap, saw %d: %v (%s)", len(items), result.err, result.output)
+	var result dispatchResult
+	if tc.stream == nil {
+		for range 2 {
+			select {
+			case item := <-workers:
+				items = append(items, item)
+			case result := <-done:
+				t.Fatalf("analyze-pr ended before both models started: %v (%s)", result.err, result.output)
+			case <-reviewCtx.Done():
+				result := <-done
+				t.Fatalf("expected both models to overlap, saw %d: %v (%s)", len(items), result.err, result.output)
+			}
+		}
+		close(release)
+		result = <-done
+		if want := map[bool]int32{true: 2}[tc.resumed]; continuations.Load() != want {
+			t.Fatalf("tool-free continuations = %d, want %d", continuations.Load(), want)
+		}
+	} else {
+		result = <-done
+		for _, item := range c.taskTracker.TodoList().Items() {
+			if item.ContractID == "analyze-pr" {
+				items = append(items, item)
+			}
+		}
+		if len(items) != 2 {
+			t.Fatalf("expected two reviewer tasks, got %d: %v (%s)", len(items), result.err, result.output)
+		}
+		workMu.Lock()
+		for model, requests := range workRequests {
+			if len(requests) != len(tc.stream) {
+				t.Errorf("%s work requests = %d, want %d", model, len(requests), len(tc.stream))
+			}
+			for turn, request := range requests {
+				// A call cut off at the output limit is never executed, so no
+				// later request carries a result for it.
+				if strings.Contains(request, "cut-"+model) {
+					t.Errorf("%s request %d carries the truncated tool call", model, turn+1)
+				}
+				toolFree := strings.HasSuffix(request, "tools=")
+				if want := tc.resumed && turn == len(requests)-1; toolFree != want {
+					t.Errorf("%s request %d tool-free = %t, want %t", model, turn+1, toolFree, want)
+				}
+			}
+		}
+		workMu.Unlock()
+		for _, item := range items {
+			if tc.maxSteps > 0 {
+				budget := c.todoItemByID(item.ID).ExecutionReceipt.StepBudget
+				if budget == nil || budget.Used > tc.maxSteps {
+					t.Errorf("%s step budget = %+v, limit %d", item.ExecutionTarget, budget, tc.maxSteps)
+				}
+			}
 		}
 	}
-	close(release)
-	result := <-done
+	if !accepted {
+		for _, item := range items {
+			verified := c.todoItemByID(item.ID)
+			var stopReason, sealedStopReason string
+			if receipt := verified.ExecutionReceipt; receipt != nil {
+				stopReason = receipt.WorkStopReason
+			}
+			if cp := currentResultCollection(verified); cp != nil {
+				if work, err := c.loadCollectionWork(ctx, verified, cp); err == nil {
+					sealedStopReason = work.StopReason
+				}
+			}
+			if tc.incomplete != (stopReason == workStopReportIncomplete) || tc.incomplete != (sealedStopReason == workStopReportIncomplete) {
+				t.Errorf("%s stop reason = %q, sealed = %q, incomplete = %t", item.ExecutionTarget, stopReason, sealedStopReason, tc.incomplete)
+			}
+			if tc.collectorStatus == "success" && verified.TypedResult != nil && verified.TypedResult.Status == TaskResultStatusSuccess &&
+				strings.Contains(string(verified.TypedResult.StructuredPayload.Value), `"report_status":"delivered"`) {
+				t.Errorf("%s accepted a delivered success without the reviewer's delivery declaration", item.ExecutionTarget)
+			}
+		}
+		acceptance, err := c.runTeamAcceptance(ctx)
+		if err == nil || acceptance == nil || acceptance.Passed {
+			t.Fatalf("undelivered reports should fail blocking acceptance: %+v (%v)", acceptance, err)
+		}
+		return
+	}
 	if result.err != nil {
 		t.Fatalf("analyze-pr: %v (%s)", result.err, result.output)
 	}
@@ -400,8 +644,32 @@ func TestHufuPRReviewsOneSnapshotConcurrentlyWithTwoModels(t *testing.T) {
 	if err != nil || acceptance == nil || !acceptance.Passed {
 		t.Fatalf("dual review did not satisfy blocking acceptance: %+v (%v)", acceptance, err)
 	}
+	// Replay on another branch, as after a fork or in a recovery child,
+	// revalidates the stored value against the immutable sealed declaration
+	// and rejects a value that differs from it.
+	c.recoveryBranch = "forked-review"
+	for _, item := range items {
+		payload := c.todoItemByID(item.ID).TypedResult.StructuredPayload
+		if err := c.validateAcceptedEvidenceInputs(ctx, item.ID, payload); err != nil {
+			t.Fatalf("%s accepted result failed replay validation: %v", item.ExecutionTarget, err)
+		}
+		tampered := *payload
+		tampered.Value = json.RawMessage(strings.Replace(string(payload.Value), `"report_status":"delivered"`, `"report_status":"unavailable"`, 1))
+		if string(tampered.Value) == string(payload.Value) {
+			t.Fatalf("%s stored payload does not carry the declared report_status: %s", item.ExecutionTarget, payload.Value)
+		}
+		if err := c.validateAcceptedEvidenceInputs(ctx, item.ID, &tampered); err == nil {
+			t.Fatalf("%s replay accepted a report_status that differs from the declaration", item.ExecutionTarget)
+		}
+	}
 	calls, err := os.ReadFile(logPath)
 	if err != nil || strings.Count(string(calls), "/pulls/62/files") != 1 {
 		t.Fatalf("expected one GitHub patch collection: %s (%v)", calls, err)
 	}
+}
+
+// jsonStringContent is text as it appears inside an encoded JSON string.
+func jsonStringContent(text string) string {
+	encoded, _ := json.Marshal(text)
+	return string(encoded[1 : len(encoded)-1])
 }

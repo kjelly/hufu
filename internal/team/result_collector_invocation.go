@@ -55,6 +55,14 @@ func (c *Coordinator) collectionPrompt(ctx context.Context, checkpoint *ResultCo
 			collectionContext += "Use completed_with_gaps only if the assigned process is complete despite recorded evidence gaps. Otherwise use partial, blocked, or failed.\n"
 		}
 	}
+	if work.StopReason == workStopReportIncomplete {
+		collectionContext += "\n## Work report incomplete\nThe worker's final report reached the output limit or was empty. Any bounded tool-free continuation did not complete it. Work is no longer running and no work tools may execute. Preserve the partial report, evidence and uncertainty. Do not complete, infer or invent the missing analysis.\n"
+		if hasRuntimeCompletion(compiled) {
+			collectionContext += "Supply status partial, blocked, or failed with a truthful summary and omit structured_payload.\n"
+		} else {
+			collectionContext += "Supply status partial, blocked, or failed with a truthful summary.\n"
+		}
+	}
 	if localResultSubmissionContract(c, checkpoint.TaskID).RuntimeOwnedFilesRead {
 		collectionContext += "\nOuter files_read is runtime-owned and filled from the original work's successful native view observations. Omit it entirely; preserve the evidence references in structured_payload.\n"
 	}
@@ -69,8 +77,8 @@ func (c *Coordinator) collectionPrompt(ctx context.Context, checkpoint *ResultCo
 		return "", nil, nil, err
 	}
 	collectionContext += "\nThe runtime binds execution receipts. Omit receipt_ids. If the schema offers memory_uses, select only an injected context_item_id from its enum and omit retrieval_id; the runtime binds the original retrieval. Omit memory_uses when the schema does not offer it.\n"
-	if work.StopReason == workStopToolLoop {
-		info.Parameters["status"] = map[string]any{"type": "string", "enum": stoppedWorkStatuses(hasRuntimeCompletion(compiled))}
+	if statuses := stoppedWorkStatuses(work.StopReason, hasRuntimeCompletion(compiled)); statuses != nil {
+		info.Parameters["status"] = map[string]any{"type": "string", "enum": statuses}
 		info.Required = appendUnique(appendUnique(info.Required, "status"), "summary")
 		if hasRuntimeCompletion(compiled) {
 			delete(info.Parameters, "structured_payload")

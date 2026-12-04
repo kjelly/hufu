@@ -1,6 +1,7 @@
 package team
 
 import (
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -164,7 +165,8 @@ func TestResultCollectionDistinguishesOutputLimitFromInvalidClaims(t *testing.T)
 					return
 				}
 				var request struct {
-					MaxTokens *int `json:"max_tokens"`
+					MaxTokens *int           `json:"max_tokens"`
+					Messages  jsontext.Value `json:"messages"`
 				}
 				if err := json.UnmarshalRead(r.Body, &request); err != nil {
 					t.Error(err)
@@ -174,8 +176,14 @@ func TestResultCollectionDistinguishesOutputLimitFromInvalidClaims(t *testing.T)
 					t.Errorf("collector request max_tokens = %v, provider default = %t", request.MaxTokens, test.providerCap)
 				}
 				body, finish := test.body, test.finish
-				if calls.Add(1) == 2 && test.corrects {
-					body, finish = `{"status":"success","summary":"saved report"}`, "stop"
+				if calls.Add(1) == 2 {
+					if test.finish == "length" && incompleteCollectionJSON([]byte(test.body)) &&
+						!strings.Contains(string(request.Messages), collectionOutputLimitDiagnostic) {
+						t.Error("ordinary correction lost the output-limit diagnostic")
+					}
+					if test.corrects {
+						body, finish = `{"status":"success","summary":"saved report"}`, "stop"
+					}
 				}
 				w.Header().Set("Content-Type", "text/event-stream")
 				_, _ = fmt.Fprintf(w, `data: {"id":"collector","object":"chat.completion.chunk","created":1,"model":"test","choices":[{"index":0,"delta":{"role":"assistant","content":%q},"finish_reason":null}]}`+"\n\n", body)
