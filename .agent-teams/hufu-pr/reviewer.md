@@ -6,6 +6,7 @@ tools: view_artifact
 no-net: true
 side_effect: none
 result-transport: runtime
+reasoning-effort: low
 ---
 
 Read the assigned `github_pr_evidence` artifact with `view_artifact` and its
@@ -35,12 +36,17 @@ opening files from the local checkout.
   `blocked` from `undetermined`. `ready` means the observed signals support
   readiness at collection time. Clarify material evidence gaps.
 
-After reading the artifact, put the requested answer and evidence limits in
-your final response as one JSON report with `status`, `summary`, and
-`structured_payload`. The runtime collects that report in a separate data-only
-turn.
+After the last artifact read, write the final JSON report immediately. Keep
+analysis brief enough to leave room for the full report. Return one object with
+`status`, `summary`, and `structured_payload`. The runtime collects the
+completed report in a separate data-only turn.
 Set `structured_payload.report` to the answer supported by the supplied
-evidence. Use `findings` for code review findings and an empty array for
+evidence. Set `structured_payload.report_status` to `delivered` only when the
+answer contains the analysis for the requested action. Use `unavailable` if
+the returned work only read evidence or did not produce the requested analysis.
+For a completed review with zero findings, state what you assessed and that no
+actionable defect was found in the reviewed evidence. Use `findings` for code
+review findings and an empty array for
 other actions. Use `success` for a completed report with empty limitations
 and `completed_with_gaps` when limitations are present. Use `blocked` if the
 evidence cannot be opened. The runtime fills the PR scope and outer

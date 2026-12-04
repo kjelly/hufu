@@ -245,6 +245,15 @@ func (m prLookupModel) Resolve(ctx context.Context, request SemanticRunInputRequ
 }
 
 func TestHufuPRReviewsOneSnapshotConcurrentlyWithTwoModels(t *testing.T) {
+	for _, reportDelivered := range []bool{true, false} {
+		t.Run(fmt.Sprintf("report_delivered_%t", reportDelivered), func(t *testing.T) {
+			testHufuPRDualReview(t, reportDelivered)
+		})
+	}
+}
+
+func testHufuPRDualReview(t *testing.T, reportDelivered bool) {
+	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("fixture GitHub CLI uses a POSIX shell")
 	}
@@ -285,7 +294,13 @@ func TestHufuPRReviewsOneSnapshotConcurrentlyWithTwoModels(t *testing.T) {
 			return
 		}
 		collected <- request.Model
-		report := fmt.Sprintf(`{"status":"success","summary":%q,"structured_payload":{"report":%q,"findings":[],"limitations":[]}}`, request.Model+" reviewed", request.Model+" report")
+		report := fmt.Sprintf(`{"status":"success","summary":%q,"structured_payload":{"report_status":"delivered","report":%q,"findings":[],"limitations":[]}}`, request.Model+" reviewed", request.Model+" report")
+		if reportDelivered && !strings.Contains(fmt.Sprint(request.Messages), "Reviewed the patch behavior.") {
+			t.Error("collector did not receive the report from the worker continuation")
+		}
+		if !reportDelivered {
+			report = `{"status":"completed_with_gaps","summary":"Evidence read only","structured_payload":{"report_status":"unavailable","report":"Review not delivered","findings":[],"limitations":["No review was performed"]}}`
+		}
 		writeNativeRepairStream(t, w, map[string]any{"content": report}, "stop", request.Model)
 	}))
 	t.Cleanup(server.Close)
@@ -322,7 +337,13 @@ func TestHufuPRReviewsOneSnapshotConcurrentlyWithTwoModels(t *testing.T) {
 	}
 	workers := make(chan *TodoItem, 2)
 	release := make(chan struct{})
-	c.workerAgentOverride = scriptWorker(scriptedTurn{stream: func(ctx context.Context, _ fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
+	c.workerAgentOverride = scriptWorker(scriptedTurn{stream: func(ctx context.Context, call fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
+		if call.ToolChoice != nil && *call.ToolChoice == fantasy.ToolChoiceNone {
+			if !reportDelivered {
+				return textAgentResult(""), nil
+			}
+			return textAgentResult("Reviewed the patch behavior."), nil
+		}
 		id, _ := ctx.Value(todoIDKey{}).(string)
 		item := c.todoItemByID(id)
 		workers <- item
@@ -337,7 +358,9 @@ func TestHufuPRReviewsOneSnapshotConcurrentlyWithTwoModels(t *testing.T) {
 		if err != nil || read.IsError {
 			return nil, fmt.Errorf("read PR artifact: %s (%v)", read.Content, err)
 		}
-		return textAgentResult("Read the complete PR evidence."), nil
+		stalled := textAgentResult("")
+		stalled.Steps = []fantasy.StepResult{{FinishReason: fantasy.FinishReasonLength}}
+		return stalled, nil
 	}})
 
 	reviewCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -365,6 +388,13 @@ func TestHufuPRReviewsOneSnapshotConcurrentlyWithTwoModels(t *testing.T) {
 	}
 	close(release)
 	result := <-done
+	if !reportDelivered {
+		acceptance, err := c.runTeamAcceptance(ctx)
+		if err == nil || acceptance == nil || acceptance.Passed {
+			t.Fatalf("unavailable reports should fail blocking acceptance: %+v (%v)", acceptance, err)
+		}
+		return
+	}
 	if result.err != nil {
 		t.Fatalf("analyze-pr: %v (%s)", result.err, result.output)
 	}
