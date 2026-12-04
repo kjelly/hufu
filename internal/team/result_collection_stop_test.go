@@ -218,3 +218,56 @@ func TestResultCollectionToolLoopEligibilityPreservesHardFailures(t *testing.T) 
 		})
 	}
 }
+
+func TestTerminalReportMissing(t *testing.T) {
+	text := func(s string) fantasy.ResponseContent { return fantasy.ResponseContent{fantasy.TextContent{Text: s}} }
+	toolCall := fantasy.ResponseContent{fantasy.ToolCallContent{ToolCallID: "read", ToolName: "view_artifact", Input: `{}`}}
+	step := func(content fantasy.ResponseContent, finish fantasy.FinishReason) fantasy.StepResult {
+		return fantasy.StepResult{Response: fantasy.Response{Content: content, FinishReason: finish}}
+	}
+	for _, tt := range []struct {
+		name  string
+		steps []fantasy.StepResult
+		want  bool
+	}{
+		{name: "no steps", want: false},
+		{name: "report delivered", steps: []fantasy.StepResult{step(text("Reviewed."), fantasy.FinishReasonStop)}, want: false},
+		{name: "capped report", steps: []fantasy.StepResult{step(text("Partial"), fantasy.FinishReasonLength)}, want: true},
+		{name: "empty terminal step after narration", steps: []fantasy.StepResult{
+			step(append(text("I will read it."), toolCall...), fantasy.FinishReasonToolCalls), step(nil, fantasy.FinishReasonStop)}, want: true},
+		{name: "terminal tool call", steps: []fantasy.StepResult{step(toolCall, fantasy.FinishReasonToolCalls)}, want: false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := terminalReportMissing(tt.steps); got != tt.want {
+				t.Fatalf("terminalReportMissing() = %t, want %t", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestValidateStoppedWorkClaims(t *testing.T) {
+	for _, tt := range []struct {
+		stopReason       string
+		status           string
+		runtimeCompletes bool
+		wantErr          bool
+	}{
+		{stopReason: "work_returned", status: TaskResultStatusSuccess},
+		{stopReason: workStopToolLoop, status: TaskResultStatusCompletedWithGaps},
+		{stopReason: workStopToolLoop, status: TaskResultStatusCompletedWithGaps, runtimeCompletes: true, wantErr: true},
+		{stopReason: workStopToolLoop, status: TaskResultStatusSuccess, wantErr: true},
+		{stopReason: workStopReportIncomplete, status: TaskResultStatusPartial},
+		{stopReason: workStopReportIncomplete, status: TaskResultStatusSuccess, wantErr: true},
+		{stopReason: workStopReportIncomplete, status: TaskResultStatusCompletedWithGaps, wantErr: true},
+	} {
+		t.Run(fmt.Sprintf("%s_%s_runtime_%t", tt.stopReason, tt.status, tt.runtimeCompletes), func(t *testing.T) {
+			err := validateStoppedWorkClaims(&resultCollectionWork{StopReason: tt.stopReason}, SubmitResultInput{Status: tt.status}, tt.runtimeCompletes)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("validateStoppedWorkClaims() = %v, wantErr %t", err, tt.wantErr)
+			}
+			if err != nil && localResultRejectionReason(err) != RepairFailureInvalidSchema {
+				t.Fatalf("rejection reason = %s, want %s", localResultRejectionReason(err), RepairFailureInvalidSchema)
+			}
+		})
+	}
+}

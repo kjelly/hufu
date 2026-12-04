@@ -1599,6 +1599,14 @@ retryLoop:
 			err = nil
 			c.report(c.newEvent("step").withAgent(agentName).withTodoID(todoID).withMessage("tool loop stopped work; collecting retained evidence without work tools"))
 		}
+		// Any bounded continuation has already run. A report that is still cut
+		// off or empty is collected as stopped work, never as a delivered one.
+		reportIncomplete := runtimeCollection && err == nil && !terminalBlocked && !stoppedToolLoop && !deprecatedReport &&
+			resolvedSideEffect == SideEffectNone && terminalReportMissing(steps)
+		if reportIncomplete {
+			receipt.WorkStopReason = workStopReportIncomplete
+			c.report(c.newEvent("step").withAgent(agentName).withTodoID(todoID).withMessage("worker report is cut off or empty; collecting it as stopped work"))
+		}
 		if runtimeCollection && err == nil && !terminalBlocked {
 			workUsageBudget := attemptTokens.snapshotForUsage()
 			c.recordAttemptUsage(todoID, attempt, usageWithProgressTokens(steps, workUsageBudget))
@@ -1620,6 +1628,9 @@ retryLoop:
 				}
 				if stoppedToolLoop {
 					stopReason = workStopToolLoop
+				}
+				if reportIncomplete {
+					stopReason = workStopReportIncomplete
 				}
 				collectionCtx = context.WithValue(collectionCtx, resultCollectionStopKey{}, stopReason)
 				collectionCtx = withInvocationMetadata(collectionCtx, invocationMetadataFromManifest(&contextManifest))
@@ -5684,8 +5695,7 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 		missingReport := false
 		if runtimeResult {
 			item := c.todoItemByID(todoID)
-			missingReport = item != nil && item.SideEffect == SideEffectNone &&
-				(stalledAtOutputLimit(result.Steps) || strings.TrimSpace(result.Response.Content.Text()) == "")
+			missingReport = item != nil && item.SideEffect == SideEffectNone && terminalReportMissing(result.Steps)
 			continuationPrompt = "Deliver a concise final report now in the task's requested format. Use the evidence already in this conversation. Keep reasoning brief and write the answer directly. No tools are available. State any material gaps without inventing findings."
 			stallReason = "read-only worker returned without a complete report"
 		}

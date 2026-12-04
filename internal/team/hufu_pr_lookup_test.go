@@ -244,16 +244,67 @@ func (m prLookupModel) Resolve(ctx context.Context, request SemanticRunInputRequ
 	return m(ctx, request)
 }
 
+// dualReviewCase scripts one reviewer's work turn and its tool-free report
+// continuation. Fantasy's response falls back to the latest nonblank text, so
+// narration can stand in for a report whose terminal step is empty.
+type dualReviewCase struct {
+	name         string
+	narration    string
+	terminal     fantasy.StepResult
+	continuation fantasy.StepResult
+	// collectorStatus and reportStatus are what an honest collector returns
+	// for the report it receives; incomplete marks a stopped-work collection.
+	collectorStatus string
+	reportStatus    string
+	incomplete      bool
+}
+
+func reviewStep(text string, finish fantasy.FinishReason) fantasy.StepResult {
+	step := fantasy.StepResult{Response: fantasy.Response{FinishReason: finish}}
+	if text != "" {
+		step.Content = fantasy.ResponseContent{fantasy.TextContent{Text: text}}
+	}
+	return step
+}
+
+func reviewTurn(narration string, steps ...fantasy.StepResult) *fantasy.AgentResult {
+	result := &fantasy.AgentResult{Steps: steps}
+	for _, step := range steps {
+		if strings.TrimSpace(step.Content.Text()) != "" {
+			result.Response = step.Response
+		}
+	}
+	if strings.TrimSpace(result.Response.Content.Text()) == "" && narration != "" {
+		result.Response.Content = fantasy.ResponseContent{fantasy.TextContent{Text: narration}}
+	}
+	return result
+}
+
 func TestHufuPRReviewsOneSnapshotConcurrentlyWithTwoModels(t *testing.T) {
-	for _, reportDelivered := range []bool{true, false} {
-		t.Run(fmt.Sprintf("report_delivered_%t", reportDelivered), func(t *testing.T) {
-			testHufuPRDualReview(t, reportDelivered)
+	delivered := reviewStep("Reviewed the patch behavior.", fantasy.FinishReasonStop)
+	for _, tc := range []dualReviewCase{
+		{name: "capped_report_resumes", terminal: reviewStep("", fantasy.FinishReasonLength), continuation: delivered,
+			collectorStatus: "success", reportStatus: "delivered"},
+		{name: "empty_terminal_step_after_narration_resumes", narration: "I will read the PR artifact.", terminal: reviewStep("", fantasy.FinishReasonStop),
+			continuation: delivered, collectorStatus: "success", reportStatus: "delivered"},
+		{name: "unavailable_report_fails_acceptance", terminal: reviewStep("", fantasy.FinishReasonLength), continuation: delivered,
+			collectorStatus: "completed_with_gaps", reportStatus: "unavailable"},
+		{name: "empty_continuation_after_capped_fragment", terminal: reviewStep("Partial review of", fantasy.FinishReasonLength),
+			continuation: reviewStep("", fantasy.FinishReasonStop), collectorStatus: "partial", reportStatus: "unavailable", incomplete: true},
+		{name: "capped_continuation", terminal: reviewStep("", fantasy.FinishReasonLength),
+			continuation: reviewStep("Partial continuation", fantasy.FinishReasonLength), collectorStatus: "partial", reportStatus: "unavailable", incomplete: true},
+		{name: "incomplete_report_rejects_claimed_success", terminal: reviewStep("", fantasy.FinishReasonLength),
+			continuation: reviewStep("", fantasy.FinishReasonStop), collectorStatus: "success", reportStatus: "delivered", incomplete: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testHufuPRDualReview(t, tc)
 		})
 	}
 }
 
-func testHufuPRDualReview(t *testing.T, reportDelivered bool) {
+func testHufuPRDualReview(t *testing.T, tc dualReviewCase) {
 	t.Helper()
+	reportDelivered := !tc.incomplete && tc.reportStatus == "delivered"
 	if runtime.GOOS == "windows" {
 		t.Skip("fixture GitHub CLI uses a POSIX shell")
 	}
@@ -294,13 +345,19 @@ func testHufuPRDualReview(t *testing.T, reportDelivered bool) {
 			return
 		}
 		collected <- request.Model
-		report := fmt.Sprintf(`{"status":"success","summary":%q,"structured_payload":{"report_status":"delivered","report":%q,"findings":[],"limitations":[]}}`, request.Model+" reviewed", request.Model+" report")
-		if reportDelivered && !strings.Contains(fmt.Sprint(request.Messages), "Reviewed the patch behavior.") {
+		messages := fmt.Sprint(request.Messages)
+		if reportDelivered && !strings.Contains(messages, "Reviewed the patch behavior.") {
 			t.Error("collector did not receive the report from the worker continuation")
 		}
-		if !reportDelivered {
-			report = `{"status":"completed_with_gaps","summary":"Evidence read only","structured_payload":{"report_status":"unavailable","report":"Review not delivered","findings":[],"limitations":["No review was performed"]}}`
+		if got := strings.Contains(messages, "## Work report incomplete"); got != tc.incomplete {
+			t.Errorf("collector incomplete-report notice = %t, want %t", got, tc.incomplete)
 		}
+		limitations := `[]`
+		if tc.collectorStatus != "success" {
+			limitations = `["No complete review was delivered"]`
+		}
+		report := fmt.Sprintf(`{"status":%q,"summary":%q,"structured_payload":{"report_status":%q,"report":%q,"findings":[],"limitations":%s}}`,
+			tc.collectorStatus, request.Model+" reviewed", tc.reportStatus, request.Model+" report", limitations)
 		writeNativeRepairStream(t, w, map[string]any{"content": report}, "stop", request.Model)
 	}))
 	t.Cleanup(server.Close)
@@ -339,10 +396,7 @@ func testHufuPRDualReview(t *testing.T, reportDelivered bool) {
 	release := make(chan struct{})
 	c.workerAgentOverride = scriptWorker(scriptedTurn{stream: func(ctx context.Context, call fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
 		if call.ToolChoice != nil && *call.ToolChoice == fantasy.ToolChoiceNone {
-			if !reportDelivered {
-				return textAgentResult(""), nil
-			}
-			return textAgentResult("Reviewed the patch behavior."), nil
+			return reviewTurn("", tc.continuation), nil
 		}
 		id, _ := ctx.Value(todoIDKey{}).(string)
 		item := c.todoItemByID(id)
@@ -358,9 +412,7 @@ func testHufuPRDualReview(t *testing.T, reportDelivered bool) {
 		if err != nil || read.IsError {
 			return nil, fmt.Errorf("read PR artifact: %s (%v)", read.Content, err)
 		}
-		stalled := textAgentResult("")
-		stalled.Steps = []fantasy.StepResult{{FinishReason: fantasy.FinishReasonLength}}
-		return stalled, nil
+		return reviewTurn(tc.narration, tc.terminal), nil
 	}})
 
 	reviewCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -389,9 +441,28 @@ func testHufuPRDualReview(t *testing.T, reportDelivered bool) {
 	close(release)
 	result := <-done
 	if !reportDelivered {
+		for _, item := range items {
+			verified := c.todoItemByID(item.ID)
+			var stopReason, sealedStopReason string
+			if receipt := verified.ExecutionReceipt; receipt != nil {
+				stopReason = receipt.WorkStopReason
+			}
+			if cp := currentResultCollection(verified); cp != nil {
+				if work, err := c.loadCollectionWork(ctx, verified, cp); err == nil {
+					sealedStopReason = work.StopReason
+				}
+			}
+			if tc.incomplete != (stopReason == workStopReportIncomplete) || tc.incomplete != (sealedStopReason == workStopReportIncomplete) {
+				t.Errorf("%s stop reason = %q, sealed = %q, incomplete = %t", item.ExecutionTarget, stopReason, sealedStopReason, tc.incomplete)
+			}
+			if tc.incomplete && tc.collectorStatus == "success" &&
+				verified.TypedResult != nil && verified.TypedResult.Status == TaskResultStatusSuccess {
+				t.Errorf("%s accepted success for an incomplete report", item.ExecutionTarget)
+			}
+		}
 		acceptance, err := c.runTeamAcceptance(ctx)
 		if err == nil || acceptance == nil || acceptance.Passed {
-			t.Fatalf("unavailable reports should fail blocking acceptance: %+v (%v)", acceptance, err)
+			t.Fatalf("undelivered reports should fail blocking acceptance: %+v (%v)", acceptance, err)
 		}
 		return
 	}
