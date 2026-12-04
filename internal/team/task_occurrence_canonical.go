@@ -114,5 +114,8 @@ func (c *Coordinator) canonicalizeTaskOccurrence(task TaskDef, def *agent.AgentD
 			}
 		}
 	}
+	if err := c.validateWorkDeclarationTargets(task, def); err != nil {
+		return task, err
+	}
 	return c.bindRequestAcceptanceTask(task)
 }

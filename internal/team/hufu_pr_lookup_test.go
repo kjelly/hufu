@@ -345,6 +345,8 @@ func TestHufuPRReviewsOneSnapshotConcurrentlyWithTwoModels(t *testing.T) {
 			report: zeroReview, collectorStatus: "success", accepted: true},
 		{name: "progress_only_reply_rejects_claimed_delivery", terminal: reviewStep(progress, fantasy.FinishReasonStop),
 			report: progress, collectorStatus: "success", collectorReportStatus: "delivered"},
+		{name: "declaration_only_reply_is_rejected", terminal: reviewStep(declaredReport("", "delivered"), fantasy.FinishReasonStop),
+			collectorStatus: "success"},
 		{name: "progress_only_reply_rejects_claimed_success", terminal: reviewStep(progress, fantasy.FinishReasonStop),
 			report: progress, collectorStatus: "success"},
 		{name: "undeclared_status_value_is_rejected", terminal: reviewStep(declaredReport(reviewed, "done"), fantasy.FinishReasonStop),

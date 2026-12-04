@@ -55,7 +55,8 @@ End the final response with exactly one declaration block:
 ```
 
 Declare `delivered` only when this response contains the analysis for the
-requested action. Declare `unavailable` if the work only read evidence or did
+requested action, written above the block. A reply with only the block has no
+report and is rejected. Declare `unavailable` if the work only read evidence or did
 not produce the requested analysis. The runtime binds `report_status` from
 this block, fills the PR scope and outer `files_read`, and rejects a report
 without a usable declaration. Leave those three fields out of the JSON report.

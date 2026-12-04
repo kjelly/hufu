@@ -5,7 +5,11 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+
+	"github.com/kjelly/hufu/internal/agent"
+	"github.com/kjelly/hufu/internal/execution"
 )
 
 // A work declaration is a structured statement a runtime-collected worker
@@ -24,16 +28,23 @@ const (
 	maxWorkDeclarationBytes   = 4096
 )
 
-var errWorkDeclarationUnavailable = errors.New("work declaration unavailable")
+var (
+	errWorkDeclarationUnavailable = errors.New("work declaration unavailable")
+	// Only runtime result collection seals a work report to declare from.
+	errWorkDeclarationTransport = errors.New("work_declaration result inputs require runtime result collection")
+)
 
 // parseWorkDeclaration returns the single declaration object in a work
 // report. A missing, repeated, unterminated, oversized or non-object block
-// is unusable evidence and fails closed.
+// is unusable evidence and fails closed. A declaration states something about
+// the report beside it, so a reply with no other text has nothing to declare.
 func parseWorkDeclaration(report string) (map[string]any, error) {
 	lines := strings.Split(strings.ReplaceAll(report, "\r\n", "\n"), "\n")
 	var blocks []string
+	hasBody := false
 	for i := 0; i < len(lines); i++ {
 		if strings.TrimSpace(lines[i]) != "```"+workDeclarationFence {
+			hasBody = hasBody || strings.TrimSpace(lines[i]) != ""
 			continue
 		}
 		end := i + 1
@@ -48,6 +59,9 @@ func parseWorkDeclaration(report string) (map[string]any, error) {
 	}
 	if len(blocks) != 1 {
 		return nil, fmt.Errorf("%w: the work report has %d %s blocks; exactly one is required", errWorkDeclarationUnavailable, len(blocks), workDeclarationFence)
+	}
+	if !hasBody {
+		return nil, fmt.Errorf("%w: the work report has no text outside its %s block", errWorkDeclarationUnavailable, workDeclarationFence)
 	}
 	if len(blocks[0]) > maxWorkDeclarationBytes {
 		return nil, fmt.Errorf("%w: the %s block exceeds %d bytes", errWorkDeclarationUnavailable, workDeclarationFence, maxWorkDeclarationBytes)
@@ -132,4 +146,55 @@ func withoutWorkDeclarationInputs(compiled *CompiledResultContract) *CompiledRes
 		}
 	}
 	return &subset
+}
+
+func hasWorkDeclarationInputs(compiled *CompiledResultContract) bool {
+	return compiled != nil && slices.ContainsFunc(compiled.runtimeInputs, func(spec resultRuntimeInputSpec) bool {
+		return spec.SourceKind == workDeclarationSourceKind
+	})
+}
+
+// staticWorkDeclarationTransportError rejects a team binding that can never
+// seal a runtime-collected report: an explicit tool transport for the agent,
+// or a task that submits its result through tools.
+func staticWorkDeclarationTransportError(session *TeamSession, agentName string, task *TaskDef) error {
+	mode := session.Config.ResultTransport
+	if def := sessionAgentDef(session, agentName); def != nil && def.ResultTransport != "" {
+		mode = def.ResultTransport
+	}
+	if mode == agent.ResultTransportTool {
+		return fmt.Errorf("%w: agent %q uses result transport %q", errWorkDeclarationTransport, agentName, mode)
+	}
+	if task != nil && (task.Sidecar || slices.Contains(task.Execution.ToolSequence, submitResultToolName)) {
+		return fmt.Errorf("%w: task %q submits its result through tools", errWorkDeclarationTransport, task.ID)
+	}
+	return nil
+}
+
+// validateWorkDeclarationTargets checks at admission that the primary target
+// and every route fallback resolve to runtime result collection, so a backend
+// or route override cannot dispatch work whose declaration can never be read.
+func (c *Coordinator) validateWorkDeclarationTargets(task TaskDef, def *agent.AgentDef) error {
+	if task.ResultContract == nil {
+		return nil
+	}
+	compiled, err := c.compiledResultContract(task.ResultContract)
+	if err != nil || !hasWorkDeclarationInputs(compiled) {
+		return err
+	}
+	targets := []execution.ExecutionTarget{task.ResolvedExecutionTarget}
+	if task.ExecutionRoute != nil {
+		targets = append(targets, task.ExecutionRoute.Candidates...)
+	}
+	for _, target := range targets {
+		ctx := context.WithValue(context.Background(), workerResultTargetKey{}, target)
+		transport, err := c.resultTransportForTaskContext(ctx, def, task)
+		if err != nil {
+			return fmt.Errorf("resolve result transport for %s: %w", target, err)
+		}
+		if transport != agent.ResultTransportRuntime {
+			return fmt.Errorf("%w: execution target %s uses result transport %q", errWorkDeclarationTransport, target, transport)
+		}
+	}
+	return nil
 }

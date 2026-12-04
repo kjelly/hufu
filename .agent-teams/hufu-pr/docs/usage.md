@@ -80,7 +80,10 @@ disabled. The collector validates a JSON report against the team contract.
 The reviewer ends its final response with one `hufu-declaration` block that
 declares `report_status`. The runtime binds that value from the sealed work
 report, and blocking acceptance requires `delivered`. A missing or unusable
-declaration rejects the result, whatever status the collector claims.
+declaration, or a reply that contains only the declaration, rejects the
+result, whatever status the collector claims. The reviewer must run on a
+local language model with runtime result collection; an external backend or
+`result-transport: tool` is rejected before dispatch.
 
 Each report identifies the GitHub base and head SHAs. Multi-request actions
 verify those SHAs again before publishing evidence. Merge readiness describes

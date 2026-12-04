@@ -142,6 +142,18 @@ func validateRuntimeInputSources(session *TeamSession, contracts map[string]*Com
 		if task.Action != nil {
 			return fmt.Errorf("runtime result inputs require a model-submitted result, not action task %q", task.ID)
 		}
+		if hasWorkDeclarationInputs(contracts[ref.ID]) {
+			if err := staticWorkDeclarationTransportError(session, task.Agent, &task); err != nil {
+				return fmt.Errorf("schema %q: %w", ref.ID, err)
+			}
+		}
+	}
+	for name, ref := range agents {
+		if hasWorkDeclarationInputs(contracts[ref.ID]) {
+			if err := staticWorkDeclarationTransportError(session, name, nil); err != nil {
+				return fmt.Errorf("schema %q: %w", ref.ID, err)
+			}
+		}
 	}
 	return nil
 }
