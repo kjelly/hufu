@@ -103,9 +103,15 @@ func incompleteCollectionJSON(raw []byte) bool {
 	if err != nil || !opened {
 		return false
 	}
-	// Only the missing or partial closing fence may follow the object.
-	rest := strings.TrimSpace(body[decoder.InputOffset():])
-	return len(rest) < len("```") && strings.HasPrefix("```", rest)
+	// Only the missing or partial closing fence may follow the object. Like the
+	// complete frame, a partial closing fence must start on its own line.
+	tail := body[decoder.InputOffset():]
+	rest := strings.TrimSpace(tail)
+	if rest == "" {
+		return true
+	}
+	separator := tail[:len(tail)-len(rest)]
+	return len(rest) < len("```") && strings.HasPrefix("```", rest) && strings.HasSuffix(separator, "\n")
 }
 
 // The response channel stores rejected arguments verbatim. A malformed outer
