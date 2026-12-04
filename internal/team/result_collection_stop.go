@@ -12,8 +12,8 @@ import (
 
 const (
 	workStopToolLoop = "tool_loop"
-	// workStopReportIncomplete marks read-only work whose final report was
-	// cut off or empty after its bounded continuation.
+	// workStopReportIncomplete marks read-only work whose final report is
+	// still cut off or empty after any bounded continuation.
 	workStopReportIncomplete = "report_incomplete"
 )
 

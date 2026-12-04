@@ -5718,10 +5718,14 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 			nudgeCall := streamCall
 			nudgeCall.Prompt = ""
 			nudgeCall.Messages = continuationMessages
-			nudgeCall.StopWhen = append(append([]fantasy.StopCondition(nil), streamCall.StopWhen...), fantasy.StepCountIs(2))
+			// A report continuation writes text only, so one step is enough.
+			continuationSteps := 2
+			if missingReport {
+				continuationSteps = 1
+			}
+			nudgeCall.StopWhen = append(append([]fantasy.StopCondition(nil), streamCall.StopWhen...), fantasy.StepCountIs(continuationSteps))
 			if missingReport {
 				nudgeCall.ToolChoice = new(fantasy.ToolChoiceNone)
-				nudgeCall.StopWhen = append(nudgeCall.StopWhen, fantasy.StepCountIs(1))
 				nudgeCall.PrepareStep = func(ctx context.Context, opts fantasy.PrepareStepFunctionOptions) (context.Context, fantasy.PrepareStepResult, error) {
 					ctx, prepared, err := streamCall.PrepareStep(ctx, opts)
 					prepared.ToolChoice = nudgeCall.ToolChoice
