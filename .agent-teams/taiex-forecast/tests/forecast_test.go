@@ -204,3 +204,108 @@ func TestDatePatternsMatchCalendar(t *testing.T) {
 		}
 	}
 }
+
+// TestForecastProbabilitiesSumAndSelectMaximum runs complete forecast payloads
+// through Hufu's canonical result validation. JSON Schema alone accepts any
+// four 0–100 integers, so the contract's x-hufu-distributions declaration must
+// reject totals other than 100 and a category below the highest probability
+// before an invalid forecast can be accepted or rendered.
+func TestForecastProbabilitiesSumAndSelectMaximum(t *testing.T) {
+	const path = "schemas/forecast-v1.json"
+	raw, err := os.ReadFile("../" + path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compiled, err := team.CompileResultContractDocument(path, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, document := compileSchema(t, path)
+	report := template.Must(template.New("report").Option("missingkey=error").
+		Parse(document["x-hufu-final-report"].(string)))
+
+	verified := func(kind, day string) map[string]any {
+		return map[string]any{
+			"kind": kind, "assessment": "verified", "date_or_time": day, "claim": kind,
+			"sources": []any{map[string]any{"publisher": "fixture", "url": "https://example.org/" + kind}},
+		}
+	}
+	input := func(track string, findings ...any) map[string]any {
+		return map[string]any{"task_id": track, "payload_sha256": strings.Repeat("a", 64),
+			"track": track, "findings": append([]any{}, findings...)}
+	}
+	for _, test := range []struct {
+		name          string
+		status        string
+		category      string
+		probabilities []int // 大漲, 漲, 跌, 大跌
+		wantErrors    []string
+		wantReport    []string
+	}{
+		{name: "valid probabilities", status: "forecast", category: "漲", probabilities: []int{2, 55, 42, 1},
+			wantReport: []string{"2026-12-03 預測 漲", "| 2% | 55% | 42% | 1% |"}},
+		{name: "tied highest probability", status: "forecast", category: "跌", probabilities: []int{5, 45, 45, 5},
+			wantReport: []string{"2026-12-03 預測 跌", "| 5% | 45% | 45% | 5% |"}},
+		{name: "probabilities above 100", status: "forecast", category: "漲", probabilities: []int{40, 40, 40, 40},
+			wantErrors: []string{"/probabilities: values sum to 160, want exactly 100"}},
+		{name: "probabilities below 100", status: "forecast", category: "漲", probabilities: []int{2, 50, 27, 1},
+			wantErrors: []string{"/probabilities: values sum to 80, want exactly 100"}},
+		{name: "category below highest probability", status: "forecast", category: "跌", probabilities: []int{2, 55, 42, 1},
+			wantErrors: []string{`/category: selects "跌" with 42, below the largest value 55 (漲)`}},
+		{name: "insufficient evidence has no probabilities", status: "insufficient_evidence",
+			wantReport: []string{"證據不足"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			base := verified("baseline", "2026-12-02")
+			base["close"] = 25000
+			value := map[string]any{
+				"review_complete": true, "status": test.status, "cutoff": "2026-12-02T17:00:00+08:00",
+				"reasoning": "fixture", "reflection_impact": "no history", "limitations": "fixture",
+				"input_review": []any{
+					input("news", verified("news", "2026-12-02T15:00:00+08:00")),
+					input("market", verified("calendar", "2026-12-03"), base),
+					input("reflection"),
+				},
+			}
+			if test.category != "" {
+				value["category"] = test.category
+				value["probabilities"] = map[string]any{
+					"大漲": test.probabilities[0], "漲": test.probabilities[1],
+					"跌": test.probabilities[2], "大跌": test.probabilities[3],
+				}
+			}
+			payload, err := json.Marshal(value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = compiled.ValidateStructuredPayload(payload)
+			if len(test.wantErrors) > 0 {
+				if err == nil {
+					t.Fatal("result contract accepted an invalid forecast")
+				}
+				for _, want := range test.wantErrors {
+					if !strings.Contains(err.Error(), want) {
+						t.Fatalf("validation error = %v, want field error %q", err, want)
+					}
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("result contract rejected a valid result: %v", err)
+			}
+			var out bytes.Buffer
+			if err := report.Execute(&out, value); err != nil {
+				t.Fatal(err)
+			}
+			text := out.String()
+			for _, want := range test.wantReport {
+				if !strings.Contains(text, want) {
+					t.Fatalf("report lacks %q: %s", want, text)
+				}
+			}
+			if test.status != "forecast" && strings.Contains(text, "| 大漲 |") {
+				t.Fatalf("insufficient evidence report rendered a probability table: %s", text)
+			}
+		})
+	}
+}

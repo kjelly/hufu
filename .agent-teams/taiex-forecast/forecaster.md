@@ -31,7 +31,9 @@ calendar, official base close and pre-cutoff news. Set `category` to one of
 大漲 (> +4%), 漲 (> 0% through +4%), 跌 (< 0% down to −4%), 大跌 (< −4%).
 An actual flat session is unscored and is not a predicted label.
 Set four whole-number `probabilities` in percentage points that add to 100.
-The selected category must have the highest probability. Write the reasons, limitations and reflection impact in Traditional Chinese.
+The selected category must have the highest probability; with a tie for the
+highest, select any tied class. Runtime rejects a payload that breaks either
+rule and names the field to correct. Write the reasons, limitations and reflection impact in Traditional Chinese.
 Runtime renders the target date and official base close from the accepted market
 result.
 

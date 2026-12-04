@@ -132,6 +132,9 @@ func validateStructuredResultPayload(compiled *CompiledResultContract, ref Resul
 	if err := compiled.schema.Validate(value); err != nil {
 		return nil, fmt.Errorf("%s: evidence fallback violates schema: %s", structuredPayloadInvalidCode, formatResultPayloadValidationError(err))
 	}
+	if err := validateResultDistributions(value, compiled.distributions); err != nil {
+		return nil, &resultPayloadSchemaError{contract: ref.ID, cause: err}
+	}
 	canonical, err := json.Marshal(value)
 	if err != nil {
 		return nil, fmt.Errorf("%s: canonicalize structured_payload: %w", structuredPayloadInvalidCode, err)
@@ -144,6 +147,21 @@ func validateStructuredResultPayload(compiled *CompiledResultContract, ref Resul
 	}
 	sum := sha256.Sum256(canonical)
 	return &ResultPayload{Contract: ref, Value: canonical, SHA256: hex.EncodeToString(sum[:]), EvidenceDowngrades: downgrades}, nil
+}
+
+// ValidateStructuredPayload checks a complete structured payload against the
+// compiled contract offline, through the same canonical validation as
+// submit_result: the JSON Schema plus semantic declarations such as
+// x-hufu-distributions. It performs no runtime binding of evidence inputs, so
+// the payload must already contain any runtime-owned fields.
+func (c *CompiledResultContract) ValidateStructuredPayload(raw []byte) error {
+	if c == nil {
+		return errors.New("result contract is not compiled")
+	}
+	if _, err := validateStructuredResultPayload(c, c.ref(true), raw); err != nil {
+		return fmt.Errorf("validate structured payload: %w", err)
+	}
+	return nil
 }
 
 // redactionStableJSON reports whether event redaction leaves canonical JSON
@@ -191,6 +209,17 @@ func validateCompletedTaskPayloadDigest(original, redacted json.RawMessage) erro
 // formatResultPayloadValidationError turns a schema validation error into a
 // bounded list of "location: message" lines the worker can act on.
 func formatResultPayloadValidationError(err error) string {
+	if fields, ok := errors.AsType[resultFieldErrors](err); ok {
+		lines := make([]string, 0, min(len(fields), resultPayloadMaxErrors)+1)
+		for i, problem := range fields {
+			if i == resultPayloadMaxErrors {
+				lines = append(lines, fmt.Sprintf("- ... and %d more", len(fields)-i))
+				break
+			}
+			lines = append(lines, "- "+utils.TruncateRunes(problem.Pointer+": "+problem.Message, resultPayloadErrorMaxRunes))
+		}
+		return strings.Join(lines, "\n")
+	}
 	validation, ok := errors.AsType[*jsonschema.ValidationError](err)
 	if !ok {
 		return "- " + utils.TruncateRunes(err.Error(), resultPayloadErrorMaxRunes)

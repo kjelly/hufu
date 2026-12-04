@@ -802,6 +802,30 @@ string 欄位、自由文字與來源識別碼保持原值；`const: true/false`
 都使用驗證後的 canonical 值。此規則不改變 verifier 的嚴格 JSON 比對，
 也不將 `{"item": ...}` 猜成 array。
 
+### 數值分布與最大值選擇
+
+JSON Schema 無法比較同一物件內多個欄位的數值。結果需要機率分布或配額時，
+可在結果 schema 根節點宣告 `x-hufu-distributions`：
+
+```json
+{
+  "x-hufu-distributions": [
+    {"values_pointer": "/probabilities", "total": 100, "selection_pointer": "/category"}
+  ]
+}
+```
+
+`values_pointer` 必須指向直接宣告至少兩個 properties 的 object schema；
+`total` 是非負數。選填的 `selection_pointer` 必須指向 string enum，且每個
+選項都是該 object 的 property。鍵名、數值範圍，以及何時必須提供分布，
+仍由 team 的 schema 決定（例如以 `if`/`then` 只在特定狀態要求）。
+
+runtime 在 canonical schema 驗證後、接受結果前檢查：payload 有該 object 時，
+所有成員值須精確加總為 `total`；有選擇欄位時，所選成員的值須等於最大值，
+並列最大時任一成員皆可。分布不存在時不檢查。違規會以
+`/probabilities: values sum to 160, want exactly 100; ...` 這類欄位錯誤退回
+`submit_result`，結果不會被接受，也不會進入最終報告。
+
 ### 固定集合與有限選項決策
 
 當結果必須逐項處理已知集合時，在結果 schema 根節點宣告
