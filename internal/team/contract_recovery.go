@@ -98,7 +98,7 @@ func (c *Coordinator) prepareContractRecoveryAssessment(ctx context.Context, sou
 			return err
 		}
 	}
-	return c.prepareRecoveryValidation()
+	return c.prepareRecoveryValidation(source.Session.ExecutionPolicySnapshot)
 }
 
 func (c *Coordinator) assessPreparedContractRecovery(ctx context.Context, source *ResumeSource) (*ContractRecoveryPlan, error) {

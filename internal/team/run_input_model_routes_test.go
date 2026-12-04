@@ -283,3 +283,58 @@ func TestRunInputModelRoutesRejectUnadmittedValuesBeforeEvidence(t *testing.T) {
 		})
 	}
 }
+
+// Recovery and preview commands reject --input, so their read-only
+// coordinators must restore the frozen selections from the snapshot they check.
+// An extra-model leaf clone must keep them too.
+func TestFrozenReviewModelRoutesMatchRecoveryAndLeafPolicies(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("CODEX_HOME", t.TempDir())
+	workspace := t.TempDir()
+	first, err := newHufuPRPolicyCoordinator(t, workspace, reviewModelAssignment(`["ollama/primary-review","ollama/secondary-review"]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.SetSessionData(NewSession())
+	if err := first.FreezeExecutionPolicyAtStartup(); err != nil {
+		t.Fatalf("first admission: %v", err)
+	}
+	frozen := first.ExecutionPolicySnapshot()
+
+	for _, tc := range []struct {
+		name      string
+		validated *ExecutionPolicySnapshot
+		wantMatch bool
+	}{
+		{name: "recovery checked against the frozen snapshot", validated: frozen, wantMatch: true},
+		{name: "recovery without a frozen snapshot has no selections", validated: nil, wantMatch: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			preview, err := NewDryRunCoordinator(DryRunCoordinatorParams{Session: loadHufuPRPolicySession(t, workspace), DefaultProviderURL: "http://127.0.0.1:9/v1", MaxConcurrent: 2, NoNet: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := preview.prepareRecoveryValidation(tc.validated); err != nil {
+				t.Fatalf("prepare recovery validation: %v", err)
+			}
+			matched, err := preview.executionPolicySnapshotMatchesCurrent(frozen)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if matched != tc.wantMatch {
+				t.Fatalf("recovery policy matches frozen = %v, want %v\n%v", matched, tc.wantMatch, preview.executionPolicySnapshotDriftError(frozen))
+			}
+		})
+	}
+
+	t.Run("extra-model leaf clone", func(t *testing.T) {
+		leaf := cloneCoordinator(first, first.session)
+		current, err := newExecutionPolicyState(leaf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if current.snapshot.ConfigurationHash != frozen.ConfigurationHash {
+			t.Fatalf("leaf policy drifted from the frozen policy:\n%s", executionPolicyDifferences(frozen, current.snapshot))
+		}
+	})
+}

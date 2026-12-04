@@ -97,7 +97,7 @@ func TestContractRecoveryInputPolicyPreservesFrozenEvidence(t *testing.T) {
 			fresh.providerManager, fresh.maxConcurrent = c.providerManager, c.maxConcurrent
 			fresh.SetSessionData(child.Session)
 			fresh.executionRunID = "ordinary-policy-resume"
-			if err := fresh.prepareRecoveryValidation(); err != nil {
+			if err := fresh.prepareRecoveryValidation(nil); err != nil {
 				t.Fatal(err)
 			}
 			if err := fresh.AdmitExecutionPolicy(); err != nil {

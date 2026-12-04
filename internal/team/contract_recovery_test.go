@@ -56,7 +56,7 @@ func contractRecoveryFixtureFromState(t *testing.T, f *versionFixture, configure
 			setup(c)
 		}
 	}
-	if err = c.prepareRecoveryValidation(); err != nil {
+	if err = c.prepareRecoveryValidation(nil); err != nil {
 		t.Fatal(err)
 	}
 	oldPolicy := c.ExecutionPolicySnapshot()
@@ -504,7 +504,7 @@ func TestContractRecoveryRetriesIncompatiblePayloadWithoutRewritingJudgments(t *
 
 func TestContractRecoveryDoesNotReuseProofForNewNativeExecution(t *testing.T) {
 	c, _, source := contractRecoveryFixture(t)
-	if err := c.prepareRecoveryValidation(); err != nil {
+	if err := c.prepareRecoveryValidation(nil); err != nil {
 		t.Fatal(err)
 	}
 	_, _, bindings, err := c.contractRecoveryPolicies(t.Context(), source)

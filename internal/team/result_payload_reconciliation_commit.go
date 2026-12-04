@@ -32,7 +32,7 @@ func (c *Coordinator) assessResultPayloadReconciliation(ctx context.Context, sou
 	if err := validateResumeCheckpointProjection(source); err != nil {
 		return nil, nil, err
 	}
-	if err := c.prepareRecoveryValidation(); err != nil {
+	if err := c.prepareRecoveryValidation(source.Session.ExecutionPolicySnapshot); err != nil {
 		return nil, nil, err
 	}
 	if matched, err := c.executionPolicySnapshotMatchesCurrent(source.Session.ExecutionPolicySnapshot); err != nil || !matched {

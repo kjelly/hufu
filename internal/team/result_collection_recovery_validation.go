@@ -10,8 +10,15 @@ import (
 // prepareRecoveryValidation installs verification-only catalogs on a fresh
 // dry-run projection. General planning previews retain their existing behavior;
 // recovery must prove full compatibility with normal startup policy instead.
-func (c *Coordinator) prepareRecoveryValidation() error {
+// frozen is the snapshot the recovery is checked against. Its model-route
+// input selections are restored like a live resume does, because recovery
+// commands cannot take --input; without them every such session would report
+// false policy drift.
+func (c *Coordinator) prepareRecoveryValidation(frozen *ExecutionPolicySnapshot) error {
 	session := c.session
+	if len(c.inputModelRoutes) == 0 && frozen != nil {
+		c.inputModelRoutes = cloneExecutionInputModelRoutes(frozen.InputModelRoutes)
+	}
 	shared, err := session.ResolveDecisionRuntime()
 	if err != nil {
 		return err
