@@ -35,21 +35,30 @@ hufu run --team hufu-pr --new --input 'pr.target={"action":"triage_ci","reposito
 ```
 
 For a dual-model code review, supply two distinct backend-qualified targets
-with tool-calling support through the typed `pr.review-models` input. Register both targets in the
-`model-list` in your Hufu configuration so they are admitted when the run
-starts.
-
-```yaml
-model-list:
-  - id: ollama/qwen3:8b
-  - id: ollama/llama3.1:8b
-```
+with tool-calling support through the typed `pr.review-models` input:
 
 ```bash
 hufu run --team hufu-pr --new \
   --input 'pr.review-models=["ollama/qwen3:8b","ollama/llama3.1:8b"]' \
   'Review kjelly/hufu#51'
 ```
+
+The team declares `pr.review-models` as a model-route input, so the models
+you supply on the command line or in `--input-file` are admitted into the
+run's execution policy when the run starts. You do not need to list them in
+`model-list`. Each target must name a direct language-model backend that is
+already configured, such as `ollama/` with a reachable Ollama endpoint or a
+provider entry in your Hufu configuration with its credentials. The usual
+provider, authentication and policy checks apply. Hufu rejects an invalid
+selector, two selectors that name the same target after normalization (for
+example `local/x` and `ollama/x`), or a target whose backend is not
+configured. The error names `pr.review-models` and the rejected value, and
+appears before any PR evidence is collected.
+
+A resumed run keeps the models frozen when it started. Omit the input when
+resuming, or repeat the same value; to review with different models, start
+a new run with `--new`. A resolver, the coordinator or the PR workset cannot
+add models to the run.
 
 The `reviewer` executes both passes concurrently against the same frozen PR
 evidence, subject to provider concurrency limits. Each pass must submit a

@@ -119,7 +119,7 @@ func nativeActionRecoveryWithTasks(t *testing.T, taskCount int, report *Compiled
 		t.Fatal(err)
 	}
 	c.providerManager = manager
-	if err = c.prepareRecoveryValidation(); err != nil {
+	if err = c.prepareRecoveryValidation(nil); err != nil {
 		t.Fatal(err)
 	}
 	appendBranchEvent(t, f.events, RunEvent{Type: string(EventExecutionPolicySnapshot), Payload: mustProjectionJSON(t, c.ExecutionPolicySnapshot())})
@@ -314,7 +314,7 @@ func testNativeActionRecoveryChild(t *testing.T, rebuild bool) {
 	if len(fresh.taskTracker.TodoList().Items()) != 8 {
 		t.Fatal("fresh-session child lost task state")
 	}
-	if err = fresh.prepareRecoveryValidation(); err != nil {
+	if err = fresh.prepareRecoveryValidation(nil); err != nil {
 		t.Fatal(err)
 	}
 	assessment, err := fresh.AssessResumeSource(t.Context(), child)

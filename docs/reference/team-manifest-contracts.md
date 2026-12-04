@@ -139,6 +139,30 @@ language-model target admitted in the run execution policy. The runtime
 freezes each item's resolved target in its task occurrence and applies normal
 concurrency limits. Use a worker with no execution route or `extra-models`.
 
+A typed run input can set `model-routes: true` to let the operator select
+those targets for one run. Its type is a string or an array of strings, it
+has no resolver, and its default, if any, is empty. Before the execution
+policy is frozen, Hufu reads the explicit `--input` or `--input-file` value,
+requires backend-qualified selectors, rejects duplicates after
+normalization, and resolves each target to a configured direct
+language-model backend with the same provider, credential and policy checks
+as `model-list` entries. The admitted routes are recorded in the policy
+snapshot under `input_model_routes`, and a resumed session restores them.
+The arguments are read once per invocation, so admission and the typed input
+see the same value, including from a one-shot source such as `/dev/stdin`.
+Resolver output, coordinator dispatch and workset content cannot add models.
+A non-empty resolved value must match the frozen selection for that input
+exactly, in the same order, or the run fails before any task runs.
+
+```yaml
+inputs:
+  pr.review-models:
+    type: array
+    default: []
+    model-routes: true
+    items: {type: string, min-length: 3, max-length: 160}
+```
+
 ## Dependency result view: configuration foundation
 
 `dependency-result-view` is static contract policy, available only with static

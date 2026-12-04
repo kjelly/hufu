@@ -30,7 +30,7 @@ const (
 var policyFields = map[string]policyFieldClass{
 	"Media":   fixedPolicy,
 	"Version": fixedPolicy, "Launch": fixedPolicy, "TeamMaxConcurrent": fixedPolicy, "DefaultLLMBackend": fixedPolicy,
-	"Backends": fixedPolicy, "ModelRoutes": fixedPolicy, "ExecutionWorlds": logicalWorld,
+	"Backends": fixedPolicy, "ModelRoutes": fixedPolicy, "InputModelRoutes": fixedPolicy, "ExecutionWorlds": logicalWorld,
 	"RunInputSchemaHash": fixedPolicy, "RunInputPolicyHash": fixedPolicy, "ResultContracts": fixedPolicy, "ResultCollection": fixedPolicy,
 	"StaticWorkflowHash": fixedPolicy, "ExecutionRoutes": fixedPolicy, "ActionCatalogHash": fixedPolicy,
 	"DecisionRuntimeHash": fixedPolicy, "DecisionPrimitiveHash": fixedPolicy, "ControlDecisionHash": fixedPolicy, "SemanticRetrievalHash": fixedPolicy,

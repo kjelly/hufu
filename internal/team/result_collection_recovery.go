@@ -485,7 +485,7 @@ func (c *Coordinator) AssessResumeResultCollection(ctx context.Context, source *
 	if err := validateResumeCheckpointProjection(source); err != nil {
 		return nil, err
 	}
-	if err := c.prepareRecoveryValidation(); err != nil {
+	if err := c.prepareRecoveryValidation(source.Session.ExecutionPolicySnapshot); err != nil {
 		return nil, err
 	}
 	store, err := OpenEventStoreReadOnly(c.session.Workspace)

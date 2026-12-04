@@ -36,7 +36,7 @@ func (c *Coordinator) AssessResumeSource(ctx context.Context, source *ResumeSour
 	if err := validateResumeCheckpointProjection(source); err != nil {
 		return nil, err
 	}
-	if err := c.prepareRecoveryValidation(); err != nil {
+	if err := c.prepareRecoveryValidation(source.Session.ExecutionPolicySnapshot); err != nil {
 		return nil, err
 	}
 	matched, err := c.executionPolicySnapshotMatchesCurrent(source.Session.ExecutionPolicySnapshot)

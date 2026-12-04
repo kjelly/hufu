@@ -900,6 +900,7 @@ func cloneCoordinator(orig *Coordinator, newSession *TeamSession) *Coordinator {
 		forcedSkillNames:                   forcedSkillNamesClone,
 		maxConcurrent:                      orig.maxConcurrent,
 		executionPolicy:                    orig.executionPolicy,
+		inputModelRoutes:                   cloneExecutionInputModelRoutes(orig.inputModelRoutes),
 		costManager:                        orig.costManager,
 		providerSemState:                   providerSemState,
 		backendSemState:                    backendSemState,

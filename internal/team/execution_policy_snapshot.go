@@ -37,16 +37,19 @@ const (
 // digest. The actual allowlisted child environment remains process-local and is
 // never written to the session checkpoint or the event store.
 type ExecutionPolicySnapshot struct {
-	Media              *MediaPolicySnapshot             `json:"media,omitempty"`
-	Version            int                              `json:"version"`
-	Launch             *LaunchSettings                  `json:"launch,omitempty"`
-	TeamMaxConcurrent  int                              `json:"team_max_concurrent"`
-	DefaultLLMBackend  string                           `json:"default_llm_backend"`
-	Backends           []ExecutionBackendPolicySnapshot `json:"backends"`
-	ModelRoutes        []ExecutionModelRouteSnapshot    `json:"model_routes"`
-	ExecutionWorlds    []ExecutionWorldPolicySnapshot   `json:"execution_worlds"`
-	RunInputSchemaHash string                           `json:"run_input_schema_hash,omitempty"`
-	RunInputPolicyHash string                           `json:"run_input_policy_hash,omitempty"`
+	Media             *MediaPolicySnapshot             `json:"media,omitempty"`
+	Version           int                              `json:"version"`
+	Launch            *LaunchSettings                  `json:"launch,omitempty"`
+	TeamMaxConcurrent int                              `json:"team_max_concurrent"`
+	DefaultLLMBackend string                           `json:"default_llm_backend"`
+	Backends          []ExecutionBackendPolicySnapshot `json:"backends"`
+	ModelRoutes       []ExecutionModelRouteSnapshot    `json:"model_routes"`
+	// InputModelRoutes records the models an operator selected through
+	// model-route run inputs. It is omitted when no such input was given.
+	InputModelRoutes   []ExecutionInputModelRouteSnapshot `json:"input_model_routes,omitempty"`
+	ExecutionWorlds    []ExecutionWorldPolicySnapshot     `json:"execution_worlds"`
+	RunInputSchemaHash string                             `json:"run_input_schema_hash,omitempty"`
+	RunInputPolicyHash string                             `json:"run_input_policy_hash,omitempty"`
 	// ResultContracts pins every bound result contract schema. It is omitted
 	// when a team declares none, so their ConfigurationHash is unchanged.
 	ResultContracts  []ExecutionResultContractPolicySnapshot  `json:"result_contracts,omitempty"`
@@ -409,38 +412,12 @@ func newExecutionPolicyStateForVersion(c *Coordinator, version int) (*executionP
 	}
 
 	for _, input := range c.executionPolicyModelInputs() {
-		target, err := c.resolveCanonicalTaskTarget(input.model, input.backendHint)
-		if err != nil {
-			return nil, fmt.Errorf("resolve execution policy model route for %q: %w", input.model, err)
+		if _, err := c.freezeExecutionModelRoute(state, input, version, relevantCostTargets); err != nil {
+			return nil, err
 		}
-		backend, err := c.ExecutionRegistry().ResolveBackend(target.Backend)
-		if err != nil {
-			return nil, fmt.Errorf("resolve execution policy backend for %q: %w", input.model, err)
-		}
-		relevantCostTargets[target.String()] = struct{}{}
-		route := ExecutionModelRouteSnapshot{
-			Model:   input.model,
-			Backend: execution.CanonicalTargetBackendName(target.Backend),
-		}
-		if version == executionPolicyLegacySnapshotVersion {
-			route.LegacyProvider = execution.CanonicalTargetBackendName(input.backendHint)
-		}
-		if backend.Kind() == execution.BackendKindLLM {
-			providerModel := target.Backend + "/" + target.Model
-			policy, resolveErr := c.providerManager.ResolveProviderExecutionPolicy(providerModel)
-			if resolveErr != nil {
-				return nil, fmt.Errorf("resolve execution policy provider for %q: %w", input.model, resolveErr)
-			}
-			route.ProviderKey = policy.ProviderKey
-			route.APIProtocol, resolveErr = frozenProviderProtocol(c, providerModel, version)
-			if resolveErr != nil {
-				return nil, resolveErr
-			}
-		}
-		if input.backendHint == "" {
-			state.modelRouteByModel[input.model] = route
-		}
-		snapshot.ModelRoutes = append(snapshot.ModelRoutes, route)
+	}
+	if err := c.freezeInputModelRoutes(state, version, relevantCostTargets); err != nil {
+		return nil, err
 	}
 	if version >= executionPolicySnapshotVersion {
 		prices := make([]cost.PriceSnapshot, 0, len(relevantCostTargets))
@@ -496,6 +473,45 @@ func newExecutionPolicyStateForVersion(c *Coordinator, version int) (*executionP
 	}
 	snapshot.ConfigurationHash = configurationHash
 	return state, nil
+}
+
+// freezeExecutionModelRoute resolves one model through the execution registry
+// and, for a direct language model, its provider and API protocol. It records
+// the route in state and returns the resolved backend kind.
+func (c *Coordinator) freezeExecutionModelRoute(state *executionPolicyState, input executionPolicyModelInput, version int, relevantCostTargets map[string]struct{}) (execution.BackendKind, error) {
+	target, err := c.resolveCanonicalTaskTarget(input.model, input.backendHint)
+	if err != nil {
+		return "", fmt.Errorf("resolve execution policy model route for %q: %w", input.model, err)
+	}
+	backend, err := c.ExecutionRegistry().ResolveBackend(target.Backend)
+	if err != nil {
+		return "", fmt.Errorf("resolve execution policy backend for %q: %w", input.model, err)
+	}
+	relevantCostTargets[target.String()] = struct{}{}
+	route := ExecutionModelRouteSnapshot{
+		Model:   input.model,
+		Backend: execution.CanonicalTargetBackendName(target.Backend),
+	}
+	if version == executionPolicyLegacySnapshotVersion {
+		route.LegacyProvider = execution.CanonicalTargetBackendName(input.backendHint)
+	}
+	if backend.Kind() == execution.BackendKindLLM {
+		providerModel := target.Backend + "/" + target.Model
+		policy, resolveErr := c.providerManager.ResolveProviderExecutionPolicy(providerModel)
+		if resolveErr != nil {
+			return "", fmt.Errorf("resolve execution policy provider for %q: %w", input.model, resolveErr)
+		}
+		route.ProviderKey = policy.ProviderKey
+		route.APIProtocol, resolveErr = frozenProviderProtocol(c, providerModel, version)
+		if resolveErr != nil {
+			return "", resolveErr
+		}
+	}
+	if input.backendHint == "" {
+		state.modelRouteByModel[input.model] = route
+	}
+	state.snapshot.ModelRoutes = append(state.snapshot.ModelRoutes, route)
+	return backend.Kind(), nil
 }
 
 // executionPolicyCodexAgentNetworkPolicies resolves the task-network setting
@@ -645,6 +661,7 @@ func cloneExecutionPolicySnapshot(snapshot *ExecutionPolicySnapshot) *ExecutionP
 	clone.Media = snapshot.Media.clone()
 	clone.Backends = slices.Clone(snapshot.Backends)
 	clone.ModelRoutes = slices.Clone(snapshot.ModelRoutes)
+	clone.InputModelRoutes = cloneExecutionInputModelRoutes(snapshot.InputModelRoutes)
 	clone.ResultContracts = slices.Clone(snapshot.ResultContracts)
 	clone.ResultCollection = cloneExecutionResultCollectionPolicy(snapshot.ResultCollection)
 	clone.ExecutionRoutes = slices.Clone(snapshot.ExecutionRoutes)
@@ -724,6 +741,9 @@ func validateExecutionPolicySnapshot(snapshot *ExecutionPolicySnapshot) error {
 		}
 	}
 	if err := validateExecutionMCPWorkerPolicies(snapshot.MCPWorkerPolicies); err != nil {
+		return err
+	}
+	if err := validateExecutionInputModelRoutes(snapshot); err != nil {
 		return err
 	}
 	if snapshot.Version < executionPolicyPreviousSnapshotVersion && len(snapshot.MCPWorkerPolicies) > 0 {
@@ -952,6 +972,9 @@ func (c *Coordinator) ensureExecutionPolicySnapshot() error {
 		return err
 	}
 	if journalSnapshot != nil {
+		if err := c.adoptFrozenInputModelRoutes(journalSnapshot); err != nil {
+			return err
+		}
 		if persisted == nil || persisted.ConfigurationHash != journalSnapshot.ConfigurationHash {
 			if err := c.mutateSessionData(func(sd *SessionData) error {
 				sd.ExecutionPolicySnapshot = cloneExecutionPolicySnapshot(journalSnapshot)

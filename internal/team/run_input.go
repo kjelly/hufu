@@ -81,6 +81,7 @@ type runInputDefinitionYAML struct {
 	Required           bool                  `yaml:"required,omitempty"`
 	Default            any                   `yaml:"default,omitempty"`
 	Resolver           *runInputResolverYAML `yaml:"resolver,omitempty"`
+	ModelRoutes        bool                  `yaml:"model-routes,omitempty"`
 }
 
 type runInputResolverYAML struct {
@@ -109,6 +110,9 @@ type RunInputDefinition struct {
 	Required bool                  `json:"required"`
 	Default  json.RawMessage       `json:"default,omitempty"`
 	Resolver *RunInputResolverSpec `json:"resolver,omitempty"`
+	// ModelRoutes marks an input whose explicit operator value names direct
+	// language-model targets admitted into this run's execution policy.
+	ModelRoutes bool `json:"model_routes,omitempty"`
 }
 
 type RunInputSource string
@@ -222,7 +226,7 @@ func normalizeRunInputDefinitions(raw map[string]runInputDefinitionYAML) ([]RunI
 		if err != nil {
 			return nil, fmt.Errorf("inputs.%s: %w", name, err)
 		}
-		definition := RunInputDefinition{Name: name, Schema: schema, Required: authored.Required}
+		definition := RunInputDefinition{Name: name, Schema: schema, Required: authored.Required, ModelRoutes: authored.ModelRoutes}
 		if authored.Resolver != nil {
 			definition.Resolver = normalizeRunInputResolver(&authored.Resolver.RunInputResolverSpec)
 			if authored.Resolver.LookupSchema != nil {
@@ -249,6 +253,9 @@ func normalizeRunInputDefinitions(raw map[string]runInputDefinitionYAML) ([]RunI
 		}
 		if err := validateRunInputResultCheck(definition); err != nil {
 			return nil, fmt.Errorf("inputs.%s.resolver.result-check: %w", name, err)
+		}
+		if err := validateModelRouteInputDefinition(definition); err != nil {
+			return nil, fmt.Errorf("inputs.%s.model-routes: %w", name, err)
 		}
 		definitions = append(definitions, definition)
 	}
