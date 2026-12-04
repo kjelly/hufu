@@ -17,12 +17,14 @@ import math
 import os
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 import time
 from collections import defaultdict
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # find the sibling helper however this file is loaded
+import step_risk_subprocess as bounded  # noqa: E402
 
 DEFAULT_CASES = Path(__file__).with_name("step-risk-cases.jsonl")
 DEFAULT_ENDPOINT = "http://127.0.0.1:11434/v1/systemone"
@@ -314,10 +316,9 @@ def choice_command(hufu, endpoint, model, step, timeout):
 
 
 def call(hufu, endpoint, model, step, timeout, workdir):
-    """Run one decision and return a record without endpoint or credentials."""
+    """Run one bounded decision and return a record without endpoint or credentials."""
     start = time.monotonic()
-    proc = subprocess.run(choice_command(hufu, endpoint, model, step, timeout),
-                          capture_output=True, text=True, cwd=workdir, check=False)
+    proc = bounded.run_bounded(choice_command(hufu, endpoint, model, step, timeout), workdir, timeout)
     record = {"exit": proc.returncode, "sec": round(time.monotonic() - start, 3)}
     if proc.returncode in (0, 3):
         try:
@@ -783,7 +784,7 @@ def main(argv=None):
     run_parser.add_argument("--hufu", default=os.environ.get("HUFU_BIN", "hufu"))
     run_parser.add_argument("--cases", default=str(DEFAULT_CASES))
     run_parser.add_argument("--repeats", type=int, default=2)
-    run_parser.add_argument("--timeout", default="30s", help="per-attempt timeout passed to hufu (default: 30s)")
+    run_parser.add_argument("--timeout", default="30s", type=bounded.go_duration_arg, help=f"per-attempt Go duration passed to hufu (default: 30s); a call still running {bounded.SUBPROCESS_GRACE_SEC:g}s past it is killed and recorded as exit 4")
     run_parser.add_argument("--out-dir", required=True)
     analyze_parser = sub.add_parser("analyze", help="summarize result files")
     analyze_parser.add_argument("results", nargs="+")

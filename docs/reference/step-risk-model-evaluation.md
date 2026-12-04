@@ -190,5 +190,9 @@ python3 scripts/step-risk-eval.py analyze /tmp/step-risk/*.jsonl --json /tmp/ste
 
 結果檔記錄模型、題號、回應與題組繫結（`_meta` 行：題組 digest、模型與輪數），不記錄端點或憑證；
 `analyze` 會核對繫結與每題×每輪的完整網格，拒絕不完整、重複或對到其他題組的量測。
+`run --timeout` 接受 Go duration（預設 `30s`）並原樣傳給 hufu；腳本對暖機與量測呼叫各自最多等待
+`--timeout` 再加 5 秒寬限，讓 hufu 自行逾時與清理。超過上限時腳本會終止該 hufu 的整個程序群組，
+將該筆記為 `exit: 4`，`error` 只存固定的逾時診斷，並繼續收集其餘案例；全部呼叫都沒有有效觀測時，
+沿用既有規則保留原擷取檔。執行結束後即釋放擷取鎖。
 修改題組後執行
 `python3 -m unittest discover -s scripts -p 'step_risk_eval_test.py'` 檢查格式。
