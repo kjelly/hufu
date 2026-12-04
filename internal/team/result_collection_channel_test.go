@@ -154,11 +154,13 @@ func TestResultCollectionDistinguishesOutputLimitFromInvalidClaims(t *testing.T)
 		{name: "provider default keeps ordinary reason", finish: "length", providerCap: true, reason: RepairFailureInvalidSchema, calls: 2},
 		{name: "provider default keeps correction", finish: "length", providerCap: true, corrects: true, calls: 2},
 		{name: "partial without limit", body: `{"status":"success","summary":"saved`, finish: "stop", reason: RepairFailureInvalidSchema, calls: 2},
+		{name: "empty without limit", finish: "stop", reason: RepairFailureInvalidSchema, calls: 2},
 		{name: "complete invalid at limit", body: `{"status":"invented"}`, finish: "length", reason: RepairFailureInvalidSchema, calls: 2},
 		{name: "complete valid at limit", body: `{"status":"success","summary":"saved report"}`, finish: "length", calls: 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var calls atomic.Int32
+			var firstMaxTokens atomic.Int64
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/v1/chat/completions" {
 					_, _ = fmt.Fprint(w, `{"model":"test","parameters":"num_ctx 131072","capabilities":["completion","tools"]}`)
@@ -176,10 +178,24 @@ func TestResultCollectionDistinguishesOutputLimitFromInvalidClaims(t *testing.T)
 					t.Errorf("collector request max_tokens = %v, provider default = %t", request.MaxTokens, test.providerCap)
 				}
 				body, finish := test.body, test.finish
-				if calls.Add(1) == 2 {
-					if test.finish == "length" && incompleteCollectionJSON([]byte(test.body)) &&
-						!strings.Contains(string(request.Messages), collectionOutputLimitDiagnostic) {
-						t.Error("ordinary correction lost the output-limit diagnostic")
+				switch calls.Add(1) {
+				case 1:
+					if request.MaxTokens != nil {
+						firstMaxTokens.Store(int64(*request.MaxTokens))
+					}
+				case 2:
+					if request.MaxTokens != nil && int64(*request.MaxTokens) != firstMaxTokens.Load() {
+						t.Errorf("ordinary correction max_tokens = %d, want the original %d", *request.MaxTokens, firstMaxTokens.Load())
+					}
+					messages := string(request.Messages)
+					capped := test.finish == "length" && incompleteCollectionJSON([]byte(test.body))
+					hasDiagnostic := strings.Contains(messages, collectionOutputLimitDiagnostic)
+					hasGuidance := strings.Contains(messages, "## Previous response reached the output limit")
+					if hasDiagnostic != capped || hasGuidance != capped {
+						t.Errorf("ordinary correction output-limit diagnostic = %t, guidance = %t, want %t", hasDiagnostic, hasGuidance, capped)
+					}
+					if test.body == "" && !strings.Contains(messages, "collector returned no result") {
+						t.Error("ordinary correction lost the empty-response diagnostic")
 					}
 					if test.corrects {
 						body, finish = `{"status":"success","summary":"saved report"}`, "stop"
