@@ -731,7 +731,7 @@ func (c *Coordinator) ExecuteTasks(ctx context.Context, tasks []TaskDef) (_ stri
 			if c.wrapUp.Load() == wrapUpFromBudgetDrain {
 				return fmt.Sprintf("%s. %d admitted tasks remain pending for resume.", c.budgetDrainReason(), pending), nil
 			}
-			return formatTaskResults(results, len(tasks), duplicateWarnings)
+			return c.formatDelegatedResults(results, len(tasks), duplicateWarnings)
 		}
 		if err := c.phaseWorkflow.observe(items); err != nil {
 			c.saveCheckpoint()
@@ -759,7 +759,7 @@ func (c *Coordinator) ExecuteTasks(ctx context.Context, tasks []TaskDef) (_ stri
 		return "", markCoordinatorFatal(fmt.Errorf("%s: call finish immediately with your best summary of work completed so far", stopReason))
 	}
 
-	return formatTaskResults(results, len(tasks), duplicateWarnings)
+	return c.formatDelegatedResults(results, len(tasks), duplicateWarnings)
 }
 
 func (c *Coordinator) recordWorkflowCancellation(component string) {

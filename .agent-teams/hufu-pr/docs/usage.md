@@ -29,6 +29,9 @@ lists their numbers, titles, and URLs so you can rerun with an explicit target.
 A structured target supplied with `--input` or `--input-file` takes precedence
 over the prompt. The `action` values are
 `summarize`, `triage_ci`, `review`, and `assess_readiness`.
+The resolver records the language requested in the prompt or the language
+the user writes in. Set `response_language` on a structured target to
+override it explicitly with a language tag such as `zh-TW`.
 
 ```bash
 hufu run --team hufu-pr --new --input 'pr.target={"action":"triage_ci","repository":"kjelly/hufu","number":51}' "Check CI failures for kjelly/hufu#51"
@@ -51,12 +54,17 @@ hufu run --team hufu-pr --new \
   'Review kjelly/hufu#51'
 ```
 
-The `reviewer` executes both passes concurrently against the same frozen PR
-evidence, subject to provider concurrency limits. Each pass must submit a
-valid evidence-backed report. The coordinator combines both reports and
-attributes findings to the models that raised them. A failed pass blocks
-completion. Omit this input to use the regular single-model review. Summaries,
+The `reviewer` assesses each part of the same frozen PR evidence with both
+models, subject to the team's concurrency limit. Every part and model must
+submit a valid evidence-backed report. Hufu builds the final report directly
+from accepted results, including the evidence gaps and unavailable patches
+from the evidence collection. Findings with identical locations, severity,
+summary, and detail appear once with every model and source listed. Each part
+keeps its analysis and limitations. If the coordinator is interrupted after all
+parts were verified, resume delivers those results without contacting a model
+provider. A failed report blocks completion. Omit this input to use the regular single-model review. Summaries,
 CI diagnosis and merge-readiness assessments use the regular model selection.
+Use `hufu results final --team hufu-pr --all-branches` to read saved final reports.
 
 | Action | Evidence |
 | --- | --- |
@@ -65,10 +73,14 @@ CI diagnosis and merge-readiness assessments use the regular model selection.
 | Review | PR metadata, checks, the complete changed-file list, and complete patches that fit the evidence budget |
 | Assess readiness | Draft and merge state, GitHub review decision, checks, and up to 100 review threads |
 
-Review takes up to 256 changed files and 128 KiB of evidence. It reserves
+Review takes up to 256 changed files and 128 KiB of source evidence. It reserves
 space for the file list before adding patches and identifies paths whose
-patches are unavailable or exceed the remaining budget. The other actions
-use metadata or logs and do not download patches. CI excerpts include
+patches are unavailable or exceed the remaining budget. Larger reviews use
+up to 16 parts of at most 32 KiB each. Parts keep the frozen base and head
+SHAs. Hunk fragments retain the original context and show the exact line
+ranges covered in each part. An oversized diff line is marked as omitted.
+A reviewer records material gaps in the context of its assigned part.
+Other actions use metadata or logs and do not download patches. CI excerpts include
 selected diagnostics and a bounded log tail. The availability of job logs
 depends on GitHub access and retention.
 

@@ -6,7 +6,7 @@
   "properties": {
     "scope": {
       "type": "object",
-      "required": ["requested", "requested_input_hash", "review_models", "review_models_input_hash", "satisfied", "url", "base_sha", "head_sha", "changed_files", "unavailable_files", "checks", "evidence_gaps", "readiness"],
+      "required": ["requested", "requested_input_hash", "review_models", "review_models_input_hash", "requested_language", "requested_language_input_hash", "response_language", "satisfied", "url", "base_sha", "head_sha", "changed_files", "unavailable_files", "checks", "evidence_gaps", "readiness"],
       "additionalProperties": false,
       "properties": {
         "requested": {
@@ -16,7 +16,8 @@
           "properties": {
             "action": {"type": "string", "enum": ["summarize", "triage_ci", "review", "assess_readiness"]},
             "repository": {"type": "string", "minLength": 3, "maxLength": 140},
-            "number": {"type": "integer", "minimum": 1}
+            "number": {"type": "integer", "minimum": 1},
+            "response_language": {"type": "string", "maxLength": 35, "pattern": "^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$"}
           }
         },
         "url": {"type": "string", "pattern": "^https://github\\.com/"},
@@ -29,6 +30,9 @@
         "changed_files": {"type": "integer", "minimum": 0},
         "unavailable_files": {"type": "array", "items": {"type": "string"}, "maxItems": 256},
         "evidence_gaps": {"type": "array", "maxItems": 8, "items": {"type": "string"}},
+        "requested_language": {"type": "string", "maxLength": 35, "pattern": "^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$"},
+        "requested_language_input_hash": {"type": "string", "pattern": "^sha256:[a-f0-9]{64}$"},
+        "response_language": {"type": "string", "maxLength": 35, "pattern": "^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$"},
         "readiness": {"type": "string", "enum": ["not_assessed", "blocked", "undetermined", "ready"]},
         "checks": {
           "type": "object",
@@ -74,6 +78,8 @@
       "items": {"type": "string", "minLength": 1, "maxLength": 500}
     }
   },
+  "x-hufu-final-report-workset": "analyze-pr",
+  "x-hufu-final-report": "{{with (index . 0).Value.scope}}PR: {{.url}}\nBase: {{.base_sha}}\nHead: {{.head_sha}}\n{{if eq .requested.action \"assess_readiness\"}}Readiness: {{.readiness}}\n{{end}}{{with .evidence_gaps}}\n## Evidence gaps\n{{range .}}- {{.}}\n{{end}}{{end}}{{with .unavailable_files}}\nMissing or incomplete patches:\n{{range .}}- {{.}}\n{{end}}{{end}}{{end}}\n{{range .}}\n## {{.Key}} ({{.Model}})\n\n{{.Value.report}}\n{{with .Value.limitations}}\nLimitations:\n{{range .}}- {{.}}\n{{end}}{{end}}{{end}}{{with groupItems . \"findings\" \"path\" \"line\" \"side\" \"severity\" \"summary\" \"detail\"}}\n## Findings\n{{range .}}{{$finding := .Value}}\n- **{{$finding.severity}}** {{$finding.summary}}\n  - Location: {{$finding.path}}{{with index $finding \"line\"}}:{{.}} ({{$finding.side}}){{end}}\n  - {{$finding.detail}}\n{{range .Sources}}  - {{.Model}} ({{.Key}}), evidence: {{range .Value.evidence}}{{.}} {{end}}\n{{end}}{{end}}{{end}}",
   "x-hufu-runtime-inputs": [
     {"target": "/scope", "source_task": "fetch-pr", "output": "scope"},
     {"target": "/report_status", "source_kind": "work_declaration", "output": "report_status"}

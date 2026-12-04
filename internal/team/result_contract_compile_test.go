@@ -201,6 +201,47 @@ func TestCompileTeamResultContractsRejectsUnsupportedCombinations(t *testing.T) 
 	}
 }
 
+func TestCompileFinalReportWorksetOwnership(t *testing.T) {
+	t.Parallel()
+	for _, scenario := range []string{"valid", "wrong owner", "without fan-out", "without verification", "outside workflow", "optional payload", "shared task", "agent binding", "multiple templates"} {
+		t.Run(scenario, func(t *testing.T) {
+			worker := &agent.AgentDef{Name: "reviewer", Role: "worker"}
+			session := resultContractSession(t, worker)
+			session.Config.Workflow.Phases = []string{"prepare", "verify"}
+			const schema = "workset.json"
+			writeResultContractSchema(t, session.Dir, schema, `{"type":"object","x-hufu-final-report":"report","x-hufu-final-report-workset":"review"}`)
+			task := TaskDef{
+				ID: "review", Agent: worker.Name, Phase: PhaseVerify,
+				FanOut: &FanOutSpec{SourceArtifact: FactRef{TaskID: "fetch", Artifact: "workset"}},
+				Verify: "true", ResultContractSpec: &agent.ResultContractSpec{Schema: schema, RequireStructured: true},
+			}
+			switch scenario {
+			case "wrong owner":
+				task.ID = "other"
+			case "without fan-out":
+				task.FanOut = nil
+			case "without verification":
+				task.Verify = ""
+			case "outside workflow":
+				task.Phase = PhaseExecute
+			case "optional payload":
+				task.ResultContractSpec.RequireStructured = false
+			case "shared task":
+				session.ContractTasks = []TaskDef{task}
+			case "agent binding":
+				worker.ResultContract = task.ResultContractSpec
+			case "multiple templates":
+				writeResultContractSchema(t, session.Dir, "other.json", `{"type":"object","x-hufu-final-report":"other"}`)
+				session.ContractTasks = []TaskDef{{ID: "other", Agent: worker.Name, ResultContractSpec: &agent.ResultContractSpec{Schema: "other.json"}}}
+			}
+			session.ContractTasks = append(session.ContractTasks, task)
+			if err := compileTeamResultContracts(session); (err == nil) != (scenario == "valid") {
+				t.Fatalf("compile workset contract: %v", err)
+			}
+		})
+	}
+}
+
 func TestLoadTeamBindsResultContracts(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

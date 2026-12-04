@@ -89,18 +89,24 @@ type runInputResolverYAML struct {
 }
 
 type RunInputResolverSpec struct {
-	ID                  string               `json:"id" yaml:"id"`
-	Capability          string               `json:"capability" yaml:"capability"`
-	Type                string               `json:"type" yaml:"type"`
-	Mode                string               `json:"mode,omitempty" yaml:"mode,omitempty"`
-	Source              string               `json:"source" yaml:"source"`
-	SideEffect          string               `json:"side_effect" yaml:"side_effect"`
-	Timeout             int                  `json:"timeout" yaml:"timeout"`
-	SemanticGuidance    string               `json:"semantic_guidance,omitempty" yaml:"semantic-guidance,omitempty"`
-	LookupSchema        *RunInputSchema      `json:"lookup_schema,omitempty" yaml:"-"`
-	UseCoordinatorModel bool                 `json:"use_coordinator_model,omitempty" yaml:"use-coordinator-model,omitempty"`
-	ShareWithRequest    bool                 `json:"share_with_request,omitempty" yaml:"share-with-request,omitempty"`
-	ResultCheck         *runInputResultCheck `json:"result_check,omitempty" yaml:"result-check,omitempty"`
+	ID                     string               `json:"id" yaml:"id"`
+	Capability             string               `json:"capability" yaml:"capability"`
+	Type                   string               `json:"type" yaml:"type"`
+	Mode                   string               `json:"mode,omitempty" yaml:"mode,omitempty"`
+	Source                 string               `json:"source" yaml:"source"`
+	SideEffect             string               `json:"side_effect" yaml:"side_effect"`
+	Timeout                int                  `json:"timeout" yaml:"timeout"`
+	SemanticGuidance       string               `json:"semantic_guidance,omitempty" yaml:"semantic-guidance,omitempty"`
+	LookupSchema           *RunInputSchema      `json:"lookup_schema,omitempty" yaml:"-"`
+	UseCoordinatorModel    bool                 `json:"use_coordinator_model,omitempty" yaml:"use-coordinator-model,omitempty"`
+	ShareWithRequest       bool                 `json:"share_with_request,omitempty" yaml:"share-with-request,omitempty"`
+	ResultCheck            *runInputResultCheck `json:"result_check,omitempty" yaml:"result-check,omitempty"`
+	SkipSemanticIfExplicit *runInputProperty    `json:"skip_semantic_if_explicit,omitempty" yaml:"skip-semantic-if-explicit,omitempty"`
+}
+
+type runInputProperty struct {
+	Input    string `json:"input" yaml:"input"`
+	Property string `json:"property" yaml:"property"`
 }
 
 type RunInputDefinition struct {
@@ -250,6 +256,12 @@ func normalizeRunInputDefinitions(raw map[string]runInputDefinitionYAML) ([]RunI
 		if err := validateRunInputResultCheck(definition); err != nil {
 			return nil, fmt.Errorf("inputs.%s.resolver.result-check: %w", name, err)
 		}
+		if definition.Resolver != nil && definition.Resolver.SkipSemanticIfExplicit != nil {
+			condition := definition.Resolver.SkipSemanticIfExplicit
+			if _, ok := raw[condition.Input].Properties[condition.Property]; !ok {
+				return nil, fmt.Errorf("inputs.%s.resolver.skip-semantic-if-explicit: undeclared property %q of input %q", name, condition.Property, condition.Input)
+			}
+		}
 		definitions = append(definitions, definition)
 	}
 	return definitions, nil
@@ -392,6 +404,9 @@ func validateRunInputResolver(resolver *RunInputResolverSpec) error {
 	}
 	if resolver.LookupSchema != nil && resolver.Mode != runInputResolverModeSemanticJSON {
 		return errors.New("lookup-schema requires mode semantic_json")
+	}
+	if resolver.SkipSemanticIfExplicit != nil && (resolver.Mode != runInputResolverModeSemanticJSON || resolver.LookupSchema != nil) {
+		return errors.New("skip-semantic-if-explicit requires mode semantic_json without lookup-schema")
 	}
 	return nil
 }
@@ -1110,6 +1125,9 @@ func cloneRunInputResolver(src *RunInputResolverSpec) *RunInputResolverSpec {
 	clone := *src
 	if src.LookupSchema != nil {
 		clone.LookupSchema = new(cloneRunInputSchema(*src.LookupSchema))
+	}
+	if src.SkipSemanticIfExplicit != nil {
+		clone.SkipSemanticIfExplicit = new(*src.SkipSemanticIfExplicit)
 	}
 	if src.ResultCheck != nil {
 		resultCheck := *src.ResultCheck
