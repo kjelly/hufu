@@ -41,13 +41,21 @@ analysis brief enough to leave room for the full report. Return one object with
 `status`, `summary`, and `structured_payload`. The runtime collects the
 completed report in a separate data-only turn.
 Set `structured_payload.report` to the answer supported by the supplied
-evidence. Set `structured_payload.report_status` to `delivered` only when the
-answer contains the analysis for the requested action. Use `unavailable` if
-the returned work only read evidence or did not produce the requested analysis.
-For a completed review with zero findings, state what you assessed and that no
-actionable defect was found in the reviewed evidence. Use `findings` for code
-review findings and an empty array for
-other actions. Use `success` for a completed report with empty limitations
-and `completed_with_gaps` when limitations are present. Use `blocked` if the
-evidence cannot be opened. The runtime fills the PR scope and outer
-`files_read`. Leave those fields out of the JSON report.
+evidence. For a completed review with zero findings, state what you assessed
+and that no actionable defect was found in the reviewed evidence. Use
+`findings` for code review findings and an empty array for other actions. Use
+`success` for a completed report with empty limitations and
+`completed_with_gaps` when limitations are present. Use `blocked` if the
+evidence cannot be opened.
+
+End the final response with exactly one declaration block:
+
+```hufu-declaration
+{"report_status": "delivered"}
+```
+
+Declare `delivered` only when this response contains the analysis for the
+requested action. Declare `unavailable` if the work only read evidence or did
+not produce the requested analysis. The runtime binds `report_status` from
+this block, fills the PR scope and outer `files_read`, and rejects a report
+without a usable declaration. Leave those three fields out of the JSON report.

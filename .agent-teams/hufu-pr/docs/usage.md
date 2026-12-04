@@ -77,6 +77,10 @@ evidence. If masking would invalidate a patch's line ranges, the report lists
 the patch as unavailable. The reviewer reads only the assigned artifacts using
 `view_artifact`, with local filesystem tools and worker tool network access
 disabled. The collector validates a JSON report against the team contract.
+The reviewer ends its final response with one `hufu-declaration` block that
+declares `report_status`. The runtime binds that value from the sealed work
+report, and blocking acceptance requires `delivered`. A missing or unusable
+declaration rejects the result, whatever status the collector claims.
 
 Each report identifies the GitHub base and head SHAs. Multi-request actions
 verify those SHAs again before publishing evidence. Merge readiness describes

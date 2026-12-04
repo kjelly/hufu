@@ -263,11 +263,19 @@ type dualReviewCase struct {
 	// text the collector must receive.
 	resumed bool
 	report  string
-	// collectorStatus and reportStatus are what the collector returns;
-	// incomplete marks a stopped-work collection.
-	collectorStatus string
-	reportStatus    string
-	incomplete      bool
+	// collectorStatus is the status the collector claims. collectorReportStatus,
+	// when set, is a report_status it supplies although the runtime owns it.
+	collectorStatus       string
+	collectorReportStatus string
+	// incomplete marks a stopped-work collection; accepted expects a verified
+	// report from both reviewers and passing blocking acceptance.
+	incomplete bool
+	accepted   bool
+}
+
+// declaredReport appends the reviewer's delivery declaration to a report.
+func declaredReport(report, status string) string {
+	return report + "\n\n```" + workDeclarationFence + "\n{\"report_status\": \"" + status + "\"}\n```"
 }
 
 // reviewerStreamTurn is one provider response to a reviewer work request.
@@ -321,30 +329,38 @@ func writeReviewerStream(t *testing.T, w http.ResponseWriter, model, evidence st
 }
 
 func TestHufuPRReviewsOneSnapshotConcurrentlyWithTwoModels(t *testing.T) {
-	const reviewed = "Reviewed the patch behavior."
-	delivered := reviewStep(reviewed, fantasy.FinishReasonStop)
+	const (
+		reviewed   = "Reviewed the patch behavior."
+		zeroReview = "Reviewed the error handling and tests in the patch; no actionable defect found."
+		progress   = "已讀取變更，準備開始審查"
+	)
+	delivered := reviewStep(declaredReport(reviewed, "delivered"), fantasy.FinishReasonStop)
 	read := reviewerStreamTurn{read: true, finish: "tool_calls"}
 	for _, tc := range []dualReviewCase{
 		{name: "capped_report_resumes", terminal: reviewStep("", fantasy.FinishReasonLength), continuation: delivered,
-			resumed: true, report: reviewed, collectorStatus: "success", reportStatus: "delivered"},
+			resumed: true, report: reviewed, collectorStatus: "success", accepted: true},
 		{name: "empty_terminal_step_after_narration_resumes", narration: "I will read the PR artifact.", terminal: reviewStep("", fantasy.FinishReasonStop),
-			continuation: delivered, resumed: true, report: reviewed, collectorStatus: "success", reportStatus: "delivered"},
-		{name: "short_zero_finding_report_passes", terminal: reviewStep("Reviewed the patch; no actionable defect found.", fantasy.FinishReasonStop),
-			report: "no actionable defect found", collectorStatus: "success", reportStatus: "delivered"},
-		{name: "terminal_progress_text_is_not_resumed", terminal: reviewStep("I will now write the review.", fantasy.FinishReasonStop),
-			report: "I will now write the review.", collectorStatus: "completed_with_gaps", reportStatus: "unavailable"},
-		{name: "unavailable_report_fails_acceptance", terminal: reviewStep("", fantasy.FinishReasonLength), continuation: delivered,
-			resumed: true, collectorStatus: "completed_with_gaps", reportStatus: "unavailable"},
+			continuation: delivered, resumed: true, report: reviewed, collectorStatus: "success", accepted: true},
+		{name: "concise_zero_finding_report_passes", terminal: reviewStep(declaredReport(zeroReview, "delivered"), fantasy.FinishReasonStop),
+			report: zeroReview, collectorStatus: "success", accepted: true},
+		{name: "progress_only_reply_rejects_claimed_delivery", terminal: reviewStep(progress, fantasy.FinishReasonStop),
+			report: progress, collectorStatus: "success", collectorReportStatus: "delivered"},
+		{name: "progress_only_reply_rejects_claimed_success", terminal: reviewStep(progress, fantasy.FinishReasonStop),
+			report: progress, collectorStatus: "success"},
+		{name: "undeclared_status_value_is_rejected", terminal: reviewStep(declaredReport(reviewed, "done"), fantasy.FinishReasonStop),
+			report: reviewed, collectorStatus: "success"},
+		{name: "declared_unavailable_report_fails_acceptance", terminal: reviewStep("", fantasy.FinishReasonLength), resumed: true,
+			continuation: reviewStep(declaredReport("Evidence read; no analysis yet.", "unavailable"), fantasy.FinishReasonStop), collectorStatus: "success"},
 		{name: "empty_continuation_after_capped_fragment", terminal: reviewStep("Partial review of", fantasy.FinishReasonLength),
-			continuation: reviewStep("", fantasy.FinishReasonStop), resumed: true, collectorStatus: "partial", reportStatus: "unavailable", incomplete: true},
+			continuation: reviewStep("", fantasy.FinishReasonStop), resumed: true, collectorStatus: "partial", incomplete: true},
 		{name: "capped_continuation", terminal: reviewStep("", fantasy.FinishReasonLength),
-			continuation: reviewStep("Partial continuation", fantasy.FinishReasonLength), resumed: true, collectorStatus: "partial", reportStatus: "unavailable", incomplete: true},
+			continuation: reviewStep(declaredReport("Partial continuation", "delivered"), fantasy.FinishReasonLength), resumed: true, collectorStatus: "partial", incomplete: true},
 		{name: "incomplete_report_rejects_claimed_success", terminal: reviewStep("", fantasy.FinishReasonLength),
-			continuation: reviewStep("", fantasy.FinishReasonStop), resumed: true, collectorStatus: "success", reportStatus: "delivered", incomplete: true},
-		{name: "streamed_cut_tool_call_resumes_without_tools", stream: []reviewerStreamTurn{read, {cut: true, finish: "length"}, {text: reviewed, finish: "stop"}},
-			resumed: true, report: reviewed, collectorStatus: "success", reportStatus: "delivered"},
+			continuation: reviewStep("", fantasy.FinishReasonStop), resumed: true, collectorStatus: "success", collectorReportStatus: "delivered", incomplete: true},
+		{name: "streamed_cut_tool_call_resumes_without_tools", stream: []reviewerStreamTurn{read, {cut: true, finish: "length"}, {text: declaredReport(reviewed, "delivered"), finish: "stop"}},
+			resumed: true, report: reviewed, collectorStatus: "success", accepted: true},
 		{name: "streamed_last_allowed_step_capped", maxSteps: 2, stream: []reviewerStreamTurn{read, {text: "Partial review of", finish: "length"}},
-			collectorStatus: "partial", reportStatus: "unavailable", incomplete: true},
+			collectorStatus: "partial", incomplete: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			testHufuPRDualReview(t, tc)
@@ -354,7 +370,7 @@ func TestHufuPRReviewsOneSnapshotConcurrentlyWithTwoModels(t *testing.T) {
 
 func testHufuPRDualReview(t *testing.T, tc dualReviewCase) {
 	t.Helper()
-	accepted := !tc.incomplete && tc.reportStatus == "delivered"
+	accepted := tc.accepted
 	if runtime.GOOS == "windows" {
 		t.Skip("fixture GitHub CLI uses a POSIX shell")
 	}
@@ -430,8 +446,12 @@ func testHufuPRDualReview(t *testing.T, tc dualReviewCase) {
 		if tc.collectorStatus != "success" {
 			limitations = `["No complete review was delivered"]`
 		}
-		report := fmt.Sprintf(`{"status":%q,"summary":%q,"structured_payload":{"report_status":%q,"report":%q,"findings":[],"limitations":%s}}`,
-			tc.collectorStatus, request.Model+" reviewed", tc.reportStatus, request.Model+" report", limitations)
+		reportStatus := ""
+		if tc.collectorReportStatus != "" {
+			reportStatus = fmt.Sprintf(`"report_status":%q,`, tc.collectorReportStatus)
+		}
+		report := fmt.Sprintf(`{"status":%q,"summary":%q,"structured_payload":{%s"report":%q,"findings":[],"limitations":%s}}`,
+			tc.collectorStatus, request.Model+" reviewed", reportStatus, request.Model+" report", limitations)
 		writeNativeRepairStream(t, w, map[string]any{"content": report}, "stop", request.Model)
 	}))
 	t.Cleanup(server.Close)
@@ -576,9 +596,9 @@ func testHufuPRDualReview(t *testing.T, tc dualReviewCase) {
 			if tc.incomplete != (stopReason == workStopReportIncomplete) || tc.incomplete != (sealedStopReason == workStopReportIncomplete) {
 				t.Errorf("%s stop reason = %q, sealed = %q, incomplete = %t", item.ExecutionTarget, stopReason, sealedStopReason, tc.incomplete)
 			}
-			if tc.incomplete && tc.collectorStatus == "success" &&
-				verified.TypedResult != nil && verified.TypedResult.Status == TaskResultStatusSuccess {
-				t.Errorf("%s accepted success for an incomplete report", item.ExecutionTarget)
+			if tc.collectorStatus == "success" && verified.TypedResult != nil && verified.TypedResult.Status == TaskResultStatusSuccess &&
+				strings.Contains(string(verified.TypedResult.StructuredPayload.Value), `"report_status":"delivered"`) {
+				t.Errorf("%s accepted a delivered success without the reviewer's delivery declaration", item.ExecutionTarget)
 			}
 		}
 		acceptance, err := c.runTeamAcceptance(ctx)
@@ -621,6 +641,24 @@ func testHufuPRDualReview(t *testing.T, tc dualReviewCase) {
 	acceptance, err := c.runTeamAcceptance(ctx)
 	if err != nil || acceptance == nil || !acceptance.Passed {
 		t.Fatalf("dual review did not satisfy blocking acceptance: %+v (%v)", acceptance, err)
+	}
+	// Replay on another branch, as after a fork or in a recovery child,
+	// revalidates the stored value against the immutable sealed declaration
+	// and rejects a value that differs from it.
+	c.recoveryBranch = "forked-review"
+	for _, item := range items {
+		payload := c.todoItemByID(item.ID).TypedResult.StructuredPayload
+		if err := c.validateAcceptedEvidenceInputs(ctx, item.ID, payload); err != nil {
+			t.Fatalf("%s accepted result failed replay validation: %v", item.ExecutionTarget, err)
+		}
+		tampered := *payload
+		tampered.Value = json.RawMessage(strings.Replace(string(payload.Value), `"report_status":"delivered"`, `"report_status":"unavailable"`, 1))
+		if string(tampered.Value) == string(payload.Value) {
+			t.Fatalf("%s stored payload does not carry the declared report_status: %s", item.ExecutionTarget, payload.Value)
+		}
+		if err := c.validateAcceptedEvidenceInputs(ctx, item.ID, &tampered); err == nil {
+			t.Fatalf("%s replay accepted a report_status that differs from the declaration", item.ExecutionTarget)
+		}
 	}
 	calls, err := os.ReadFile(logPath)
 	if err != nil || strings.Count(string(calls), "/pulls/62/files") != 1 {

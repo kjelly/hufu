@@ -1258,7 +1258,8 @@ retryLoop:
 					return
 				}
 			}
-			_, inputErr := c.resultRuntimeInputValuesWithContext(taskCtx, compiledResult, todoID)
+			// Work declarations are bound from the sealed report after this turn.
+			_, inputErr := c.resultRuntimeInputValuesWithContext(taskCtx, withoutWorkDeclarationInputs(compiledResult), todoID)
 			if inputErr != nil {
 				err = c.blockTaskExecutionEnvelopePreflight(task, c.todoItemByID(todoID), inputErr)
 				return
@@ -1278,7 +1279,7 @@ retryLoop:
 			var runtimeInputLookup func(*CompiledResultContract) (map[string]any, error)
 			if compiledResult != nil && len(compiledResult.runtimeInputs) > 0 {
 				runtimeInputLookup = func(spec *CompiledResultContract) (map[string]any, error) {
-					return c.resultRuntimeInputValuesWithContext(taskCtx, spec, todoID)
+					return c.resultRuntimeInputValuesWithContext(taskCtx, withoutWorkDeclarationInputs(spec), todoID)
 				}
 			}
 			if c.workerAgentOverride != nil {

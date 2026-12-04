@@ -46,7 +46,7 @@
     "report_status": {
       "type": "string",
       "enum": ["delivered", "unavailable"],
-      "description": "Use delivered only when report contains the completed analysis for the requested action. Reading evidence, describing unfinished work, or reporting a collection failure does not deliver the analysis."
+      "description": "Bound by the runtime from the reviewer's own hufu-declaration block in its sealed final report. A missing or unusable declaration rejects the result."
     },
     "report": {"type": "string", "minLength": 1, "maxLength": 8000},
     "findings": {
@@ -75,7 +75,8 @@
     }
   },
   "x-hufu-runtime-inputs": [
-    {"target": "/scope", "source_task": "fetch-pr", "output": "scope"}
+    {"target": "/scope", "source_task": "fetch-pr", "output": "scope"},
+    {"target": "/report_status", "source_kind": "work_declaration", "output": "report_status"}
   ],
   "x-hufu-evidence-keys": {
     "runtime_owned_files_read": true,

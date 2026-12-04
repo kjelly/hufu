@@ -1423,7 +1423,24 @@ MCP native action 的圖片成果可選擇 `source_kind: "runtime_media"`，並�
 ]
 ```
 
-`source_kind` 接受 `runtime_output`、`runtime_media` 及前述 `workset_binding`；省略時沿用既有
+runtime collection 的 worker 可在最終回覆中以唯一一個 `hufu-declaration`
+fenced block 宣告自己的報告狀態，例如 `{"report_status": "delivered"}`。
+`source_kind: "work_declaration"` 省略 `source_task`，以 `output` 指定宣告物件的鍵：
+
+```json
+"x-hufu-runtime-inputs": [
+  {"target":"/report_status","source_kind":"work_declaration","output":"report_status"}
+]
+```
+
+runtime 從同一 task occurrence 已封存的 work report 讀取宣告，collector 必須省略
+目標欄位，也不能覆寫。缺少區塊、重複、未結束、超過 4096 bytes、不是 JSON
+物件、缺少指定鍵或值不符合 schema 時，結果一律被拒；沒有 runtime collection
+的 worker（例如 external provider）無法取得宣告，同樣被拒。worker 執行前的
+來源預檢不檢查此綁定。重播時以封存報告的內容 digest 與封存身分重新核對已儲存
+的值，不受 fork 或 recovery branch 切換影響。
+
+`source_kind` 接受 `runtime_output`、`runtime_media`、`work_declaration` 及前述 `workset_binding`；省略時沿用既有
 `runtime_output` 行為。圖片 metadata 不授予讀取 bytes 或轉送模型的權限。
 沒有凍結輸入的圖片來源只可在原 invocation 綁定；有凍結輸入的來源還須核對
 輸入 snapshot、action payload、來源 occurrence 與完整歷史收據。
