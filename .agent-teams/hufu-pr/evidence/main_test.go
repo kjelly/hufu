@@ -291,6 +291,14 @@ func TestReviewModelSelection(t *testing.T) {
 		{name: "two targets", action: operationReview, models: []string{"LOCAL/a", "ollama/b"}, want: []string{"ollama/a", "ollama/b"}, valid: true},
 		{name: "one target", action: operationReview, models: []string{"ollama/a"}},
 		{name: "alias duplicate", action: operationReview, models: []string{"local/a", "ollama/a"}},
+		{name: "ollama case variant", action: operationReview, models: []string{"ollama/Primary", "ollama/primary"}},
+		{name: "alias case variant", action: operationReview, models: []string{"LOCAL/Qwen3:8B", "ollama/qwen3:8b"}},
+		{name: "ollama default tag", action: operationReview, models: []string{"ollama/qwen3", "ollama/qwen3:latest"}},
+		{name: "ollama default namespace", action: operationReview, models: []string{"ollama/library/qwen3", "ollama/Registry.Ollama.AI/library/qwen3:latest"}},
+		{name: "distinct ollama tags", action: operationReview, models: []string{"ollama/qwen3:8b", "ollama/Qwen3:14b"}, want: []string{"ollama/qwen3:8b", "ollama/Qwen3:14b"}, valid: true},
+		{name: "distinct ollama namespaces", action: operationReview, models: []string{"ollama/qwen3", "ollama/team/qwen3"}, want: []string{"ollama/qwen3", "ollama/team/qwen3"}, valid: true},
+		{name: "case-sensitive provider", action: operationReview, models: []string{"openrouter/Primary", "openrouter/primary"}, want: []string{"openrouter/Primary", "openrouter/primary"}, valid: true},
+		{name: "provider exact duplicate", action: operationReview, models: []string{"openrouter/primary", "OpenRouter/primary"}},
 		{name: "bare model", action: operationReview, models: []string{"a", "ollama/b"}},
 		{name: "summarize", action: operationSummary, models: []string{"ollama/a", "ollama/b"}},
 	} {
@@ -300,5 +308,17 @@ func TestReviewModelSelection(t *testing.T) {
 				t.Fatalf("reviewModelTargets(%s, %v) = %v, %v", test.action, test.models, got, err)
 			}
 		})
+	}
+}
+
+func TestSameReviewModelRejectedBeforeEvidence(t *testing.T) {
+	pr := target{Action: operationReview, Repository: "example/project", Number: 53}
+	runner := func(context.Context, string, []string) ([]byte, error) {
+		t.Fatal("PR evidence was requested for review models that resolve to one model")
+		return nil, nil
+	}
+	_, err := fetchPR(t.Context(), pr, t.TempDir(), runner, []string{"local/Primary", "ollama/primary"})
+	if err == nil || !strings.Contains(err.Error(), `"local/Primary"`) || !strings.Contains(err.Error(), `"ollama/primary"`) {
+		t.Fatalf("fetchPR error = %v, want both rejected values", err)
 	}
 }

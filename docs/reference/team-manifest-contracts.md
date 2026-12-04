@@ -137,7 +137,21 @@ a successful trusted-static Go action. An empty binding uses ordinary worker
 model selection. A nonempty binding must name a backend-qualified direct
 language-model target admitted in the run execution policy. The runtime
 freezes each item's resolved target in its task occurrence and applies normal
-concurrency limits. Use a worker with no execution route or `extra-models`.
+concurrency limits.
+
+A task with `fan_out.model-binding` cannot also set:
+
+- `side_effect` to anything other than `none`
+- `action`
+- `sidecar`
+
+Its worker cannot declare `extra-models` or use an execution route.
+
+`hufu team lint` reports `action` or `sidecar` on the same task as a
+`workset_model_binding_conflict` error at the conflicting field. The runtime
+checks the full policy again before it dispatches each item, and the error
+names every conflicting field, including the worker's `extra-models` and
+execution route.
 
 A typed run input can set `model-routes: true` to let the operator select
 those targets for one run. Its type is a string or an array of strings, it

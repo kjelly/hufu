@@ -490,6 +490,7 @@ func reviewModelTargets(action string, models []string) ([]string, error) {
 		return nil, fmt.Errorf("pr.review-models requires exactly two models and the review action")
 	}
 	targets := make([]string, 0, 2)
+	identities := make([]string, 0, 2)
 	for _, model := range models {
 		parts := reviewModel.FindStringSubmatch(model)
 		if parts == nil || len(model) > 160 {
@@ -500,11 +501,40 @@ func reviewModelTargets(action string, models []string) ([]string, error) {
 			backend = "ollama"
 		}
 		targets = append(targets, backend+"/"+parts[2])
+		identities = append(identities, reviewModelIdentity(backend, parts[2]))
 	}
-	if targets[0] == targets[1] {
-		return nil, fmt.Errorf("pr.review-models requires two distinct models")
+	if identities[0] == identities[1] {
+		return nil, fmt.Errorf("pr.review-models requires two distinct models: %q and %q both resolve to %s",
+			models[0], models[1], identities[1])
 	}
 	return targets, nil
+}
+
+// reviewModelIdentity returns the model a backend resolves a selector to.
+// Ollama compares names case-insensitively and fills an omitted host,
+// namespace and tag, so "ollama/Qwen3" and "ollama/qwen3:latest" are one
+// model. Other backends keep model identifiers exact, since their providers
+// may treat case as significant.
+func reviewModelIdentity(backend, model string) string {
+	if backend != "ollama" {
+		return backend + "/" + model
+	}
+	name, digest, hasDigest := strings.Cut(strings.ToLower(model), "@")
+	if hasDigest {
+		return backend + "/" + name + "@" + digest
+	}
+	tag := "latest"
+	if index := strings.LastIndex(name, ":"); index > strings.LastIndex(name, "/") {
+		name, tag = name[:index], name[index+1:]
+	}
+	parts := strings.Split(name, "/")
+	switch len(parts) {
+	case 1:
+		parts = []string{"registry.ollama.ai", "library", parts[0]}
+	case 2:
+		parts = []string{"registry.ollama.ai", parts[0], parts[1]}
+	}
+	return backend + "/" + strings.Join(parts, "/") + ":" + tag
 }
 
 func writeEvidence(workspace string, scope prScope, data []byte, models []string) (result, error) {

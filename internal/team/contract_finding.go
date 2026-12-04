@@ -83,6 +83,11 @@ const (
 	FindingWorksetScopeAssertion   = "workset_scope_assertion_missing"
 	FindingLegacyFanOutDeprecated  = "legacy_fanout_deprecated"
 	FindingDecisionEvidenceInvalid = "decision_evidence_invalid"
+
+	// FindingWorksetModelBindingConflict reports a fan-out.model-binding task
+	// that also sets a field the runtime rejects for workset model selection.
+	FindingWorksetModelBindingConflict = "workset_model_binding_conflict"
+
 	// Action catalog codes. See docs/reference/action-providers.md.
 	FindingActionCatalogIDInvalid               = "action_catalog_id_invalid"
 	FindingActionCatalogEntryInvalid            = "action_catalog_entry_invalid"
