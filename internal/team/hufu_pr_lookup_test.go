@@ -164,6 +164,14 @@ case "$*" in
   'api --hostname github.com --method GET --paginate --slurp repos/'*'/pulls/62/files?'*)
     printf '%s\n' '[[{"filename":"source.go","status":"added","additions":1,"patch":"@@ -0,0 +1 @@\n+package example"}]]'
     ;;
+  'api --hostname github.com user')
+    printf '%s\n' '{"login":"fixture"}'
+    ;;
+  'api --hostname github.com --method GET --paginate --jq '*'/issues?state=all&per_page=100&creator=fixture') ;;
+  'api --hostname github.com --method POST --input - repos/kjelly/hufu/issues')
+    cat >> "$PR_LOOKUP_LOG"
+    printf '%s\n' '{"id":1234,"number":99,"html_url":"https://github.com/kjelly/hufu/issues/99"}'
+    ;;
   'api --hostname github.com --method GET search/issues?'*'per_page=8&q=repo%3Akjelly%2Fhufu+is%3Apr+in%3Atitle%2Cbody'*)
     case "$*" in
       *%22race%22+%22integration%22)
@@ -270,6 +278,7 @@ type dualReviewCase struct {
 	// report from both reviewers and passing blocking acceptance.
 	incomplete bool
 	accepted   bool
+	publish    bool
 }
 
 // declaredReport appends the reviewer's delivery declaration to a report.
@@ -341,11 +350,11 @@ func TestHufuPRReviewsOneSnapshotConcurrentlyWithTwoModels(t *testing.T) {
 		{name: "empty_terminal_step_after_narration_resumes", narration: "I will read the PR artifact.", terminal: reviewStep("", fantasy.FinishReasonStop),
 			continuation: delivered, resumed: true, report: reviewed, collectorStatus: "success", accepted: true},
 		{name: "concise_zero_finding_report_passes", terminal: reviewStep(declaredReport(zeroReview, "delivered"), fantasy.FinishReasonStop),
-			report: zeroReview, collectorStatus: "success", accepted: true},
+			report: zeroReview, collectorStatus: "success", accepted: true, publish: true},
 		{name: "progress_only_reply_rejects_claimed_delivery", terminal: reviewStep(progress, fantasy.FinishReasonStop),
 			report: progress, collectorStatus: "success", collectorReportStatus: "delivered"},
 		{name: "declaration_only_reply_is_rejected", terminal: reviewStep(declaredReport("", "delivered"), fantasy.FinishReasonStop),
-			collectorStatus: "success"},
+			collectorStatus: "success", publish: true},
 		{name: "progress_only_reply_rejects_claimed_success", terminal: reviewStep(progress, fantasy.FinishReasonStop),
 			report: progress, collectorStatus: "success"},
 		{name: "undeclared_status_value_is_rejected", terminal: reviewStep(declaredReport(reviewed, "done"), fantasy.FinishReasonStop),
@@ -462,6 +471,9 @@ func testHufuPRDualReview(t *testing.T, tc dualReviewCase) {
 	assignments := []RunInputAssignment{
 		{Name: "pr.target", RawValue: []byte(`{"action":"review","repository":"kjelly/hufu","number":62}`), Source: RunInputSourceCLI},
 		{Name: "pr.review-models", RawValue: []byte(`["ollama/primary","ollama/secondary"]`), Source: RunInputSourceCLI},
+	}
+	if tc.publish {
+		assignments = append(assignments, RunInputAssignment{Name: "pr.publish-review", RawValue: []byte(`true`), Source: RunInputSourceCLI})
 	}
 	c, err := NewCoordinator(session, server.URL+"/v1", "", nil, nil, RoleModels{}, session.Config.MaxConcurrent, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false, WithRunInputModelAssignments(assignments))
 	if err != nil {
@@ -608,6 +620,7 @@ func testHufuPRDualReview(t *testing.T, tc dualReviewCase) {
 		if err == nil || acceptance == nil || acceptance.Passed {
 			t.Fatalf("undelivered reports should fail blocking acceptance: %+v (%v)", acceptance, err)
 		}
+		assertPRPublicationCalls(t, logPath, false)
 		return
 	}
 	if result.err != nil {
@@ -641,6 +654,12 @@ func testHufuPRDualReview(t *testing.T, tc dualReviewCase) {
 			t.Fatalf("%s did not produce a verified structured report: %s (%s)", item.ExecutionTarget, verified.Status, verified.Detail)
 		}
 	}
+	for _, stage := range []string{"publish-pr-review", "verify-pr-publication"} {
+		if output, err := dispatch(ctx, stage); err != nil {
+			t.Fatalf("%s: %v (%s)", stage, err, output)
+		}
+	}
+	assertPRPublicationCalls(t, logPath, tc.publish)
 	acceptance, err := c.runTeamAcceptance(ctx)
 	if err != nil || acceptance == nil || !acceptance.Passed {
 		t.Fatalf("dual review did not satisfy blocking acceptance: %+v (%v)", acceptance, err)
@@ -666,6 +685,25 @@ func testHufuPRDualReview(t *testing.T, tc dualReviewCase) {
 	calls, err := os.ReadFile(logPath)
 	if err != nil || strings.Count(string(calls), "/pulls/62/files") != 1 {
 		t.Fatalf("expected one GitHub patch collection: %s (%v)", calls, err)
+	}
+}
+
+func assertPRPublicationCalls(t *testing.T, logPath string, published bool) {
+	t.Helper()
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := string(raw)
+	if got := strings.Count(calls, "--method POST"); published != (got == 1) || got > 1 {
+		t.Fatalf("GitHub writes = %d, publish = %t; calls: %s", got, published, calls)
+	}
+	if published {
+		for _, want := range []string{"primary report", "secondary report", "Code review follow-up for PR #62"} {
+			if !strings.Contains(calls, want) {
+				t.Errorf("GitHub issue body did not include %q", want)
+			}
+		}
 	}
 }
 

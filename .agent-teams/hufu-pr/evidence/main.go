@@ -207,12 +207,10 @@ func Run(ctx context.Context, in io.Reader, out io.Writer) error {
 	if req.Type == "resolve_run_input" {
 		return json.NewEncoder(out).Encode(resolve(ctx, req, runGitHub))
 	}
-	if req.Type != "fetch_github_pr" {
-		return fmt.Errorf("unsupported PR adapter action")
-	}
 	var payload struct {
 		Target       target   `json:"target"`
 		ReviewModels []string `json:"review_models"`
+		Publish      bool     `json:"publish"`
 	}
 	if err := json.Unmarshal([]byte(req.Payload), &payload); err != nil {
 		return fmt.Errorf("invalid PR action payload")
@@ -220,11 +218,24 @@ func Run(ctx context.Context, in io.Reader, out io.Writer) error {
 	if err := payload.Target.validate(); err != nil {
 		return err
 	}
+	if payload.Publish && payload.Target.Action != operationReview {
+		return fmt.Errorf("pr.publish-review requires the review action")
+	}
 	workspace := os.Getenv("HUFU_WORKSPACE")
 	if !filepath.IsAbs(workspace) {
 		return fmt.Errorf("PR action requires its invocation workspace")
 	}
-	accepted, err := fetchPR(ctx, payload.Target, workspace, runGitHub, payload.ReviewModels)
+	var accepted result
+	switch req.Type {
+	case "fetch_github_pr":
+		accepted, err = fetchPR(ctx, payload.Target, workspace, runGitHub, payload.ReviewModels)
+	case "publish_github_pr_review":
+		accepted, err = publishReviewAction(ctx, payload.Target, payload.Publish, workspace)
+	case "verify_pr_publication":
+		accepted, err = verifyPublicationAction(ctx, payload.Target, payload.Publish)
+	default:
+		return fmt.Errorf("unsupported PR adapter action")
+	}
 	if err != nil {
 		return err
 	}
@@ -315,6 +326,10 @@ func readPR(ctx context.Context, pr target, workspace string, run githubCommand)
 	case operationReadiness:
 		fields += ",statusCheckRollup,isDraft,mergeStateStatus,mergeable,reviewDecision"
 	}
+	return readPRFields(ctx, pr, workspace, run, fields)
+}
+
+func readPRFields(ctx context.Context, pr target, workspace string, run githubCommand, fields string) (pullRequest, error) {
 	raw, err := run(ctx, workspace, []string{
 		"pr", "view", strconv.Itoa(pr.Number), "--repo", "github.com/" + pr.Repository, "--json", fields,
 	})
@@ -582,9 +597,14 @@ func (b *boundedOutput) Write(p []byte) (int, error) {
 }
 
 func runGitHub(ctx context.Context, workspace string, args []string) ([]byte, error) {
+	return runGitHubInput(ctx, workspace, args, nil)
+}
+
+func runGitHubInput(ctx context.Context, workspace string, args []string, stdin io.Reader) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "gh", args...)
 	cmd.Dir = workspace
 	cmd.Env = append(os.Environ(), "GH_PROMPT_DISABLED=1")
+	cmd.Stdin = stdin
 	var stdout boundedOutput
 	cmd.Stdout = &stdout
 	var logs jobLog
