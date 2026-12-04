@@ -19,7 +19,8 @@ SUBPROCESS_GRACE_SEC = 5.0
 GO_DURATION_UNITS = {"ns": 1e-9, "us": 1e-6, "µs": 1e-6, "μs": 1e-6, "ms": 1e-3, "s": 1.0, "m": 60.0, "h": 3600.0}
 # ASCII digits only, as Go accepts; \d would also match other Unicode digits.
 _GO_DURATION_PART = re.compile(r"([0-9]+\.?[0-9]*|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h)")
-# Go rejects durations beyond int64 nanoseconds (about 2562047h).
+# Go rejects durations beyond int64 nanoseconds (about 2562047h). The float sum
+# here rejects a few values within a microsecond below that bound as well.
 _GO_DURATION_MAX_NS = 2**63 - 1
 # Longest wait handed to communicate() (about 23 days): far beyond any timeout
 # hufu accepts, and within poll()'s millisecond C int, so no wait overflows.

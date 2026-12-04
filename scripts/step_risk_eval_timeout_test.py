@@ -100,6 +100,13 @@ class GoDurationTests(unittest.TestCase):
                 else:
                     self.assertAlmostEqual(got, want)
 
+    def test_huge_valid_timeouts_still_wait_for_the_child(self):
+        # Past about 596h the raw limit would overflow poll()'s millisecond timeout.
+        for value in ('1000h', '2562047h'):
+            with self.subTest(value=value), tempfile.TemporaryDirectory() as tmp:
+                proc = bounded.run_bounded([sys.executable, '-c', 'print("done")'], tmp, value)
+                self.assertEqual((proc.returncode, proc.stdout.strip()), (0, 'done'))
+
     def test_run_rejects_a_timeout_it_cannot_bound_before_calling_hufu(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
