@@ -112,10 +112,13 @@ type runOptions struct {
 	maxTotalTokens int64
 
 	// Prompt sources / template variables
-	varFlags         []string
-	varFiles         []string
-	inputFlags       []string
-	inputFiles       []string
+	varFlags   []string
+	varFiles   []string
+	inputFlags []string
+	inputFiles []string
+	// parsedInputs holds this invocation's single parse of inputFlags and
+	// inputFiles; see invocationRunInputAssignments.
+	parsedInputs     *parsedRunInputs
 	templateName     string
 	initTemplateName string
 	profileName      string

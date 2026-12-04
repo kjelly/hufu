@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 
@@ -19,8 +20,36 @@ type qualifiedRunInputAssignment struct {
 	assignment team.RunInputAssignment
 }
 
+// parsedRunInputs is the parse of one invocation's --input and --input-file
+// arguments, kept with the arguments it was read from.
+type parsedRunInputs struct {
+	flags, files []string
+	assignments  []qualifiedRunInputAssignment
+}
+
+// invocationRunInputAssignments reads --input and --input-file once per
+// invocation. Execution-policy admission and typed input resolution must see
+// the same values: a one-shot source such as /dev/stdin cannot be read twice,
+// and a file edited between two reads could make the typed input disagree with
+// the models admitted into the frozen policy.
+func invocationRunInputAssignments() ([]qualifiedRunInputAssignment, error) {
+	if cached := opts.parsedInputs; cached == nil || !slices.Equal(cached.flags, opts.inputFlags) || !slices.Equal(cached.files, opts.inputFiles) {
+		assignments, err := readRunInputAssignments(opts.inputFlags, opts.inputFiles)
+		if err != nil {
+			return nil, err
+		}
+		opts.parsedInputs = &parsedRunInputs{flags: slices.Clone(opts.inputFlags), files: slices.Clone(opts.inputFiles), assignments: assignments}
+	}
+	assignments := make([]qualifiedRunInputAssignment, len(opts.parsedInputs.assignments))
+	for index, qualified := range opts.parsedInputs.assignments {
+		qualified.assignment.RawValue = bytes.Clone(qualified.assignment.RawValue)
+		assignments[index] = qualified
+	}
+	return assignments, nil
+}
+
 func configureRunInputAssignments(loadedTeams map[string]*teamContext) error {
-	assignments, err := readRunInputAssignments(opts.inputFlags, opts.inputFiles)
+	assignments, err := invocationRunInputAssignments()
 	if err != nil {
 		return err
 	}
@@ -77,7 +106,7 @@ func runInputModelRouteAssignments(teamName string, session *team.TeamSession) (
 	if len(routeInputs) == 0 {
 		return nil, nil
 	}
-	assignments, err := readRunInputAssignments(opts.inputFlags, opts.inputFiles)
+	assignments, err := invocationRunInputAssignments()
 	if err != nil {
 		return nil, err
 	}

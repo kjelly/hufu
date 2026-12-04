@@ -148,8 +148,11 @@ normalization, and resolves each target to a configured direct
 language-model backend with the same provider, credential and policy checks
 as `model-list` entries. The admitted routes are recorded in the policy
 snapshot under `input_model_routes`, and a resumed session restores them.
-Resolver output, coordinator dispatch and workset content cannot add models;
-a resolved input value outside the frozen policy fails before any task runs.
+The arguments are read once per invocation, so admission and the typed input
+see the same value, including from a one-shot source such as `/dev/stdin`.
+Resolver output, coordinator dispatch and workset content cannot add models.
+A non-empty resolved value must match the frozen selection for that input
+exactly, in the same order, or the run fails before any task runs.
 
 ```yaml
 inputs:

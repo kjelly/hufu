@@ -265,10 +265,12 @@ func (c *Coordinator) rehydrateCostManager(manager *CostManager) error {
 	return nil
 }
 
-// validateRunInputModelRoutes rejects a model-route input value whose models
-// the frozen execution policy does not admit. It runs after typed inputs are
-// resolved and before any task, so evidence is never collected for a run that
-// would fail at dispatch.
+// validateRunInputModelRoutes requires a non-empty model-route input value to
+// name exactly the selection frozen for that input. A model admitted for
+// another reason, such as the worker model, does not satisfy it, so the typed
+// value the tasks read always agrees with input_model_routes. An empty value
+// selects no models. It runs after typed inputs are resolved and before any
+// task, so evidence is never collected for a run that would fail at dispatch.
 func (c *Coordinator) validateRunInputModelRoutes(snapshot *RunInputSnapshot) error {
 	if c == nil || c.session == nil || c.executionPolicy == nil || snapshot == nil {
 		return nil
@@ -276,6 +278,12 @@ func (c *Coordinator) validateRunInputModelRoutes(snapshot *RunInputSnapshot) er
 	for _, definition := range c.session.RunInputDefinitions {
 		if !definition.ModelRoutes {
 			continue
+		}
+		var frozen []string
+		for _, selection := range c.executionPolicy.snapshot.InputModelRoutes {
+			if selection.Input == definition.Name {
+				frozen = selection.Models
+			}
 		}
 		for _, input := range snapshot.Inputs {
 			if input.Name != definition.Name {
@@ -285,10 +293,16 @@ func (c *Coordinator) validateRunInputModelRoutes(snapshot *RunInputSnapshot) er
 			if err != nil {
 				return err
 			}
+			if len(models) == 0 {
+				continue
+			}
 			for _, model := range models {
-				if !policyAdmitsDirectModel(c.executionPolicy.snapshot, model) {
+				if !slices.Contains(frozen, model) || !policyAdmitsDirectModel(c.executionPolicy.snapshot, model) {
 					return fmt.Errorf("input_invalid: %s: model %q is not admitted by the frozen run execution policy; pass it with --input when the run starts", definition.Name, model)
 				}
+			}
+			if !slices.Equal(models, frozen) {
+				return fmt.Errorf("input_invalid: %s: value %q does not match the selection %q frozen for this run; repeat the original value in the same order", definition.Name, models, frozen)
 			}
 		}
 	}

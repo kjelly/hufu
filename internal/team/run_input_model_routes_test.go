@@ -264,8 +264,13 @@ func TestRunInputModelRoutesRejectUnadmittedValuesBeforeEvidence(t *testing.T) {
 		wantErr string
 	}{
 		{name: "admitted selection", c: admitted, value: `["ollama/a","ollama/b"]`},
-		{name: "subset of admitted selection", c: admitted, value: `[]`},
+		{name: "same selection after normalization", c: admitted, value: `["local/a","ollama/b"]`},
+		{name: "empty value selects no models", c: admitted, value: `[]`},
 		{name: "model outside the frozen policy", c: admitted, value: `["ollama/a","ollama/c"]`, wantErr: `input_invalid: pr.review-models: model "ollama/c" is not admitted`},
+		{name: "model admitted only as the worker model", c: admitted, value: `["ollama/primary"]`, wantErr: `input_invalid: pr.review-models: model "ollama/primary" is not admitted`},
+		{name: "worker model without a frozen selection", c: unadmitted, value: `["ollama/primary"]`, wantErr: `input_invalid: pr.review-models: model "ollama/primary" is not admitted`},
+		{name: "subset of the frozen selection", c: admitted, value: `["ollama/a"]`, wantErr: `does not match the selection ["ollama/a" "ollama/b"] frozen for this run`},
+		{name: "frozen selection in another order", c: admitted, value: `["ollama/b","ollama/a"]`, wantErr: `does not match the selection ["ollama/a" "ollama/b"] frozen for this run`},
 		{name: "assignment set after the policy froze", c: unadmitted, value: `["ollama/a","ollama/b"]`, wantErr: `input_invalid: pr.review-models: model "ollama/a" is not admitted`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
