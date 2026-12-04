@@ -943,6 +943,40 @@ func formatTaskResults(results []agentTaskResult, totalTasks int, duplicateWarni
 	return b.String(), nil
 }
 
+func (c *Coordinator) formatDelegatedResults(results []agentTaskResult, totalTasks int, warnings []string) (string, error) {
+	contract, err := c.configuredFinalReportWorkset()
+	if err != nil || contract == nil {
+		return formatTaskResults(results, totalTasks, warnings)
+	}
+	parent := normalizeTaskReferenceID(contract.finalReportWorkset)
+	var source string
+	for _, task := range c.session.ContractTasks {
+		if normalizeTaskReferenceID(task.ID) == parent && task.FanOut != nil {
+			source = normalizeTaskReferenceID(task.FanOut.SourceArtifact.TaskID)
+			break
+		}
+	}
+	projected := slices.Clone(results)
+	for i, result := range results {
+		if result.err != nil || result.planText != "" {
+			continue
+		}
+		item := c.todoItemByID(result.todoID)
+		if item == nil || item.Status != TaskDone || item.TypedResult == nil || !taskResultStatusIsSuccessful(item.TypedResult.Status) {
+			continue
+		}
+		if source != "" && item.Action != nil && normalizeTaskReferenceID(item.ContractID) == source {
+			projected[i].output = "Workset input recorded. Dispatch the declared fan-out contract."
+		}
+		if item.WorksetBinding != nil && normalizeTaskReferenceID(item.WorksetBinding.ParentTaskID) == parent {
+			if payload := item.TypedResult.StructuredPayload; payload != nil && payload.Contract.ID == contract.ID && payload.Contract.SchemaSHA256 == contract.SchemaSHA256 {
+				projected[i].output = "Accepted workset result stored for the final report."
+			}
+		}
+	}
+	return formatTaskResults(projected, totalTasks, warnings)
+}
+
 func truncateTaskDesc(task string) string {
 	const maxLen = 80
 	if utf8.RuneCountInString(task) > maxLen {

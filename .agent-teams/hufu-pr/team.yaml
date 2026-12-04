@@ -33,6 +33,7 @@ inputs:
       action: {type: string, enum: [summarize, triage_ci, review, assess_readiness]}
       repository: {type: string, min-length: 3, max-length: 140}
       number: {type: integer, minimum: 1, maximum: 2147483647}
+      response_language: {type: string, min-length: 2, max-length: 35}
     required-properties: [action, repository, number]
     additional-properties: false
     resolver:
@@ -76,6 +77,26 @@ inputs:
         to publish a code review still uses review. Publishing is controlled
         separately by the explicit pr.publish-review run input.
 
+  pr.target-language:
+    type: string
+    min-length: 2
+    max-length: 35
+    default: en
+    resolver:
+      id: github-pr-language-v1
+      capability: read-github-pr
+      type: resolve_github_pr_language
+      mode: semantic_json
+      source: invocation_prompt
+      side_effect: none
+      timeout: 10
+      use-coordinator-model: true
+      skip-semantic-if-explicit: {input: pr.target, property: response_language}
+      semantic-guidance: |
+        Return only the BCP 47 language tag explicitly requested for the PR
+        report. If the user does not specify a language, return the language
+        of the user's request. If the prompt has no language, return null.
+
 workflow:
   phases: [prepare, audit, execute, verify]
 policies:
@@ -117,6 +138,8 @@ acceptance:
         - {pointer: /review_models_input_hash, op: equals_input_hash, input: pr.review-models}
         - {pointer: /publish_review, op: equals_input, input: pr.publish-review}
         - {pointer: /publish_review_input_hash, op: equals_input_hash, input: pr.publish-review}
+        - {pointer: /requested_language, op: equals_input, input: pr.target-language}
+        - {pointer: /requested_language_input_hash, op: equals_input_hash, input: pr.target-language}
         - {pointer: /satisfied, op: equals, value: true}
         - {pointer: /head_sha, op: non_empty}
         - {pointer: /base_sha, op: non_empty}
@@ -139,10 +162,11 @@ contracts:
     action:
       capability: read-github-pr
       type: fetch_github_pr
-      payload: '{"target":{},"review_models":[],"publish":false}'
+      payload: '{"target":{},"review_models":[],"response_language":"en","publish":false}'
       input-bindings:
         - {input: pr.target, target: /target}
         - {input: pr.review-models, target: /review_models}
+        - {input: pr.target-language, target: /response_language}
         - {input: pr.publish-review, target: /publish}
     verify-spec:
       type: task_result_assert
@@ -158,12 +182,10 @@ contracts:
     fan_out:
       source-artifact: {task_id: fetch-pr, artifact: GitHub PR workset}
       model-binding: review_model
-      goal-template: 'Execute the read-only {pr_action} task for {pr_url} using the bound evidence.'
+      goal-template: 'Execute the read-only {pr_action} task for {pr_url} using bound evidence part {evidence_part}.'
     constraints: |
-      Answer only the frozen action in the receipt-verified scope.
-      Receipt-verified PR scope: {scope}
-    fact_refs:
-      - {name: scope, task_id: fetch-pr, runtime_output: scope}
+      Follow the action, response language, and evidence boundaries in the
+      assigned receipt-verified artifact.
     execution:
       requires-result: true
       requires-grounded-result: true

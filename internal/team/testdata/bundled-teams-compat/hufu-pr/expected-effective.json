@@ -52,6 +52,16 @@
               "input": "pr.publish-review"
             },
             {
+              "pointer": "/requested_language",
+              "op": "equals_input",
+              "input": "pr.target-language"
+            },
+            {
+              "pointer": "/requested_language_input_hash",
+              "op": "equals_input_hash",
+              "input": "pr.target-language"
+            },
+            {
               "pointer": "/satisfied",
               "op": "equals",
               "value": true
