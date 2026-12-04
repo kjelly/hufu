@@ -17,7 +17,13 @@ import subprocess
 # Seconds a child gets past --timeout before its process group is killed.
 SUBPROCESS_GRACE_SEC = 5.0
 GO_DURATION_UNITS = {"ns": 1e-9, "us": 1e-6, "µs": 1e-6, "μs": 1e-6, "ms": 1e-3, "s": 1.0, "m": 60.0, "h": 3600.0}
-_GO_DURATION_PART = re.compile(r"(\d+\.?\d*|\.\d+)(ns|us|µs|μs|ms|s|m|h)")
+# ASCII digits only, as Go accepts; \d would also match other Unicode digits.
+_GO_DURATION_PART = re.compile(r"([0-9]+\.?[0-9]*|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h)")
+# Go rejects durations beyond int64 nanoseconds (about 2562047h).
+_GO_DURATION_MAX_NS = 2**63 - 1
+# Longest wait handed to communicate() (about 23 days): far beyond any timeout
+# hufu accepts, and within poll()'s millisecond C int, so no wait overflows.
+_MAX_WAIT_SEC = 2_000_000.0
 
 
 def parse_go_duration(value):
@@ -34,7 +40,9 @@ def parse_go_duration(value):
             return None
         total += float(part.group(1)) * GO_DURATION_UNITS[part.group(2)]
         pos = part.end()
-    return sign * total if body else None
+    if not body or total * 1e9 > _GO_DURATION_MAX_NS + (sign < 0):
+        return None
+    return sign * total
 
 
 def outer_limit(timeout):
@@ -56,7 +64,9 @@ def timeout_error(limit):
 
 
 def _kill_group(proc):
-    # The child is not yet reaped, so its process-group id cannot have been reused.
+    # The group id is the child's pid. Until the child is reaped that id stays
+    # reserved; after an interrupt the child may already be reaped, and the kill
+    # then reaches whatever remains of its group or finds none.
     with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(proc.pid, signal.SIGKILL)
     proc.wait()
@@ -74,7 +84,7 @@ def run_bounded(cmd, workdir, timeout):
     with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                           cwd=workdir, start_new_session=True) as proc:
         try:
-            stdout, stderr = proc.communicate(timeout=limit)
+            stdout, stderr = proc.communicate(timeout=min(limit, _MAX_WAIT_SEC))
         except subprocess.TimeoutExpired:
             _kill_group(proc)
             return subprocess.CompletedProcess(cmd, 4, "", timeout_error(limit))

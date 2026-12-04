@@ -77,7 +77,9 @@ class GoDurationTests(unittest.TestCase):
         cases = [
             ('30s', 30.0), ('100ms', 0.1), ('1m30s', 90.0), ('1h2m3.5s', 3723.5), ('.5s', 0.5), ('1.s', 1.0),
             ('+2s', 2.0), ('-1s', -1.0), ('0', 0.0), ('1500us', 0.0015), ('2µs', 2e-6), ('3ns', 3e-9),
+            ('2562047h', 2562047 * 3600.0),
             ('', None), ('1', None), ('s', None), ('soon', None), ('3x', None), ('1s ', None), (None, None),
+            ('\u0661s', None), ('2562048h', None), ('9999999999h', None), ('9' * 400 + 'h', None),
         ]
         for value, want in cases:
             with self.subTest(value=value):
@@ -102,7 +104,7 @@ class GoDurationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             stub, pids = write_stub(tmp, ['git status'])
-            for value in ('soon', '0', '-5s', '30'):
+            for value in ('soon', '0', '-5s', '30', '9999999999h'):
                 with self.subTest(value=value), contextlib.redirect_stderr(io.StringIO()) as stderr:
                     with self.assertRaises(SystemExit) as raised:
                         evaluation.main(['run', '--model', 'fixture:1b', '--hufu', str(stub),
