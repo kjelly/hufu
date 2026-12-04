@@ -183,7 +183,7 @@ func (c *Coordinator) beginFollowUpWorkflow(ctx context.Context, prompt string) 
 		return false, nil
 	}
 	if resume, _ := ctx.Value(sessionResumeKey{}).(bool); resume || c.IsWrapUp() {
-		return false, fmt.Errorf("workflow is already complete; use run or chat with a follow-up request to start another workflow in this session")
+		return false, c.admitCompletedPhaseResume(ctx, resume)
 	}
 	if strings.TrimSpace(prompt) == "" {
 		return false, fmt.Errorf("a completed workflow requires a new user request")
@@ -296,6 +296,32 @@ func (c *Coordinator) beginFollowUpWorkflow(ctx context.Context, prompt string) 
 	c.saveCheckpoint()
 	c.report(c.newEvent("todos_updated").withTodos([]*TodoItem{}))
 	return true, nil
+}
+
+func (c *Coordinator) admitCompletedPhaseResume(ctx context.Context, allowReportDelivery bool) error {
+	// Completed worker verification can precede a durable workset report.
+	if !allowReportDelivery || !c.PendingWorksetReportDelivery() || c.IsWrapUp() {
+		return fmt.Errorf("workflow is already complete; use run or chat with a follow-up request to start another workflow in this session")
+	}
+	if pendingHistoricalResultRequest(ctx) != nil {
+		return fmt.Errorf("historical result intake cannot attach to an unfinished workflow")
+	}
+	return ctx.Err()
+}
+
+func (c *Coordinator) beginWorkflowInvocation(ctx context.Context, allowReportDelivery bool) (context.Context, func(), error) {
+	return c.beginAdmittedPublicInvocation(ctx, func() error {
+		resume, _ := ctx.Value(sessionResumeKey{}).(bool)
+		if !resume || c.phaseWorkflow == nil || !c.phaseWorkflow.Enabled() || c.phaseWorkflow.State() != PhaseDone {
+			return nil
+		}
+		// Check the restored result under the invocation lease. Run startup
+		// resets the result for the new attempt and may persist that reset.
+		if err := c.admitCompletedPhaseResume(ctx, allowReportDelivery); err != nil {
+			return ResumeSourceError(c.session.Workspace, err)
+		}
+		return nil
+	})
 }
 
 // appendWorkflowCycle keeps every cycle's durable commit on the canonical

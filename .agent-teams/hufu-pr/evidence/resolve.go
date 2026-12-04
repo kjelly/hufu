@@ -40,6 +40,9 @@ type lookupChoice struct {
 }
 
 func resolve(ctx context.Context, req request, run githubCommand) resolverResult {
+	if req.InputName == "pr.target-language" && req.ResolverID == "github-pr-language-v1" {
+		return resolveReportLanguage(req)
+	}
 	if req.InputName != "pr.target" || req.ResolverID != "github-pr-v3" {
 		return rejectedLookup("invalid", "unsupported PR resolver request")
 	}
@@ -86,6 +89,21 @@ func resolve(ctx context.Context, req request, run githubCommand) resolverResult
 		return resolveNumber(ctx, req, target{Action: intent.Action, Repository: intent.Repository, Number: *intent.Number}, run)
 	}
 	return searchPullRequests(ctx, req.InvocationDir, intent, run)
+}
+
+func resolveReportLanguage(req request) resolverResult {
+	language := bytes.TrimSpace(req.CandidateValue)
+	if len(language) == 0 || bytes.Equal(language, []byte("null")) {
+		language = bytes.TrimSpace(req.ExplicitValue)
+	}
+	if len(language) == 0 || bytes.Equal(language, []byte("null")) {
+		return resolverResult{Status: "no_match"}
+	}
+	var tag string
+	if err := decodeLookupValue(language, &tag); err != nil || tag == "" || !validResponseLanguage(tag) {
+		return rejectedLookup("invalid", "provide a valid response language tag")
+	}
+	return resolverResult{Status: "matched", Version: "1", Value: language}
 }
 
 // The embedded Go action runtime exposes encoding/json v1.

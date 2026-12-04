@@ -105,6 +105,14 @@ func compileResultContractDocument(id string, raw []byte) (*CompiledResultContra
 	if err != nil {
 		return nil, fmt.Errorf("schema %q: %w", id, err)
 	}
+	var reportWorkset string
+	if rawWorkset, present := root["x-hufu-final-report-workset"]; present {
+		var ok bool
+		reportWorkset, ok = rawWorkset.(string)
+		if !ok || report == nil || strings.TrimSpace(reportWorkset) == "" || len(reportWorkset) > maxWorksetKeyBytes {
+			return nil, fmt.Errorf("schema %q: x-hufu-final-report-workset requires a source task ID and x-hufu-final-report", id)
+		}
+	}
 	inputs, err := compileResultEvidenceInputs(root)
 	if err != nil {
 		return nil, fmt.Errorf("schema %q: %w", id, err)
@@ -214,7 +222,7 @@ func compileResultContractDocument(id string, raw []byte) (*CompiledResultContra
 	return &CompiledResultContract{
 		ID: id, SchemaSHA256: hex.EncodeToString(sum[:]), CanonicalSchema: canonical, schema: schema,
 		envelopeSchema: envelopeSchema, envelopeDocument: envelopeDocument,
-		toolEvidence: evidence, finalReport: report, evidenceInputs: inputs, evidenceReferences: references, worksetInputs: worksetInputs,
+		toolEvidence: evidence, finalReport: report, finalReportWorkset: reportWorkset, evidenceInputs: inputs, evidenceReferences: references, worksetInputs: worksetInputs,
 		claimsProjection: projections, fixedCollections: collections, distributions: distributions, evidenceKeys: evidenceKeys, runtimeInputs: runtimeInputs, runtimeCompletion: completion, submissionFields: fields, worksetPaths: worksetPaths,
 	}, nil
 }
@@ -412,6 +420,9 @@ func compileTeamResultContracts(session *TeamSession) error {
 		task.ResultContract = &ref
 	}
 	if err := validateResultProjectionModes(session, schemas, agentRefs); err != nil {
+		return fmt.Errorf("%s: %w", resultContractInvalidCode, err)
+	}
+	if err := validateFinalReportWorkset(session, schemas, agentRefs); err != nil {
 		return fmt.Errorf("%s: %w", resultContractInvalidCode, err)
 	}
 	if err := validateFixedCollectionSourceContracts(schemas); err != nil {

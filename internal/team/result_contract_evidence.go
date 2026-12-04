@@ -181,7 +181,16 @@ func compileResultContractExtensions(root map[string]any) (*resultToolEvidenceSp
 			return nil, nil, fmt.Errorf("x-hufu-final-report must be a non-empty template of at most 8192 bytes")
 		}
 		var err error
-		report, err = template.New("final-report").Option("missingkey=error").Parse(text)
+		report = template.New("final-report").Option("missingkey=error")
+		if _, workset := root["x-hufu-final-report-workset"]; workset {
+			report.Funcs(template.FuncMap{
+				"groupItems": groupFinalReportWorksetItems,
+				"verifiedOutput": func(string, string) any {
+					return nil
+				},
+			})
+		}
+		report, err = report.Parse(text)
 		if err != nil {
 			return nil, nil, fmt.Errorf("x-hufu-final-report: %w", err)
 		}
@@ -567,10 +576,13 @@ func bindResultToolEvidence(value any, spec *resultToolEvidenceSpec, records []t
 	return downgrades, nil
 }
 
-type boundedReportBuffer struct{ bytes.Buffer }
+type boundedReportBuffer struct {
+	bytes.Buffer
+	limit int
+}
 
 func (b *boundedReportBuffer) Write(p []byte) (int, error) {
-	if b.Len()+len(p) > resultPayloadMaxBytes {
+	if len(p) > b.limit-b.Len() {
 		return 0, fmt.Errorf("final report exceeds byte limit")
 	}
 	return b.Buffer.Write(p)
@@ -607,6 +619,13 @@ func finalReportTemplateValue(value any) any {
 func (c *Coordinator) renderedContractFinalReport(ctx context.Context) (string, bool, error) {
 	if c == nil || c.session == nil || c.taskTracker == nil {
 		return "", false, nil
+	}
+	if workset, err := c.configuredFinalReportWorkset(); workset != nil || err != nil {
+		if err != nil {
+			return "", true, err
+		}
+		report, err := c.renderFinalReportWorkset(ctx, workset)
+		return report, true, err
 	}
 	var selected *TodoItem
 	for _, item := range c.taskTracker.TodoList().Items() {
@@ -662,6 +681,9 @@ func RenderAcceptedResultReport(teamDir string, result *TaskResult) (string, boo
 	if err != nil {
 		return "", false, err
 	}
+	if compiled.finalReportWorkset != "" {
+		return "", false, nil
+	}
 	if payload.Contract.SchemaSHA256 != compiled.SchemaSHA256 {
 		return "", false, fmt.Errorf("saved report schema hash differs from the current team schema; restore the original schema to render this result")
 	}
@@ -673,19 +695,31 @@ func RenderAcceptedResultReport(teamDir string, result *TaskResult) (string, boo
 }
 
 func (compiled *CompiledResultContract) renderFinalReportPayload(payload *ResultPayload) (string, error) {
-	sum := sha256.Sum256(payload.Value)
-	if payload.Contract.ID != compiled.ID || payload.Contract.SchemaSHA256 != compiled.SchemaSHA256 || payload.SHA256 != hex.EncodeToString(sum[:]) {
-		return "", fmt.Errorf("final report payload identity does not match its contract or hash")
-	}
-	value, err := decodeResultContractJSON(payload.Value)
+	value, err := compiled.finalReportPayloadValue(payload)
 	if err != nil {
 		return "", err
 	}
-	if err := compiled.schema.Validate(value); err != nil {
-		return "", fmt.Errorf("final report payload no longer satisfies its schema: %w", err)
+	return compiled.executeFinalReport(value, resultPayloadMaxBytes)
+}
+
+func (compiled *CompiledResultContract) finalReportPayloadValue(payload *ResultPayload) (any, error) {
+	sum := sha256.Sum256(payload.Value)
+	if payload.Contract.ID != compiled.ID || payload.Contract.SchemaSHA256 != compiled.SchemaSHA256 || payload.SHA256 != hex.EncodeToString(sum[:]) {
+		return nil, fmt.Errorf("final report payload identity does not match its contract or hash")
 	}
-	var out boundedReportBuffer
-	if err := compiled.finalReport.Execute(&out, finalReportTemplateValue(value)); err != nil {
+	value, err := decodeResultContractJSON(payload.Value)
+	if err != nil {
+		return nil, err
+	}
+	if err := compiled.schema.Validate(value); err != nil {
+		return nil, fmt.Errorf("final report payload no longer satisfies its schema: %w", err)
+	}
+	return finalReportTemplateValue(value), nil
+}
+
+func (compiled *CompiledResultContract) executeFinalReport(value any, limit int) (string, error) {
+	out := boundedReportBuffer{limit: limit}
+	if err := compiled.finalReport.Execute(&out, value); err != nil {
 		return "", err
 	}
 	if strings.TrimSpace(out.String()) == "" {
