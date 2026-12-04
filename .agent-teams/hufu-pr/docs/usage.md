@@ -63,8 +63,10 @@ default host, and fills an omitted host, namespace or tag. So `ollama/Qwen3`,
 `ollama/https://registry.ollama.ai/library/qwen3` are one model, and Hufu
 rejects any two of them with both values in the error. A local and a cloud
 copy of one model count as the same model. Hufu also rejects Ollama digest
-references (`sha256-…` or `name@digest`) and names Ollama would not accept,
-because their model cannot be compared. Other backends compare model names
+references and names Ollama would not accept, because their model cannot be
+compared. Digest references include `sha256-…`, `name@digest`, a runner
+prefix such as `llama.cpp:sha256-…`, and a default-qualified form such as
+`library/sha256-…:latest` or `ollama.com/library/<hex>:latest`. Other backends compare model names
 exactly, including case.
 
 A resumed run keeps the models frozen when it started. Omit the input when

@@ -303,10 +303,15 @@ func TestReviewModelSelection(t *testing.T) {
 		{name: "ollama canonical host", action: operationReview, models: []string{"ollama/http://Ollama.com/library/qwen3", "ollama/qwen3:latest"}},
 		{name: "ollama conflicting sources", action: operationReview, models: []string{"ollama/qwen3:cloud:local", "ollama/llama3"}},
 		{name: "ollama digest reference", action: operationReview, models: []string{"ollama/sha256-0123456789ab", "ollama/llama3"}},
+		{name: "ollama qualified digest", action: operationReview, models: []string{"ollama/library/sha256-" + strings.Repeat("ab", 32) + ":latest", "ollama/llama3"}},
+		{name: "ollama canonical host digest", action: operationReview, models: []string{"ollama/https://Ollama.com/Library/" + strings.Repeat("AB", 32) + ":LATEST", "ollama/llama3"}},
+		{name: "ollama digest prefix", action: operationReview, models: []string{"ollama/0123456789ab:local", "ollama/llama3"}},
+		{name: "ollama runner digest", action: operationReview, models: []string{"ollama/llama.cpp:sha256-0123456789ab", "ollama/llama3"}},
 		{name: "ollama name digest", action: operationReview, models: []string{"ollama/qwen3@sha256:0123456789ab", "ollama/llama3"}},
 		{name: "ollama invalid namespace", action: operationReview, models: []string{"ollama/team.x/qwen3", "ollama/llama3"}},
 		{name: "ollama empty tag", action: operationReview, models: []string{"ollama/qwen3:", "ollama/llama3"}},
 		{name: "distinct ollama sources and tags", action: operationReview, models: []string{"ollama/qwen3:8b:local", "ollama/qwen3:14b-cloud"}, want: []string{"ollama/qwen3:8b:local", "ollama/qwen3:14b-cloud"}, valid: true},
+		{name: "hex-named model with explicit tag", action: operationReview, models: []string{"ollama/0123456789ab:q4", "ollama/team/0123456789ab"}, want: []string{"ollama/0123456789ab:q4", "ollama/team/0123456789ab"}, valid: true},
 		{name: "distinct ollama hosts", action: operationReview, models: []string{"ollama/qwen3", "ollama/https://mirror.example:5000/library/qwen3"}, want: []string{"ollama/qwen3", "ollama/https://mirror.example:5000/library/qwen3"}, valid: true},
 		{name: "distinct ollama tags", action: operationReview, models: []string{"ollama/qwen3:8b", "ollama/Qwen3:14b"}, want: []string{"ollama/qwen3:8b", "ollama/Qwen3:14b"}, valid: true},
 		{name: "distinct ollama namespaces", action: operationReview, models: []string{"ollama/qwen3", "ollama/team/qwen3"}, want: []string{"ollama/qwen3", "ollama/team/qwen3"}, valid: true},
@@ -325,13 +330,31 @@ func TestReviewModelSelection(t *testing.T) {
 }
 
 func TestSameReviewModelRejectedBeforeEvidence(t *testing.T) {
-	pr := target{Action: operationReview, Repository: "example/project", Number: 53}
-	runner := func(context.Context, string, []string) ([]byte, error) {
-		t.Fatal("PR evidence was requested for review models that resolve to one model")
-		return nil, nil
-	}
-	_, err := fetchPR(t.Context(), pr, t.TempDir(), runner, []string{"local/Primary", "ollama/primary"})
-	if err == nil || !strings.Contains(err.Error(), `"local/Primary"`) || !strings.Contains(err.Error(), `"ollama/primary"`) {
-		t.Fatalf("fetchPR error = %v, want both rejected values", err)
+	digest := strings.Repeat("0123456789abcdef", 4)
+	for _, test := range []struct {
+		name   string
+		models []string
+		want   []string
+	}{
+		{name: "case and alias", models: []string{"local/Primary", "ollama/primary"}, want: []string{`"local/Primary"`, `"ollama/primary"`}},
+		{
+			name:   "default-qualified digests",
+			models: []string{"ollama/library/sha256-" + digest + ":latest", "ollama/ollama.com/library/" + digest + ":latest"},
+			want:   []string{`"library/sha256-` + digest + `:latest"`, "digest reference"},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			pr := target{Action: operationReview, Repository: "example/project", Number: 53}
+			runner := func(context.Context, string, []string) ([]byte, error) {
+				t.Fatal("PR evidence was requested for review models that cannot be told apart")
+				return nil, nil
+			}
+			_, err := fetchPR(t.Context(), pr, t.TempDir(), runner, test.models)
+			for _, want := range test.want {
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Fatalf("fetchPR error = %v, want it to contain %s", err, want)
+				}
+			}
+		})
 	}
 }

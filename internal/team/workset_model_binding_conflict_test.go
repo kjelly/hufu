@@ -4,7 +4,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/kjelly/hufu/internal/agent"
 	"github.com/kjelly/hufu/internal/execution"
 )
 
@@ -59,7 +58,7 @@ func TestWorksetModelBindingAdmissionNamesConflictingField(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			c := &Coordinator{session: &TeamSession{Config: agent.TeamConfig{}}}
+			c := newTestCoordinator(t)
 			registry := NewExecutionRegistry()
 			backend := fakeLanguageModelBackend{fakeExecutionBackend{
 				name: "local", kind: execution.BackendKindLLM,
@@ -72,7 +71,7 @@ func TestWorksetModelBindingAdmissionNamesConflictingField(t *testing.T) {
 			task := test.task
 			task.Agent, task.Goal, task.SideEffect = "worker", "Process the assigned item", SideEffectNone
 			task.worksetModel = "ollama/fixture"
-			_, err := c.canonicalizeTaskOccurrence(task, &agent.AgentDef{Name: "worker"}, "ollama/fixture")
+			_, err := c.canonicalizeTaskOccurrence(task, c.session.Agents["worker"], "ollama/fixture")
 			if err == nil || !strings.Contains(err.Error(), test.want) || !strings.Contains(err.Error(), "fan_out.model-binding") {
 				t.Fatalf("admission error = %v, want %q naming fan_out.model-binding", err, test.want)
 			}
