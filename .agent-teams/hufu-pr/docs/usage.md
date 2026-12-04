@@ -56,10 +56,16 @@ configured. The error names `pr.review-models` and the rejected value, and
 appears before any PR evidence is collected.
 
 Before collecting evidence, Hufu also compares the two models the way the
-backend resolves them. Ollama ignores case and fills an omitted namespace or
-tag, so `ollama/Qwen3`, `ollama/qwen3` and `ollama/library/qwen3:latest` are
-one model, and Hufu rejects any two of them with both values in the error.
-Other backends compare model names exactly, including case.
+backend resolves them. Ollama ignores case, drops a `:local`, `:cloud` or
+`-cloud` source suffix and a `https://` scheme, treats `ollama.com` as its
+default host, and fills an omitted host, namespace or tag. So `ollama/Qwen3`,
+`ollama/qwen3:local`, `ollama/library/qwen3:latest` and
+`ollama/https://registry.ollama.ai/library/qwen3` are one model, and Hufu
+rejects any two of them with both values in the error. A local and a cloud
+copy of one model count as the same model. Hufu also rejects Ollama digest
+references (`sha256-…` or `name@digest`) and names Ollama would not accept,
+because their model cannot be compared. Other backends compare model names
+exactly, including case.
 
 A resumed run keeps the models frozen when it started. Omit the input when
 resuming, or repeat the same value; to review with different models, start
