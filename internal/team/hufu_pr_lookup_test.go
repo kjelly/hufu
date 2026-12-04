@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"charm.land/fantasy"
-	"github.com/kjelly/hufu/internal/config"
 	"github.com/kjelly/hufu/internal/tools"
 )
 
@@ -458,8 +457,13 @@ func testHufuPRDualReview(t *testing.T, tc dualReviewCase) {
 	}))
 	t.Cleanup(server.Close)
 
-	modelsInPolicy := []config.ModelEntry{{ID: "ollama/primary"}, {ID: "ollama/secondary"}}
-	c, err := NewCoordinator(session, server.URL+"/v1", "", nil, modelsInPolicy, RoleModels{}, session.Config.MaxConcurrent, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false)
+	// The review models are admitted by the explicit input alone; neither is
+	// registered in the model list.
+	assignments := []RunInputAssignment{
+		{Name: "pr.target", RawValue: []byte(`{"action":"review","repository":"kjelly/hufu","number":62}`), Source: RunInputSourceCLI},
+		{Name: "pr.review-models", RawValue: []byte(`["ollama/primary","ollama/secondary"]`), Source: RunInputSourceCLI},
+	}
+	c, err := NewCoordinator(session, server.URL+"/v1", "", nil, nil, RoleModels{}, session.Config.MaxConcurrent, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false, WithRunInputModelAssignments(assignments))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -467,10 +471,7 @@ func testHufuPRDualReview(t *testing.T, tc dualReviewCase) {
 	t.Cleanup(func() { _ = c.Close() })
 	c.providerBoundaryStart = func(context.Context, string) error { return nil }
 	c.SetRunInputInvocationDir(checkout)
-	c.SetRunInputAssignments([]RunInputAssignment{
-		{Name: "pr.target", RawValue: []byte(`{"action":"review","repository":"kjelly/hufu","number":62}`), Source: RunInputSourceCLI},
-		{Name: "pr.review-models", RawValue: []byte(`["ollama/primary","ollama/secondary"]`), Source: RunInputSourceCLI},
-	})
+	c.SetRunInputAssignments(assignments)
 	c.SetSessionData(NewSession())
 	ctx, endRun := c.beginInvocationExecutionRun(t.Context())
 	t.Cleanup(endRun)

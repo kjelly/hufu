@@ -63,6 +63,37 @@ func configureRunInputAssignments(loadedTeams map[string]*teamContext) error {
 	return nil
 }
 
+// runInputModelRouteAssignments returns the explicit --input and --input-file
+// values for the team's model-route inputs. The coordinator admits their
+// models into the execution policy before it is frozen; configureRunInputAssignments
+// later validates every input, including these, for the invocation.
+func runInputModelRouteAssignments(teamName string, session *team.TeamSession) ([]team.RunInputAssignment, error) {
+	routeInputs := make(map[string]struct{})
+	for _, definition := range session.RunInputDefinitions {
+		if definition.ModelRoutes {
+			routeInputs[definition.Name] = struct{}{}
+		}
+	}
+	if len(routeInputs) == 0 {
+		return nil, nil
+	}
+	assignments, err := readRunInputAssignments(opts.inputFlags, opts.inputFiles)
+	if err != nil {
+		return nil, err
+	}
+	teamName = strings.ToLower(strings.TrimSpace(teamName))
+	selected := make([]team.RunInputAssignment, 0, len(assignments))
+	for _, qualified := range assignments {
+		if qualified.teamName != "" && strings.ToLower(strings.TrimSpace(qualified.teamName)) != teamName {
+			continue
+		}
+		if _, ok := routeInputs[qualified.assignment.Name]; ok {
+			selected = append(selected, qualified.assignment)
+		}
+	}
+	return selected, nil
+}
+
 func readRunInputAssignments(flags, files []string) ([]qualifiedRunInputAssignment, error) {
 	assignments := make([]qualifiedRunInputAssignment, 0, len(flags))
 	for index, flag := range flags {
