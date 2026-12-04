@@ -75,6 +75,9 @@ func TestHufuPRResolvesCheckoutTargets(t *testing.T) {
 			}
 			var modelRequests []SemanticRunInputRequest
 			c.SetSemanticRunInputResolver(prLookupModel(func(_ context.Context, request SemanticRunInputRequest) (json.RawMessage, error) {
+				if request.InputName == "pr.target-language" {
+					return json.RawMessage(`"en"`), nil
+				}
 				modelRequests = append(modelRequests, request)
 				if len(request.LookupChoices) > 0 {
 					return json.RawMessage(test.choice), nil
@@ -159,10 +162,14 @@ printf '%s\n' "$*" >> "$PR_LOOKUP_LOG"
 case "$*" in
   'pr view 62 --repo github.com/'*)
     repo=${5#github.com/}
-    printf '{"number":62,"url":"https://github.com/%s/pull/62","baseRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","headRefOid":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","changedFiles":1,"state":"MERGED","title":"Reviewed PR"}\n' "$repo"
+    printf '{"number":62,"url":"https://github.com/%s/pull/62","baseRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","headRefOid":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","changedFiles":%d,"state":"MERGED","title":"Reviewed PR"}\n' "$repo" "${PR_LOOKUP_CHANGED_FILES:-1}"
     ;;
   'api --hostname github.com --method GET --paginate --slurp repos/'*'/pulls/62/files?'*)
-    printf '%s\n' '[[{"filename":"source.go","status":"added","additions":1,"patch":"@@ -0,0 +1 @@\n+package example"}]]'
+    if [ -n "$PR_LOOKUP_FILE_PAGES" ]; then
+      cat -- "$PR_LOOKUP_FILE_PAGES"
+    else
+      printf '%s\n' '[[{"filename":"source.go","status":"added","additions":1,"patch":"@@ -0,0 +1 @@\n+package example"}]]'
+    fi
     ;;
   'api --hostname github.com --method GET search/issues?'*'per_page=8&q=repo%3Akjelly%2Fhufu+is%3Apr+in%3Atitle%2Cbody'*)
     case "$*" in
@@ -190,6 +197,8 @@ esac
 	}
 	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("PR_LOOKUP_LOG", logPath)
+	t.Setenv("PR_LOOKUP_CHANGED_FILES", "")
+	t.Setenv("PR_LOOKUP_FILE_PAGES", "")
 	return dir, logPath
 }
 
@@ -376,24 +385,6 @@ func testHufuPRDualReview(t *testing.T, tc dualReviewCase) {
 		t.Skip("fixture GitHub CLI uses a POSIX shell")
 	}
 	checkout, logPath := fakePRLookupCheckout(t, nil)
-	_, source, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("runtime.Caller failed")
-	}
-	session, err := LoadTeam(filepath.Join(filepath.Dir(source), "..", "..", ".agent-teams", "hufu-pr"), nil, nil, DefaultProviderRegistry)
-	if err != nil {
-		t.Fatal(err)
-	}
-	session.Workspace = t.TempDir()
-	if err := session.SetCompatibilityWorkspaceScope(checkout); err != nil {
-		t.Fatal(err)
-	}
-	session.Config.WorkerModel = "ollama/primary"
-	session.Config.CoordinatorModel = "ollama/primary"
-	session.Config.Generation.ContextWindow = 131072
-	if tc.maxSteps > 0 {
-		session.Agents["reviewer"].MaxSteps = tc.maxSteps
-	}
 	var coordinator atomic.Pointer[Coordinator]
 	// evidence is the artifact every reviewer of the one workset reads.
 	evidence := func() string {
@@ -457,33 +448,8 @@ func testHufuPRDualReview(t *testing.T, tc dualReviewCase) {
 	}))
 	t.Cleanup(server.Close)
 
-	// The review models are admitted by the explicit input alone; neither is
-	// registered in the model list.
-	assignments := []RunInputAssignment{
-		{Name: "pr.target", RawValue: []byte(`{"action":"review","repository":"kjelly/hufu","number":62}`), Source: RunInputSourceCLI},
-		{Name: "pr.review-models", RawValue: []byte(`["ollama/primary","ollama/secondary"]`), Source: RunInputSourceCLI},
-	}
-	c, err := NewCoordinator(session, server.URL+"/v1", "", nil, nil, RoleModels{}, session.Config.MaxConcurrent, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false, WithRunInputModelAssignments(assignments))
-	if err != nil {
-		t.Fatal(err)
-	}
+	c, ctx, _ := newPRReviewTestCoordinator(t, checkout, server.URL, tc.maxSteps, 0)
 	coordinator.Store(c)
-	t.Cleanup(func() { _ = c.Close() })
-	c.providerBoundaryStart = func(context.Context, string) error { return nil }
-	c.SetRunInputInvocationDir(checkout)
-	c.SetRunInputAssignments(assignments)
-	c.SetSessionData(NewSession())
-	ctx, endRun := c.beginInvocationExecutionRun(t.Context())
-	t.Cleanup(endRun)
-	if err := c.AdmitExecutionPolicy(); err != nil {
-		t.Fatal(err)
-	}
-	if err := c.resolveRunInputsForInvocation(ctx, "Review kjelly/hufu#62"); err != nil {
-		t.Fatal(err)
-	}
-	if err := c.phaseWorkflow.Start(); err != nil {
-		t.Fatal(err)
-	}
 	dispatch := func(ctx context.Context, id string) (string, error) {
 		return c.ExecuteTasks(ctx, []TaskDef{{Agent: "reviewer", ContractID: id, Goal: id}})
 	}
@@ -613,11 +579,6 @@ func testHufuPRDualReview(t *testing.T, tc dualReviewCase) {
 	if result.err != nil {
 		t.Fatalf("analyze-pr: %v (%s)", result.err, result.output)
 	}
-	for _, label := range []string{"**Execution model**: ollama/primary", "**Execution model**: ollama/secondary", "primary report", "secondary report"} {
-		if !strings.Contains(result.output, label) {
-			t.Fatalf("analyze-pr did not return %q to the coordinator: %s", label, result.output)
-		}
-	}
 	models := []string{items[0].ExecutionTarget.String(), items[1].ExecutionTarget.String()}
 	slices.Sort(models)
 	if !slices.Equal(models, []string{"ollama/primary", "ollama/secondary"}) ||
@@ -644,6 +605,15 @@ func testHufuPRDualReview(t *testing.T, tc dualReviewCase) {
 	acceptance, err := c.runTeamAcceptance(ctx)
 	if err != nil || acceptance == nil || !acceptance.Passed {
 		t.Fatalf("dual review did not satisfy blocking acceptance: %+v (%v)", acceptance, err)
+	}
+	report, configured, err := c.renderedContractFinalReport(ctx)
+	if err != nil || !configured {
+		t.Fatalf("the workset report was not rendered: %v", err)
+	}
+	for _, label := range []string{"(ollama/primary)", "(ollama/secondary)", "primary report", "secondary report"} {
+		if !strings.Contains(report, label) {
+			t.Fatalf("the terminal workset report omitted %q: %s", label, report)
+		}
 	}
 	// Replay on another branch, as after a fork or in a recovery child,
 	// revalidates the stored value against the immutable sealed declaration
@@ -673,4 +643,72 @@ func testHufuPRDualReview(t *testing.T, tc dualReviewCase) {
 func jsonStringContent(text string) string {
 	encoded, _ := json.Marshal(text)
 	return string(encoded[1 : len(encoded)-1])
+}
+
+func newPRReviewTestCoordinator(t *testing.T, checkout, providerURL string, maxSteps, coordinatorWindow int) (*Coordinator, context.Context, func()) {
+	t.Helper()
+	c := newPRReviewCoordinator(t, checkout, providerURL, maxSteps, coordinatorWindow)
+	ctx, endRun := c.beginInvocationExecutionRun(t.Context())
+	endRun = sync.OnceFunc(endRun)
+	t.Cleanup(endRun)
+	if err := c.AdmitExecutionPolicy(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.resolveRunInputsForInvocation(ctx, "Review kjelly/hufu#62"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.phaseWorkflow.Start(); err != nil {
+		t.Fatal(err)
+	}
+	return c, ctx, endRun
+}
+
+func newPRReviewCoordinator(t *testing.T, checkout, providerURL string, maxSteps, coordinatorWindow int) *Coordinator {
+	t.Helper()
+	_, source, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller failed")
+	}
+	session, err := LoadTeam(filepath.Join(filepath.Dir(source), "..", "..", ".agent-teams", "hufu-pr"), nil, nil, DefaultProviderRegistry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session.Workspace = t.TempDir()
+	if err := session.SetCompatibilityWorkspaceScope(checkout); err != nil {
+		t.Fatal(err)
+	}
+	session.Config.WorkerModel = "ollama/primary"
+	session.Config.CoordinatorModel = "ollama/primary"
+	session.Config.Generation.ContextWindow = 131072
+	session.Agents["coordinator"].Generation.ContextWindow = coordinatorWindow
+	if maxSteps > 0 {
+		session.Agents["reviewer"].MaxSteps = maxSteps
+	}
+	assignments := []RunInputAssignment{
+		{Name: "pr.target", RawValue: []byte(`{"action":"review","repository":"kjelly/hufu","number":62}`), Source: RunInputSourceCLI},
+		{Name: "pr.review-models", RawValue: []byte(`["ollama/primary","ollama/secondary"]`), Source: RunInputSourceCLI},
+	}
+	// The explicit input admits the review models without model-list entries.
+	c := newPRProviderCoordinator(t, session, providerURL, assignments...)
+	c.SetRunInputInvocationDir(checkout)
+	c.SetRunInputAssignments(assignments)
+	c.SetSessionData(NewSession())
+	return c
+}
+
+func newPRProviderCoordinator(t *testing.T, session *TeamSession, providerURL string, assignments ...RunInputAssignment) *Coordinator {
+	t.Helper()
+	c, err := NewCoordinator(session, providerURL+"/v1", "", nil, nil, RoleModels{}, session.Config.MaxConcurrent, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false, WithRunInputModelAssignments(assignments))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	c.providerBoundaryStart = func(context.Context, string) error { return nil }
+	c.SetSemanticRunInputResolver(prLookupModel(func(_ context.Context, request SemanticRunInputRequest) (json.RawMessage, error) {
+		if request.InputName == "pr.target-language" {
+			return json.RawMessage(`"en"`), nil
+		}
+		return nil, fmt.Errorf("unexpected semantic request for %s", request.InputName)
+	}))
+	return c
 }

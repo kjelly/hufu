@@ -39,7 +39,8 @@ func startTeamCoordinator(ctx context.Context, coordinator *team.Coordinator, se
 	if err := completeManagedFreshSession(ctx, session); err != nil {
 		return fmt.Errorf("complete rebound workspace fresh-session checkpoint: %w", err)
 	}
-	if !coordinator.ResultRepairRequiresLocalCommit(ctx) {
+	localReportDelivery := resumeSetupSource(ctx) != nil && coordinator.PendingWorksetReportDelivery()
+	if !localReportDelivery && !coordinator.ResultRepairRequiresLocalCommit(ctx) {
 		// Warm the exact provider manager used by invocations that can generate.
 		coordinator.WarmModelProfiles(ctx, models, session.Config.Generation.ContextWindow)
 		modelCapabilityValidation := coordinator.ValidateModelCapabilities(ctx)

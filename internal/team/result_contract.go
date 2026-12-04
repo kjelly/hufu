@@ -59,6 +59,7 @@ type CompiledResultContract struct {
 	runtimeCompletion  string
 	submissionFields   []string
 	finalReport        *template.Template
+	finalReportWorkset string
 }
 
 // ref binds the compiled schema to one declaration's require-structured
