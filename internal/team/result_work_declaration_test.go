@@ -18,26 +18,27 @@ func TestParseWorkDeclaration(t *testing.T) {
 		name   string
 		report string
 		want   string
+		reason string
 	}{
 		{name: "declaration after the report", report: "Reviewed the patch.\n\n" + delivered, want: "delivered"},
 		{name: "windows line endings", report: strings.ReplaceAll("Reviewed.\n"+delivered, "\n", "\r\n"), want: "delivered"},
 		{name: "indented fences", report: "Evidence read.\n  ```" + workDeclarationFence + "\n{\"report_status\":\"unavailable\"}\n  ```", want: "unavailable"},
-		{name: "declaration only", report: delivered},
-		{name: "declaration after blank lines", report: " \n\t\n" + delivered + "\n\n"},
-		{name: "progress text without declaration", report: "已讀取變更，準備開始審查"},
-		{name: "json fence is not a declaration", report: "```json\n{\"report_status\": \"delivered\"}\n```"},
-		{name: "repeated declaration", report: delivered + "\n" + delivered},
-		{name: "unterminated declaration", report: "```" + workDeclarationFence + "\n{\"report_status\": \"delivered\"}"},
-		{name: "invalid json", report: block(`{"report_status": delivered}`)},
-		{name: "duplicate keys", report: block(`{"report_status": "unavailable", "report_status": "delivered"}`)},
-		{name: "not an object", report: block(`["delivered"]`)},
-		{name: "oversized", report: block(`{"report_status": "delivered", "note": "` + strings.Repeat("x", maxWorkDeclarationBytes) + `"}`)},
+		{name: "declaration only", report: delivered, reason: "no text outside"},
+		{name: "declaration after blank lines", report: " \n\t\n" + delivered + "\n\n", reason: "no text outside"},
+		{name: "progress text without declaration", report: "已讀取變更，準備開始審查", reason: "has 0 " + workDeclarationFence + " blocks"},
+		{name: "json fence is not a declaration", report: "```json\n{\"report_status\": \"delivered\"}\n```", reason: "has 0 " + workDeclarationFence + " blocks"},
+		{name: "repeated declaration", report: "Reviewed.\n" + delivered + "\n" + delivered, reason: "has 2 " + workDeclarationFence + " blocks"},
+		{name: "unterminated declaration", report: "Reviewed.\n```" + workDeclarationFence + "\n{\"report_status\": \"delivered\"}", reason: "unterminated"},
+		{name: "invalid json", report: "Reviewed.\n" + block(`{"report_status": delivered}`), reason: "decode"},
+		{name: "duplicate keys", report: "Reviewed.\n" + block(`{"report_status": "unavailable", "report_status": "delivered"}`), reason: "decode"},
+		{name: "not an object", report: "Reviewed.\n" + block(`["delivered"]`), reason: "must be a JSON object"},
+		{name: "oversized", report: "Reviewed.\n" + block(`{"report_status": "delivered", "note": "`+strings.Repeat("x", maxWorkDeclarationBytes)+`"}`), reason: "exceeds"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			declaration, err := parseWorkDeclaration(tt.report)
 			if tt.want == "" {
-				if !errors.Is(err, errWorkDeclarationUnavailable) {
-					t.Fatalf("parseWorkDeclaration() = %v, %v; want %v", declaration, err, errWorkDeclarationUnavailable)
+				if !errors.Is(err, errWorkDeclarationUnavailable) || !strings.Contains(err.Error(), tt.reason) {
+					t.Fatalf("parseWorkDeclaration() = %v, %v; want %v with %q", declaration, err, errWorkDeclarationUnavailable, tt.reason)
 				}
 				return
 			}
@@ -134,13 +135,16 @@ func TestWorkDeclarationAdmissionRequiresRuntimeCollection(t *testing.T) {
 	local := execution.ExecutionTarget{Backend: execution.OllamaBackendName, Model: "test"}
 	external := execution.ExecutionTarget{Backend: "codex", Model: "gpt-5"}
 	for _, tt := range []struct {
-		name    string
-		tool    bool
-		target  execution.ExecutionTarget
-		route   []execution.ExecutionTarget
-		wantErr bool
+		name     string
+		tool     bool
+		target   execution.ExecutionTarget
+		topology []execution.ExecutionTarget
+		route    []execution.ExecutionTarget
+		wantErr  bool
 	}{
 		{name: "local language model", target: local},
+		{name: "local extra-model leaves", target: local, topology: []execution.ExecutionTarget{local, local}},
+		{name: "external extra-model leaf", target: local, topology: []execution.ExecutionTarget{local, external}, wantErr: true},
 		{name: "local route", target: local, route: []execution.ExecutionTarget{local}},
 		{name: "external backend", target: external, wantErr: true},
 		{name: "external route fallback", target: local, route: []execution.ExecutionTarget{local, external}, wantErr: true},
@@ -159,7 +163,7 @@ func TestWorkDeclarationAdmissionRequiresRuntimeCollection(t *testing.T) {
 			c.session.ResultContracts = map[string]*CompiledResultContract{compiled.ID: compiled}
 			ref := compiled.ref(true)
 			task := taskDefFromTodoItem(item)
-			task.ResultContract, task.ResolvedExecutionTarget = &ref, tt.target
+			task.ResultContract, task.ResolvedExecutionTarget, task.ExecutionTopology = &ref, tt.target, tt.topology
 			if tt.route != nil {
 				task.ExecutionRoute = &ExecutionRouteBinding{Name: "review", Candidates: tt.route}
 			}
@@ -195,5 +199,39 @@ func TestWorkDeclarationBlocksToolTransportAttempt(t *testing.T) {
 	}
 	if got := c.todoItemByID(item.ID); got.Status != TaskBlocked {
 		t.Fatalf("task status = %s, want %s", got.Status, TaskBlocked)
+	}
+}
+
+// Only an attempt that collects a result needs a sealed work report; a
+// plan-first planning attempt is left to plan review.
+func TestWorkDeclarationAttemptError(t *testing.T) {
+	t.Parallel()
+	declared := compileWorkDeclarationTestSchema(t)
+	plain := &CompiledResultContract{}
+	target := execution.ExecutionTarget{Backend: "codex", Model: "gpt-5"}
+	result := ExecutionContract{RequiresResult: true}
+	for _, tt := range []struct {
+		name      string
+		task      TaskDef
+		compiled  *CompiledResultContract
+		transport agent.ResultTransport
+		wantErr   bool
+	}{
+		{name: "runtime collection", task: TaskDef{Execution: result}, compiled: declared, transport: agent.ResultTransportRuntime},
+		{name: "tool transport", task: TaskDef{Execution: result}, compiled: declared, transport: agent.ResultTransportTool, wantErr: true},
+		{name: "approved plan execution", task: TaskDef{Execution: result, PlanFirst: true, PlanID: "plan-1"}, compiled: declared, transport: agent.ResultTransportTool, wantErr: true},
+		{name: "planning attempt", task: TaskDef{Execution: result, PlanFirst: true}, compiled: declared, transport: agent.ResultTransportTool},
+		{name: "no result required", compiled: declared, transport: agent.ResultTransportTool},
+		{name: "no declaration input", task: TaskDef{Execution: result}, compiled: plain, transport: agent.ResultTransportTool},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			err := workDeclarationAttemptError(tt.task, tt.compiled, target, tt.transport)
+			if tt.wantErr != errors.Is(err, errWorkDeclarationTransport) || !tt.wantErr && err != nil {
+				t.Fatalf("workDeclarationAttemptError() = %v, wantErr %v", err, tt.wantErr)
+			}
+			if tt.wantErr && !strings.Contains(err.Error(), target.String()) {
+				t.Fatalf("error %q does not name the attempt target %s", err, target)
+			}
+		})
 	}
 }

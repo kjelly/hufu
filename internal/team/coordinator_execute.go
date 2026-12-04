@@ -416,6 +416,10 @@ func (c *Coordinator) ExecuteTasks(ctx context.Context, tasks []TaskDef) (_ stri
 		if canonicalizeErr = c.validatePlanFirstExecutionTarget(t); canonicalizeErr != nil {
 			return "", c.rejectDelegationPolicy(canonicalizeErr.Error())
 		}
+		// Likewise, every leaf must seal a report its work declaration binds.
+		if canonicalizeErr = c.validateWorkDeclarationTargets(t, agentDef); canonicalizeErr != nil {
+			return "", c.rejectDelegationPolicy(canonicalizeErr.Error())
+		}
 		tasks[i] = t
 		todoBatch[i] = TodoSpec{
 			PlanTaskID:           t.ID,

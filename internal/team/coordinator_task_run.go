@@ -1260,8 +1260,8 @@ retryLoop:
 			}
 			// Work declarations are bound from the sealed report after this turn;
 			// an attempt that will not seal one cannot satisfy them.
-			if !runtimeCollection && hasWorkDeclarationInputs(compiledResult) {
-				err = c.blockTaskExecutionEnvelopePreflight(task, c.todoItemByID(todoID), errWorkDeclarationTransport)
+			if declarationErr := workDeclarationAttemptError(task, compiledResult, attemptTarget, transport); declarationErr != nil {
+				err = c.blockTaskExecutionEnvelopePreflight(task, c.todoItemByID(todoID), declarationErr)
 				return
 			}
 			_, inputErr := c.resultRuntimeInputValuesWithContext(taskCtx, withoutWorkDeclarationInputs(compiledResult), todoID)

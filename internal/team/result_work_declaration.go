@@ -171,22 +171,29 @@ func staticWorkDeclarationTransportError(session *TeamSession, agentName string,
 	return nil
 }
 
-// validateWorkDeclarationTargets checks at admission that the primary target
-// and every route fallback resolve to runtime result collection, so a backend
-// or route override cannot dispatch work whose declaration can never be read.
+// validateWorkDeclarationTargets checks at admission that the primary target,
+// every extra-model leaf and every route fallback resolve to runtime result
+// collection, so a backend, model or route override cannot dispatch work
+// whose declaration can never be read.
 func (c *Coordinator) validateWorkDeclarationTargets(task TaskDef, def *agent.AgentDef) error {
 	if task.ResultContract == nil {
 		return nil
 	}
 	compiled, err := c.compiledResultContract(task.ResultContract)
-	if err != nil || !hasWorkDeclarationInputs(compiled) {
-		return err
+	if err != nil {
+		return fmt.Errorf("resolve result contract for work declarations: %w", err)
 	}
-	targets := []execution.ExecutionTarget{task.ResolvedExecutionTarget}
+	if !hasWorkDeclarationInputs(compiled) {
+		return nil
+	}
+	targets := append([]execution.ExecutionTarget{task.ResolvedExecutionTarget}, task.ExecutionTopology...)
 	if task.ExecutionRoute != nil {
 		targets = append(targets, task.ExecutionRoute.Candidates...)
 	}
-	for _, target := range targets {
+	for i, target := range targets {
+		if i > 0 && target.IsZero() {
+			continue
+		}
 		ctx := context.WithValue(context.Background(), workerResultTargetKey{}, target)
 		transport, err := c.resultTransportForTaskContext(ctx, def, task)
 		if err != nil {
@@ -197,4 +204,15 @@ func (c *Coordinator) validateWorkDeclarationTargets(task TaskDef, def *agent.Ag
 		}
 	}
 	return nil
+}
+
+// workDeclarationAttemptError blocks an attempt that must collect a result but
+// resolved a transport that cannot seal a work report. A plan-first planning
+// attempt collects nothing; its approved execution is checked on its own.
+func workDeclarationAttemptError(task TaskDef, compiled *CompiledResultContract, target execution.ExecutionTarget, transport agent.ResultTransport) error {
+	if transport == agent.ResultTransportRuntime || !hasWorkDeclarationInputs(compiled) ||
+		!task.Execution.RequiresResult || task.PlanFirst && task.PlanID == "" {
+		return nil
+	}
+	return fmt.Errorf("%w: execution target %s uses result transport %q", errWorkDeclarationTransport, target, transport)
 }

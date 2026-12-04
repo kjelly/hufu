@@ -1439,11 +1439,13 @@ runtime 從同一 task occurrence 已封存的 work report 讀取宣告，collec
 報告內容、缺少指定鍵或值不符合 schema 時，結果一律被拒。
 
 只有 runtime collection 會封存可宣告的報告。載入 team 時，若使用此綁定的
-agent 明確設定 `result-transport: tool`、task 是 sidecar，或 task 以封閉的
-`submit_result` 序列提交結果，合約即被拒。task 准入時，主要執行目標與每個
+agent 實際生效的 `result-transport` 是 `tool`（agent 自己設定，或沿用 team
+層級的設定）、task 是 sidecar，或 task 以封閉的 `submit_result` 序列提交結果，
+合約即被拒。task 准入時，主要執行目標、每個 extra-model leaf 與每個
 execution route 候選都必須解析為 runtime collection；external backend
-（例如 `codex`）或 tool transport 會在派送前被拒。每次 attempt 開始前再核對
-實際解析的 transport，不符時封鎖該 task，不執行 worker。worker 執行前的
+（例如 `codex`）或 tool transport 會在派送前被拒。每次需要收集結果的 attempt
+開始前，再核對實際解析的 transport，不符時封鎖該 task，不執行 worker；
+plan-first 的規劃 attempt 不收集結果，不受此檢查。worker 執行前的
 來源預檢不檢查此綁定。重播時以封存報告的內容 digest 與封存身分重新核對已儲存
 的值，不受 fork 或 recovery branch 切換影響。
 
