@@ -159,10 +159,22 @@ printf '%s\n' "$*" >> "$PR_LOOKUP_LOG"
 case "$*" in
   'pr view 62 --repo github.com/'*)
     repo=${5#github.com/}
-    printf '{"number":62,"url":"https://github.com/%s/pull/62","baseRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","headRefOid":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","changedFiles":1,"state":"MERGED","title":"Reviewed PR"}\n' "$repo"
+    printf '{"number":62,"url":"https://github.com/%s/pull/62","baseRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","headRefOid":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","changedFiles":3,"state":"%s","title":"Reviewed PR"}\n' "$repo" "${PR_LOOKUP_STATE:-MERGED}"
     ;;
   'api --hostname github.com --method GET --paginate --slurp repos/'*'/pulls/62/files?'*)
-    printf '%s\n' '[[{"filename":"source.go","status":"added","additions":1,"patch":"@@ -0,0 +1 @@\n+package example"}]]'
+    printf '%s\n' '[[{"filename":"source.go","status":"modified","additions":1,"patch":"@@ -1 +1,2 @@\n+subprocess()\n preserve()"},{"filename":"old guard.go","status":"removed","deletions":1,"patch":"@@ -1 +0,0 @@\n-if quote != \"\" { return }"},{"filename":"mismatch.go","status":"added","additions":1,"patch":"@@ -0,0 +1 @@\n+package example"}]]'
+    ;;
+  'api --hostname github.com --method GET repos/kjelly/hufu/contents/source.go?ref=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')
+    printf '%s\n' '{"type":"file","path":"source.go","encoding":"base64","size":24,"content":"c3VicHJvY2VzcygpCnByZXNlcnZlKCkK"}'
+    ;;
+  'api --hostname github.com --method GET repos/kjelly/hufu/contents/mismatch.go?ref=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')
+    printf '%s\n' '{"type":"file","path":"mismatch.go","encoding":"base64","size":13,"content":"c3VicHJvY2VzcygpCg=="}'
+    ;;
+  'api --hostname github.com --method GET --jq '*'/compare/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa...bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb?per_page=1')
+    printf '%s\n' '{"base":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","merge_base":"cccccccccccccccccccccccccccccccccccccccc"}'
+    ;;
+  'api --hostname github.com --method GET repos/kjelly/hufu/contents/old%20guard.go?ref=cccccccccccccccccccccccccccccccccccccccc')
+    printf '%s\n' '{"type":"file","path":"old guard.go","encoding":"base64","size":26,"content":"aWYgcXVvdGUgIT0gIiIgeyByZXR1cm4gfQo="}'
     ;;
   'api --hostname github.com --method GET search/issues?'*'per_page=8&q=repo%3Akjelly%2Fhufu+is%3Apr+in%3Atitle%2Cbody'*)
     case "$*" in
@@ -642,8 +654,8 @@ func testHufuPRDualReview(t *testing.T, tc dualReviewCase) {
 		}
 	}
 	acceptance, err := c.runTeamAcceptance(ctx)
-	if err != nil || acceptance == nil || !acceptance.Passed {
-		t.Fatalf("dual review did not satisfy blocking acceptance: %+v (%v)", acceptance, err)
+	if err == nil || acceptance == nil || acceptance.Passed {
+		t.Fatalf("delivered discovery reports alone satisfied blocking acceptance: %+v (%v)", acceptance, err)
 	}
 	// Replay on another branch, as after a fork or in a recovery child,
 	// revalidates the stored value against the immutable sealed declaration

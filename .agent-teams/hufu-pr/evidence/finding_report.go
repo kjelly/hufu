@@ -1,0 +1,259 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"html"
+	"strings"
+)
+
+var reviewLabels = map[string]string{
+	"head":          "Head",
+	"base":          "Base",
+	"old":           "old",
+	"source_paths":  "Source paths",
+	"actionable":    "Actionable findings",
+	"no_actionable": "No actionable findings confirmed.",
+	"low_priority":  "Low-priority observations",
+	"inconclusive":  "Inconclusive candidates",
+	"refuted":       "Refuted candidates",
+	"limitations":   "Evidence limitations",
+	"trigger":       "Trigger",
+	"impact":        "Impact",
+	"evidence":      "Verification evidence",
+	"readiness":     "Readiness from observed GitHub signals",
+}
+
+func renderFindingReview(scope prScope, discovery discoveryResults, decisions map[string]findingDecision) (string, error) {
+	if len(decisions) != len(discovery.Candidates) {
+		return "", fmt.Errorf("finding decisions do not cover all review candidates")
+	}
+	labels := reviewLabels
+	if scope.Requested.reportLanguage() != "en" {
+		labels = discovery.Labels
+		for name := range reviewLabels {
+			if strings.TrimSpace(labels[name]) == "" {
+				return "", fmt.Errorf("missing PR report label %q for %s", name, scope.Requested.reportLanguage())
+			}
+		}
+	}
+	var report strings.Builder
+	fmt.Fprintf(&report, "%s\n\n%s `%s` · %s `%s`\n", scope.URL, reportInline(labels["head"], 120), scope.HeadSHA, reportInline(labels["base"], 120), scope.BaseSHA)
+	switch scope.Requested.Action {
+	case operationReview:
+		rows, err := groupedReviewFindings(discovery.Candidates, decisions)
+		if err != nil {
+			return "", err
+		}
+		var paths []string
+		for _, section := range []string{"actionable", "low_priority", "inconclusive", "refuted"} {
+			if len(rows[section]) == 0 && section != "actionable" {
+				continue
+			}
+			fmt.Fprintf(&report, "\n## %s\n\n", reportInline(labels[section], 220))
+			if len(rows[section]) == 0 {
+				fmt.Fprintf(&report, "%s\n", reportInline(labels["no_actionable"], 220))
+			}
+			for _, row := range rows[section] {
+				writeReviewFinding(&report, row, labels, &paths)
+			}
+		}
+		if len(paths) > 0 {
+			fmt.Fprintf(&report, "\n## %s\n\n", reportInline(labels["source_paths"], 220))
+			for index, path := range paths {
+				fmt.Fprintf(&report, "%d. ` %s `\n", index+1, path)
+			}
+		}
+	case operationReadiness:
+		if scope.ReadinessSignals == nil || (scope.Readiness != "ready" && scope.Readiness != "blocked" && scope.Readiness != "undetermined") {
+			return "", fmt.Errorf("missing verified PR readiness signals")
+		}
+		writeReadinessReport(&report, scope, labels["readiness"])
+	default:
+		fmt.Fprintf(&report, "\n%s\n", discovery.Report)
+	}
+	limits, err := reviewLimitations(scope, discovery)
+	if err != nil {
+		return "", err
+	}
+	if len(limits) > 0 {
+		fmt.Fprintf(&report, "\n## %s\n\n", reportInline(labels["limitations"], 220))
+		seen := map[string]bool{}
+		for _, limitation := range limits {
+			if !seen[limitation] {
+				seen[limitation] = true
+				fmt.Fprintf(&report, "- %s\n", reportInline(limitation, 440))
+			}
+		}
+	}
+	return report.String(), nil
+}
+
+func reviewLimitations(scope prScope, discovery discoveryResults) ([]string, error) {
+	var limits []string
+	if scope.Requested.reportLanguage() == "en" {
+		limits = append(limits, scope.Gaps...)
+	} else {
+		if len(scope.Gaps) != len(scope.GapFacts) || len(scope.GapFacts) != len(discovery.GapLabels) {
+			return nil, fmt.Errorf("translated PR evidence gaps do not cover the verified scope")
+		}
+		for _, gap := range scope.GapFacts {
+			label := strings.TrimSpace(discovery.GapLabels[gap.Kind])
+			if label == "" {
+				return nil, fmt.Errorf("missing translation for verified PR evidence gap %q", gap.Kind)
+			}
+			for _, count := range gap.Counts {
+				label += fmt.Sprintf(" · %d", count)
+			}
+			limits = append(limits, label)
+		}
+	}
+	if scope.Requested.Action != operationReadiness {
+		limits = append(limits, discovery.Limitations...)
+	}
+	return limits, nil
+}
+
+func writeReadinessReport(report *strings.Builder, scope prScope, label string) {
+	signals := scope.ReadinessSignals
+	fmt.Fprintf(report, "\n## %s\n\n**%s**\n\n", reportInline(label, 220), scope.Readiness)
+	fmt.Fprintf(report, "- `state` %q · `isDraft` %t · `mergeable` %q · `mergeStateStatus` %q · `reviewDecision` %q\n",
+		reportInline(signals.State, 100), signals.Draft, reportInline(signals.Mergeable, 100),
+		reportInline(signals.MergeState, 100), reportInline(signals.ReviewDecision, 100))
+	fmt.Fprintf(report, "- `unresolved_threads` %d · `thread_coverage_complete` %t\n", signals.Unresolved, signals.ThreadsComplete)
+	fmt.Fprintf(report, "- `checks` · `passed` %d · `failed` %d · `pending` %d · `other` %d\n",
+		scope.Checks.Passed, scope.Checks.Failed, scope.Checks.Pending, scope.Checks.Other)
+}
+
+type reviewReportRow struct {
+	Item     finding
+	Decision findingDecision
+	Models   []string
+	Evidence []string
+}
+
+func (row *reviewReportRow) hasModel(model string) bool {
+	for _, existing := range row.Models {
+		if existing == model {
+			return true
+		}
+	}
+	return false
+}
+
+func groupedReviewFindings(candidates []reviewCandidate, decisions map[string]findingDecision) (map[string][]*reviewReportRow, error) {
+	type claim struct {
+		Path, Side, Title, Trigger, Impact string
+		Line                               int
+	}
+	rows := map[string][]*reviewReportRow{}
+	shared := map[claim]*reviewReportRow{}
+	for _, candidate := range candidates {
+		decision, ok := decisions[candidate.ID]
+		if !ok {
+			return nil, fmt.Errorf("missing decision for finding %s", candidate.ID)
+		}
+		row := &reviewReportRow{Item: candidate.Item, Decision: decision}
+		if decision.Disposition == "actionable" {
+			line, _ := sourceLine(candidate.Item.Line)
+			side := candidate.Item.Side
+			if side == "" {
+				side = "new"
+			}
+			key := claim{Path: candidate.Item.Path, Side: side, Line: line, Title: reviewClaimText(decision.Title),
+				Trigger: reviewClaimText(decision.Trigger), Impact: reviewClaimText(decision.Impact)}
+			if existing, ok := shared[key]; ok {
+				row = existing
+			} else {
+				shared[key] = row
+				rows[decision.Disposition] = append(rows[decision.Disposition], row)
+			}
+		} else {
+			rows[decision.Disposition] = append(rows[decision.Disposition], row)
+		}
+		if candidate.Model != "" && !row.hasModel(candidate.Model) {
+			row.Models = append(row.Models, candidate.Model)
+		}
+		row.Evidence = append(row.Evidence, decision.Evidence...)
+	}
+	return rows, nil
+}
+
+func reviewClaimText(value string) string {
+	return strings.Join(strings.Fields(value), " ")
+}
+
+// Preserve the exact locator in Markdown. Delimiters and HTML characters
+// use reversible percent escapes while internal spaces remain in the code span.
+var sourcePathEscaper = strings.NewReplacer("%", "%25", "`", "%60", "&", "%26", "<", "%3C", ">", "%3E")
+
+func writeReviewFinding(report *strings.Builder, row *reviewReportRow, labels map[string]string, paths *[]string) {
+	item, decision := row.Item, row.Decision
+	path := reportInline(item.Path, 500)
+	if decision.Disposition == "actionable" || decision.Disposition == "low_priority" {
+		path = exactReportPath(item.Path, paths)
+	}
+	if line, valid := sourceLine(item.Line); valid && line > 0 {
+		path += fmt.Sprintf(":%d", line)
+	}
+	if item.Side == "old" {
+		path += " (" + reportInline(labels["old"], 100) + ")"
+	}
+	title := item.Summary
+	if decision.Disposition == "actionable" {
+		title = decision.Title
+	}
+	fmt.Fprintf(report, "- **%s** · %s", reportInline(title, 280), path)
+	for _, model := range row.Models {
+		fmt.Fprintf(report, " · %s", reportInline(model, 210))
+	}
+	fmt.Fprintf(report, "\n  %s (%s", reportInline(decision.Reason, 340), reportInline(labels["evidence"], 100))
+	for _, evidence := range row.Evidence {
+		fmt.Fprintf(report, " `%s`", evidence)
+	}
+	report.WriteString(")\n")
+	if decision.Disposition == "actionable" {
+		fmt.Fprintf(report, "  %s · %s\n  %s · %s\n", reportInline(labels["trigger"], 80), reportInline(decision.Trigger, 260),
+			reportInline(labels["impact"], 80), reportInline(decision.Impact, 260))
+	}
+}
+
+// At most maxContextFiles distinct source paths can support verified claims.
+func exactReportPath(path string, paths *[]string) string {
+	escaped := sourcePathEscaper.Replace(path)
+	if len(escaped) <= 500 {
+		// A padding space at each end preserves paths that start or end in a space.
+		return "` " + escaped + " `"
+	}
+	for index, existing := range *paths {
+		if escaped == existing {
+			return fmt.Sprintf("`[%d]`", index+1)
+		}
+	}
+	*paths = append(*paths, escaped)
+	return fmt.Sprintf("`[%d]`", len(*paths))
+}
+
+var reportMarkdown = strings.NewReplacer("\\", "\\\\", "`", "\\`", "*", "\\*", "_", "\\_", "[", "\\[", "]", "\\]", "~", "\\~")
+
+// Bound the JSON-encoded presentation, including HTML and Markdown escaping.
+// The discovery and verification results retain the full text for every row.
+func reportInline(value string, limit int) string {
+	value = reportMarkdown.Replace(html.EscapeString(strings.Join(strings.Fields(value), " ")))
+	encoded, _ := json.Marshal(value)
+	if len(encoded) <= limit {
+		return value
+	}
+	runes := []rune(value)
+	first, last := 0, len(runes)
+	for first < last {
+		middle := first + (last-first+1)/2
+		encoded, _ := json.Marshal(string(runes[:middle]) + "…")
+		if len(encoded) <= limit {
+			first = middle
+		} else {
+			last = middle - 1
+		}
+	}
+	return strings.TrimRight(string(runes[:first]), "\\") + "…"
+}

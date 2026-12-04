@@ -28,7 +28,10 @@ lists their numbers, titles, and URLs so you can rerun with an explicit target.
 
 A structured target supplied with `--input` or `--input-file` takes precedence
 over the prompt. The `action` values are
-`summarize`, `triage_ci`, `review`, and `assess_readiness`.
+`summarize`, `triage_ci`, `review`, and `assess_readiness`. For a structured
+target, set `report_language` to a tag such as `zh-Hant` to choose the final
+report language. With a prose request, the target resolver derives that
+language from the request or an explicit language instruction.
 
 ```bash
 hufu run --team hufu-pr --new --input 'pr.target={"action":"triage_ci","repository":"kjelly/hufu","number":51}' "Check CI failures for kjelly/hufu#51"
@@ -76,10 +79,30 @@ add models to the run.
 
 The `reviewer` executes both passes concurrently against the same frozen PR
 evidence, subject to provider concurrency limits. Each pass must submit a
-valid evidence-backed report. The coordinator combines both reports and
-attributes findings to the models that raised them. A failed pass blocks
-completion. Omit this input to use the regular single-model review. Summaries,
-CI diagnosis and merge-readiness assessments use the regular model selection.
+valid evidence-backed report. Omit this input to use the regular single-model
+review. A failed discovery pass blocks completion. Summaries, CI diagnosis
+and merge-readiness assessments use the regular model selection.
+To use a separate model for verification, add
+`--input 'pr.verifier-model="ollama/<model>"'` with a backend-qualified
+target registered in `model-list`. This input pins the verification pass
+to the selected model when the run has candidates. `pr.review-models` accepts
+exactly two discovery targets when supplied.
+
+When discovery identifies candidates, the GitHub adapter collects bounded
+source excerpts at the frozen head and the merge base of the frozen
+comparison. It checks each candidate's location against the frozen patch
+and can read up to two requested callers, guards or tests. The read-only
+finding verifier tests each candidate independently. A supported finding can
+be actionable even if a single model found it. The final review includes
+the verifier's title, trigger, and impact for actionable findings and
+identifies low-priority, inconclusive and refuted candidates. When the
+verifier gives actionable candidates at the same source location the same
+title, trigger and impact, the report shows them once with all of their
+discovery models and verification evidence. A missing or inconsistent changed
+line or missing source context leaves a candidate inconclusive. The
+bounded lookups can be exhausted on larger reviews. The runtime renders
+the report from the accepted decisions and keeps the full discovery and
+verification results in the session.
 
 | Action | Evidence |
 | --- | --- |

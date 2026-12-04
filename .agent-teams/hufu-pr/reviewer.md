@@ -25,12 +25,18 @@ opening files from the local checkout.
 - `triage_ci`: Report failing or cancelled jobs with their links, failed
   steps, and relevant log evidence. Distinguish confirmed failures from
   suspected causes. Missing or bounded logs constrain conclusions.
-- `review`: Report actionable correctness, integration, compatibility,
-  concurrency, or test defects with a concrete trigger and impact. Use NEW
-  line numbers for added/context lines and OLD numbers for deleted lines.
-  Supply both `line` and `side` for a line-level finding. Omit both for a
-  file-level finding. Attach an observed evidence key to each finding. Report
-  missing code context or unavailable patches as gaps.
+- `review`: Identify candidates with a concrete trigger, observable impact,
+  and the condition that would disprove the claim. Anchor the candidate to the PR change that introduces or
+  worsens it. Use `new` for an added line and `old` for a deleted line,
+  using the original path on the old side for renames. Supply `line` and `side` for a line-level finding.
+  For a file-level finding, omit line and use old for a removed file or
+  new for a file at head. Attach an observed evidence key.
+  If a conclusion depends on code outside the patch, request up to two
+  `context` locations for specific callers, guards, contracts or tests.
+  Each location takes a repository-relative `path`, a `side` of `new` or
+  `old`, and either a known `line` or a unique exact source fragment in
+  `match`. Include a base reference when needed to decide if behavior changed.
+  Report unavailable patches and remaining uncertainty as limitations.
 - `assess_readiness`: Explain the runtime-bound readiness verdict using
   GitHub's draft, merge, review-thread and check signals. Distinguish
   `blocked` from `undetermined`. `ready` means the observed signals support
@@ -42,10 +48,36 @@ analysis brief enough to leave room for the full report. Return one object with
 completed report in a separate data-only turn.
 Set `structured_payload.report` to the answer supported by the supplied
 evidence. For a completed review with zero findings, state what you assessed
-and that no actionable defect was found in the reviewed evidence. Use
-`findings` for code review findings and an empty array for other actions. Use
-`success` for a completed report with empty limitations and
-`completed_with_gaps` when limitations are present. Use `blocked` if the
+and that no actionable defect was found in the reviewed evidence. Use `findings` for code review findings and an empty array for
+other actions. Write all prose in the assigned report language. For a
+language other than `en`, also provide `structured_payload.labels` with
+short literal translations of these display strings:
+
+| Key | Display string |
+| --- | --- |
+| head | Head |
+| base | Base |
+| old | old |
+| source_paths | Source paths |
+| actionable | Actionable findings |
+| no_actionable | No actionable findings confirmed. |
+| low_priority | Low-priority observations |
+| inconclusive | Inconclusive candidates |
+| refuted | Refuted candidates |
+| limitations | Evidence limitations |
+| trigger | Trigger |
+| impact | Impact |
+| evidence | Verification evidence |
+| readiness | Readiness from observed GitHub signals |
+
+For a language other than `en`, translate each receipt-bound evidence gap
+into `structured_payload.gap_labels`, keyed by its `kind` from
+`scope.evidence_gap_facts`. The English descriptions are in the corresponding
+positions of `scope.evidence_gaps`. Describe the gap and the meaning of the
+counts in the order given. The runtime prints those counts separately.
+Put other descriptions of findings, limitations and evidence in their own
+fields. Use `success` for a completed report with empty limitations
+and `completed_with_gaps` when limitations are present. Use `blocked` if the
 evidence cannot be opened.
 
 End the final response with exactly one declaration block:

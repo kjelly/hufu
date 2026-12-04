@@ -32,7 +32,7 @@ func boundedDescription(body string, scope *prScope) string {
 	if len(body) <= maxDescriptionBytes {
 		return body
 	}
-	scope.Gaps = append(scope.Gaps, "PR description exceeds the evidence budget. Only its beginning was collected.")
+	addEvidenceGap(scope, "description_budget", "PR description exceeds the evidence budget. Only its beginning was collected.")
 	return strings.ToValidUTF8(body[:maxDescriptionBytes], "")
 }
 
@@ -65,7 +65,7 @@ func collectCI(ctx context.Context, workspace string, observed pullRequest, scop
 	var section strings.Builder
 	section.WriteString("CI diagnosis evidence\n")
 	if len(observed.Checks) == 0 {
-		scope.Gaps = append(scope.Gaps, "GitHub returned no check results for this PR revision.")
+		addEvidenceGap(scope, "no_checks", "GitHub returned no check results for this PR revision.")
 	}
 	seen := make(map[string]bool)
 	missing, tried := 0, 0
@@ -96,7 +96,7 @@ func collectCI(ctx context.Context, workspace string, observed pullRequest, scop
 		}
 	}
 	if missing > 0 {
-		scope.Gaps = append(scope.Gaps, fmt.Sprintf("%d failing or cancelled checks had no collected log because of access, source, or the %d-job budget.", missing, maxFailedLogs))
+		addEvidenceGap(scope, "ci_log_coverage", fmt.Sprintf("%d failing or cancelled checks had no collected log because of access, source, or the %d-job budget.", missing, maxFailedLogs), missing, maxFailedLogs)
 	}
 	return section.String(), nil
 }
@@ -294,17 +294,21 @@ func collectReadiness(ctx context.Context, workspace string, pr pullRequest, sco
 		}
 	}
 	if !complete {
-		scope.Gaps = append(scope.Gaps, "GitHub review-thread coverage is incomplete. Up to 100 threads can be collected.")
+		addEvidenceGap(scope, "thread_coverage", "GitHub review-thread coverage is incomplete. Up to 100 threads can be collected.", 100)
 	}
 	if len(pr.Checks) == 0 {
-		scope.Gaps = append(scope.Gaps, "GitHub returned no check results for this PR revision.")
+		addEvidenceGap(scope, "no_checks", "GitHub returned no check results for this PR revision.")
+	}
+	scope.ReadinessSignals = &readinessSignals{
+		State: pr.State, Draft: pr.Draft, Mergeable: pr.Mergeable, MergeState: pr.MergeState,
+		ReviewDecision: pr.ReviewDecision, Unresolved: unresolved, ThreadsComplete: complete,
 	}
 	scope.Readiness = assessReadiness(pr, scope.Checks, unresolved, complete)
 	if scope.Readiness == "undetermined" {
 		if pr.MergeState == "HAS_HOOKS" {
-			scope.Gaps = append(scope.Gaps, "GitHub reports pre-receive hooks. The read-only assessment cannot establish whether a merge would pass them.")
+			addEvidenceGap(scope, "pre_receive_hooks", "GitHub reports pre-receive hooks. The read-only assessment cannot establish whether a merge would pass them.")
 		} else if len(scope.Gaps) == 0 {
-			scope.Gaps = append(scope.Gaps, "GitHub's merge state or check conclusions do not establish readiness.")
+			addEvidenceGap(scope, "unknown_merge_state", "GitHub's merge state or check conclusions do not establish readiness.")
 		}
 	}
 	fmt.Fprintf(&section, "Readiness from observed GitHub signals: %s\n", scope.Readiness)

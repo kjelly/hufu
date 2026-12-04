@@ -122,7 +122,7 @@ func TestReviewMasksCredentialsBeforePublishingEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	workspace := t.TempDir()
-	got, err := writeEvidence(workspace, scope, append(header, diff...), nil)
+	got, err := writeEvidence(workspace, scope, append(header, diff.Text...), nil, diff.Changes)
 	if err != nil {
 		t.Fatal(err)
 	}
