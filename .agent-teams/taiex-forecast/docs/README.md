@@ -51,6 +51,34 @@ hufu run --team taiex-forecast --route team \
 
 需要每日排程時，由主機排程器在臺北時間盤後呼叫 Hufu，每次指向相同 workspace 和分支，先以 `hufu results list` 取得要復盤的結果 ID，再以 `--inherit-result` 帶入。固定資料截止時間並保留完整歷史，可再檢驗命中率和概率校準。
 
+## 從 v1 契約升級
+
+Hufu 會在分支上凍結各 agent 的結果契約。曾以 `research-v1`／`forecast-v1` 執行的 workspace 換用 v2 後，直接在原分支執行（包括帶 `--inherit-result`）會在呼叫模型前停止，錯誤列出 `result_contracts[...]` 的 `id` 與 `schema_sha256` 變更。`--new` 會另起新的 session root，不能搭配 `--inherit-result`，新 root 也看不到舊 lineage 的結果，因此不適合用來升級。
+
+要在同一 workspace 繼續復盤 v1 預測，先確認前一輪已結束（未完成的執行先用 Hufu 的恢復指令處理），再從目前分支建立 derived new-task fork。新分支的第一個請求採用 v2 契約，並沿用父分支 lineage，因此仍可查詢並授權 v1 結果：
+
+```sh
+# 1. 在 repo 根目錄的 hufu.yaml（不納入 git）設定（僅支援 Linux）：
+#    workspace-versioning:
+#      mode: required
+WORKSPACE="$(hufu workspace path --team taiex-forecast)"
+
+# 2. 原本不是 required 模式（預設 off 或 observe）的 workspace，
+#    先記錄目前檔案的快照；已在 required 模式執行者可略過
+hufu workspace version snapshot --workspace "$WORKSPACE"
+
+# 3. 從目前分支建立等待新請求的分支，不會改動檔案
+hufu session fork --name contracts-v2 --new-task --workspace "$WORKSPACE"
+
+# 4. 照常查詢 v1 預測，並以 --inherit-result 帶入
+hufu results list --team taiex-forecast --agent forecaster --status done --limit 8
+hufu run --team taiex-forecast --route team \
+  --inherit-result "reflection=$RESULT_ID" -- \
+  "以 $(TZ=Asia/Taipei date '+%Y-%m-%dT%H:%M:%S%:z') 為資料截止時間，先復盤，再預測下一個交易日。"
+```
+
+升級只需執行一次，之後的每日排程沿用新分支。v1 的事件、結果與報告保持原樣；新分支不會重跑父分支的任務，也不會自動帶入舊對話。repo 根目錄的 `hufu.yaml` 依目前目錄合併，之後的指令與排程都要從 repo 根目錄執行；改寫 `~/.config/hufu/hufu.yaml` 則會讓所有受管專案都改用 required 模式。required 模式會記錄 mode floor，之後要改回較低模式需執行 `hufu workspace version downgrade`；同一專案同時只能執行一個 coordinator。詳見 [workspace versioning](../../../docs/architecture/workspace-versioning.md) 與 [derived fork](../../../docs/architecture/execution-runtime.md#derived-forks-for-a-new-task)。離線回歸測試 `TestHistoricalResultCrossesResultContractUpgradeThroughDerivedFork`（`cmd/hufu`）驗證 off 與 required 兩種起始模式的這條路徑。
+
 
 ## 離線驗證
 
