@@ -480,19 +480,17 @@ func runWithInjection(ctx context.Context, tc *teamContext, initialResult string
 // maybeAutoSelectTeam implements execution route selection and --auto-team.
 // It uses ExecutionRouter (explicit syntax plus a structured sidecar resolver)
 // to pick the route (fast vs team) and appropriate team, and returns the full
-// RouteDecision so the caller can thread the chosen route into execution. An
-// --auto-team request whose decision runtime cannot be resolved fails before
-// any selection model is constructed instead of falling back to manual choice.
+// RouteDecision so the caller can thread the chosen route into execution. A
+// decision runtime that cannot be resolved fails route or team selection
+// before any selection model is constructed instead of falling back to manual
+// choice, since every team run would reject the same configuration.
 func maybeAutoSelectTeam(ctx context.Context, prompt, initialTeam string, registry *team.TeamRegistry) (RouteDecision, error) {
-	if autoTeamSelectionNeeded(prompt, initialTeam, registry) {
-		if err := checkAutoTeamDecisionRuntime(); err != nil {
-			return RouteDecision{}, err
-		}
-	}
-
 	router := NewExecutionRouter(registry, nil)
 	router.sidecarBuilder = selectionSidecarBuilder
-	decision := router.Route(ctx, prompt, initialTeam)
+	decision, err := router.Route(ctx, prompt, initialTeam)
+	if err != nil {
+		return RouteDecision{}, selectionError(err)
+	}
 
 	if decision.Team != "" && (opts.autoTeam || opts.routeMode != "auto" || opts.defaultTeam || initialTeam != "") {
 		if opts.verbose || opts.autoTeam || opts.routeMode != "auto" {
@@ -513,13 +511,25 @@ func maybeAutoSelectTeam(ctx context.Context, prompt, initialTeam string, regist
 		return RouteDecision{Route: decision.Route, Team: strings.ToLower(decision.Team), Confidence: decision.Confidence, Reasons: decision.Reasons}, nil
 	}
 
-	picked, method := autoSelectTeam(ctx, prompt, registry)
+	picked, method, err := autoSelectTeam(ctx, prompt, registry)
+	if err != nil {
+		return RouteDecision{}, selectionError(err)
+	}
 	if picked == "" {
 		stderrLog("%s --auto-team could not confidently pick a team; falling back to selection.\n", dimStyle.Render("·"))
 		return RouteDecision{Route: RouteTeam, Team: initialTeam, Confidence: 0, Reasons: []string{"auto-team fallback to manual selection"}}, nil
 	}
 	stderrLog("%s Auto-selected team %s (%s)\n", boldStyle.Render("→"), teamStyle.Render(picked), method)
 	return RouteDecision{Route: RouteTeam, Team: strings.ToLower(picked), Confidence: 0.6, Reasons: []string{"auto-team structured match: " + method}}, nil
+}
+
+// selectionError attributes a selection configuration error to the option that
+// asked for selection.
+func selectionError(err error) error {
+	if opts.autoTeam {
+		return fmt.Errorf("--auto-team cannot select a team: %w", err)
+	}
+	return fmt.Errorf("selecting an execution route: %w", err)
 }
 
 // autoTeamSelectionNeeded reports whether --auto-team must choose a team

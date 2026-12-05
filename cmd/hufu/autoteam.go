@@ -106,29 +106,35 @@ var matchTeamWithSelectionSidecar = func(ctx context.Context, s *sidecar.Sidecar
 // autoSelectTeam picks the team best suited to the prompt through a
 // schema-validated sidecar decision. A sole candidate is an unambiguous
 // deterministic choice. Resolver failures return no choice so the caller can
-// request explicit selection instead of guessing from task prose.
-func autoSelectTeam(ctx context.Context, prompt string, registry *team.TeamRegistry) (name, method string) {
+// request explicit selection instead of guessing from task prose. A
+// configuration error from the selection builder is returned instead, because
+// naming a team would not avoid it.
+func autoSelectTeam(ctx context.Context, prompt string, registry *team.TeamRegistry) (name, method string, err error) {
 	if registry == nil {
-		return "", ""
+		return "", "", nil
 	}
 	candidates := gatherTeamSummaries(registry)
 	if len(candidates) == 0 {
-		return "", ""
+		return "", "", nil
 	}
 	if len(candidates) == 1 {
-		return candidates[0].Name, "only"
+		return candidates[0].Name, "only", nil
 	}
 
-	if handle := selectionSidecarBuilder(ctx); handle != nil {
+	handle, err := selectionSidecarBuilder(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	if handle != nil {
 		defer handle.Close()
 		if s := handle.Sidecar(); s != nil {
 			if picked, err := matchTeamWithSelectionSidecar(handle.Context(), s, prompt, candidates); err == nil && picked != "" {
-				return picked, "llm"
+				return picked, "llm", nil
 			}
 		}
 	}
 
-	return "", ""
+	return "", "", nil
 }
 
 // gatherTeamSummaries builds (name, description) candidates for each discovered
@@ -199,79 +205,70 @@ func resolveSelectionDecisionRuntime(cfg *config.Config) (settings.Config, strin
 	return shared, backend, nil
 }
 
-// checkAutoTeamDecisionRuntime refuses --auto-team before any route or team
-// selection model is constructed when the decision runtime cannot be resolved.
-// Falling back to manual selection would hide an error that also fails the
-// run after a team is named explicitly.
-func checkAutoTeamDecisionRuntime() error {
-	if _, _, err := resolveSelectionDecisionRuntime(config.LoadConfig()); err != nil {
-		return fmt.Errorf("--auto-team cannot select a team: %w", err)
-	}
-	return nil
-}
-
 // buildSelectionSidecar constructs a preflight coordinator for team matching.
 // It never returns a raw sidecar: the coordinator opens its own private control
 // directory under the selected workspace and installs the prompt preparer before
 // a model can be called. Retain that directory for audit; the auxiliary policy
-// must never be frozen into the actual team's event lineage. Returning nil leaves
-// selection unresolved.
-func buildSelectionSidecar(ctx context.Context) *preflightSidecarHandle {
-	if opts.dryRun {
-		return nil
-	}
+// must never be frozen into the actual team's event lineage. A nil handle with
+// a nil error leaves selection unresolved. An error reports a decision-runtime
+// configuration that every team run would also reject; it is resolved before
+// the dry-run check and before any coordinator or model is constructed.
+func buildSelectionSidecar(ctx context.Context) (*preflightSidecarHandle, error) {
 	cfg := config.LoadConfig()
+	shared, decisionBackend, err := resolveSelectionDecisionRuntime(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if opts.dryRun {
+		return nil, nil
+	}
 	// Team selection is an auxiliary LLM role. It must not silently inherit a
 	// worker or coordinator target, either of which may be an agent backend.
 	model := firstNonEmpty(opts.sidecarModelOverride, cfg.SidecarModel)
-	shared, decisionBackend, err := resolveSelectionDecisionRuntime(cfg)
-	if err != nil {
-		return nil
-	}
 	if model == "" && decisionBackend != "systemone" {
-		return nil
+		return nil, nil
 	}
 	url := config.ResolveProviderURL(opts.providerURL, "", "")
 	key := config.ResolveProviderAPIKey(opts.providerAPIKey, "")
 	session := &team.TeamSession{GlobalDecisionRuntime: shared, GlobalControlDecisions: cfg.ControlDecisions.Clone(), Config: agent.TeamConfig{Name: "preflight-team-selection", Providers: cfg.Providers}}
 	if model != "" {
 		if err := preflightSidecarTarget(session, cfg, model, nil); err != nil {
-			return nil
+			return nil, nil
 		}
 	}
 	workspaceRoot := getWorkspace()
 	if workspaceRoot == "" {
-		return nil
+		return nil, nil
 	}
 	if err := os.MkdirAll(workspaceRoot, 0o700); err != nil {
-		return nil
+		return nil, nil
 	}
 	// Selection is a separate invocation, not a resume of the selected team.
 	// A unique directory also isolates concurrent selections and changed
 	// auxiliary policies without resetting any existing run's frozen policy.
 	workspace, err := os.MkdirTemp(workspaceRoot, ".selection-")
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	session.Workspace = workspace
 	if err := session.SetCompatibilityWorkspaceScope(runtimeSubjectRoot()); err != nil {
-		return nil
+		return nil, nil
 	}
 	coordinator, err := team.NewCoordinator(session, url, key, nil, nil, team.RoleModels{Sidecar: model}, 0, false, false, false, nil, nil, nil, false, "", false, false, nil, false, false)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	handle, err := preparePreflightSidecarContext(ctx, decisionPreflightCoordinator{coordinator})
 	if err != nil {
 		_ = coordinator.Close()
-		return nil
+		return nil, nil
 	}
 	closePreflight := handle.close
 	handle.close = func() {
 		closePreflight()
 		_ = coordinator.Close()
 	}
-	return handle
+	return handle, nil
 }
 
 type decisionPreflightCoordinator struct{ *team.Coordinator }
