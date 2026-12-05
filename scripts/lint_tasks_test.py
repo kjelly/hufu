@@ -1,3 +1,4 @@
+import fcntl
 import os
 import select
 import shlex
@@ -11,6 +12,32 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parent.parent
+# Keep fixture Git commands away from a caller's repository and hooks.
+FIXTURE_ENV = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+FIXTURE_ENV.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+FAKE_LINTER = '''#!/bin/sh
+printf '%s\\n' "$@" > "$TMPDIR/started"
+if [ "$LINT_TEST_HOLD" = yes ]; then exec sleep 60; fi
+exit 7
+'''
+
+
+def make_fixture_repo(root):
+    repo = root / "repo"
+    repo.mkdir()
+    for args in (
+        ["init", "--quiet"],
+        ["-c", "user.name=Lint Test", "-c", "user.email=lint@example.com",
+         "-c", "commit.gpgsign=false", "commit", "--quiet", "--no-verify", "--allow-empty", "-m", "Fixture"],
+    ):
+        subprocess.run(["git", *args], cwd=repo, env=FIXTURE_ENV, check=True, capture_output=True)
+    return repo
+
+
+def make_fake_linter(directory):
+    linter = directory / "golangci-lint"
+    linter.write_text(FAKE_LINTER)
+    linter.chmod(0o755)
 
 
 class LintTasksTest(unittest.TestCase):
@@ -58,28 +85,16 @@ class LintTasksTest(unittest.TestCase):
     def test_linked_worktrees_with_separate_tempdirs_serialize_until_exit(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            repo = root / "repo"
+            repo = make_fixture_repo(root)
             worktree = root / "worktree"
             first_tmp = root / "first-tmp"
             second_tmp = root / "second-tmp"
-            for path in (repo, first_tmp, second_tmp):
+            for path in (first_tmp, second_tmp):
                 path.mkdir()
-            for args in (
-                ["init", "--quiet"],
-                ["-c", "user.name=Lint Test", "-c", "user.email=lint@example.com",
-                 "-c", "commit.gpgsign=false", "commit", "--quiet", "--allow-empty", "-m", "Fixture"],
-                ["worktree", "add", "--quiet", "--detach", str(worktree)],
-            ):
-                subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
-
-            linter = root / "golangci-lint"
-            linter.write_text('''#!/bin/sh
-printf '%s\\n' "$@" > "$TMPDIR/started"
-if [ "$LINT_TEST_HOLD" = yes ]; then exec sleep 60; fi
-exit 7
-''')
-            linter.chmod(0o755)
-            env = {**os.environ, "PATH": f"{root}{os.pathsep}{os.environ['PATH']}"}
+            subprocess.run(["git", "worktree", "add", "--quiet", "--detach", str(worktree)],
+                           cwd=repo, env=FIXTURE_ENV, check=True, capture_output=True)
+            make_fake_linter(root)
+            env = {**FIXTURE_ENV, "PATH": f"{root}{os.pathsep}{os.environ['PATH']}"}
             command = [sys.executable, str(ROOT / "scripts/run-golangci-lint.py"), "./..."]
 
             with subprocess.Popen(command, cwd=repo,
@@ -106,6 +121,66 @@ exit 7
                 finally:
                     if first.poll() is None:
                         first.kill()
+
+    def test_unavailable_shared_lock_falls_back_to_the_linter(self):
+        cases = [
+            ("read-only Git directory", True, True),
+            ("git missing from PATH", False, False),
+        ]
+        for name, git_on_path, read_only_git_dir in cases:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as temp:
+                if read_only_git_dir and os.geteuid() == 0:
+                    self.skipTest("root ignores directory permissions")
+                root = Path(temp)
+                repo = make_fixture_repo(root)
+                tools = root / "tools"
+                tools.mkdir()
+                make_fake_linter(tools)
+                path = f"{tools}{os.pathsep}{os.environ['PATH']}" if git_on_path else str(tools)
+                git_dir = repo / ".git"
+                if read_only_git_dir:
+                    git_dir.chmod(0o555)
+                try:
+                    result = subprocess.run(
+                        [sys.executable, str(ROOT / "scripts/run-golangci-lint.py"), "./..."],
+                        cwd=repo, env={**FIXTURE_ENV, "PATH": path, "TMPDIR": str(root)},
+                        capture_output=True, text=True, timeout=10, check=False,
+                    )
+                finally:
+                    git_dir.chmod(0o755)
+                self.assertEqual(result.returncode, 7, result.stderr)
+                self.assertIn("Shared golangci-lint lock unavailable", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertEqual((root / "started").read_text().splitlines(), ["run", "./..."])
+
+    def test_read_only_existing_lock_still_serializes(self):
+        if os.geteuid() == 0:
+            self.skipTest("root ignores file permissions")
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            repo = make_fixture_repo(root)
+            make_fake_linter(root)
+            lock_path = repo / ".git" / "hufu-golangci-lint.lock"
+            lock_path.touch()
+            lock_path.chmod(0o444)
+            with lock_path.open("r") as held:
+                fcntl.flock(held, fcntl.LOCK_EX)
+                with subprocess.Popen(
+                    [sys.executable, str(ROOT / "scripts/run-golangci-lint.py"), "./..."],
+                    cwd=repo, stderr=subprocess.PIPE,
+                    env={**FIXTURE_ENV, "PATH": f"{root}{os.pathsep}{os.environ['PATH']}", "TMPDIR": str(root)},
+                ) as waiting:
+                    try:
+                        readable, _, _ = select.select([waiting.stderr], [], [], 5)
+                        self.assertTrue(readable, "linter did not report waiting for the read-only lock")
+                        self.assertIn(b"Waiting for golangci-lint", waiting.stderr.readline())
+                        self.assertFalse((root / "started").exists())
+                        fcntl.flock(held, fcntl.LOCK_UN)
+                        self.assertEqual(waiting.wait(timeout=5), 7)
+                    finally:
+                        if waiting.poll() is None:
+                            waiting.kill()
+            self.assertEqual((root / "started").read_text().splitlines(), ["run", "./..."])
 
 
 if __name__ == "__main__":
