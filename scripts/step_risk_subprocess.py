@@ -91,9 +91,18 @@ def run_bounded(cmd, workdir, timeout):
     limit = outer_limit(timeout)
     if limit is None:
         raise ValueError(f"timeout must be a positive Go duration, got {timeout!r}")
-    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                          cwd=workdir, start_new_session=True) as proc:
+    # A signal during launch could otherwise unwind Popen after the child exists
+    # but before the guard below owns it; hold it until then.
+    _termination.defer()
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                cwd=workdir, start_new_session=True)
+    except BaseException:
+        _termination.resume()  # no child to clean up; a held signal takes precedence
+        raise
+    with proc:
         try:
+            _termination.resume()
             stdout, stderr = proc.communicate(timeout=min(limit, _MAX_WAIT_SEC))
         except subprocess.TimeoutExpired:
             _kill_group(proc)
@@ -117,6 +126,42 @@ class Terminated(BaseException):
         self.signum = signum
 
 
+class _TerminationState:
+    """Main-thread state of the cleanup_on_termination handler."""
+
+    def __init__(self):
+        self.handled = ()  # signals whose handler is installed
+        self.deferring = False
+        self.signum = None
+
+    def handle(self, signum, _frame):
+        if self.deferring:
+            # Only record it: dispositions stay as they are for a child forked
+            # now, and exec resets the handler itself to the default.
+            self.signum = self.signum or signum
+            return
+        self.raise_terminated(signum)
+
+    def raise_terminated(self, signum):
+        # Ignore later termination signals so they cannot interrupt the cleanup.
+        for sig in self.handled:
+            signal.signal(sig, signal.SIG_IGN)
+        raise Terminated(signum)
+
+    def defer(self):
+        self.deferring, self.signum = True, None
+
+    def resume(self):
+        """Stop deferring and raise Terminated for a signal that arrived meanwhile."""
+        self.deferring = False
+        signum, self.signum = self.signum, None
+        if signum is not None:
+            self.raise_terminated(signum)
+
+
+_termination = _TerminationState()
+
+
 def cleanup_on_termination(func):
     """Decorate func so SIGTERM and SIGHUP raise Terminated while it runs.
 
@@ -124,8 +169,9 @@ def cleanup_on_termination(func):
     kill the child's group, remove the staged capture and release the lock. A
     signal the caller already ignores (for example SIGHUP under nohup) stays
     ignored, and later termination signals are ignored during that cleanup.
-    Python delivers signals only to the main thread, so a call from another
-    thread runs func unchanged.
+    While run_bounded launches a child the signal is held, and acted on once
+    the child is owned by its cleanup. Python delivers signals only to the
+    main thread, so a call from another thread runs func unchanged.
     """
     @functools.wraps(func)
     def wrapper(*args, **kwargs):
@@ -137,18 +183,15 @@ def cleanup_on_termination(func):
         previous = {sig: old for sig in TERMINATION_SIGNALS
                     if (old := signal.getsignal(sig)) not in (signal.SIG_IGN, None)}
 
-        def handle(signum, _frame):
-            for sig in previous:
-                signal.signal(sig, signal.SIG_IGN)
-            raise Terminated(signum)
-
+        _termination.handled = tuple(previous)
         try:
             for sig in previous:
-                signal.signal(sig, handle)
+                signal.signal(sig, _termination.handle)
             return func(*args, **kwargs)
         finally:
             for sig, old in previous.items():
                 signal.signal(sig, old)
+            _termination.handled, _termination.deferring, _termination.signum = (), False, None
     return wrapper
 
 

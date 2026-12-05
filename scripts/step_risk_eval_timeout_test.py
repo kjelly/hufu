@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 import unittest
 from unittest import mock
@@ -230,6 +231,38 @@ class BoundedCallTests(unittest.TestCase):
 
 @unittest.skipUnless(os.path.isdir('/proc/self'), 'needs /proc to observe killed processes')
 class TerminationSignalTests(unittest.TestCase):
+    def test_signal_during_launch_is_acted_on_once_the_child_is_owned(self):
+        # The signal arrives after the child exists but before Popen returns,
+        # that is, before run_bounded's cleanup guard holds the child.
+        if threading.current_thread() is not threading.main_thread():
+            self.skipTest('signal handlers run only in the main thread')
+        real_popen = subprocess.Popen
+        guarded = bounded.cleanup_on_termination(bounded.run_bounded)
+        for signum in (signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(signal=signum.name), tempfile.TemporaryDirectory() as tmp:
+                started = []
+
+                def popen_then_signal(*args, **kwargs):
+                    proc = real_popen(*args, **kwargs)
+                    started.append(proc)
+                    os.kill(os.getpid(), signum)  # Python runs the handler before os.kill returns
+                    return proc
+
+                previous = signal.signal(signum, signal.SIG_DFL)  # as under a supervisor, not nohup
+                try:
+                    with mock.patch.object(subprocess, 'Popen', popen_then_signal):
+                        with self.assertRaises(bounded.Terminated) as raised:
+                            guarded([sys.executable, '-c', f'import time; time.sleep({HANG})'], tmp, '60s')
+                    self.assertEqual(raised.exception.signum, signum)
+                    self.assertEqual(len(started), 1)
+                    self.assertTrue(wait_gone([started[0].pid]), 'child started during launch outlived the signal')
+                finally:
+                    signal.signal(signum, previous)
+                    for proc in started:
+                        if proc.poll() is None:
+                            proc.kill()
+                            proc.wait()
+
     def test_group_signal_stops_hufu_removes_the_staged_capture_and_frees_the_lock(self):
         # hufu runs in its own session, so a signal sent to the evaluator's group
         # (as a supervisor or closing terminal does) reaches only the evaluator.
