@@ -79,14 +79,19 @@ def wait_gone(pids, seconds=5):
     return not any(map(process_alive, pids))
 
 
-def kill_all(evaluator, pids):
-    """Test cleanup: stop the evaluator and any stub process it left behind."""
+def stop_leftovers(evaluator, pids):
+    """Test cleanup: stop the evaluator and any stub session it left running.
+
+    Each stub leads its own session (run_bounded starts it so), and a live
+    member keeps that group id from being reused, so killpg reaches only it.
+    """
     if evaluator.poll() is None:
         evaluator.kill()
         evaluator.wait()
-    for pid in (pid for pair in logged_pids(pids) for pid in pair):
-        with contextlib.suppress(ProcessLookupError):
-            os.kill(pid, signal.SIGKILL)
+    for stub, child in logged_pids(pids):
+        if process_alive(stub) or process_alive(child):
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(stub, signal.SIGKILL)
 
 
 def lock_is_free(capture):
@@ -241,18 +246,24 @@ class TerminationSignalTests(unittest.TestCase):
                      '--timeout', '60s', '--out-dir', str(out)],
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
                     preexec_fn=lambda sig=signum: signal.signal(sig, signal.SIG_DFL))
-                self.addCleanup(kill_all, evaluator, pids)
-                while not logged_pids(pids) and time.monotonic() - start < HANG / 2:
-                    time.sleep(0.05)
-                hangs = logged_pids(pids)
-                self.assertEqual(len(hangs), 1, 'stub never started hanging')
-                self.assertEqual(len([p for p in out.iterdir() if p.suffix == '.tmp']), 1)
-                os.killpg(evaluator.pid, signum)
-                self.assertEqual(evaluator.wait(timeout=HANG / 2), -signum)
-                self.assertLess(time.monotonic() - start, HANG / 2, 'evaluator waited for a hung hufu')
-                self.assertTrue(wait_gone(hangs[0]), 'hufu or its descendant outlived the group signal')
-                self.assertEqual(sorted(p.name for p in out.iterdir()), ['fixture_1b.jsonl.lock'])
-                self.assertTrue(lock_is_free(out / 'fixture_1b.jsonl'), 'capture lock is still held')
+                try:
+                    self.check_group_signal(evaluator, signum, pids, out, start)
+                finally:
+                    # Inside the subtest: the pid log goes away with its directory.
+                    stop_leftovers(evaluator, pids)
+
+    def check_group_signal(self, evaluator, signum, pids, out, start):
+        while not logged_pids(pids) and time.monotonic() - start < HANG / 2:
+            time.sleep(0.05)
+        hangs = logged_pids(pids)
+        self.assertEqual(len(hangs), 1, 'stub never started hanging')
+        self.assertEqual(len([p for p in out.iterdir() if p.suffix == '.tmp']), 1)
+        os.killpg(evaluator.pid, signum)
+        self.assertEqual(evaluator.wait(timeout=HANG / 2), -signum)
+        self.assertLess(time.monotonic() - start, HANG / 2, 'evaluator waited for a hung hufu')
+        self.assertTrue(wait_gone(hangs[0]), 'hufu or its descendant outlived the group signal')
+        self.assertEqual(sorted(p.name for p in out.iterdir()), ['fixture_1b.jsonl.lock'])
+        self.assertTrue(lock_is_free(out / 'fixture_1b.jsonl'), 'capture lock is still held')
 
 
 if __name__ == '__main__':
