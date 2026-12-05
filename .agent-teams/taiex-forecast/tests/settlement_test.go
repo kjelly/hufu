@@ -3,11 +3,16 @@ package taiexforecast_test
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"text/template"
+
+	"github.com/kjelly/hufu/internal/team"
 )
 
 const (
@@ -129,7 +134,13 @@ func renderReport(t *testing.T, document map[string]any, value map[string]any) s
 }
 
 func TestForecastHandoffCarriesSettlementCloses(t *testing.T) {
-	schema, document := compileSchema(t, "schemas/forecast-v2.json")
+	for _, version := range []string{"v2", "v3"} {
+		t.Run(version, func(t *testing.T) { testForecastHandoffCarriesSettlementCloses(t, "schemas/forecast-"+version+".json") })
+	}
+}
+
+func testForecastHandoffCarriesSettlementCloses(t *testing.T, path string) {
+	schema, document := compileSchema(t, path)
 	shared := officialSource(twseTargetURL, "115/11/30 25,000.00 115/12/01 25,500.50")
 	base := officialSource(twseBaseURL, "115/11/30 25,000.00")
 	target := officialSource(twseTargetURL, "115/12/01 25,500.50")
@@ -199,7 +210,7 @@ func TestTextOnlySettlementReadsUnderOriginalContract(t *testing.T) {
 	if !strings.Contains(text, legacy["claim"].(string)) || strings.Contains(text, "官方收盤 25500.5") {
 		t.Fatalf("legacy report changed: %s", text)
 	}
-	_, current := compileSchema(t, "schemas/forecast-v2.json")
+	_, current := compileSchema(t, "schemas/forecast-v3.json")
 	if text2 := renderReport(t, current, value); !strings.Contains(text2, legacy["claim"].(string)) || strings.Contains(text2, "（基準") {
 		t.Fatalf("current template must render a stored text-only settlement as prose only: %s", text2)
 	}
@@ -210,6 +221,7 @@ func TestOriginalContractsRemainUnchanged(t *testing.T) {
 	for path, want := range map[string]string{
 		"schemas/research-v1.json": "b810c2da7d4718235d98ab03defcc804c65112eb6b8cc7f6c80fb7cdee2aad7f",
 		"schemas/forecast-v1.json": "70b1f57de8ba717b115abb2b22ad0c7547cb2cc4ba8ba9973bf6e999403c6446",
+		"schemas/forecast-v2.json": "ed263251d8a5521c65e63ae2aebd31ddcd1c0ea71d3892cfb9ac5462d5f0237f",
 	} {
 		raw, err := os.ReadFile("../" + path)
 		if err != nil {
@@ -217,6 +229,46 @@ func TestOriginalContractsRemainUnchanged(t *testing.T) {
 		}
 		if got := fmt.Sprintf("%x", sha256.Sum256(raw)); got != want {
 			t.Fatalf("original contract %s changed: %s", path, got)
+		}
+	}
+}
+
+// A forecast accepted under forecast-v2 before the forecaster moved to
+// forecast-v3 still renders from the upgraded team, because forecast-v2 keeps
+// its frozen bytes and the new rule lives in a new contract version.
+func TestSavedForecastV2ReportRendersFromUpgradedTeam(t *testing.T) {
+	agent, err := os.ReadFile("../forecaster.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(agent), "schema: schemas/forecast-v3.json") {
+		t.Fatal("forecaster no longer binds forecast-v3; update this regression with the new contract version")
+	}
+	// The canonical schema hash that forecast-v2 results accepted on main
+	// since #99 carry in their payload identity.
+	const path = "schemas/forecast-v2.json"
+	const frozenSchemaSHA256 = "a1e046cb15451498ee55f5ccc321c2d22f32ef41fcbbfa726f9f2f522182ba2b"
+	value, err := json.Marshal(forecastWithReflection())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(value)
+	saved := &team.TaskResult{Status: team.TaskResultStatusSuccess, StructuredPayload: &team.ResultPayload{
+		Contract: team.ResultContractRef{ID: path, SchemaSHA256: frozenSchemaSHA256, RequireStructured: true},
+		Value:    value,
+		SHA256:   hex.EncodeToString(sum[:]),
+	}}
+	teamDir, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, declared, err := team.RenderAcceptedResultReport(teamDir, saved)
+	if err != nil || !declared {
+		t.Fatalf("saved forecast-v2 report did not render: declared=%t err=%v", declared, err)
+	}
+	for _, want := range []string{"2026-12-03 預測 漲", "| 2% | 55% | 42% | 1% |", "25600 點"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("saved forecast-v2 report lacks %q: %s", want, text)
 		}
 	}
 }
