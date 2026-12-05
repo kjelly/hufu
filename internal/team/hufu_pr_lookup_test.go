@@ -303,7 +303,7 @@ func TestHufuPRRejectsPublicationOutsideReviewBeforeGitHub(t *testing.T) {
 				t.Fatalf("semantic calls = %d, want %d", modelCalls, tc.wantModelCalls)
 			}
 			if tc.allowed {
-				if len(calls) == 0 || c.RunInputSnapshot() == nil {
+				if err != nil || len(calls) == 0 || c.RunInputSnapshot() == nil {
 					t.Fatalf("review with publication = %v, gh calls %q", err, calls)
 				}
 				return
