@@ -180,6 +180,9 @@ func validateNonMediaEventPayload(event RunEvent) error {
 		return validateRunFinishedEventPayload(event)
 	case EventTeamActionProposed:
 		return validateTeamActionProposedPayload(event)
+	case EventProviderInvocationSettled:
+		_, err := decodeProviderInvocationSettlement(event)
+		return err
 	case EventCostPriceSnapshotResolved, EventCostReservationCommitted, EventCostSettled, EventCostBudgetWarning, EventCostBudgetDenied:
 		costEvent, err := cost.DecodeEvent(event.Type, event.Payload)
 		if err != nil {

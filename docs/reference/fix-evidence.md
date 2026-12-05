@@ -111,6 +111,8 @@ the evidence. Workflow files do not configure server-side branch protection.
 
 The checker validates declared scope, test-file references and consistency. It
 does not execute commands from the PR body, verify external artifacts, establish
-root-cause truth or certify model reliability. Existing CI tests/lint and human
-review of the evidence remain required. A green evidence check is not product
-acceptance.
+root-cause truth or certify model reliability. Keep the required CI tests and
+lint, and review the fix evidence before merge. A coding agent can complete
+that review by checking the declared cause, acceptance, checks, and limitations
+against the diff and available validation for the reviewed head and base.
+GitHub branch protection and rulesets still govern required approvals.

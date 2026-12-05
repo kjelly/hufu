@@ -50,9 +50,9 @@ func (c *Coordinator) canonicalizeTaskOccurrence(task TaskDef, def *agent.AgentD
 		return task, err
 	}
 	if task.worksetModel != "" {
-		if task.SideEffect != SideEffectNone || task.Action != nil || task.Sidecar ||
-			(def != nil && (len(def.ExtraModels) != 0 || c.executionRouteFor(def) != nil)) {
-			return task, fmt.Errorf("workset model binding requires a read-only worker without extra models or an execution route")
+		if conflicts := c.worksetModelBindingConflicts(task, def); len(conflicts) != 0 {
+			return task, fmt.Errorf("workset model binding conflicts with %s: fan_out.model-binding requires a read-only worker without action, sidecar, extra models or an execution route",
+				strings.Join(conflicts, ", "))
 		}
 		if _, err := c.collectionPolicy(target); err != nil {
 			return task, fmt.Errorf("workset model %q must be a direct language model configured in the run execution policy: %w", target, err)
@@ -118,4 +118,27 @@ func (c *Coordinator) canonicalizeTaskOccurrence(task TaskDef, def *agent.AgentD
 		return task, err
 	}
 	return c.bindRequestAcceptanceTask(task)
+}
+
+// worksetModelBindingConflicts names the task and worker fields that prevent
+// a workset item from selecting its own model, so the diagnostic points at
+// the field to change instead of restating the whole policy.
+func (c *Coordinator) worksetModelBindingConflicts(task TaskDef, def *agent.AgentDef) []string {
+	var conflicts []string
+	if task.SideEffect != SideEffectNone {
+		conflicts = append(conflicts, fmt.Sprintf("side_effect %q", task.SideEffect))
+	}
+	if task.Action != nil {
+		conflicts = append(conflicts, "action")
+	}
+	if task.Sidecar {
+		conflicts = append(conflicts, "sidecar")
+	}
+	if def != nil && len(def.ExtraModels) != 0 {
+		conflicts = append(conflicts, "worker extra-models")
+	}
+	if def != nil && c.executionRouteFor(def) != nil {
+		conflicts = append(conflicts, "worker execution route")
+	}
+	return conflicts
 }

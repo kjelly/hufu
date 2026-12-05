@@ -49,6 +49,9 @@ func (c *Coordinator) prepareInvocationInputSources(ctx context.Context, prompt 
 	if err := c.resolveRunInputsForInvocation(ctx, prompt); err != nil {
 		return err
 	}
+	if err := c.validateRunInputModelRoutes(c.RunInputSnapshot()); err != nil {
+		return err
+	}
 	if err := c.checkRunInputCheckout(ctx); err != nil {
 		return err
 	}

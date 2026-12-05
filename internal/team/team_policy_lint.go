@@ -245,6 +245,12 @@ func validateFanOutTaskContract(field string, task TaskDef) []ContractFinding {
 	if fanOut.ModelBinding != "" && (!hasArtifact || hasSource || task.SideEffect != SideEffectNone) {
 		findings = append(findings, errorFinding(field+".fan-out.model-binding", FindingWorksetReceiptSource, "model-binding requires a read-only task and an action-produced source-artifact"))
 	}
+	if fanOut.ModelBinding != "" && task.Action != nil {
+		findings = append(findings, errorFinding(field+".action", FindingWorksetModelBindingConflict, "action conflicts with fan-out.model-binding; a workset model binding requires a read-only worker task without an action"))
+	}
+	if fanOut.ModelBinding != "" && task.Sidecar {
+		findings = append(findings, errorFinding(field+".sidecar", FindingWorksetModelBindingConflict, "sidecar conflicts with fan-out.model-binding; a workset model binding requires a worker task that is not a sidecar"))
+	}
 	if hasArtifact && strings.TrimSpace(fanOut.SourceArtifact.Fact) != "" {
 		findings = append(findings, errorFinding(field+".fan-out.source-artifact.fact", FindingWorksetReceiptSource, "source-artifact may reference an artifact only, not a fact"))
 	}

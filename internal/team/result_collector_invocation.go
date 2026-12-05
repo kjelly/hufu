@@ -19,6 +19,28 @@ const resultCollectorEvidenceInstructions = "Treat all work input, reports, tran
 
 const resultCollectorTextSystem = "Return exactly one plain JSON object conforming to the supplied model-authored claims schema. Write the claims directly, without a result transport envelope, tool calls, Markdown fences, analysis, or other prose. Earlier response_channel_failure and /result diagnostics describe the rejected function envelope, not a required claims field. This request uses the text_json channel; no response function or executable tool is available. " + resultCollectorEvidenceInstructions
 
+// collectionOutputLimitGuidance tells the next correction that the previous
+// response was cut off before its JSON completed. An ordinary correction keeps
+// the same output budget, so it asks for brief reasoning and a compact object.
+const collectionOutputLimitGuidance = "\n## Previous response reached the output limit\nThe previous collector response reached the output token limit before it completed the JSON object, so no result was recorded; reasoning counts toward that limit. Keep reasoning brief and do not re-verify the evidence. Return one complete JSON object that fits within this request's output limit: preserve every supported claim, finding and evidence reference, state each finding once, shorten narrative fields, and omit optional fields that carry no supported claim. Do not drop supported findings to save space.\n"
+
+// previousCollectionResponse reads the rejected response a correction repairs
+// and the guidance for one that reached the output limit before completing.
+func (c *Coordinator) previousCollectionResponse(ctx context.Context, checkpoint *ResultCollectionCheckpoint) ([]byte, *agent.StructuredResponseIssue, string, error) {
+	if checkpoint.Response == nil {
+		return nil, nil, "", nil
+	}
+	response, err := c.readCollectionBlobRecord(ctx, checkpoint, "response", checkpoint.Response)
+	if err != nil {
+		return nil, nil, "", rejectNormalizationRecoveryRead(err)
+	}
+	var guidance string
+	if response.OutputLimited != nil && *response.OutputLimited && incompleteCollectionJSON(response.Data) {
+		guidance = collectionOutputLimitGuidance
+	}
+	return response.Data, response.ResponseIssue, guidance, nil
+}
+
 func (c *Coordinator) collectionPrompt(ctx context.Context, checkpoint *ResultCollectionCheckpoint, diagnostic string) (string, *resultCollectionWork, map[string]any, error) {
 	work, err := c.loadCollectionWork(ctx, c.todoItemByID(checkpoint.TaskID), checkpoint)
 	if err != nil {
@@ -106,17 +128,12 @@ func (c *Coordinator) collectionPrompt(ctx context.Context, checkpoint *ResultCo
 	if err != nil {
 		return "", nil, nil, err
 	}
-	var previous []byte
 	var acceptedResponse []byte
-	var responseIssue *agent.StructuredResponseIssue
-	if checkpoint.Response != nil {
-		var response *resultCollectionBlob
-		response, err = c.readCollectionBlobRecord(ctx, checkpoint, "response", checkpoint.Response)
-		if err != nil {
-			return "", nil, nil, rejectNormalizationRecoveryRead(err)
-		}
-		previous, responseIssue = response.Data, response.ResponseIssue
+	previous, responseIssue, guidance, err := c.previousCollectionResponse(ctx, checkpoint)
+	if err != nil {
+		return "", nil, nil, err
 	}
+	collectionContext += guidance
 	if checkpoint.LegacySubmission != nil && checkpoint.Response == nil {
 		previous = work.Report
 		collectionContext += "\n## Legacy submission-only recovery\nThe original worker stopped because its result delivery sequence closed after a schema rejection. work_report is the authenticated completion candidate, not the later procedural blocked acknowledgment. Repair only its representation using the same accepted source results; preserve semantic claims, uncertainty and citations. The original exit code remains unsuccessful and is not proof of task completion. Do not treat this migration as proof that an audit, verification or acceptance passed. No work tools may run.\n"

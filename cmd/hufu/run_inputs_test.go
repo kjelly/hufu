@@ -1,8 +1,10 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -81,4 +83,83 @@ func containsAll(value string, fragments ...string) bool {
 		}
 	}
 	return true
+}
+
+// Policy admission and typed input resolution read the same single parse of
+// --input-file, so a one-shot source works and a file edited between the two
+// steps cannot make the typed value disagree with the admitted models.
+func TestRunInputFileIsReadOncePerInvocation(t *testing.T) {
+	session := &team.TeamSession{RunInputDefinitions: []team.RunInputDefinition{{
+		Name: "pr.review-models", ModelRoutes: true,
+		Schema: team.RunInputSchema{Type: "array", Items: &team.RunInputSchema{Type: "string"}},
+	}}}
+	const admitted = `{"pr.review-models":["ollama/primary","ollama/secondary"]}`
+	for _, tc := range []struct {
+		name string
+		// source returns the --input-file path and runs after policy admission.
+		source func(t *testing.T) (path string, afterAdmission func())
+	}{
+		{
+			name: "one-shot pipe",
+			source: func(t *testing.T) (string, func()) {
+				if runtime.GOOS != "linux" {
+					t.Skip("reopening /dev/fd of a drained pipe is Linux-specific")
+				}
+				reader, writer, err := os.Pipe()
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = reader.Close() })
+				if _, err := writer.WriteString(admitted); err != nil {
+					t.Fatal(err)
+				}
+				if err := writer.Close(); err != nil {
+					t.Fatal(err)
+				}
+				return fmt.Sprintf("/dev/fd/%d", reader.Fd()), func() {}
+			},
+		},
+		{
+			name: "file rewritten after admission",
+			source: func(t *testing.T) (string, func()) {
+				path := filepath.Join(t.TempDir(), "inputs.json")
+				if err := os.WriteFile(path, []byte(admitted), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				return path, func() {
+					if err := os.WriteFile(path, []byte(`{"pr.review-models":["ollama/other"]}`), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			saved := opts
+			t.Cleanup(func() { opts = saved })
+			opts = runOptions{}
+			path, afterAdmission := tc.source(t)
+			opts.inputFiles = []string{path}
+
+			routes, err := runInputModelRouteAssignments("hufu-pr", session)
+			if err != nil {
+				t.Fatalf("policy admission read: %v", err)
+			}
+			afterAdmission()
+			if err := configureRunInputAssignments(map[string]*teamContext{"hufu-pr": {session: session}}); err != nil {
+				t.Fatalf("typed input read: %v", err)
+			}
+			typed, err := invocationRunInputAssignments()
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := `["ollama/primary","ollama/secondary"]`
+			if len(routes) != 1 || string(routes[0].RawValue) != want {
+				t.Fatalf("admitted assignments = %#v, want %s", routes, want)
+			}
+			if len(typed) != 1 || typed[0].assignment.Name != "pr.review-models" || string(typed[0].assignment.RawValue) != want {
+				t.Fatalf("typed assignments = %#v, want the admitted value %s", typed, want)
+			}
+		})
+	}
 }

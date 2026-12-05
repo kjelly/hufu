@@ -552,7 +552,7 @@ func reopenContractCollection(t *testing.T, c *Coordinator, child *ResumeSource)
 		restarted.modelProfileRuntime = NewModelProfileRuntime(c.providerManager, false)
 	}
 	restarted.recoveryBranch = child.BranchID
-	if err := restarted.prepareRecoveryValidation(); err != nil {
+	if err := restarted.prepareRecoveryValidation(nil); err != nil {
 		t.Fatal(err)
 	}
 	restarted.initEventStore()

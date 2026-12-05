@@ -38,21 +38,44 @@ hufu run --team hufu-pr --new --input 'pr.target={"action":"triage_ci","reposito
 ```
 
 For a dual-model code review, supply two distinct backend-qualified targets
-with tool-calling support through the typed `pr.review-models` input. Register both targets in the
-`model-list` in your Hufu configuration so they are admitted when the run
-starts.
-
-```yaml
-model-list:
-  - id: ollama/qwen3:8b
-  - id: ollama/llama3.1:8b
-```
+with tool-calling support through the typed `pr.review-models` input:
 
 ```bash
 hufu run --team hufu-pr --new \
   --input 'pr.review-models=["ollama/qwen3:8b","ollama/llama3.1:8b"]' \
   'Review kjelly/hufu#51'
 ```
+
+The team declares `pr.review-models` as a model-route input, so the models
+you supply on the command line or in `--input-file` are admitted into the
+run's execution policy when the run starts. You do not need to list them in
+`model-list`. Each target must name a direct language-model backend that is
+already configured, such as `ollama/` with a reachable Ollama endpoint or a
+provider entry in your Hufu configuration with its credentials. The usual
+provider, authentication and policy checks apply. Hufu rejects an invalid
+selector, two selectors that name the same target after normalization (for
+example `local/x` and `ollama/x`), or a target whose backend is not
+configured. The error names `pr.review-models` and the rejected value, and
+appears before any PR evidence is collected.
+
+Before collecting evidence, Hufu also compares the two models the way the
+backend resolves them. Ollama ignores case, drops a `:local`, `:cloud` or
+`-cloud` source suffix and a `https://` scheme, treats `ollama.com` as its
+default host, and fills an omitted host, namespace or tag. So `ollama/Qwen3`,
+`ollama/qwen3:local`, `ollama/library/qwen3:latest` and
+`ollama/https://registry.ollama.ai/library/qwen3` are one model, and Hufu
+rejects any two of them with both values in the error. A local and a cloud
+copy of one model count as the same model. Hufu also rejects Ollama digest
+references and names Ollama would not accept, because their model cannot be
+compared. Digest references include `sha256-…`, `name@digest`, a runner
+prefix such as `llama.cpp:sha256-…`, and a default-qualified form such as
+`library/sha256-…:latest` or `ollama.com/library/<hex>:latest`. Other backends compare model names
+exactly, including case.
+
+A resumed run keeps the models frozen when it started. Omit the input when
+resuming, or repeat the same value; to review with different models, start
+a new run with `--new`. A resolver, the coordinator or the PR workset cannot
+add models to the run.
 
 The `reviewer` assesses each part of the same frozen PR evidence with both
 models, subject to the team's concurrency limit. Every part and model must
@@ -62,8 +85,9 @@ from the evidence collection. Findings with identical locations, severity,
 summary, and detail appear once with every model and source listed. Each part
 keeps its analysis and limitations. If the coordinator is interrupted after all
 parts were verified, resume delivers those results without contacting a model
-provider. A failed report blocks completion. Omit this input to use the regular single-model review. Summaries,
-CI diagnosis and merge-readiness assessments use the regular model selection.
+provider. A failed report blocks completion. Omit this input to use the
+regular single-model review. Summaries, CI diagnosis and merge-readiness
+assessments use the regular model selection.
 Use `hufu results final --team hufu-pr --all-branches` to read saved final reports.
 
 | Action | Evidence |
@@ -88,14 +112,18 @@ The trusted GitHub adapter masks recognizable credentials before publishing
 evidence. If masking would invalidate a patch's line ranges, the report lists
 the patch as unavailable. The reviewer reads only the assigned artifacts using
 `view_artifact`, with local filesystem tools and worker tool network access
-disabled. The collector validates a JSON report against the team contract.
-The reviewer ends its final response with one `hufu-declaration` block that
-declares `report_status`. The runtime binds that value from the sealed work
-report, and blocking acceptance requires `delivered`. A missing or unusable
-declaration, or a reply that contains only the declaration, rejects the
-result, whatever status the collector claims. The reviewer must run on a
-local language model with runtime result collection; an external backend or
-`result-transport: tool` is rejected before dispatch.
+disabled. Each reviewer delivers its report, findings, and limitations in
+one accepted `submit_result` call. Hufu adds the frozen PR scope and the
+observed files read, validates the cited evidence, and requires a verified
+result from every model assigned to each part.
+
+`ollama/deepseek-v4.1-flash:cloud` uses `reasoning-effort: none` by default. Its
+reasoning stream can otherwise exhaust the output budget before it submits a
+report. `ollama/glm-5.3-flash:cloud` and other reviewer targets use `low`.
+`--var PR_REVIEW_DISABLE_THINKING=true` requests `none` for all selected reviewer
+models. Ollama translates this to disabled thinking on supported models.
+Inspect the run trace for `provider_invocation_settled` events to see the
+finish reason and token usage when the provider reports them.
 
 Each report identifies the GitHub base and head SHAs. Multi-request actions
 verify those SHAs again before publishing evidence. Merge readiness describes

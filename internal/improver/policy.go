@@ -30,7 +30,7 @@ const (
 var policyFields = map[string]policyFieldClass{
 	"Media":   fixedPolicy,
 	"Version": fixedPolicy, "Launch": fixedPolicy, "TeamMaxConcurrent": fixedPolicy, "DefaultLLMBackend": fixedPolicy,
-	"Backends": fixedPolicy, "ModelRoutes": fixedPolicy, "ExecutionWorlds": logicalWorld,
+	"Backends": fixedPolicy, "ModelRoutes": fixedPolicy, "InputModelRoutes": fixedPolicy, "ExecutionWorlds": logicalWorld,
 	"RunInputSchemaHash": fixedPolicy, "RunInputPolicyHash": fixedPolicy, "ResultContracts": fixedPolicy, "ResultCollection": fixedPolicy,
 	"StaticWorkflowHash": fixedPolicy, "ExecutionRoutes": fixedPolicy, "ActionCatalogHash": fixedPolicy,
 	"DecisionRuntimeHash": fixedPolicy, "DecisionPrimitiveHash": fixedPolicy, "ControlDecisionHash": fixedPolicy, "SemanticRetrievalHash": fixedPolicy,
@@ -47,7 +47,8 @@ var agentFields = map[string]policyFieldClass{
 	"Shell": fixedPolicy, "MCPTools": fixedPolicy, "Requirements": fixedPolicy, "ProviderURL": fixedPolicy,
 	"SideEffect": fixedPolicy, "Recovery": fixedPolicy, "ReconcileTool": fixedPolicy, "ToolRecovery": fixedPolicy,
 	"MemoryID": fixedPolicy, "Memory": fixedPolicy, "Generation": fixedPolicy, "ExtraModels": fixedPolicy,
-	"SubagentProvider": fixedPolicy, "ResultContract": fixedPolicy, "WorkerWorkspace": fixedPolicy, "ExecutionRoute": fixedPolicy, "ResultTransport": fixedPolicy,
+	"ReasoningEffortByModel": fixedPolicy,
+	"SubagentProvider":       fixedPolicy, "ResultContract": fixedPolicy, "WorkerWorkspace": fixedPolicy, "ExecutionRoute": fixedPolicy, "ResultTransport": fixedPolicy,
 }
 
 func checkClassifiedFields(typ reflect.Type, classes map[string]policyFieldClass) error {

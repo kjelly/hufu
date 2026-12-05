@@ -137,7 +137,45 @@ a successful trusted-static Go action. An empty binding uses ordinary worker
 model selection. A nonempty binding must name a backend-qualified direct
 language-model target admitted in the run execution policy. The runtime
 freezes each item's resolved target in its task occurrence and applies normal
-concurrency limits. Use a worker with no execution route or `extra-models`.
+concurrency limits.
+
+A task with `fan_out.model-binding` cannot also set:
+
+- `side_effect` to anything other than `none`
+- `action`
+- `sidecar`
+
+Its worker cannot declare `extra-models` or use an execution route.
+
+`hufu team lint` reports `action` or `sidecar` on the same task as a
+`workset_model_binding_conflict` error at the conflicting field. The runtime
+checks the full policy again before it dispatches each item, and the error
+names every conflicting field, including the worker's `extra-models` and
+execution route.
+
+A typed run input can set `model-routes: true` to let the operator select
+those targets for one run. Its type is a string or an array of strings, it
+has no resolver, and its default, if any, is empty. Before the execution
+policy is frozen, Hufu reads the explicit `--input` or `--input-file` value,
+requires backend-qualified selectors, rejects duplicates after
+normalization, and resolves each target to a configured direct
+language-model backend with the same provider, credential and policy checks
+as `model-list` entries. The admitted routes are recorded in the policy
+snapshot under `input_model_routes`, and a resumed session restores them.
+The arguments are read once per invocation, so admission and the typed input
+see the same value, including from a one-shot source such as `/dev/stdin`.
+Resolver output, coordinator dispatch and workset content cannot add models.
+A non-empty resolved value must match the frozen selection for that input
+exactly, in the same order, or the run fails before any task runs.
+
+```yaml
+inputs:
+  pr.review-models:
+    type: array
+    default: []
+    model-routes: true
+    items: {type: string, min-length: 3, max-length: 160}
+```
 
 ## Dependency result view: configuration foundation
 

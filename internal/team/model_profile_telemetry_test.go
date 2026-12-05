@@ -233,7 +233,7 @@ func TestProviderBoundInvocationEmitsModelProfileTelemetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(events) != 1 || events[0].Type != string(EventModelProfileResolved) {
+	if len(events) != 2 || events[0].Type != string(EventModelProfileResolved) || events[1].Type != string(EventProviderInvocationSettled) {
 		t.Fatalf("events = %#v", events)
 	}
 	var persisted modelprofile.TelemetryProjection
@@ -242,6 +242,10 @@ func TestProviderBoundInvocationEmitsModelProfileTelemetry(t *testing.T) {
 	}
 	if persisted.InvocationID != reported.ModelProfile.InvocationID {
 		t.Fatalf("persisted invocation ID = %q, status ID = %q", persisted.InvocationID, reported.ModelProfile.InvocationID)
+	}
+	settlement, err := decodeProviderInvocationSettlement(events[1])
+	if err != nil || settlement.InvocationID != persisted.InvocationID || settlement.Outcome != agent.ProviderInvocationSuccess || settlement.FinishReason != fantasy.FinishReasonStop || settlement.Usage != nil {
+		t.Fatalf("terminal provider event = %+v (%v)", settlement, err)
 	}
 }
 

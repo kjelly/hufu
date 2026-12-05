@@ -720,6 +720,10 @@ type Coordinator struct {
 	// scheduler and backend semaphores consume this immutable state instead of
 	// reading live team/provider configuration.
 	executionPolicy *executionPolicyState
+	// inputModelRoutes holds the operator's model-route input selections. They
+	// come from explicit inputs at construction or from the frozen policy of
+	// the resumed session, and are part of executionPolicy.
+	inputModelRoutes []ExecutionInputModelRouteSnapshot
 	// costManager is the root-owned economic ledger created from executionPolicy.
 	// Extra-model coordinators share this pointer so reservations serialize
 	// across the complete in-process run.
@@ -1441,6 +1445,9 @@ type coordinatorParams struct {
 	OllamaWebTransport      http.RoundTripper // test-only seam; production always uses the default verified transport
 	ProviderBoundaryFactory agent.ProviderBoundaryFactory
 	DeferSemanticRetrieval  bool
+	// RunInputModelAssignments carries the operator's explicit run inputs
+	// so model-route selections are frozen with the execution policy.
+	RunInputModelAssignments []RunInputAssignment
 }
 
 // CoordinatorOption injects trusted construction dependencies. Options cannot
@@ -1776,6 +1783,10 @@ func newScopedCoordinator(params coordinatorParams, services RuntimeServices) (*
 		return nil, err
 	}
 	if err := installRequestAcceptanceInput(session); err != nil {
+		return nil, err
+	}
+	c.inputModelRoutes, err = runInputModelSelections(session.RunInputDefinitions, params.RunInputModelAssignments, session.Config.Name)
+	if err != nil {
 		return nil, err
 	}
 	executionPolicy, err := newExecutionPolicyState(c)
