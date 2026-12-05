@@ -37,7 +37,7 @@ func collectionResponseFrame(raw []byte) ([]byte, bool) {
 		return nil, false
 	}
 	trimmed := bytes.TrimSpace(raw)
-	for _, prefix := range []string{"```json\n", "```json\r\n", "```\n", "```\r\n"} {
+	for _, prefix := range collectionResponseFencePrefixes {
 		candidate, opened := bytes.CutPrefix(trimmed, []byte(prefix))
 		if opened {
 			if bytes.Equal(candidate, []byte("```")) {
@@ -58,7 +58,7 @@ func collectionSourceInspectionJSON(raw string) string {
 	// An interrupted frame can still contain complete claims or credential
 	// fields. Only source inspection and diagnostics use this prefix.
 	trimmed := strings.TrimSpace(raw)
-	for _, prefix := range []string{"```json\n", "```json\r\n", "```\n", "```\r\n"} {
+	for _, prefix := range collectionResponseFencePrefixes {
 		if body, opened := strings.CutPrefix(trimmed, prefix); opened {
 			return strings.TrimSpace(body)
 		}
@@ -66,9 +66,28 @@ func collectionSourceInspectionJSON(raw string) string {
 	return raw
 }
 
+var collectionResponseFencePrefixes = []string{"```json\n", "```json\r\n", "```\n", "```\r\n"}
+
 // A complete object still goes through ordinary schema and source admission,
-// even if the provider reported reaching its limit after writing it.
+// even if the provider reported reaching its limit after writing it. A
+// supported code block that stops before its closing fence is unfinished, even
+// when the enclosed object is complete, because normal parsing rejects it.
 func incompleteCollectionJSON(raw []byte) bool {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" {
+		return true
+	}
+	_, framed := collectionResponseFrame(raw)
+	opened := false
+	for _, prefix := range collectionResponseFencePrefixes {
+		if !framed && strings.HasPrefix(trimmed, prefix) {
+			opened = true
+		}
+		// The response stopped inside its opening fence line.
+		if strings.HasPrefix(prefix, trimmed) {
+			return true
+		}
+	}
 	body := strings.TrimSpace(collectionSourceInspectionJSON(string(raw)))
 	if body == "" {
 		return true
@@ -76,8 +95,23 @@ func incompleteCollectionJSON(raw []byte) bool {
 	if !strings.HasPrefix(body, "{") {
 		return false
 	}
-	_, err := jsontext.NewDecoder(strings.NewReader(body)).ReadValue()
-	return errors.Is(err, io.ErrUnexpectedEOF)
+	decoder := jsontext.NewDecoder(strings.NewReader(body))
+	_, err := decoder.ReadValue()
+	if errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	if err != nil || !opened {
+		return false
+	}
+	// Only the missing or partial closing fence may follow the object. Like the
+	// complete frame, a partial closing fence must start on its own line.
+	tail := body[decoder.InputOffset():]
+	rest := strings.TrimSpace(tail)
+	if rest == "" {
+		return true
+	}
+	separator := tail[:len(tail)-len(rest)]
+	return len(rest) < len("```") && strings.HasPrefix("```", rest) && strings.HasSuffix(separator, "\n")
 }
 
 // The response channel stores rejected arguments verbatim. A malformed outer
