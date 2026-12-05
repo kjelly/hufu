@@ -5,14 +5,23 @@ that ignores it would otherwise hold the evaluation, its staged capture and
 its capture lock forever. The script waits at most the parsed --timeout plus a
 finite grace for the child to time out and clean up on its own, then kills the
 child's process group.
+
+The child runs in its own session, so a SIGTERM or SIGHUP sent to the
+evaluator's process group does not reach it. While `run` collects captures,
+those signals raise Terminated instead, so the child's group is killed, the
+staged capture is removed and the lock is released before the evaluator ends
+by the same signal.
 """
 
 import argparse
 import contextlib
+import functools
 import os
 import re
 import signal
 import subprocess
+import sys
+import threading
 
 # Seconds a child gets past --timeout before its process group is killed.
 SUBPROCESS_GRACE_SEC = 5.0
@@ -87,9 +96,66 @@ def run_bounded(cmd, workdir, timeout):
         try:
             stdout, stderr = proc.communicate(timeout=min(limit, _MAX_WAIT_SEC))
         except subprocess.TimeoutExpired:
-            _kill_group(proc)
             return subprocess.CompletedProcess(cmd, 4, "", timeout_error(limit))
-        except BaseException:
-            _kill_group(proc)
-            raise
+        finally:
+            # Unreaped after a timeout or any exception, Terminated included; an
+            # exception raised in the timeout branch must not skip the kill either.
+            if proc.returncode is None:
+                _kill_group(proc)
     return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+
+
+TERMINATION_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
+
+
+class Terminated(BaseException):
+    """A termination signal arrived while cleanup_on_termination was active."""
+
+    def __init__(self, signum):
+        super().__init__(signum)
+        self.signum = signum
+
+
+def cleanup_on_termination(func):
+    """Decorate func so SIGTERM and SIGHUP raise Terminated while it runs.
+
+    The exception unwinds run_bounded and the capture context managers, which
+    kill the child's group, remove the staged capture and release the lock. A
+    signal the caller already ignores (for example SIGHUP under nohup) stays
+    ignored, and later termination signals are ignored during that cleanup.
+    Python delivers signals only to the main thread, so a call from another
+    thread runs func unchanged.
+    """
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        if threading.current_thread() is not threading.main_thread():
+            return func(*args, **kwargs)
+
+        # Leave ignored signals alone, and handlers set outside Python (None),
+        # which could not be restored afterwards.
+        previous = {sig: old for sig in TERMINATION_SIGNALS
+                    if (old := signal.getsignal(sig)) not in (signal.SIG_IGN, None)}
+
+        def handle(signum, _frame):
+            for sig in previous:
+                signal.signal(sig, signal.SIG_IGN)
+            raise Terminated(signum)
+
+        try:
+            for sig in previous:
+                signal.signal(sig, handle)
+            return func(*args, **kwargs)
+        finally:
+            for sig, old in previous.items():
+                signal.signal(sig, old)
+    return wrapper
+
+
+def exit_with(main):
+    """sys.exit(main()), but end by the received signal after a Terminated cleanup."""
+    try:
+        sys.exit(main())
+    except Terminated as exc:
+        signal.signal(exc.signum, signal.SIG_DFL)
+        os.kill(os.getpid(), exc.signum)
+        sys.exit(128 + exc.signum)

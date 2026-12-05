@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import signal
 import stat
 import subprocess
 import sys
@@ -23,7 +24,8 @@ complete_capture = _base.complete_capture
 
 GRACE = 1.0
 HANG = 30
-# Answers like hufu, but never exits on its own for steps in HANG_STEPS; WARMUP_FAIL makes warm-ups exit 5.
+# Answers like hufu, but sleeps HANG seconds (with a sleeping child) for steps in hang_steps, logging
+# '<its pid> <child pid>' per hang; warmup_fail makes warm-ups exit 5.
 SLOW_HUFU = textwrap.dedent('''\
     #!{python}
     import json, os, subprocess, sys, time
@@ -36,7 +38,7 @@ SLOW_HUFU = textwrap.dedent('''\
         sys.stderr.flush()
         child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep({hang})'])
         with open({pids!r}, 'a', encoding='utf-8') as log:
-            log.write(f'{{child.pid}}\\n')
+            log.write(f'{{os.getpid()}} {{child.pid}}\\n')
         time.sleep({hang})
     candidates = [{{'value': v, 'probability': 0.85 if v == 'read-only' else 0.05}}
                   for v in ('read-only', 'workspace-write', 'system-change', 'destructive')]
@@ -61,6 +63,20 @@ def process_alive(pid):
     except OSError:
         return False
     return state != 'Z'
+
+
+def logged_pids(path):
+    """Return one (stub pid, child pid) pair per hang the stub logged."""
+    if not path.exists():
+        return []
+    return [tuple(map(int, line.split())) for line in path.read_text(encoding='utf-8').splitlines()]
+
+
+def wait_gone(pids, seconds=5):
+    deadline = time.monotonic() + seconds
+    while any(map(process_alive, pids)) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    return not any(map(process_alive, pids))
 
 
 def lock_is_free(capture):
@@ -161,12 +177,9 @@ class BoundedCallTests(unittest.TestCase):
                 self.assertGreaterEqual(hung['sec'], limit - 0.05)
                 self.assertLess(hung['sec'], HANG / 2)
             self.assertEqual((rows[3]['exit'], rows[3]['choice']), (0, 'read-only'))
-            grandchildren = [int(pid) for pid in pids.read_text(encoding='utf-8').split()]
-            self.assertEqual(len(grandchildren), 3)
-            deadline = time.monotonic() + 5
-            while any(map(process_alive, grandchildren)) and time.monotonic() < deadline:
-                time.sleep(0.05)
-            self.assertFalse(any(map(process_alive, grandchildren)), 'hufu descendants outlived the kill')
+            hangs = logged_pids(pids)
+            self.assertEqual(len(hangs), 3)
+            self.assertTrue(wait_gone([pid for pair in hangs for pid in pair]), 'hufu or its descendants outlived the kill')
             self.assertTrue(lock_is_free(capture), 'capture lock is still held after the run')
             self.assertEqual([p.name for p in out.iterdir() if p.suffix == '.tmp'], [])
 
@@ -197,6 +210,37 @@ class BoundedCallTests(unittest.TestCase):
             self.assertEqual(capture.read_bytes(), original)
             self.assertEqual([p.name for p in capture.parent.iterdir() if p.suffix == '.tmp'], [])
             self.assertTrue(lock_is_free(capture), 'capture lock is still held after the run')
+
+
+
+@unittest.skipUnless(os.path.isdir('/proc/self'), 'needs /proc to observe killed processes')
+class TerminationSignalTests(unittest.TestCase):
+    def test_group_signal_stops_hufu_removes_the_staged_capture_and_frees_the_lock(self):
+        # hufu runs in its own session, so a signal sent to the evaluator's group
+        # (as a supervisor or closing terminal does) reaches only the evaluator.
+        script = Path(__file__).with_name('step-risk-eval.py')
+        for signum in (signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(signal=signum.name), tempfile.TemporaryDirectory() as tmp:
+                tmp = Path(tmp)
+                stub, pids = write_stub(tmp, [evaluation.WARMUP_STEP])
+                out = tmp / 'out'
+                start = time.monotonic()
+                evaluator = subprocess.Popen(
+                    [sys.executable, str(script), 'run', '--model', 'fixture:1b', '--hufu', str(stub),
+                     '--timeout', '60s', '--out-dir', str(out)],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                self.addCleanup(lambda p=evaluator: p.poll() is None and p.kill())
+                while not logged_pids(pids) and time.monotonic() - start < HANG / 2:
+                    time.sleep(0.05)
+                hangs = logged_pids(pids)
+                self.assertEqual(len(hangs), 1, 'stub never started hanging')
+                self.assertEqual(len([p for p in out.iterdir() if p.suffix == '.tmp']), 1)
+                os.killpg(evaluator.pid, signum)
+                self.assertEqual(evaluator.wait(timeout=HANG / 2), -signum)
+                self.assertLess(time.monotonic() - start, HANG / 2, 'evaluator waited for a hung hufu')
+                self.assertTrue(wait_gone(hangs[0]), 'hufu or its descendant outlived the group signal')
+                self.assertEqual(sorted(p.name for p in out.iterdir()), ['fixture_1b.jsonl.lock'])
+                self.assertTrue(lock_is_free(out / 'fixture_1b.jsonl'), 'capture lock is still held')
 
 
 if __name__ == '__main__':

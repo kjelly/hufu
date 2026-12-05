@@ -193,6 +193,8 @@ python3 scripts/step-risk-eval.py analyze /tmp/step-risk/*.jsonl --json /tmp/ste
 `run --timeout` 接受 Go duration（預設 `30s`）並原樣傳給 hufu；腳本對暖機與量測呼叫各自最多等待
 `--timeout` 再加 5 秒寬限，讓 hufu 自行逾時與清理。超過上限時腳本會終止該 hufu 的整個程序群組，
 將該筆記為 `exit: 4`，`error` 只存固定的逾時診斷，並繼續收集其餘案例；全部呼叫都沒有有效觀測時，
-沿用既有規則保留原擷取檔。執行結束後即釋放擷取鎖。
+沿用既有規則保留原擷取檔。執行結束後即釋放擷取鎖。hufu 在獨立的 session 執行，送給腳本程序群組的
+SIGTERM 或 SIGHUP 不會直接到達 hufu；`run` 收到這兩個訊號時會先終止 hufu 的程序群組、刪除暫存擷取檔並
+釋放擷取鎖，再以同一訊號結束。
 修改題組後執行
 `python3 -m unittest discover -s scripts -p 'step_risk_eval_test.py'` 檢查格式。
