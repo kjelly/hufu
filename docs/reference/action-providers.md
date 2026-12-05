@@ -470,6 +470,15 @@ access. A network-backed resolver can reject that route while still resolving
 local requests. With `use-coordinator-model: true`, a semantic resolver can
 use the coordinator's selected model when a sidecar model is unavailable.
 
+A resolver can list up to eight other inputs in `context-inputs`. Each must be
+a declared input without its own resolver. The request then carries
+`context_inputs`, an object with the canonical explicit value of each listed
+input, or its default when no value was given. An input with neither is
+omitted. A provider can use these values to reject a cross-input combination
+before it performs external I/O. For example, `hufu-pr` lists
+`pr.publish-review` so its target resolver rejects publication for an action
+other than review before reading the checkout or calling GitHub.
+
 Set `share-with-request: true` to deliver a frozen value as required
 historical evidence to workers named in `delegation.share-request-with`.
 This evidence is inserted into worker context as JSON after CLI prompt

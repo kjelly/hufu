@@ -1,7 +1,9 @@
 # GitHub pull request tasks
 
-`hufu-pr` takes one pull request target and one read-only task. It needs a configured model and `gh` on PATH with access to
-that repository. The target can be outside the project where Hufu is running.
+`hufu-pr` takes one pull request target and one analysis task. It needs a
+configured model and a recent `gh` on PATH with access to the target
+repository. Reviews use `gh pr view --json baseRefOid` and `gh api --slurp`.
+The target can be outside the project where Hufu is running.
 
 ```bash
 hufu run --team hufu-pr --new "Summarize kjelly/hufu#51"
@@ -81,6 +83,28 @@ attributes findings to the models that raised them. A failed pass blocks
 completion. Omit this input to use the regular single-model review. Summaries,
 CI diagnosis and merge-readiness assessments use the regular model selection.
 
+### Publish a code review
+
+Enable publication with `--input pr.publish-review=true` when running `review`.
+The GitHub CLI account must be able to comment on the PR and create issues in
+the repository.
+
+```bash
+hufu run --team hufu-pr --new --input pr.publish-review=true \
+  'Review kjelly/hufu#51'
+```
+
+After every review pass delivers a verified report, Hufu checks the current PR
+state through `gh`. An unmerged PR gets a review summary in its conversation.
+A merged PR gets an issue in the same repository with the original PR link,
+reviewed commit SHAs, findings, and limitations. Re-running under the same
+GitHub account updates its existing Hufu comment or issue for that PR. The run
+returns the publication URL. If GitHub rejects the write or the reviewed head
+has changed, the run reports the failure and the reports remain in Hufu.
+Omit `pr.publish-review` for read-only analysis. Publication applies only to
+`review`; another action with `pr.publish-review=true` fails while Hufu
+resolves the target, before it reads the checkout or calls GitHub.
+
 | Action | Evidence |
 | --- | --- |
 | Summarize | PR title, author description, branch names and GitHub change totals |
@@ -112,7 +136,6 @@ Each report identifies the GitHub base and head SHAs. Multi-request actions
 verify those SHAs again before publishing evidence. Merge readiness describes
 the observed GitHub signals at collection time. The `passed` count includes
 GitHub's successful, skipped, and neutral checks. Cancelled checks count as
-failed and qualify for CI log collection. The team reports its findings in
-Hufu, and GitHub operations are read-only.
+failed and qualify for CI log collection. The team reports its findings in Hufu.
 GitHub's `HAS_HOOKS` state remains `undetermined` when its other signals pass.
 The read-only assessment cannot establish the outcome of a pre-receive hook.

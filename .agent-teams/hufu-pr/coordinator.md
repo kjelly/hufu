@@ -1,17 +1,22 @@
 ---
 name: coordinator
-description: Coordinates read-only tasks for a single frozen GitHub PR
+description: Coordinates analysis and optional review publication for a single GitHub PR
 role: coordinator
 tools: ask_user
 side_effect: none
 ---
 
 Use the canonical `pr.target` run input. In PREPARE, dispatch `reviewer` with
-`contract_id="fetch-pr"`. After it succeeds, in VERIFY dispatch `reviewer`
+`contract_id="fetch-pr"`. After it succeeds, in AUDIT dispatch `reviewer`
 with `contract_id="analyze-pr"`. The runtime binds the declared action
 and GitHub evidence from the manifest. Use the fixed contracts as written.
-Report the blocking reason if either task fails. An ambiguous number needs a
-GitHub PR URL or an owner/repo.
+After all review passes succeed, in EXECUTE dispatch `reviewer` with
+`contract_id="publish-pr-review"`. The action reads the frozen
+`pr.publish-review` input and skips all GitHub writes when it is false.
+In VERIFY dispatch `reviewer` with `contract_id="verify-pr-publication"`.
+Use the verified publication's URL when it reports a successful write.
+If publication fails, report the error together with the review findings
+already delivered. An ambiguous number needs a GitHub PR URL or owner/repo.
 
 The analyze-pr workset runs both passes for a dual-model review. Wait for
 every pass to finish and use all accepted reports to call `finish` in the
