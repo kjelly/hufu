@@ -30,9 +30,12 @@ type resultDistributionSpec struct {
 }
 
 // resultFieldError is one actionable payload error at a JSON Pointer.
+// involves lists every payload location the violated constraint reads, so
+// repair classification can refuse constraints over runtime-owned data.
 type resultFieldError struct {
-	Pointer string
-	Message string
+	Pointer  string
+	Message  string
+	involves []string
 }
 
 // resultFieldErrors carries semantic contract violations that the JSON Schema
@@ -148,7 +151,14 @@ func resultDistributionResolveRef(node *jsonschema.Schema) *jsonschema.Schema {
 func validateResultDistributions(value any, specs []resultDistributionSpec) error {
 	var problems resultFieldErrors
 	for _, spec := range specs {
-		problems = append(problems, spec.validate(value)...)
+		involves := []string{spec.ValuesPointer}
+		if spec.SelectionPointer != "" {
+			involves = append(involves, spec.SelectionPointer)
+		}
+		for _, problem := range spec.validate(value) {
+			problem.involves = involves
+			problems = append(problems, problem)
+		}
 	}
 	if len(problems) == 0 {
 		return nil
@@ -165,13 +175,13 @@ func (spec resultDistributionSpec) validate(document any) []resultFieldError {
 	}
 	if valuesErr != nil {
 		if selectionErr == nil {
-			return []resultFieldError{{spec.SelectionPointer, fmt.Sprintf("a selection requires the distribution at %s", spec.ValuesPointer)}}
+			return []resultFieldError{{Pointer: spec.SelectionPointer, Message: fmt.Sprintf("a selection requires the distribution at %s", spec.ValuesPointer)}}
 		}
 		return nil
 	}
 	members, ok := resolved.(map[string]any)
 	if !ok || len(members) == 0 {
-		return []resultFieldError{{spec.ValuesPointer, "must be a non-empty object of numbers"}}
+		return []resultFieldError{{Pointer: spec.ValuesPointer, Message: "must be a non-empty object of numbers"}}
 	}
 	keys := make([]string, 0, len(members))
 	for key := range members {
@@ -185,7 +195,7 @@ func (spec resultDistributionSpec) validate(document any) []resultFieldError {
 	for _, key := range keys {
 		number, ok := toExactJSONNumber(members[key])
 		if !ok {
-			return []resultFieldError{{spec.ValuesPointer + "/" + escapeJSONPointerToken(key), "must be a number"}}
+			return []resultFieldError{{Pointer: spec.ValuesPointer + "/" + escapeJSONPointerToken(key), Message: "must be a number"}}
 		}
 		numbers[key] = number
 		sum.Add(sum, number)
@@ -198,7 +208,7 @@ func (spec resultDistributionSpec) validate(document any) []resultFieldError {
 	}
 	var problems []resultFieldError
 	if sum.Cmp(spec.total) != 0 {
-		problems = append(problems, resultFieldError{spec.ValuesPointer, fmt.Sprintf(
+		problems = append(problems, resultFieldError{Pointer: spec.ValuesPointer, Message: fmt.Sprintf(
 			"values sum to %s, want exactly %s; adjust the values so they add up to %s",
 			resultDistributionNumber(sum), resultDistributionNumber(spec.total), resultDistributionNumber(spec.total))})
 	}
@@ -208,10 +218,10 @@ func (spec resultDistributionSpec) validate(document any) []resultFieldError {
 	name, ok := selected.(string)
 	number := numbers[name]
 	if !ok || number == nil {
-		return append(problems, resultFieldError{spec.SelectionPointer, fmt.Sprintf("must name a member of %s", spec.ValuesPointer)})
+		return append(problems, resultFieldError{Pointer: spec.SelectionPointer, Message: fmt.Sprintf("must name a member of %s", spec.ValuesPointer)})
 	}
 	if number.Cmp(largest) != 0 {
-		problems = append(problems, resultFieldError{spec.SelectionPointer, fmt.Sprintf(
+		problems = append(problems, resultFieldError{Pointer: spec.SelectionPointer, Message: fmt.Sprintf(
 			"selects %q with %s, below the largest value %s (%s); select a largest member or revise the values",
 			name, resultDistributionNumber(number), resultDistributionNumber(largest), strings.Join(leaders, ", "))})
 	}

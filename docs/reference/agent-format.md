@@ -340,8 +340,9 @@ policy drift。此設定不影響 external proposal、tool transport、sidecar �
 收集失敗的分類以完整 canonical schema 為準，不以 provider 的可攜式 schema
 投影代替。來源、收據、workset 與 runtime 綁定驗證成功後，模型欄位的條件式
 `allOf`／`anyOf`／`oneOf`／`if`／`then`／`else`／`not`、長度或 pattern
-限制不合屬於 `invalid_schema`，可使用剩餘的結果修復回合；runtime-owned
-欄位及涉及它們的父層限制、無效來源或 policy 漂移仍拒絕修復。
+限制不合，以及 `x-hufu-distributions` 的加總或選擇錯誤，屬於 `invalid_schema`，
+可使用剩餘的結果修復回合；runtime-owned 欄位及涉及它們的父層限制或分布宣告、
+無效來源或 policy 漂移仍拒絕修復。
 唯讀恢復評估使用相同分類，因此歷史上被記成 `source_invalid` 的表示方式錯誤，
 在重新驗證原始來源與授權後也可提出有界的結果修復，不重跑工作工具、不重置額度。
 
@@ -824,7 +825,10 @@ runtime 在 canonical schema 驗證後、接受結果前檢查：payload 有該 
 所有成員值須精確加總為 `total`；有選擇欄位時，所選成員的值須等於最大值，
 並列最大時任一成員皆可。分布不存在時不檢查。違規會以
 `/probabilities: values sum to 160, want exactly 100; ...` 這類欄位錯誤退回
-`submit_result`，結果不會被接受，也不會進入最終報告。
+`submit_result`，結果不會被接受，也不會進入最終報告。runtime result transport
+的 collector 與 external proposal 使用同一分類：分布與選擇欄位都由模型提供時，
+欄位錯誤會在 result-only 修復回合交給 worker 修正；宣告讀取任何 runtime-owned
+欄位時則維持 fail-closed。
 
 ### 固定集合與有限選項決策
 
