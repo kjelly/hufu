@@ -60,13 +60,47 @@ func distributionTestSchema(extension string) string {
       "properties": {"a": {"type": "integer"}, "b": {"type": ["integer", "number"]}},
       "additionalProperties": {"type": "number"}
     },
+    "ref_sibling_text": {
+      "$ref": "#/$defs/open_pair",
+      "required": ["label"],
+      "properties": {"label": {"type": "string"}}
+    },
+    "ref_sibling_layers": {
+      "$ref": "#/$defs/open_pair",
+      "properties": {"a": {"minimum": 0}, "c": {"type": "integer"}}
+    },
+    "ref_sibling_narrowed": {
+      "$ref": "#/$defs/mixed_pair",
+      "properties": {"b": {"type": "number"}}
+    },
+    "wrap": {
+      "$ref": "#/$defs/wrapper",
+      "properties": {"shares": {"required": ["label"], "properties": {"label": {"type": "string"}}}}
+    },
+    "wrap_sibling_only": {
+      "$ref": "#/$defs/empty_object",
+      "properties": {"shares": {"type": "object", "properties": {"a": {"type": "number"}, "b": {"type": "number"}}}}
+    },
+    "wrap_additional": {
+      "$ref": "#/$defs/wrapper",
+      "additionalProperties": {"required": ["label"], "properties": {"label": {"type": "string"}}}
+    },
+    "wrap_pattern": {
+      "type": "object",
+      "properties": {"shares": {"type": "object", "properties": {"a": {"type": "number"}, "b": {"type": "number"}}}},
+      "patternProperties": {"^sh": {"properties": {"label": {"type": "string"}}}}
+    },
     "rank": {"type": "integer", "enum": ["a", "b", "c"]},
     "optional_pick": {"type": ["string", "null"], "enum": ["a", "b", "c"]}
   },
   "$defs": {
     "share": {"type": "integer", "minimum": 0, "maximum": 100},
     "pair": {"properties": {"a": {"type": "number"}, "b": {"type": "number"}}},
-    "untyped": {"minimum": 0}
+    "untyped": {"minimum": 0},
+    "wrapper": {"type": "object", "properties": {"shares": {"type": "object", "properties": {"a": {"type": "number"}, "b": {"type": "number"}}}}},
+    "empty_object": {"type": "object"},
+    "open_pair": {"type": "object", "required": ["a", "b"], "properties": {"a": {"type": "number"}, "b": {"type": "number"}}},
+    "mixed_pair": {"type": "object", "properties": {"a": {"type": "number"}, "b": {"type": ["number", "string"]}}}
   },
   "x-hufu-distributions": ` + extension + `
 }`
@@ -94,6 +128,13 @@ func TestResultDistributionsCompile(t *testing.T) {
 		{name: "non-number member", extension: `[{"values_pointer": "/texts", "total": 100}]`, wantErr: `member "b" must allow only numbers`},
 		{name: "non-object type beside $ref", extension: `[{"values_pointer": "/ref_string", "total": 100}]`, wantErr: "must select an object schema"},
 		{name: "non-number type beside member $ref", extension: `[{"values_pointer": "/ref_member", "total": 100}]`, wantErr: `member "b" must allow only numbers`},
+		{name: "required string member beside $ref", extension: `[{"values_pointer": "/ref_sibling_text", "total": 100}]`, wantErr: `member "label" must allow only numbers`},
+		{name: "numeric members across $ref layers", extension: `[{"values_pointer": "/ref_sibling_layers", "total": 100, "selection_pointer": "/pick"}]`},
+		{name: "member narrowed to numbers beside $ref", extension: `[{"values_pointer": "/ref_sibling_narrowed", "total": 100}]`},
+		{name: "string member beside an ancestor $ref", extension: `[{"values_pointer": "/wrap/shares", "total": 100}]`, wantErr: `member "label" must allow only numbers`},
+		{name: "values declared only beside an ancestor $ref", extension: `[{"values_pointer": "/wrap_sibling_only/shares", "total": 100}]`},
+		{name: "string member from an ancestor's additionalProperties", extension: `[{"values_pointer": "/wrap_additional/shares", "total": 100}]`, wantErr: `member "label" must allow only numbers`},
+		{name: "string member from an ancestor's patternProperties", extension: `[{"values_pointer": "/wrap_pattern/shares", "total": 100}]`, wantErr: `member "label" must allow only numbers`},
 		{name: "non-number additional properties", extension: `[{"values_pointer": "/extra_text", "total": 100}]`, wantErr: "additionalProperties must allow only numbers"},
 		{name: "non-number pattern properties", extension: `[{"values_pointer": "/pattern_text", "total": 100}]`, wantErr: "patternProperties"},
 		{name: "numeric additional properties", extension: `[{"values_pointer": "/extra_numbers", "total": 100}]`},

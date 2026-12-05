@@ -89,15 +89,15 @@ func (spec *resultDistributionSpec) compile(schema *jsonschema.Schema, used []st
 		return errors.New("total must be a non-negative number")
 	}
 	spec.total = total
-	valuesNode, err := resultDistributionSchemaNode(schema, spec.ValuesPointer)
+	valuesNodes, err := resultDistributionSchemaNodes(schema, spec.ValuesPointer)
 	if err != nil {
 		return fmt.Errorf("values_pointer: %w", err)
 	}
-	values := resultDistributionResolveRef(valuesNode)
-	if len(values.Properties) < 2 || !resultDistributionTypesWithin(valuesNode, "object") {
+	members := resultDistributionMembers(valuesNodes)
+	if len(members) < 2 || !resultDistributionTypesWithin(valuesNodes, "object") {
 		return fmt.Errorf("values_pointer %q must select an object schema declaring at least two properties", spec.ValuesPointer)
 	}
-	if err := resultDistributionCheckMembers(spec.ValuesPointer, valuesNode, values); err != nil {
+	if err := resultDistributionCheckMembers(spec.ValuesPointer, valuesNodes, members); err != nil {
 		return err
 	}
 	for _, pointer := range used {
@@ -111,39 +111,84 @@ func (spec *resultDistributionSpec) compile(schema *jsonschema.Schema, used []st
 	if resultPointersOverlap(spec.ValuesPointer, spec.SelectionPointer) {
 		return errors.New("selection_pointer must not overlap values_pointer")
 	}
-	selectionNode, err := resultDistributionSchemaNode(schema, spec.SelectionPointer)
+	selectionNodes, err := resultDistributionSchemaNodes(schema, spec.SelectionPointer)
 	if err != nil {
 		return fmt.Errorf("selection_pointer: %w", err)
 	}
-	selection := resultDistributionResolveRef(selectionNode)
-	if selection.Enum == nil || len(selection.Enum.Values) == 0 || !resultDistributionTypesAllow(selectionNode, "string") {
+	enums := resultDistributionEnums(selectionNodes)
+	if len(enums) == 0 || !resultDistributionTypesAllow(selectionNodes, "string") {
 		return fmt.Errorf("selection_pointer %q must select a schema with a string enum", spec.SelectionPointer)
 	}
-	for _, option := range selection.Enum.Values {
-		name, ok := option.(string)
-		if !ok || values.Properties[name] == nil {
-			return fmt.Errorf("selection option %v is not a property of %q", option, spec.ValuesPointer)
+	for _, enum := range enums {
+		for _, option := range enum.Values {
+			name, ok := option.(string)
+			if !ok || members[name] == nil {
+				return fmt.Errorf("selection option %v is not a property of %q", option, spec.ValuesPointer)
+			}
 		}
 	}
 	return nil
 }
 
+// resultDistributionLayers returns every schema that applies to the same
+// instance as nodes: each node and the targets along its $ref chain, since a
+// keyword beside $ref still applies.
+func resultDistributionLayers(nodes []*jsonschema.Schema) []*jsonschema.Schema {
+	var layers []*jsonschema.Schema
+	for _, node := range nodes {
+		for depth := 0; node != nil && depth < 32; depth, node = depth+1, node.Ref {
+			layers = append(layers, node)
+		}
+	}
+	return layers
+}
+
+// resultDistributionEnums returns the non-empty enum keywords that apply to
+// the selection. Each must name only distribution members.
+func resultDistributionEnums(nodes []*jsonschema.Schema) []*jsonschema.Enum {
+	var enums []*jsonschema.Enum
+	for _, layer := range resultDistributionLayers(nodes) {
+		if layer.Enum != nil && len(layer.Enum.Values) > 0 {
+			enums = append(enums, layer.Enum)
+		}
+	}
+	return enums
+}
+
+// resultDistributionMembers collects the named member schemas declared at
+// every layer that applies to the values object. Every layer constrains the
+// same object, so a member's constraints are the conjunction of its schemas.
+func resultDistributionMembers(nodes []*jsonschema.Schema) map[string][]*jsonschema.Schema {
+	members := make(map[string][]*jsonschema.Schema)
+	for _, layer := range resultDistributionLayers(nodes) {
+		for name, member := range layer.Properties {
+			members[name] = append(members[name], member)
+		}
+	}
+	return members
+}
+
 // resultDistributionCheckMembers rejects member schemas that explicitly allow
 // a non-number, whether declared as properties or as additional or pattern
-// properties anywhere along the values node's $ref chain: admission checks
+// properties at any layer that applies to the values object: admission checks
 // every member present in the object.
-func resultDistributionCheckMembers(pointer string, node, resolved *jsonschema.Schema) error {
-	for _, name := range sortedSchemaPropertyNames(resolved) {
-		if !resultDistributionTypesWithin(resolved.Properties[name], "number", "integer") {
+func resultDistributionCheckMembers(pointer string, nodes []*jsonschema.Schema, members map[string][]*jsonschema.Schema) error {
+	names := make([]string, 0, len(members))
+	for name := range members {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if !resultDistributionTypesWithin(members[name], "number", "integer") {
 			return fmt.Errorf("values_pointer %q member %q must allow only numbers", pointer, name)
 		}
 	}
-	for depth := 0; node != nil && depth < 32; depth, node = depth+1, node.Ref {
-		if extra, ok := node.AdditionalProperties.(*jsonschema.Schema); ok && !resultDistributionTypesWithin(extra, "number", "integer") {
+	for _, layer := range resultDistributionLayers(nodes) {
+		if extra, ok := layer.AdditionalProperties.(*jsonschema.Schema); ok && !resultDistributionTypesWithin([]*jsonschema.Schema{extra}, "number", "integer") {
 			return fmt.Errorf("values_pointer %q additionalProperties must allow only numbers", pointer)
 		}
-		for pattern, member := range node.PatternProperties {
-			if !resultDistributionTypesWithin(member, "number", "integer") {
+		for pattern, member := range layer.PatternProperties {
+			if !resultDistributionTypesWithin([]*jsonschema.Schema{member}, "number", "integer") {
 				return fmt.Errorf("values_pointer %q patternProperties %q must allow only numbers", pointer, pattern.String())
 			}
 		}
@@ -151,23 +196,42 @@ func resultDistributionCheckMembers(pointer string, node, resolved *jsonschema.S
 	return nil
 }
 
-// resultDistributionSchemaNode follows directly declared properties (and
-// local $ref) from the root schema to the node a pointer selects. The
-// returned node is not resolved, so callers can still read keywords declared
-// beside its $ref.
-func resultDistributionSchemaNode(root *jsonschema.Schema, pointer string) (*jsonschema.Schema, error) {
+// resultDistributionSchemaNodes follows directly declared properties from
+// the root schema to the location a pointer selects. At each step it reads
+// every layer of the parent (each schema and its local $ref chain, since
+// keywords beside $ref still apply) and keeps every schema that applies to
+// the child: the named property, matching patternProperties and, for a layer
+// with neither, its additionalProperties schema. At least one layer must
+// name the property. The schemas are not resolved: callers walk their $ref
+// chains through resultDistributionLayers.
+func resultDistributionSchemaNodes(root *jsonschema.Schema, pointer string) ([]*jsonschema.Schema, error) {
 	if pointer == "" || validateJSONPointer(pointer) != nil {
 		return nil, fmt.Errorf("%q must be a non-empty JSON Pointer", pointer)
 	}
-	node := root
+	nodes := []*jsonschema.Schema{root}
 	for _, token := range fixedCollectionPointerTokens(pointer) {
-		node = resultDistributionResolveRef(node)
-		if node == nil || node.Properties[token] == nil {
+		var next []*jsonschema.Schema
+		declared := false
+		for _, layer := range resultDistributionLayers(nodes) {
+			matched := false
+			if child := layer.Properties[token]; child != nil {
+				next, declared, matched = append(next, child), true, true
+			}
+			for pattern, child := range layer.PatternProperties {
+				if pattern.MatchString(token) {
+					next, matched = append(next, child), true
+				}
+			}
+			if extra, ok := layer.AdditionalProperties.(*jsonschema.Schema); ok && !matched {
+				next = append(next, extra)
+			}
+		}
+		if !declared {
 			return nil, fmt.Errorf("%q is not a declared schema property path", pointer)
 		}
-		node = node.Properties[token]
+		nodes = next
 	}
-	return node, nil
+	return nodes, nil
 }
 
 // resultDistributionJSONTypes are the JSON Schema type names, with integer
@@ -192,12 +256,22 @@ func resultDistributionEffectiveTypes(node *jsonschema.Schema) []string {
 	return admitted
 }
 
-// resultDistributionTypesWithin reports whether every type a schema node
-// explicitly admits is one of allowed. A node without "type" passes: the
-// extension rejects only declarations whose schema-valid values it would
-// later refuse at admission.
-func resultDistributionTypesWithin(node *jsonschema.Schema, allowed ...string) bool {
-	admitted := resultDistributionEffectiveTypes(node)
+// resultDistributionAdmittedTypes intersects the effective types of nodes.
+func resultDistributionAdmittedTypes(nodes []*jsonschema.Schema) []string {
+	admitted := slices.Clone(resultDistributionJSONTypes)
+	for _, node := range nodes {
+		effective := resultDistributionEffectiveTypes(node)
+		admitted = slices.DeleteFunc(admitted, func(name string) bool { return !slices.Contains(effective, name) })
+	}
+	return admitted
+}
+
+// resultDistributionTypesWithin reports whether every type that all of nodes
+// together explicitly admit (the intersection of their "type" keywords) is
+// one of allowed. Nodes without "type" pass: the extension rejects only
+// declarations whose schema-valid values it would later refuse at admission.
+func resultDistributionTypesWithin(nodes []*jsonschema.Schema, allowed ...string) bool {
+	admitted := resultDistributionAdmittedTypes(nodes)
 	if len(admitted) == len(resultDistributionJSONTypes) {
 		return true
 	}
@@ -209,26 +283,10 @@ func resultDistributionTypesWithin(node *jsonschema.Schema, allowed ...string) b
 	return true
 }
 
-// resultDistributionTypesAllow reports whether a node's explicit "type"
-// keywords, if any, admit want.
-func resultDistributionTypesAllow(node *jsonschema.Schema, want string) bool {
-	return slices.Contains(resultDistributionEffectiveTypes(node), want)
-}
-
-func sortedSchemaPropertyNames(node *jsonschema.Schema) []string {
-	names := make([]string, 0, len(node.Properties))
-	for name := range node.Properties {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
-}
-
-func resultDistributionResolveRef(node *jsonschema.Schema) *jsonschema.Schema {
-	for depth := 0; node != nil && node.Ref != nil && depth < 32; depth++ {
-		node = node.Ref
-	}
-	return node
+// resultDistributionTypesAllow reports whether the explicit "type" keywords
+// of all of nodes, if any, together admit want.
+func resultDistributionTypesAllow(nodes []*jsonschema.Schema, want string) bool {
+	return slices.Contains(resultDistributionAdmittedTypes(nodes), want)
 }
 
 // validateResultDistributions checks every present distribution. Absent
