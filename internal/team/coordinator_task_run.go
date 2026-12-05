@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -550,7 +551,7 @@ func (c *Coordinator) executeTask(parentCtx context.Context, task TaskDef, todoI
 	// be stated. A worker that ends its turn with prose fails the contract, and
 	// the failure is indistinguishable from real non-completion.
 	if !task.PlanFirst || task.PlanID != "" {
-		protocolInstructions = c.resultProtocolInstructions(task, granted)
+		protocolInstructions = c.resultProtocolInstructions(todoID, task, granted)
 		instructions += protocolInstructions
 	}
 	if taskUsesVerbatimTranscript(task) {
@@ -960,7 +961,7 @@ retryLoop:
 		if !task.PlanFirst || task.PlanID != "" {
 			protocolTask := task
 			protocolTask.ResolvedExecutionTarget = attemptTarget
-			attemptInput.AgentInstructions = protocolPrefix + c.resultProtocolInstructions(protocolTask, toolNameSet(resolvedTools.Names)) + protocolSuffix
+			attemptInput.AgentInstructions = protocolPrefix + c.resultProtocolInstructions(todoID, protocolTask, toolNameSet(resolvedTools.Names)) + protocolSuffix
 		}
 		attemptInput.Request = request
 		if attempt > 1 && lastErr != nil && !fallbackRound {
@@ -6057,7 +6058,7 @@ func resultProtocolInstructions(task TaskDef, granted map[string]bool) string {
 // the execution registry. Named LLM providers such as openrouter still run
 // Hufu's local submit_result protocol; only an agent-kind backend such as the
 // Codex app-server consumes the external WorkerResultProposal protocol.
-func (c *Coordinator) resultProtocolInstructions(task TaskDef, granted map[string]bool) string {
+func (c *Coordinator) resultProtocolInstructions(todoID string, task TaskDef, granted map[string]bool) string {
 	backendKind := execution.BackendKindLLM
 	if c != nil && !task.ResolvedExecutionTarget.IsZero() {
 		if backend, err := c.ExecutionRegistry().ResolveBackend(task.ResolvedExecutionTarget.Backend); err == nil {
@@ -6065,12 +6066,8 @@ func (c *Coordinator) resultProtocolInstructions(task TaskDef, granted map[strin
 		}
 	}
 	var compiled *CompiledResultContract
-	var fields []string
 	if task.ResultContract != nil {
 		compiled, _ = c.compiledResultContract(task.ResultContract)
-		if compiled != nil {
-			fields = compiled.submissionFields
-		}
 	}
 	if c != nil && task.Execution.RequiresResult && backendKind == execution.BackendKindLLM {
 		if def, _, err := c.AgentPool().ResolveAgentName(task.Agent); err == nil {
@@ -6079,7 +6076,19 @@ func (c *Coordinator) resultProtocolInstructions(task TaskDef, granted map[strin
 			}
 		}
 	}
-	instructions := resultProtocolInstructionsForSubmission(task, granted, backendKind, fields, compiled)
+	var submissionInfo fantasy.ToolInfo
+	if task.Execution.RequiresResult && granted[submitResultToolName] && !taskUsesExternalResultProtocol(task, backendKind) {
+		if c.todoItemByID(todoID) != nil {
+			submissionInfo = localResultSubmissionInfo(c, todoID)
+		} else {
+			contract := taskResultSubmissionContractForTask(task)
+			if task.ResultContract != nil {
+				contract.bindStructuredResult(task.ResultContract, compiled, providerVisibleResultPayloadSchema(*task.ResultContract, compiled))
+			}
+			submissionInfo = modelFacingSubmitResultInfo(contract, compiled)
+		}
+	}
+	instructions := resultProtocolInstructionsForSubmission(task, granted, backendKind, compiled, submissionInfo)
 	if instructions == "" || task.ResultContract == nil {
 		return instructions
 	}
@@ -6087,11 +6096,10 @@ func (c *Coordinator) resultProtocolInstructions(task TaskDef, granted map[strin
 }
 
 func resultProtocolInstructionsForBackendKind(task TaskDef, granted map[string]bool, backendKind execution.BackendKind) string {
-	return resultProtocolInstructionsForSubmission(task, granted, backendKind, nil, nil)
+	return resultProtocolInstructionsForSubmission(task, granted, backendKind, nil, submitResultToolInfo(taskResultSubmissionContractForTask(task)))
 }
 
-func resultProtocolInstructionsForSubmission(task TaskDef, granted map[string]bool, backendKind execution.BackendKind, submissionFields []string, compiled *CompiledResultContract) string {
-	runtimeOwnedReads := runtimeOwnsFilesRead(compiled)
+func resultProtocolInstructionsForSubmission(task TaskDef, granted map[string]bool, backendKind execution.BackendKind, compiled *CompiledResultContract, info fantasy.ToolInfo) string {
 	if !task.Execution.RequiresResult {
 		return ""
 	}
@@ -6111,45 +6119,45 @@ func resultProtocolInstructionsForSubmission(task TaskDef, granted map[string]bo
 	if hasRuntimeCompletion(compiled) {
 		b.WriteString("- Omit outer status and summary for completed work. Supply them only for an unsuccessful outcome, with the concrete reason.\n")
 	} else {
-		b.WriteString("- Set `status` truthfully: use `success` when the goal is fully met without a known target limitation; use `completed_with_gaps` when the assigned work is complete but it discovered a target limitation, and record that limitation in findings/risks/open questions; otherwise use `partial`, `failed`, or `blocked`. A truthful `partial` is far more useful than an optimistic completion claim.\n")
+		b.WriteString("- Set `status` truthfully: use `success` when the goal is fully met without a known target limitation; use `completed_with_gaps` when the assigned work is complete with a known limitation; otherwise use `partial`, `failed`, or `blocked`. A truthful `partial` is far more useful than an optimistic completion claim.\n")
 	}
-	if len(submissionFields) == 0 && !hasRuntimeCompletion(compiled) {
+	if _, hasPayload := info.Parameters["structured_payload"]; hasPayload {
+		b.WriteString("- Put domain data in `structured_payload` using its declared fields. Use the outer fields for the result envelope.\n")
+	} else {
 		b.WriteString("- Put the facts a later agent needs into `summary`, `details`, `findings`, and `decisions`. Use `details` for the complete textual plan, analysis, review, or handoff; do not create a report file merely to make that content available.\n")
 		b.WriteString("- `open_questions` accepts strings, or structured objects with required string `question` and optional string `context` and `detail`; do not send arbitrary object shapes.\n")
-	} else {
-		b.WriteString("- Put domain findings only in structured_payload. Use only the fields advertised by this task's submit_result schema.\n")
+		b.WriteString("- For `completed_with_gaps`, record the known limitation in findings, risks, or open questions as appropriate.\n")
 	}
 	contract := taskResultSubmissionContractForTask(task)
-	contract.RuntimeOwnedFilesRead = runtimeOwnedReads
-	contract.runtimeCompletion = hasRuntimeCompletion(compiled)
-	info := submitResultToolInfo(contract)
-	if len(submissionFields) > 0 {
-		info.Parameters["structured_payload"] = map[string]any{"type": "object"}
-		if task.ResultContract != nil && task.ResultContract.RequireStructured {
-			info.Required = append(info.Required, "structured_payload")
+	if !hasRuntimeCompletion(compiled) {
+		for _, assertion := range contract.SubmissionTaskResultAssertions {
+			if assertion.Pointer != "/status" || assertion.Op != "equals_by_items" {
+				continue
+			}
+			if projection, err := decodeTaskResultItemsProjection(assertion.Value); err == nil {
+				fmt.Fprintf(b, "- For completed work, use status %q when the array at canonical result path %q is empty and %q when it has items. Preserve every item in the array.\n", *projection.Empty, projection.Pointer, *projection.NonEmpty)
+			}
 		}
-		info = projectResultSubmissionFields(info, submissionFields)
 	}
-	fields := make([]string, 0, len(info.Parameters))
-	for field := range info.Parameters {
-		fields = append(fields, field)
-	}
-	slices.Sort(fields)
+	fields := slices.Sorted(maps.Keys(info.Parameters))
 	fmt.Fprintf(b, "- Legal top-level submit_result fields for this task: `%s`. The runtime rejects fields outside this list.\n", strings.Join(fields, "`, `"))
 	if len(info.Required) > 0 {
 		required := append([]string(nil), info.Required...)
 		slices.Sort(required)
 		fmt.Fprintf(b, "- Required submit_result fields for this task: `%s`.\n", strings.Join(required, "`, `"))
 	}
-	fmt.Fprintf(b, "- Schema-valid submit_result payload example: `%s`.\n", compactToolExampleJSON(info))
+	example := compactToolExampleJSON(info)
+	if len(example) <= maxToolRepairExampleBytes && validateToolArguments(example, info) == nil {
+		fmt.Fprintf(b, "- Schema-valid submit_result payload example: `%s`.\n", example)
+	}
 	if contract.InvariantVerification != "" {
-		b.WriteString("- In that example, replace the placeholder `invariant_id` value with each exact invariant ID injected into this task.\n")
+		b.WriteString("- Use each exact invariant ID injected into this task as its `invariant_id` value.\n")
 	}
-	if contract.FilesReadMinItems > 0 && !runtimeOwnedReads {
-		fmt.Fprintf(b, "- A successful result must include `files_read` with at least %d object(s), each containing a non-empty `path`; use `files_read`, not evidence, for observed inputs.\n", contract.FilesReadMinItems)
+	if _, acceptsFilesRead := info.Parameters["files_read"]; contract.FilesReadMinItems > 0 && acceptsFilesRead {
+		fmt.Fprintf(b, "- A successful result must include `files_read` with at least %d object(s), each containing a non-empty `path`.\n", contract.FilesReadMinItems)
 	}
-	if !contract.AllowEvidence {
-		b.WriteString("- `evidence` is not a legal field for this task. Do not submit it; use the documented `files_read` entries instead.\n")
+	if _, acceptsEvidence := info.Parameters["evidence"]; !acceptsEvidence {
+		b.WriteString("- `evidence` is not a legal field for this task at the top level. Use the field paths declared by the schema.\n")
 	}
 	if contract.InvariantVerification != "" {
 		writeInvariantAssessmentProtocol(b, false)

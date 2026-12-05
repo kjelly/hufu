@@ -271,7 +271,7 @@ func (c *Coordinator) directAgentWorkflowPrompt(task string, agentDef *agent.Age
 	}
 	prompt += c.sharedKnowledgeInstructions(granted)
 	if granted["submit_result"] {
-		prompt += c.resultProtocolInstructions(syntheticTask, granted)
+		prompt += c.resultProtocolInstructions(todoID, syntheticTask, granted)
 	}
 	prompt += toolUsageNotes(granted)
 	if c.phaseWorkflow != nil && c.phaseWorkflow.Enabled() {
@@ -715,7 +715,7 @@ func (c *Coordinator) runDirectAgent(ctx context.Context, agentName string, task
 	syntheticTask := TaskDef{Agent: resolvedName, Goal: task, Execution: ExecutionContract{RequiresResult: true}}
 	instructions := c.sharedKnowledgeInstructions(granted)
 	if granted["submit_result"] {
-		instructions += c.resultProtocolInstructions(syntheticTask, granted)
+		instructions += c.resultProtocolInstructions(todoID, syntheticTask, granted)
 	}
 	instructions += toolUsageNotes(granted)
 	skillContext, skillErr := c.buildSkillContextItems(agentDef, resolvedName, task, todoID, granted)

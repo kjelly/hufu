@@ -123,7 +123,7 @@ func TestRenderPublishedReviewPreservesFindings(t *testing.T) {
 	}
 	scope := prScope{URL: "https://github.com/octo/project/pull/42", BaseSHA: strings.Repeat("b", 40), HeadSHA: strings.Repeat("a", 40)}
 	models := []string{"ollama/first", "ollama/second"}
-	got := renderReview(scope, models, map[string]reviewReport{models[0]: first, models[1]: {Report: "Reviewed another path."}})
+	got := renderReview(scope, models, map[string][]reviewReport{models[0]: {first}, models[1]: {{Report: "Reviewed another path."}}})
 	for _, text := range []string{scope.URL, scope.HeadSHA, scope.BaseSHA, "### ollama/first", "### ollama/second", "old.go:12 (old)", "Empty input skips the fallback.", "patch:old.go", "No logs", "Reviewed another path."} {
 		if !strings.Contains(got, text) {
 			t.Errorf("published review missing %q", text)
@@ -214,6 +214,64 @@ func TestVerifiedReviewReportsRequiresEveryDeliveredPass(t *testing.T) {
 			}
 			if err != nil || len(reports) != tc.wantReports {
 				t.Fatalf("reports = %d, %v, want %d", len(reports), err, tc.wantReports)
+			}
+		})
+	}
+}
+
+func TestVerifiedReviewReportsRequiresEveryEvidencePart(t *testing.T) {
+	t.Parallel()
+	pr := target{Action: operationReview, Repository: "octo/project", Number: 42}
+	models := []string{"ollama/first", "ollama/second"}
+	for _, tc := range []struct {
+		name, secondPart string
+		drop             bool
+		wantError        bool
+	}{
+		{name: "complete matrix", secondPart: "2 of 2"},
+		{name: "duplicate part", secondPart: "1 of 2", wantError: true},
+		{name: "wrong part", secondPart: "3 of 2", wantError: true},
+		{name: "missing part", secondPart: "2 of 2", drop: true, wantError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sources := reviewSources(t, pr, models)
+			sources[0].Result.Outputs.ReviewParts = new(2)
+			late := reviewSources(t, pr, models)[1:]
+			for i, source := range late {
+				first := &sources[i+1]
+				first.Workset.Bindings["evidence_part"] = "1 of 2"
+				first.Result.Payload.Value.Status = ""
+				source.Workset.Bindings["evidence_part"] = tc.secondPart
+				source.Result.Payload.Value.Status = ""
+				source.Result.Payload.Value.Report = "Later " + source.Result.Payload.Value.Report
+				source.Result.Payload.Value.Limitations = []string{"Missing upstream tests"}
+				if !tc.drop || i == 0 {
+					sources = append(sources, source)
+				}
+			}
+			// The order of action sources need not match the workset.
+			slices.Reverse(sources)
+			scope, modelOrder, reports, err := verifiedReviewReports(pr, sources)
+			if tc.wantError {
+				if err == nil {
+					t.Fatal("incomplete workset was eligible for publication")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := renderReview(scope, modelOrder, reports)
+			for _, model := range models {
+				first := strings.Index(body, "    Report from "+model)
+				second := strings.Index(body, "    Later Report from "+model)
+				if first < 0 || second <= first {
+					t.Errorf("parts for %s are absent or out of order", model)
+				}
+			}
+			if strings.Count(body, "Missing upstream tests") != len(models) {
+				t.Error("publication dropped a report limitation")
 			}
 		})
 	}

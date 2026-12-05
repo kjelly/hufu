@@ -87,6 +87,10 @@ esac
 				writeResumeWorksetTurn(t, w, "agent", `{"tasks":[{"agent":"reviewer","goal":"Fetch the frozen scope","contract_id":"fetch-pr"}]}`)
 			case 2:
 				writeResumeWorksetTurn(t, w, "agent", `{"tasks":[{"agent":"reviewer","goal":"Review the assigned part","contract_id":"analyze-pr"}]}`)
+			case 3:
+				writeResumeWorksetTurn(t, w, "agent", `{"tasks":[{"agent":"reviewer","goal":"Apply the frozen publication choice","contract_id":"publish-pr-review"}]}`)
+			case 4:
+				writeResumeWorksetTurn(t, w, "agent", `{"tasks":[{"agent":"reviewer","goal":"Verify the publication outcome","contract_id":"verify-pr-publication"}]}`)
 			default:
 				http.Error(w, "provider failed after verification", http.StatusBadRequest)
 			}

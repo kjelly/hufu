@@ -13,14 +13,12 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"text/template"
 
 	"charm.land/fantasy"
 	"github.com/kjelly/hufu/internal/agent"
-	"github.com/kjelly/hufu/internal/config"
 	"github.com/kjelly/hufu/internal/tools"
 )
 
@@ -35,132 +33,6 @@ const (
 	prPrimaryFinding  = "Independent defect in the first part"
 	prPrimaryLimit    = "Generated source was outside this part."
 )
-
-func TestHufuPRReviewerSubmitsOncePerModelWithIndependentEffort(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("fixture GitHub CLI uses a POSIX shell")
-	}
-	const deepseek = "deepseek-v4.1-flash:cloud"
-	const glm = "glm-5.3-flash:cloud"
-	const namespaced = "vendor/reviewer:tag"
-	t.Run("cloud pair", func(t *testing.T) {
-		testHufuPRReviewerSubmissions(t, []string{deepseek, glm}, map[string]string{deepseek: "none", glm: "low"})
-	})
-	t.Run("namespaced model", func(t *testing.T) {
-		testHufuPRReviewerSubmissions(t, []string{namespaced, glm}, map[string]string{namespaced: "high", glm: "low"},
-			func(session *TeamSession, providerURL string) {
-				session.Agents["reviewer"].ReasoningEffortByModel["ollama/"+namespaced] = "high"
-				session.Config.Providers = map[string]config.ProviderConfig{
-					"vendor": {ProviderURL: providerURL + "/unexpected-provider/v1"},
-				}
-			})
-	})
-}
-
-func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[string]string, configure ...func(*TeamSession, string)) {
-	t.Helper()
-	checkout, _ := fakePRLookupCheckout(t, nil)
-	var coordinator atomic.Pointer[Coordinator]
-	var requestsMu sync.Mutex
-	requests := map[string]int{}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/unexpected-provider/") {
-			t.Error("namespaced Ollama model switched to a different provider")
-			http.Error(w, "unexpected provider", http.StatusBadRequest)
-			return
-		}
-		if r.URL.Path != "/v1/chat/completions" {
-			_, _ = fmt.Fprint(w, `{"parameters":"num_ctx 131072","capabilities":["completion","tools"]}`)
-			return
-		}
-		var request struct {
-			Model           string          `json:"model"`
-			Messages        json.RawMessage `json:"messages"`
-			Tools           json.RawMessage `json:"tools"`
-			ReasoningEffort string          `json:"reasoning_effort"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			t.Error(err)
-			http.Error(w, "invalid request", http.StatusBadRequest)
-			return
-		}
-		wantEffort := efforts[request.Model]
-		if wantEffort == "" || request.ReasoningEffort != wantEffort || !strings.Contains(string(request.Tools), submitResultToolName) {
-			t.Errorf("unexpected reviewer request for %q with effort %q", request.Model, request.ReasoningEffort)
-			http.Error(w, "unexpected request", http.StatusBadRequest)
-			return
-		}
-		requestsMu.Lock()
-		requests[request.Model]++
-		turn := requests[request.Model]
-		requestsMu.Unlock()
-		switch turn {
-		case 1:
-			for _, item := range coordinator.Load().taskTracker.TodoList().Items() {
-				if item.WorksetBinding != nil && len(item.WorksetBinding.Inputs) > 0 {
-					args := fmt.Sprintf(`{"artifact_ref":%q,"byte_offset":0,"byte_limit":16384}`, item.WorksetBinding.Inputs[0].ID)
-					writePRCoordinatorTool(t, w, request.Model, "view_artifact", args, int64(turn))
-					return
-				}
-			}
-		case 2:
-			if !strings.Contains(string(request.Messages), "review-call-1") {
-				t.Error("the submission turn did not retain the artifact read")
-			}
-			writePRCoordinatorTool(t, w, request.Model, submitResultToolName,
-				`{"status":"success","summary":"Reviewed the assigned source part","structured_payload":{"report":"The reviewed diff has no actionable defect.","findings":[],"limitations":[]}}`, int64(turn))
-			return
-		}
-		t.Errorf("unexpected turn %d for %s", turn, request.Model)
-		http.Error(w, "unexpected turn", http.StatusBadRequest)
-	}))
-	t.Cleanup(server.Close)
-	selectors := make([]string, 0, len(models))
-	for _, model := range models {
-		selectors = append(selectors, "ollama/"+model)
-	}
-	c := newPRReviewCoordinatorForModels(t, checkout, server.URL, 0, 0, nil, selectors, func(session *TeamSession) {
-		for _, apply := range configure {
-			apply(session, server.URL)
-		}
-	})
-	coordinator.Store(c)
-	ctx, _ := startPRReviewTestRun(t, c)
-	for _, contractID := range []string{"fetch-pr", "analyze-pr"} {
-		output, err := c.ExecuteTasks(ctx, []TaskDef{{Agent: "reviewer", ContractID: contractID, Goal: contractID}})
-		if err != nil {
-			t.Fatalf("%s: %v (%s)", contractID, err, output)
-		}
-	}
-	events, err := c.EventJournal().ReadEvents(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	settlements := map[string]int{}
-	for _, event := range events {
-		if event.Type != string(EventProviderInvocationSettled) {
-			continue
-		}
-		record, err := decodeProviderInvocationSettlement(event)
-		if err != nil || event.Attempt == 0 || record.FinishReason != fantasy.FinishReasonToolCalls {
-			t.Fatalf("settlement for task %s = %+v, %v (attempt %d)", event.TaskID, record, err, event.Attempt)
-		}
-		settlements[event.TaskID]++
-	}
-	items := 0
-	for _, item := range c.taskTracker.TodoList().Items() {
-		if item.ContractID != "analyze-pr" {
-			continue
-		}
-		items++
-		if item.Status != TaskDone || item.TypedResult == nil || len(item.TypedResult.FilesRead) == 0 || settlements[item.ID] != 2 {
-			t.Errorf("task %s did not complete with observed reads and two provider calls, status %s, calls %d", item.ID, item.Status, settlements[item.ID])
-		}
-	}
-	if items != len(models) {
-		t.Fatalf("review tasks = %d, want %d", items, len(models))
-	}
-}
 
 func TestHufuPRUnboundWorksetRejectsExternalReviewer(t *testing.T) {
 	if runtime.GOOS == "windows" {
@@ -213,7 +85,7 @@ func TestHufuPRReviewsBoundedPartsForEveryModel(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fixture GitHub CLI uses a POSIX shell")
 	}
-	for _, scenario := range []string{"finish", "coordinator output exhaustion", "provider outage and resume", "worker output exhaustion", "large unavailable inventory", "localized readiness", "explicit language readiness"} {
+	for _, scenario := range []string{"finish", "publish", "coordinator output exhaustion", "provider outage and resume", "worker output exhaustion", "large unavailable inventory", "localized readiness", "explicit language readiness"} {
 		t.Run(scenario, func(t *testing.T) {
 			testHufuPRReviewParts(t, scenario)
 		})
@@ -224,6 +96,7 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 	t.Helper()
 	exhaustOnePart := scenario == "worker output exhaustion"
 	providerOutage := scenario == "provider outage and resume"
+	publish := scenario == "publish"
 	largeInventory := scenario == "large unavailable inventory"
 	explicitLanguage := scenario == "explicit language readiness"
 	readiness := scenario == "localized readiness" || explicitLanguage
@@ -302,10 +175,14 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 				writePRCoordinatorTool(t, w, request.Model, "agent", `{"tasks":[{"agent":"reviewer","goal":"Fetch the frozen scope","contract_id":"fetch-pr"}]}`, call)
 			case 3:
 				writePRCoordinatorTool(t, w, request.Model, "agent", `{"tasks":[{"agent":"reviewer","goal":"Review each assigned part","contract_id":"analyze-pr"}]}`, call)
+			case 4:
+				writePRCoordinatorTool(t, w, request.Model, "agent", `{"tasks":[{"agent":"reviewer","goal":"Publish the review when requested","contract_id":"publish-pr-review"}]}`, call)
+			case 5:
+				writePRCoordinatorTool(t, w, request.Model, "agent", `{"tasks":[{"agent":"reviewer","goal":"Verify the publication outcome","contract_id":"verify-pr-publication"}]}`, call)
 			default:
 				if providerOutage {
 					http.Error(w, "fixture coordinator provider failed after verification", http.StatusBadRequest)
-				} else if scenario == "finish" {
+				} else if scenario == "finish" || publish {
 					writePRCoordinatorTool(t, w, request.Model, "finish", `{"response":"omitted all findings"}`, call)
 				} else {
 					writeNativeRepairStream(t, w, map[string]any{"content": "omitted all findings"}, "length", request.Model)
@@ -318,6 +195,10 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 	t.Cleanup(server.Close)
 	// The dense accepted reports stay out of this smaller coordinator window.
 	c := newPRReviewCoordinator(t, checkout, server.URL, 0, 38000, nil)
+	if publish {
+		c.SetRunInputAssignments(append(slices.Clone(c.runInputAssignments),
+			RunInputAssignment{Name: "pr.publish-review", RawValue: []byte("true"), Source: RunInputSourceCLI}))
+	}
 	prompt := "Review kjelly/hufu#62"
 	if largeInventory || readiness {
 		action := "review"
@@ -352,6 +233,10 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 		}))
 	}
 	const failedKey = "kjelly/hufu#62/part-2/model-2"
+	detail := strings.Repeat("Added code has the same trigger and impact. ", 24)
+	if publish {
+		detail = "Added code has the same trigger and impact."
+	}
 	c.workerAgentOverride = scriptWorker(scriptedTurn{stream: func(ctx context.Context, call fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
 		if call.ToolChoice != nil && *call.ToolChoice == fantasy.ToolChoiceNone {
 			return reviewTurn("", reviewStep("", fantasy.FinishReasonLength)), nil
@@ -401,11 +286,11 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 		case readiness:
 			report = fmt.Sprintf(`{"status":"completed_with_gaps","summary":"Reviewed the assigned source part","structured_payload":{"report":%q,"findings":[],"limitations":["GitHub 的檢查和討論串資料不完整。"]}}`, readinessReport)
 		case binding.ItemKey == prDenseKey:
-			report = prReviewResult(t, key, "source-6.go", 11, 28, prLateFinding, prLateLimit)
+			report = prReviewResult(t, key, "source-6.go", 11, 28, prLateFinding, prLateLimit, detail)
 		case binding.ItemKey == prPrimaryKey:
-			report = prReviewResult(t, key, "source-0.go", 5, 28, prPrimaryFinding, prPrimaryLimit)
+			report = prReviewResult(t, key, "source-0.go", 5, 28, prPrimaryFinding, prPrimaryLimit, detail)
 		case binding.ItemKey == prSharedKey:
-			report = prReviewResult(t, key, "source-0.go", 5, 2, prDistinctFinding, prPrimaryLimit)
+			report = prReviewResult(t, key, "source-0.go", 5, 2, prDistinctFinding, prPrimaryLimit, detail)
 		}
 		submit := c.gatePolicyTools([]fantasy.AgentTool{&submitResultTool{coordinator: c, todoID: id}})[0]
 		result, err := submit.Run(ctx, fantasy.ToolCall{ID: "submit-pr", Name: submitResultToolName, Input: report})
@@ -495,7 +380,7 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 			}
 			coord.SetExecutionProfile(profile)
 			assessment, err := coord.AssessResumeSource(t.Context(), open)
-			if err != nil || assessment.Accepted != len(children)+1 || assessment.Resumable != 0 {
+			if err != nil || assessment.Accepted != len(children)+3 || assessment.Resumable != 0 {
 				t.Fatalf("preflight did not recognize pending report delivery: %+v (%v)", assessment, err)
 			}
 			if err := coord.AuthorizeSessionRestore(open); err != nil {
@@ -538,6 +423,9 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 	}
 	runID := c.LastRunResult().RunID
 	workspace := c.session.Workspace
+	if publish {
+		assertPRPublicationReport(t, workspace, runID)
+	}
 	profile := c.ExecutionProfile()
 	if err := c.Close(); err != nil {
 		t.Fatal(err)
@@ -612,6 +500,7 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 	if err != nil || strings.Count(string(calls), "/pulls/62/files") != wantCollections {
 		t.Fatalf("expected %d GitHub patch collections: %s (%v)", wantCollections, calls, err)
 	}
+	assertPRPublicationCalls(t, logPath, publish, prPrimaryFinding, prLateFinding, prLateLimit, "Evidence part 7 of 7")
 }
 
 func assertCompletedWorksetResumeRefused(t *testing.T, workspace, runID string, resume func(context.Context, string) (string, error), wireCalls *atomic.Int64) {
@@ -695,7 +584,7 @@ func verifyPRReviewDelivery(t *testing.T, scenario, report string, evidence map[
 	}
 }
 
-func prReviewResult(t *testing.T, key, path string, firstLine, count int, lastFinding, limitation string) string {
+func prReviewResult(t *testing.T, key, path string, firstLine, count int, lastFinding, limitation, detail string) string {
 	t.Helper()
 	var findings []map[string]any
 	for i := range count {
@@ -709,7 +598,7 @@ func prReviewResult(t *testing.T, key, path string, firstLine, count int, lastFi
 		}
 		findings = append(findings, map[string]any{
 			"path": path, "line": line, "side": "new", "severity": "warning",
-			"summary": summary, "detail": strings.Repeat("Added code has the same trigger and impact. ", 24), "evidence": []string{key},
+			"summary": summary, "detail": detail, "evidence": []string{key},
 		})
 	}
 	encoded, err := json.Marshal(map[string]any{

@@ -48,6 +48,7 @@ type publicationSource struct {
 	Result struct {
 		Outputs struct {
 			Scope       prScope      `json:"scope"`
+			ReviewParts *int         `json:"review_parts"`
 			Publication *publication `json:"publication"`
 		} `json:"runtime_outputs"`
 		Payload struct {
@@ -89,7 +90,7 @@ func verifiedPublicationSource(sources []publicationSource, contract string) (pu
 	return *selected, nil
 }
 
-func verifiedReviewReports(pr target, sources []publicationSource) (prScope, []string, map[string]reviewReport, error) {
+func verifiedReviewReports(pr target, sources []publicationSource) (prScope, []string, map[string][]reviewReport, error) {
 	source, err := verifiedPublicationSource(sources, "fetch-pr")
 	if err != nil {
 		return prScope{}, nil, nil, err
@@ -109,30 +110,51 @@ func verifiedReviewReports(pr target, sources []publicationSource) (prScope, []s
 	if len(models) == 0 {
 		models = []string{""}
 	}
-	reports := make(map[string]reviewReport)
+	partCount := 1
+	legacy := source.Result.Outputs.ReviewParts == nil
+	if !legacy {
+		partCount = *source.Result.Outputs.ReviewParts
+		if partCount < 1 || partCount > maxReviewParts {
+			return prScope{}, nil, nil, fmt.Errorf("invalid verified PR review part count %d", partCount)
+		}
+	}
+	type pass struct{ model, part string }
+	passes := make(map[pass]reviewReport)
 	worksetID := ""
 	for _, source := range sources {
 		if source.ContractID != "analyze-pr" {
 			continue
 		}
 		report := source.Result.Payload.Value
+		delivered := report.Status == "delivered" || (!legacy && report.Status == "")
 		if !source.VerifiedResult || source.Workset == nil || source.Workset.ID == "" ||
-			(worksetID != "" && source.Workset.ID != worksetID) || report.Status != "delivered" || strings.TrimSpace(report.Report) == "" ||
+			(worksetID != "" && source.Workset.ID != worksetID) || !delivered || strings.TrimSpace(report.Report) == "" ||
 			report.Scope.RequestedHash != scope.RequestedHash || report.Scope.ReviewModelsHash != scope.ReviewModelsHash ||
-			report.Scope.PublishHash != scope.PublishHash ||
+			report.Scope.PublishHash != scope.PublishHash || report.Scope.RequestedLanguageHash != scope.RequestedLanguageHash ||
 			report.Scope.URL != scope.URL || report.Scope.BaseSHA != scope.BaseSHA || report.Scope.HeadSHA != scope.HeadSHA {
 			return prScope{}, nil, nil, fmt.Errorf("publication requires verified reports for the same PR snapshot")
 		}
 		worksetID = source.Workset.ID
-		model := source.Workset.Bindings["review_model"]
-		if _, duplicate := reports[model]; duplicate {
+		key := pass{source.Workset.Bindings["review_model"], source.Workset.Bindings["evidence_part"]}
+		if legacy && key.part == "" {
+			key.part = "1 of 1"
+		}
+		if _, duplicate := passes[key]; duplicate {
 			return prScope{}, nil, nil, fmt.Errorf("multiple reports for one PR review pass")
 		}
-		reports[model] = report
+		passes[key] = report
 	}
+	if len(passes) != len(models)*partCount {
+		return prScope{}, nil, nil, fmt.Errorf("publication requires all verified PR review passes")
+	}
+	reports := make(map[string][]reviewReport, len(models))
 	for _, model := range models {
-		if _, found := reports[model]; !found || len(reports) != len(models) {
-			return prScope{}, nil, nil, fmt.Errorf("publication requires all verified PR review passes")
+		for index := 1; index <= partCount; index++ {
+			report, found := passes[pass{model, fmt.Sprintf("%d of %d", index, partCount)}]
+			if !found {
+				return prScope{}, nil, nil, fmt.Errorf("publication requires all verified PR review passes")
+			}
+			reports[model] = append(reports[model], report)
 		}
 	}
 	return scope, models, reports, nil
@@ -185,31 +207,39 @@ func verifiedPublication(pr target, sources []publicationSource, enabled bool) (
 	return published, nil
 }
 
-func renderReview(scope prScope, models []string, reports map[string]reviewReport) string {
+func renderReview(scope prScope, models []string, reports map[string][]reviewReport) string {
 	var body strings.Builder
 	fmt.Fprintf(&body, "## Code review\n\nSource PR: %s\n\nReviewed head: `%s`  \nReviewed base: `%s`\n", scope.URL, scope.HeadSHA, scope.BaseSHA)
 	for _, model := range models {
-		report := reports[model]
 		if model != "" {
 			fmt.Fprintf(&body, "\n### %s\n", model)
 		}
-		var details strings.Builder
-		details.WriteString(strings.TrimSpace(report.Report))
-		for _, finding := range report.Findings {
-			location := finding.Path
-			if finding.Line > 0 {
-				location = fmt.Sprintf("%s:%d (%s)", location, finding.Line, finding.Side)
+		for i, report := range reports[model] {
+			if len(reports[model]) > 1 {
+				fmt.Fprintf(&body, "\n#### Evidence part %d of %d\n", i+1, len(reports[model]))
 			}
-			fmt.Fprintf(&details, "\n\n[%s] %s — %s\n%s\nEvidence: %s", finding.Severity, location, finding.Summary, finding.Detail, strings.Join(finding.Evidence, ", "))
+			writeReviewReport(&body, report)
 		}
-		if len(report.Limitations) > 0 {
-			fmt.Fprintf(&details, "\n\nLimitations\n- %s", strings.Join(report.Limitations, "\n- "))
-		}
-		// Keep model text literal even if it contains Markdown, mentions, or HTML.
-		literal := strings.ReplaceAll(strings.ReplaceAll(details.String(), "\r\n", "\n"), "\r", "\n")
-		fmt.Fprintf(&body, "\n    %s\n", strings.ReplaceAll(literal, "\n", "\n    "))
 	}
 	return utils.RedactSecrets(body.String())
+}
+
+func writeReviewReport(body *strings.Builder, report reviewReport) {
+	var details strings.Builder
+	details.WriteString(strings.TrimSpace(report.Report))
+	for _, finding := range report.Findings {
+		location := finding.Path
+		if finding.Line > 0 {
+			location = fmt.Sprintf("%s:%d (%s)", location, finding.Line, finding.Side)
+		}
+		fmt.Fprintf(&details, "\n\n[%s] %s — %s\n%s\nEvidence: %s", finding.Severity, location, finding.Summary, finding.Detail, strings.Join(finding.Evidence, ", "))
+	}
+	if len(report.Limitations) > 0 {
+		fmt.Fprintf(&details, "\n\nLimitations\n- %s", strings.Join(report.Limitations, "\n- "))
+	}
+	// Keep model text literal even if it contains Markdown, mentions, or HTML.
+	literal := strings.ReplaceAll(strings.ReplaceAll(details.String(), "\r\n", "\n"), "\r", "\n")
+	fmt.Fprintf(body, "\n    %s\n", strings.ReplaceAll(literal, "\n", "\n    "))
 }
 
 type githubInputCommand func(context.Context, string, []string, io.Reader) ([]byte, error)

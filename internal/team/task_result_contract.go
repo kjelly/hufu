@@ -3,6 +3,7 @@ package team
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"sort"
@@ -147,9 +148,16 @@ func (contract taskResultSubmissionContract) validateWorkerClaims(result *TaskRe
 		}
 	}
 	if !contract.AllowEvidence && len(result.Evidence) > 0 {
-		return fmt.Errorf("evidence is not a legal field for this task; report observed files in files_read")
+		return contract.disallowedEvidenceError()
 	}
 	return nil
+}
+
+func (contract taskResultSubmissionContract) disallowedEvidenceError() error {
+	if contract.RuntimeOwnedFilesRead {
+		return errors.New("omit top-level evidence; the runtime supplies files_read from observed reads")
+	}
+	return errors.New("omit top-level evidence; report observed files in files_read")
 }
 
 // validateFinalizableResult evaluates assertions against the canonical result

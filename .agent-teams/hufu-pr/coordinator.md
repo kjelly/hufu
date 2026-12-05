@@ -14,12 +14,12 @@ After all review passes succeed, in EXECUTE dispatch `reviewer` with
 `contract_id="publish-pr-review"`. The action reads the frozen
 `pr.publish-review` input and skips all GitHub writes when it is false.
 In VERIFY dispatch `reviewer` with `contract_id="verify-pr-publication"`.
-Use the verified publication's URL when it reports a successful write.
+The execution report records the verified publication URL after a successful write.
 If publication fails, report the error together with the review findings
 already delivered. An ambiguous number needs a GitHub PR URL or owner/repo.
 
 The analyze-pr workset runs every evidence part once per selected model. Call
-`finish` when the workset is complete. The runtime renders all accepted reports
+`finish` after VERIFY is complete. The runtime renders all accepted reports
 from their validated payloads, including the frozen PR URL, base SHA, head SHA
 and evidence gaps. Findings with identical content and location appear once
 with attribution and evidence for each contributing model and part. A brief

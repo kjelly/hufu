@@ -30,6 +30,9 @@ func TestSubmitResultItemsProjectionRejectsBeforeCommit(t *testing.T) {
 	if err != nil || !response.IsError || c.GetTaskResult(item.ID) != nil || item.TypedResult != nil {
 		t.Fatalf("inconsistent claims committed: response=%+v error=%v", response, err)
 	}
+	if !strings.Contains(response.Content, `label "completed_with_gaps" for "/facts/notes"`) {
+		t.Fatalf("rejection did not identify the expected label: %s", response.Content)
+	}
 	response, err = tool.Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: `{"status":"completed_with_gaps","summary":"reviewed","facts":{"notes":["missing source"]}}`})
 	if err != nil || response.IsError || c.GetTaskResult(item.ID) == nil {
 		t.Fatalf("consistent correction rejected: response=%+v error=%v", response, err)

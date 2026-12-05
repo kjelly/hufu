@@ -660,7 +660,7 @@ func writeEvidence(workspace string, scope prScope, parts []string, models []str
 	if err != nil {
 		return result{}, fmt.Errorf("write PR review workset: %w", err)
 	}
-	return result{Outputs: map[string]any{"scope": scope}, Artifacts: append(artifacts, workset)}, nil
+	return result{Outputs: map[string]any{"scope": scope, "review_parts": len(parts)}, Artifacts: append(artifacts, workset)}, nil
 }
 
 func writeArtifact(workspace, path, kind, description string, data []byte) (artifact, error) {

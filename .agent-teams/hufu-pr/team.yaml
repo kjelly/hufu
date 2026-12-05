@@ -10,6 +10,13 @@ max-concurrent: 2
 timeout: 1200
 max-duration: 1200
 allow-free-text-results: false
+execution-report:
+  sections:
+    - id: review-publication
+      title: GitHub Review Publication
+      source: {task: publish-pr-review, output: publication, require: passed-task-output-assertion}
+      renderer:
+        template: '{{if .Output.published}}{{.Output.url}}{{else}}Publication was disabled.{{end}}'
 vars:
   PR_REVIEW_DISABLE_THINKING: "false"
 tools:
