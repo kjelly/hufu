@@ -44,7 +44,13 @@ func compileSchema(t *testing.T, path string) (*jsonschema.Schema, map[string]an
 }
 
 func TestResearchMarketDatesUseISODates(t *testing.T) {
-	schema, _ := compileSchema(t, "schemas/research-v1.json")
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) { testResearchMarketDates(t, "schemas/research-"+version+".json") })
+	}
+}
+
+func testResearchMarketDates(t *testing.T, path string) {
+	schema, _ := compileSchema(t, path)
 	for _, test := range []struct {
 		name        string
 		kind        string
@@ -79,7 +85,13 @@ func TestResearchMarketDatesUseISODates(t *testing.T) {
 }
 
 func TestForecastRequiresAcceptedNewsAndMarketEvidence(t *testing.T) {
-	schema, document := compileSchema(t, "schemas/forecast-v1.json")
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) { testForecastEvidence(t, "schemas/forecast-"+version+".json") })
+	}
+}
+
+func testForecastEvidence(t *testing.T, path string) {
+	schema, document := compileSchema(t, path)
 	report := template.Must(template.New("report").Option("missingkey=error").
 		Parse(document["x-hufu-final-report"].(string)))
 
@@ -170,6 +182,15 @@ func TestDatePatternsMatchCalendar(t *testing.T) {
 	cutoff := forecast["properties"].(map[string]any)["cutoff"].(map[string]any)
 	datePattern := regexp.MustCompile(marketDate["pattern"].(string))
 	cutoffPattern := regexp.MustCompile(cutoff["pattern"].(string))
+	// The current contracts must keep the exact patterns checked below.
+	_, researchV2 := compileSchema(t, "schemas/research-v2.json")
+	_, forecastV2 := compileSchema(t, "schemas/forecast-v2.json")
+	if got := researchV2["$defs"].(map[string]any)["date"].(map[string]any)["pattern"]; got != marketDate["pattern"] {
+		t.Fatalf("research-v2 date pattern diverged: %v", got)
+	}
+	if got := forecastV2["properties"].(map[string]any)["cutoff"].(map[string]any)["pattern"]; got != cutoff["pattern"] {
+		t.Fatalf("forecast-v2 cutoff pattern diverged: %v", got)
+	}
 
 	for year := 1896; year <= 2404; year++ {
 		for month := 0; month <= 13; month++ {

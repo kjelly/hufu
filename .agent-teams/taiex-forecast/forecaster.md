@@ -5,7 +5,7 @@ side_effect: none
 recovery: retry
 delegation: disabled
 result-contract:
-  schema: schemas/forecast-v1.json
+  schema: schemas/forecast-v2.json
   require-structured: true
 ---
 
@@ -18,8 +18,12 @@ the label. Use the same cutoff as the request and report it in Asia/Taipei.
 Use only verified findings published and available by the cutoff to justify
 the forecast. A supported directional inference is still a forecast. Treat
 opposing signals explicitly and retain the source and timing gaps. Evaluate
-reflection against the accepted settlement evidence: ignore downgraded
-settlements and derivative claims based on them. Weight current signals in
+reflection against the accepted settlement evidence. A settlement counts only
+when it is verified and its `closes` gives both the `baseline` and `target`
+dates and official closes, each tied by `source_index` to a cited source; read
+the realized return from those two values. Ignore downgraded settlements,
+settlements missing either structured close, and derivative claims based on
+them, and keep them in limitations. Weight current signals in
 light of the documented historical caution when it fits; explain exactly
 which lesson mattered or why the history did not justify a change. Keep
 unvalidated lessons qualitative and avoid converting one miss or a small

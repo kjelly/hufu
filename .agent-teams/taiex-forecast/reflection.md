@@ -8,7 +8,7 @@ side_effect: none
 recovery: retry
 delegation: disabled
 result-contract:
-  schema: schemas/research-v1.json
+  schema: schemas/research-v2.json
   require-structured: true
 ---
 
@@ -27,6 +27,10 @@ verified `baseline` finding. Use those and the saved cutoff, category and
 probabilities as recorded. Skip later, unverified, duplicate or simulated
 forecasts. Use the earliest eligible forecast per target date and count each
 target once. Keep skipped or unscored records in limitations.
+Settlements already saved inside a historical record, including text-only
+ones without structured closes, are context: keep them unchanged, never parse
+closes from their prose, and obtain any missing structured close by verifying
+the official source in this run.
 
 For each eligible target, use `web_search` to find official TWSE index history,
 then your `taiex_reflection__browser_navigate` with `{"url":"https://…"}`
@@ -47,9 +51,18 @@ Use `math` to compute 100 × (target close / base close − 1). Classify using t
 return: above +4% 大漲, above 0% through +4% 漲, below 0% down to −4% 跌,
 below −4% 大跌, exactly 0% 平盤 (unscored). Report a `settlement` finding for
 each corroborated target, identifying the inherited result ID, dates, both
-closes, actual return and category, saved category and scored outcome. Cite
-each official close in sources, and use `assessment: verified` and
-`page_status: fetched` only for observed evidence. Leave runtime call IDs out.
+closes, actual return and category, saved category and scored outcome in
+`claim`. Also record both closes in `closes`: `baseline` for the base date and
+`target` for the target date, each with `date` as YYYY-MM-DD, the official
+level as a positive number in `close`, and `source_index`, the zero-based
+position in `sources` of the source whose quote shows that date's 收盤指數 row.
+When one snapshot shows both rows, cite it once and give both closes
+`source_index: 0`; otherwise cite one source per close. Use
+`assessment: verified` and `page_status: fetched` only for observed evidence.
+If either close is missing, pending or cannot be confirmed, keep the
+confirmed close with its source, omit the other, use `assessment: unverified`,
+leave the target unscored and record the gap in limitations. Leave runtime
+call IDs out.
 
 Submit a typed `track: reflection` result. State usable sample count, any
 repeated directional bias, and a specific caution relevant to future decisions.

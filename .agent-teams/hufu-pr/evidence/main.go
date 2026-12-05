@@ -75,6 +75,8 @@ type request struct {
 	InvocationDir  string          `json:"invocation_dir"`
 	Preview        bool            `json:"preview"`
 	Payload        string          `json:"payload"`
+	// ContextInputs holds the resolver's declared context inputs.
+	ContextInputs map[string]json.RawMessage `json:"context_inputs"`
 }
 
 type resolverResult struct {
@@ -130,6 +132,8 @@ type prScope struct {
 	RequestedHash    string      `json:"requested_input_hash"`
 	ReviewModels     []string    `json:"review_models"`
 	ReviewModelsHash string      `json:"review_models_input_hash"`
+	PublishReview    bool        `json:"publish_review"`
+	PublishHash      string      `json:"publish_review_input_hash"`
 	Satisfied        bool        `json:"satisfied"`
 	URL              string      `json:"url"`
 	BaseSHA          string      `json:"base_sha"`
@@ -207,12 +211,10 @@ func Run(ctx context.Context, in io.Reader, out io.Writer) error {
 	if req.Type == "resolve_run_input" {
 		return json.NewEncoder(out).Encode(resolve(ctx, req, runGitHub))
 	}
-	if req.Type != "fetch_github_pr" {
-		return fmt.Errorf("unsupported PR adapter action")
-	}
 	var payload struct {
 		Target       target   `json:"target"`
 		ReviewModels []string `json:"review_models"`
+		Publish      bool     `json:"publish"`
 	}
 	if err := json.Unmarshal([]byte(req.Payload), &payload); err != nil {
 		return fmt.Errorf("invalid PR action payload")
@@ -220,11 +222,24 @@ func Run(ctx context.Context, in io.Reader, out io.Writer) error {
 	if err := payload.Target.validate(); err != nil {
 		return err
 	}
+	if payload.Publish && payload.Target.Action != operationReview {
+		return fmt.Errorf("pr.publish-review requires the review action")
+	}
 	workspace := os.Getenv("HUFU_WORKSPACE")
 	if !filepath.IsAbs(workspace) {
 		return fmt.Errorf("PR action requires its invocation workspace")
 	}
-	accepted, err := fetchPR(ctx, payload.Target, workspace, runGitHub, payload.ReviewModels)
+	var accepted result
+	switch req.Type {
+	case "fetch_github_pr":
+		accepted, err = fetchPR(ctx, payload.Target, workspace, runGitHub, payload.ReviewModels, payload.Publish)
+	case "publish_github_pr_review":
+		accepted, err = publishReviewAction(ctx, payload.Target, payload.Publish, workspace, readPublicationSources, runGitHubInput)
+	case "verify_pr_publication":
+		accepted, err = verifyPublicationAction(ctx, payload.Target, payload.Publish, readPublicationSources)
+	default:
+		return fmt.Errorf("unsupported PR adapter action")
+	}
 	if err != nil {
 		return err
 	}
@@ -233,7 +248,7 @@ func Run(ctx context.Context, in io.Reader, out io.Writer) error {
 
 type githubCommand func(context.Context, string, []string) ([]byte, error)
 
-func fetchPR(ctx context.Context, pr target, workspace string, run githubCommand, requestedModels []string) (result, error) {
+func fetchPR(ctx context.Context, pr target, workspace string, run githubCommand, requestedModels []string, publish bool) (result, error) {
 	models, err := reviewModelTargets(pr.Action, requestedModels)
 	if err != nil {
 		return result{}, err
@@ -243,6 +258,8 @@ func fetchPR(ctx context.Context, pr target, workspace string, run githubCommand
 		return result{}, err
 	}
 	scope := newScope(pr, before)
+	scope.PublishReview = publish
+	scope.PublishHash = canonicalBoolHash(publish)
 	if len(requestedModels) > 0 {
 		raw, err := json.Marshal(requestedModels)
 		if err != nil {
@@ -315,6 +332,10 @@ func readPR(ctx context.Context, pr target, workspace string, run githubCommand)
 	case operationReadiness:
 		fields += ",statusCheckRollup,isDraft,mergeStateStatus,mergeable,reviewDecision"
 	}
+	return readPRFields(ctx, pr, workspace, run, fields)
+}
+
+func readPRFields(ctx context.Context, pr target, workspace string, run githubCommand, fields string) (pullRequest, error) {
 	raw, err := run(ctx, workspace, []string{
 		"pr", "view", strconv.Itoa(pr.Number), "--repo", "github.com/" + pr.Repository, "--json", fields,
 	})
@@ -341,8 +362,15 @@ func newScope(pr target, observed pullRequest) prScope {
 		ChangedFiles: observed.ChangedFiles, UnavailableFiles: []string{}, Checks: countChecks(observed.Checks),
 		RequestedHash: "sha256:" + hex.EncodeToString(digest[:]), Satisfied: true,
 		ReviewModels: []string{}, ReviewModelsHash: "sha256:" + hex.EncodeToString(modelsDigest[:]),
-		Gaps: []string{}, Readiness: "not_assessed",
+		PublishHash: canonicalBoolHash(false),
+		Gaps:        []string{}, Readiness: "not_assessed",
 	}
+}
+
+// canonicalBoolHash is the run-input hash of a boolean's canonical JSON.
+func canonicalBoolHash(value bool) string {
+	digest := sha256.Sum256([]byte(strconv.FormatBool(value)))
+	return "sha256:" + hex.EncodeToString(digest[:])
 }
 
 func renderDiff(scope *prScope, pages [][]changedFile, budget int) (string, error) {
@@ -582,9 +610,14 @@ func (b *boundedOutput) Write(p []byte) (int, error) {
 }
 
 func runGitHub(ctx context.Context, workspace string, args []string) ([]byte, error) {
+	return runGitHubInput(ctx, workspace, args, nil)
+}
+
+func runGitHubInput(ctx context.Context, workspace string, args []string, stdin io.Reader) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "gh", args...)
 	cmd.Dir = workspace
 	cmd.Env = append(os.Environ(), "GH_PROMPT_DISABLED=1")
+	cmd.Stdin = stdin
 	var stdout boundedOutput
 	cmd.Stdout = &stdout
 	var logs jobLog

@@ -210,7 +210,7 @@ func TestFetchPullRequestEvidence(t *testing.T) {
 				}
 				return json.Marshal(observed)
 			}
-			got, err := fetchPR(t.Context(), pr, workspace, runner, nil)
+			got, err := fetchPR(t.Context(), pr, workspace, runner, nil, false)
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("expected %q, got %v", tc.wantErr, err)
@@ -262,7 +262,7 @@ func TestReviewPublishesEvidenceWhenPatchExceedsBudget(t *testing.T) {
 		return json.Marshal(metadata)
 	}
 	workspace := t.TempDir()
-	got, err := fetchPR(t.Context(), pr, workspace, run, nil)
+	got, err := fetchPR(t.Context(), pr, workspace, run, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -349,7 +349,7 @@ func TestSameReviewModelRejectedBeforeEvidence(t *testing.T) {
 				t.Fatal("PR evidence was requested for review models that cannot be told apart")
 				return nil, nil
 			}
-			_, err := fetchPR(t.Context(), pr, t.TempDir(), runner, test.models)
+			_, err := fetchPR(t.Context(), pr, t.TempDir(), runner, test.models, false)
 			for _, want := range test.want {
 				if err == nil || !strings.Contains(err.Error(), want) {
 					t.Fatalf("fetchPR error = %v, want it to contain %s", err, want)
