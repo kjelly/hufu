@@ -104,42 +104,43 @@ type TeamSession struct {
 }
 
 type agentFrontmatter struct {
-	Name             string                            `yaml:"name"`
-	Description      string                            `yaml:"description"`
-	Role             string                            `yaml:"role"`
-	Preset           string                            `yaml:"preset"`
-	Tools            any                               `yaml:"tools"`  // string, []string, or {allowed: [...], denied: [...]}
-	Skills           any                               `yaml:"skills"` // string or []string (YAML list)
-	Guard            []string                          `yaml:"guard"`
-	Model            string                            `yaml:"model"`
-	ExtraModels      []string                          `yaml:"extra-models"`
-	Temperature      string                            `yaml:"temperature"`
-	MaxTokens        string                            `yaml:"max-tokens"`
-	TopP             string                            `yaml:"top-p"`
-	TopK             string                            `yaml:"top-k"`
-	ReasoningEffort  string                            `yaml:"reasoning-effort"`
-	Timeout          int64                             `yaml:"timeout"`
-	MaxRetries       any                               `yaml:"max-retries"` // int or string
-	MaxSteps         int                               `yaml:"max-steps"`
-	ProviderURL      string                            `yaml:"provider-url"`
-	AllowedPaths     any                               `yaml:"allowed-paths"` // string or []string
-	RestrictedPath   string                            `yaml:"restricted-path"`
-	NoNet            bool                              `yaml:"no-net"`
-	ForceMCP         bool                              `yaml:"force-mcp"`
-	Shell            string                            `yaml:"shell"`
-	MCPTools         map[string]agent.MCPToolConfig    `yaml:"mcp-tools"`
-	Requirements     agent.ContractRequirements        `yaml:"requires"`
-	SideEffect       string                            `yaml:"side_effect"`
-	Recovery         string                            `yaml:"recovery"`
-	SubagentProvider string                            `yaml:"subagent-provider"`
-	ReconcileTool    string                            `yaml:"reconcile-tool"`
-	ToolRecovery     map[string]agent.ToolRecoveryDecl `yaml:"tool-recovery"`
-	MemoryID         string                            `yaml:"memory-id"`
-	Memory           rawWorkerMemoryPolicy             `yaml:"memory"`
-	ResultContract   *agent.ResultContractSpec         `yaml:"result-contract"`
-	WorkerWorkspace  *agent.WorkerWorkspaceSpec        `yaml:"worker-workspace"`
-	ExecutionRoute   string                            `yaml:"execution-route"`
-	ResultTransport  agent.ResultTransport             `yaml:"result-transport"`
+	Name                   string                            `yaml:"name"`
+	Description            string                            `yaml:"description"`
+	Role                   string                            `yaml:"role"`
+	Preset                 string                            `yaml:"preset"`
+	Tools                  any                               `yaml:"tools"`  // string, []string, or {allowed: [...], denied: [...]}
+	Skills                 any                               `yaml:"skills"` // string or []string (YAML list)
+	Guard                  []string                          `yaml:"guard"`
+	Model                  string                            `yaml:"model"`
+	ExtraModels            []string                          `yaml:"extra-models"`
+	Temperature            string                            `yaml:"temperature"`
+	MaxTokens              string                            `yaml:"max-tokens"`
+	TopP                   string                            `yaml:"top-p"`
+	TopK                   string                            `yaml:"top-k"`
+	ReasoningEffort        string                            `yaml:"reasoning-effort"`
+	ReasoningEffortByModel map[string]string                 `yaml:"reasoning-effort-by-model"`
+	Timeout                int64                             `yaml:"timeout"`
+	MaxRetries             any                               `yaml:"max-retries"` // int or string
+	MaxSteps               int                               `yaml:"max-steps"`
+	ProviderURL            string                            `yaml:"provider-url"`
+	AllowedPaths           any                               `yaml:"allowed-paths"` // string or []string
+	RestrictedPath         string                            `yaml:"restricted-path"`
+	NoNet                  bool                              `yaml:"no-net"`
+	ForceMCP               bool                              `yaml:"force-mcp"`
+	Shell                  string                            `yaml:"shell"`
+	MCPTools               map[string]agent.MCPToolConfig    `yaml:"mcp-tools"`
+	Requirements           agent.ContractRequirements        `yaml:"requires"`
+	SideEffect             string                            `yaml:"side_effect"`
+	Recovery               string                            `yaml:"recovery"`
+	SubagentProvider       string                            `yaml:"subagent-provider"`
+	ReconcileTool          string                            `yaml:"reconcile-tool"`
+	ToolRecovery           map[string]agent.ToolRecoveryDecl `yaml:"tool-recovery"`
+	MemoryID               string                            `yaml:"memory-id"`
+	Memory                 rawWorkerMemoryPolicy             `yaml:"memory"`
+	ResultContract         *agent.ResultContractSpec         `yaml:"result-contract"`
+	WorkerWorkspace        *agent.WorkerWorkspaceSpec        `yaml:"worker-workspace"`
+	ExecutionRoute         string                            `yaml:"execution-route"`
+	ResultTransport        agent.ResultTransport             `yaml:"result-transport"`
 }
 
 // teamConfigYAML is the legacy flat team.yaml/team.yml shape: every
@@ -571,11 +572,9 @@ func inferAgentNameFromFilename(path string) (string, error) {
 	return base, nil
 }
 
-// resultContractFrontmatterKey detects the top-level frontmatter keys whose
-// silent loss would weaken enforcement or change the worker's target (a
-// result contract, an isolated worker workspace, an execution route), so a
-// parse failure there is an error, not a fallback.
-var resultContractFrontmatterKey = regexp.MustCompile(`(?m)^[ \t]*["']?(result-contract|worker-workspace|execution-route|result-transport)["']?[ \t]*:`)
+// strictAgentFrontmatterKey detects settings the simple YAML parser cannot
+// safely preserve after a parse error.
+var strictAgentFrontmatterKey = regexp.MustCompile(`(?m)^[ \t]*["']?(result-contract|worker-workspace|execution-route|result-transport|reasoning-effort-by-model)["']?[ \t]*:`)
 
 func parseAgentContent(raw []byte, path string, vars map[string]string) (*agent.AgentDef, error) {
 	text := string(raw)
@@ -596,15 +595,14 @@ func parseAgentContent(raw []byte, path string, vars map[string]string) (*agent.
 		if idx < 0 {
 			return nil, fmt.Errorf("agent file %s has malformed frontmatter (missing closing '---')", path)
 		}
-		if resultContractFrontmatterKey.MatchString(rest[:idx]) {
+		strict := strictAgentFrontmatterKey.MatchString(rest[:idx])
+		if strict {
 			if err := validateResultTransportAuthoring([]byte(rest[:idx]), false); err != nil {
 				return nil, fmt.Errorf("agent file %s: %w", path, err)
 			}
 		}
 		if err := yaml.Unmarshal([]byte(rest[:idx]), &fm); err != nil {
-			// The lenient fallback cannot represent a result contract, and
-			// silently dropping one would disable its enforcement.
-			if resultContractFrontmatterKey.MatchString(rest[:idx]) {
+			if strict {
 				return nil, fmt.Errorf("agent file %s: %w", path, err)
 			}
 			hulog.Printf("warning: YAML parse failed in %s, using fallback: %v\n", path, err)
@@ -623,6 +621,10 @@ func parseAgentContent(raw []byte, path string, vars map[string]string) (*agent.
 // normalizeAgentDefinition is shared by authored Markdown and manifest composition.
 // It does not decode source text or render templates.
 func normalizeAgentDefinition(fm agentFrontmatter, body, path, inferredRole string) (*agent.AgentDef, error) {
+	reasoningByModel, err := agent.NormalizeReasoningEffortByModel(fm.ReasoningEffortByModel)
+	if err != nil {
+		return nil, fmt.Errorf("agent file %s: %w", path, err)
+	}
 	name := fm.Name
 	if name == "" {
 		inferredName, err := inferAgentNameFromFilename(path)
@@ -696,18 +698,19 @@ func normalizeAgentDefinition(fm agentFrontmatter, body, path, inferredRole stri
 			TopK:            fm.TopK,
 			ReasoningEffort: fm.ReasoningEffort,
 		},
-		ProviderURL:      fm.ProviderURL,
-		ExtraModels:      fm.ExtraModels,
-		SideEffect:       sideEffect,
-		Recovery:         fm.Recovery,
-		SubagentProvider: fm.SubagentProvider,
-		ReconcileTool:    fm.ReconcileTool,
-		ToolRecovery:     fm.ToolRecovery,
-		MemoryID:         fm.MemoryID,
-		ResultContract:   fm.ResultContract.Clone(),
-		ResultTransport:  fm.ResultTransport,
-		WorkerWorkspace:  fm.WorkerWorkspace.Clone(),
-		ExecutionRoute:   strings.TrimSpace(fm.ExecutionRoute),
+		ReasoningEffortByModel: reasoningByModel,
+		ProviderURL:            fm.ProviderURL,
+		ExtraModels:            fm.ExtraModels,
+		SideEffect:             sideEffect,
+		Recovery:               fm.Recovery,
+		SubagentProvider:       fm.SubagentProvider,
+		ReconcileTool:          fm.ReconcileTool,
+		ToolRecovery:           fm.ToolRecovery,
+		MemoryID:               fm.MemoryID,
+		ResultContract:         fm.ResultContract.Clone(),
+		ResultTransport:        fm.ResultTransport,
+		WorkerWorkspace:        fm.WorkerWorkspace.Clone(),
+		ExecutionRoute:         strings.TrimSpace(fm.ExecutionRoute),
 	}
 	if fm.Memory.isSet() {
 		def.Memory = resolveWorkerMemoryPolicy(fm.Memory, rawWorkerMemoryPolicy{}, agent.DefaultWorkerMemoryPolicy())

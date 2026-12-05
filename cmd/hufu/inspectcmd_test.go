@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kjelly/hufu/internal/agent"
 	"github.com/kjelly/hufu/internal/cost"
 	"github.com/kjelly/hufu/internal/execution"
 	inspectpkg "github.com/kjelly/hufu/internal/inspect"
@@ -479,6 +480,26 @@ func TestInspectTraceCommandJSON(t *testing.T) {
 	}
 	if envelope.Kind != inspectpkg.KindTrace || len(envelope.Data.Entries) == 0 {
 		t.Fatalf("trace envelope = %#v", envelope)
+	}
+}
+
+func TestRenderInspectTraceProviderSettlement(t *testing.T) {
+	t.Parallel()
+	var output bytes.Buffer
+	trace := inspectpkg.TraceData{RunID: "run", Entries: []inspectpkg.TraceEntry{{
+		Kind: string(team.EventProviderInvocationSettled), ReasonCode: "length",
+		ProviderInvocation: &team.ProviderInvocationSettlement{
+			InvocationID: "provider-call", Outcome: agent.ProviderInvocationSuccess,
+			Usage: &agent.ProviderInvocationUsage{InputTokens: 2, CacheReadTokens: 3, CacheCreationTokens: 1, OutputTokens: 4, ReasoningTokens: 4, TotalTokens: 10},
+		},
+	}}}
+	if err := renderInspectTraceText(&output, "main", trace); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"length", "invocation=provider-call", "outcome=success", "uncached_input=2 cache_read=3 cache_creation=1 output=4 total=10 reasoning=4"} {
+		if !strings.Contains(output.String(), want) {
+			t.Errorf("trace text missing %q: %s", want, output.String())
+		}
 	}
 }
 

@@ -178,6 +178,8 @@ type AgentDef struct {
 	Memory      WorkerMemoryPolicy
 	Generation  GenerationParams
 	ExtraModels []string
+	// ReasoningEffortByModel overrides Generation.ReasoningEffort for a qualified target.
+	ReasoningEffortByModel map[string]string `json:",omitempty"`
 	// SubagentProvider is this agent's default SubagentProvider (e.g.
 	// "codex"). Empty defers to the team default, then "hufu-local"
 	// (docs/architecture/execution-runtime.md).
@@ -1882,13 +1884,8 @@ func CreateAgent(ctx context.Context, provider *OpenAICompatibleProvider, cfg Ag
 			warnUnsupportedSamplerOnce(cfg.Def.Name, "top-k")
 		}
 	}
-	if effort := cfg.Def.Generation.ReasoningEffort; effort != "" || cfg.TeamConfig.Generation.ReasoningEffort != "" {
-		if effort == "" {
-			effort = cfg.TeamConfig.Generation.ReasoningEffort
-		}
-		if ValidReasoningEfforts[effort] {
-			opts = append(opts, fantasy.WithProviderOptions(ReasoningEffortProviderOptions(lm, effort)))
-		}
+	if effort := cfg.Def.ReasoningEffortForModel(provider.Name(), provider.modelName(modelStr), cfg.TeamConfig.Generation.ReasoningEffort); ValidReasoningEfforts[effort] {
+		opts = append(opts, fantasy.WithProviderOptions(ReasoningEffortProviderOptions(lm, effort)))
 	}
 
 	maxSteps := cfg.MaxSteps

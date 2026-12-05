@@ -263,6 +263,8 @@ max-retries: 3
 | `name` | ✗ | 檔名（不含副檔名） | Agent 名稱（唯一） |
 | `description` | ✗ | 空字串 | Agent 描述 |
 | `model` | ✗ | 團隊設定 | LLM 模型（執行期覆寫見下方） |
+| `reasoning-effort` | ✗ | 團隊設定 | 這個 agent 的預設思考強度。 |
+| `reasoning-effort-by-model` | ✗ | 空 | 以 `backend/model` 為 key 的 agent 專屬對照表。 |
 | `max-tokens` | ✗ | 團隊設定 | 最大生成 token 數 |
 | `temperature` | ✗ | 團隊設定 | 生成溫度（0-1） |
 | `role` | ✗ | 檔名慣例 | `coordinator.md` 為 coordinator，其餘為 worker |
@@ -287,6 +289,18 @@ coordinator/orchestrator（改用 `--coordinator-model`），也不會改變 pro
 `ExecutionTarget`；每個 worker 的 target 也屬於 run 的 execution-policy
 snapshot，因此 resume 必須沿用原 run 的相同覆寫（或相同 profile），改變 target
 會因 snapshot drift 被拒絕；要換 target 請用 `--new` 開新 session。
+
+不同 worker 可各自設定 `reasoning-effort`。同一 worker 使用多個模型時，可在
+Markdown frontmatter 依實際執行的目標設定強度。未列出的模型沿用該 worker 的
+`reasoning-effort`，再沿用團隊設定。可用值為 `none`、`low`、`medium`、`high`，
+由 provider 決定支援範圍。明示 `--reasoning-effort` 時，該值覆寫這些 worker 設定。
+
+```yaml
+reasoning-effort: low
+reasoning-effort-by-model:
+  "ollama/deepseek-v4.1-flash:cloud": none
+```
+
 `--plan`（plan-first）的 task 不能在 external agent backend（例如 Codex）上
 規劃：這類 backend 無法呼叫 `submit_plan`，規劃的那一輪會在 plan 審查前就做完
 工作，因此 admission 會以 `plan_first_external_backend` 拒絕，extra-model 的

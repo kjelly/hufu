@@ -41,10 +41,11 @@ type LaunchGeneration struct {
 }
 
 type LaunchAgentSettings struct {
-	Generation     LaunchGeneration `json:"generation"`
-	Timeout        int64            `json:"timeout"`
-	MaxSteps       int              `json:"max_steps"`
-	ExecutionRoute string           `json:"execution_route"`
+	Generation             LaunchGeneration  `json:"generation"`
+	Timeout                int64             `json:"timeout"`
+	MaxSteps               int               `json:"max_steps"`
+	ExecutionRoute         string            `json:"execution_route"`
+	ReasoningEffortByModel map[string]string `json:"reasoning_effort_by_model,omitempty"`
 }
 
 // LaunchSettings is stored inside the canonical execution-policy event in
@@ -101,7 +102,10 @@ func captureLaunchSettings(c *Coordinator, version int) (*LaunchSettings, error)
 	settings.Options.ForcedSkills = slices.Clone(settings.Options.ForcedSkills)
 	for name, def := range s.Agents {
 		if def != nil {
-			settings.Agents[name] = LaunchAgentSettings{launchGeneration(def.Generation), def.Timeout, def.MaxSteps, def.ExecutionRoute}
+			settings.Agents[name] = LaunchAgentSettings{
+				Generation: launchGeneration(def.Generation), Timeout: def.Timeout, MaxSteps: def.MaxSteps,
+				ExecutionRoute: def.ExecutionRoute, ReasoningEffortByModel: maps.Clone(def.ReasoningEffortByModel),
+			}
 		}
 	}
 	return settings, settings.validate()
@@ -114,6 +118,10 @@ func cloneLaunchSettings(settings *LaunchSettings) *LaunchSettings {
 	clone := *settings
 	clone.Options.ForcedSkills = slices.Clone(settings.Options.ForcedSkills)
 	clone.Agents = maps.Clone(settings.Agents)
+	for name, settings := range clone.Agents {
+		settings.ReasoningEffortByModel = maps.Clone(settings.ReasoningEffortByModel)
+		clone.Agents[name] = settings
+	}
 	return &clone
 }
 
@@ -144,6 +152,10 @@ func (s *LaunchSettings) validate() error {
 		}
 		if err := a.Generation.validate(); err != nil {
 			return fmt.Errorf("invalid agent launch generation: %w", err)
+		}
+		canonical, err := agent.NormalizeReasoningEffortByModel(a.ReasoningEffortByModel)
+		if err != nil || !maps.Equal(canonical, a.ReasoningEffortByModel) {
+			return fmt.Errorf("invalid agent launch reasoning effort by model")
 		}
 	}
 	return nil
@@ -195,6 +207,7 @@ func RestoreLaunchSettings(session *TeamSession, policy *ExecutionPolicySnapshot
 	for name, a := range s.Agents {
 		def := session.Agents[name]
 		def.Generation, def.Timeout, def.MaxSteps, def.ExecutionRoute = a.Generation.params(), a.Timeout, a.MaxSteps, a.ExecutionRoute
+		def.ReasoningEffortByModel = maps.Clone(a.ReasoningEffortByModel)
 	}
 	return nil
 }

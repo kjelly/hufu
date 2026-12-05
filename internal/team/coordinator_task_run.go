@@ -1326,7 +1326,7 @@ retryLoop:
 							Task:                        task,
 							Prompt:                      currentPrompt,
 							ModelID:                     target.Model,
-							ReasoningEffort:             c.effectiveReasoningEffort(agentDef),
+							ReasoningEffort:             c.effectiveReasoningEffort(agentDef, target),
 							MaxSteps:                    stepBudget,
 							Tools:                       cloneResolvedWorkerTools(resolvedTools),
 							History:                     conversationHistory,
