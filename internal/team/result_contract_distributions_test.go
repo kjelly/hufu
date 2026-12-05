@@ -27,9 +27,47 @@ func distributionTestSchema(extension string) string {
       "type": "object",
       "properties": {"x": {"type": "number"}, "y": {"type": "number"}}
     },
-    "note": {"type": "string"}
+    "note": {"type": "string"},
+    "labels": {
+      "type": "string",
+      "properties": {"a": {"type": "number"}, "b": {"type": "number"}}
+    },
+    "nullable": {
+      "type": ["object", "null"],
+      "properties": {"a": {"type": "number"}, "b": {"type": "number"}}
+    },
+    "texts": {
+      "type": "object",
+      "properties": {"a": {"type": "number"}, "b": {"type": ["number", "string"]}}
+    },
+    "ref_string": {"$ref": "#/$defs/pair", "type": "string"},
+    "ref_member": {
+      "type": "object",
+      "properties": {"a": {"type": "number"}, "b": {"$ref": "#/$defs/untyped", "type": "string"}}
+    },
+    "extra_text": {
+      "type": "object",
+      "properties": {"a": {"type": "number"}, "b": {"type": "number"}},
+      "additionalProperties": {"type": "string"}
+    },
+    "pattern_text": {
+      "type": "object",
+      "properties": {"a": {"type": "number"}, "b": {"type": "number"}},
+      "patternProperties": {"^x": {"type": "boolean"}}
+    },
+    "extra_numbers": {
+      "type": "object",
+      "properties": {"a": {"type": "integer"}, "b": {"type": ["integer", "number"]}},
+      "additionalProperties": {"type": "number"}
+    },
+    "rank": {"type": "integer", "enum": ["a", "b", "c"]},
+    "optional_pick": {"type": ["string", "null"], "enum": ["a", "b", "c"]}
   },
-  "$defs": {"share": {"type": "integer", "minimum": 0, "maximum": 100}},
+  "$defs": {
+    "share": {"type": "integer", "minimum": 0, "maximum": 100},
+    "pair": {"properties": {"a": {"type": "number"}, "b": {"type": "number"}}},
+    "untyped": {"minimum": 0}
+  },
   "x-hufu-distributions": ` + extension + `
 }`
 }
@@ -51,6 +89,16 @@ func TestResultDistributionsCompile(t *testing.T) {
 		{name: "negative total", extension: `[{"values_pointer": "/shares", "total": -1}]`, wantErr: "total must be a non-negative number"},
 		{name: "undeclared values", extension: `[{"values_pointer": "/missing", "total": 100}]`, wantErr: "not a declared schema property path"},
 		{name: "scalar values", extension: `[{"values_pointer": "/note", "total": 100}]`, wantErr: "at least two properties"},
+		{name: "explicitly non-object values", extension: `[{"values_pointer": "/labels", "total": 100}]`, wantErr: "must select an object schema"},
+		{name: "nullable values", extension: `[{"values_pointer": "/nullable", "total": 100}]`, wantErr: "must select an object schema"},
+		{name: "non-number member", extension: `[{"values_pointer": "/texts", "total": 100}]`, wantErr: `member "b" must allow only numbers`},
+		{name: "non-object type beside $ref", extension: `[{"values_pointer": "/ref_string", "total": 100}]`, wantErr: "must select an object schema"},
+		{name: "non-number type beside member $ref", extension: `[{"values_pointer": "/ref_member", "total": 100}]`, wantErr: `member "b" must allow only numbers`},
+		{name: "non-number additional properties", extension: `[{"values_pointer": "/extra_text", "total": 100}]`, wantErr: "additionalProperties must allow only numbers"},
+		{name: "non-number pattern properties", extension: `[{"values_pointer": "/pattern_text", "total": 100}]`, wantErr: "patternProperties"},
+		{name: "numeric additional properties", extension: `[{"values_pointer": "/extra_numbers", "total": 100}]`},
+		{name: "explicitly non-string selection", extension: `[{"values_pointer": "/shares", "total": 100, "selection_pointer": "/rank"}]`, wantErr: "string enum"},
+		{name: "selection type admits string", extension: `[{"values_pointer": "/shares", "total": 100, "selection_pointer": "/optional_pick"}]`},
 		{name: "invalid pointer", extension: `[{"values_pointer": "shares", "total": 100}]`, wantErr: "non-empty JSON Pointer"},
 		{name: "selection without enum", extension: `[{"values_pointer": "/shares", "total": 100, "selection_pointer": "/note"}]`, wantErr: "string enum"},
 		{name: "selection option outside values", extension: `[{"values_pointer": "/weights", "total": 1, "selection_pointer": "/pick"}]`, wantErr: "is not a property"},

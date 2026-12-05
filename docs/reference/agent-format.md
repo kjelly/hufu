@@ -818,7 +818,10 @@ JSON Schema 無法比較同一物件內多個欄位的數值。結果需要機�
 
 `values_pointer` 必須指向直接宣告至少兩個 properties 的 object schema；
 `total` 是非負數。選填的 `selection_pointer` 必須指向 string enum，且每個
-選項都是該 object 的 property。鍵名、數值範圍，以及何時必須提供分布，
+選項都是該 object 的 property。節點（含 `$ref` 鏈上各層）明確宣告 `type`
+時，values 只能是 `object`，各 property 與 `additionalProperties`、
+`patternProperties` 只能是 `number` 或 `integer`，selection 必須允許
+`string`；不相容的宣告在載入 team 時就被拒絕，不會等到接受結果時才發現。鍵名、數值範圍，以及何時必須提供分布，
 仍由 team 的 schema 決定（例如以 `if`/`then` 只在特定狀態要求）。
 
 runtime 在 canonical schema 驗證後、接受結果前檢查：payload 有該 object 時，

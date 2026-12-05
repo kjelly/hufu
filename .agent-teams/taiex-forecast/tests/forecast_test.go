@@ -85,7 +85,7 @@ func testResearchMarketDates(t *testing.T, path string) {
 }
 
 func TestForecastRequiresAcceptedNewsAndMarketEvidence(t *testing.T) {
-	for _, version := range []string{"v1", "v2"} {
+	for _, version := range []string{"v1", "v2", "v3"} {
 		t.Run(version, func(t *testing.T) { testForecastEvidence(t, "schemas/forecast-"+version+".json") })
 	}
 }
@@ -184,12 +184,14 @@ func TestDatePatternsMatchCalendar(t *testing.T) {
 	cutoffPattern := regexp.MustCompile(cutoff["pattern"].(string))
 	// The current contracts must keep the exact patterns checked below.
 	_, researchV2 := compileSchema(t, "schemas/research-v2.json")
-	_, forecastV2 := compileSchema(t, "schemas/forecast-v2.json")
 	if got := researchV2["$defs"].(map[string]any)["date"].(map[string]any)["pattern"]; got != marketDate["pattern"] {
 		t.Fatalf("research-v2 date pattern diverged: %v", got)
 	}
-	if got := forecastV2["properties"].(map[string]any)["cutoff"].(map[string]any)["pattern"]; got != cutoff["pattern"] {
-		t.Fatalf("forecast-v2 cutoff pattern diverged: %v", got)
+	for _, version := range []string{"v2", "v3"} {
+		_, forecastCurrent := compileSchema(t, "schemas/forecast-"+version+".json")
+		if got := forecastCurrent["properties"].(map[string]any)["cutoff"].(map[string]any)["pattern"]; got != cutoff["pattern"] {
+			t.Fatalf("forecast-%s cutoff pattern diverged: %v", version, got)
+		}
 	}
 
 	for year := 1896; year <= 2404; year++ {
@@ -232,7 +234,7 @@ func TestDatePatternsMatchCalendar(t *testing.T) {
 // reject totals other than 100 and a category below the highest probability
 // before an invalid forecast can be accepted or rendered.
 func TestForecastProbabilitiesSumAndSelectMaximum(t *testing.T) {
-	const path = "schemas/forecast-v2.json"
+	const path = "schemas/forecast-v3.json"
 	raw, err := os.ReadFile("../" + path)
 	if err != nil {
 		t.Fatal(err)

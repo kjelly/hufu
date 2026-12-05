@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"slices"
 	"sort"
 	"strings"
 
@@ -88,12 +89,16 @@ func (spec *resultDistributionSpec) compile(schema *jsonschema.Schema, used []st
 		return errors.New("total must be a non-negative number")
 	}
 	spec.total = total
-	values, err := resultDistributionSchemaNode(schema, spec.ValuesPointer)
+	valuesNode, err := resultDistributionSchemaNode(schema, spec.ValuesPointer)
 	if err != nil {
 		return fmt.Errorf("values_pointer: %w", err)
 	}
-	if len(values.Properties) < 2 {
+	values := resultDistributionResolveRef(valuesNode)
+	if len(values.Properties) < 2 || !resultDistributionTypesWithin(valuesNode, "object") {
 		return fmt.Errorf("values_pointer %q must select an object schema declaring at least two properties", spec.ValuesPointer)
+	}
+	if err := resultDistributionCheckMembers(spec.ValuesPointer, valuesNode, values); err != nil {
+		return err
 	}
 	for _, pointer := range used {
 		if resultPointersOverlap(pointer, spec.ValuesPointer) || (spec.SelectionPointer != "" && resultPointersOverlap(pointer, spec.SelectionPointer)) {
@@ -106,11 +111,12 @@ func (spec *resultDistributionSpec) compile(schema *jsonschema.Schema, used []st
 	if resultPointersOverlap(spec.ValuesPointer, spec.SelectionPointer) {
 		return errors.New("selection_pointer must not overlap values_pointer")
 	}
-	selection, err := resultDistributionSchemaNode(schema, spec.SelectionPointer)
+	selectionNode, err := resultDistributionSchemaNode(schema, spec.SelectionPointer)
 	if err != nil {
 		return fmt.Errorf("selection_pointer: %w", err)
 	}
-	if selection.Enum == nil || len(selection.Enum.Values) == 0 {
+	selection := resultDistributionResolveRef(selectionNode)
+	if selection.Enum == nil || len(selection.Enum.Values) == 0 || !resultDistributionTypesAllow(selectionNode, "string") {
 		return fmt.Errorf("selection_pointer %q must select a schema with a string enum", spec.SelectionPointer)
 	}
 	for _, option := range selection.Enum.Values {
@@ -122,8 +128,33 @@ func (spec *resultDistributionSpec) compile(schema *jsonschema.Schema, used []st
 	return nil
 }
 
+// resultDistributionCheckMembers rejects member schemas that explicitly allow
+// a non-number, whether declared as properties or as additional or pattern
+// properties anywhere along the values node's $ref chain: admission checks
+// every member present in the object.
+func resultDistributionCheckMembers(pointer string, node, resolved *jsonschema.Schema) error {
+	for _, name := range sortedSchemaPropertyNames(resolved) {
+		if !resultDistributionTypesWithin(resolved.Properties[name], "number", "integer") {
+			return fmt.Errorf("values_pointer %q member %q must allow only numbers", pointer, name)
+		}
+	}
+	for depth := 0; node != nil && depth < 32; depth, node = depth+1, node.Ref {
+		if extra, ok := node.AdditionalProperties.(*jsonschema.Schema); ok && !resultDistributionTypesWithin(extra, "number", "integer") {
+			return fmt.Errorf("values_pointer %q additionalProperties must allow only numbers", pointer)
+		}
+		for pattern, member := range node.PatternProperties {
+			if !resultDistributionTypesWithin(member, "number", "integer") {
+				return fmt.Errorf("values_pointer %q patternProperties %q must allow only numbers", pointer, pattern.String())
+			}
+		}
+	}
+	return nil
+}
+
 // resultDistributionSchemaNode follows directly declared properties (and
-// local $ref) from the root schema to the node a pointer selects.
+// local $ref) from the root schema to the node a pointer selects. The
+// returned node is not resolved, so callers can still read keywords declared
+// beside its $ref.
 func resultDistributionSchemaNode(root *jsonschema.Schema, pointer string) (*jsonschema.Schema, error) {
 	if pointer == "" || validateJSONPointer(pointer) != nil {
 		return nil, fmt.Errorf("%q must be a non-empty JSON Pointer", pointer)
@@ -136,7 +167,61 @@ func resultDistributionSchemaNode(root *jsonschema.Schema, pointer string) (*jso
 		}
 		node = node.Properties[token]
 	}
-	return resultDistributionResolveRef(node), nil
+	return node, nil
+}
+
+// resultDistributionJSONTypes are the JSON Schema type names, with integer
+// listed separately because "number" admits integers.
+var resultDistributionJSONTypes = []string{"null", "boolean", "number", "integer", "string", "array", "object"}
+
+// resultDistributionEffectiveTypes returns the types a schema node admits by
+// its explicit "type" keywords, intersected along its $ref chain (a "type"
+// beside $ref still applies). A chain without "type" admits every type.
+func resultDistributionEffectiveTypes(node *jsonschema.Schema) []string {
+	admitted := slices.Clone(resultDistributionJSONTypes)
+	for depth := 0; node != nil && depth < 32; depth, node = depth+1, node.Ref {
+		if node.Types == nil || node.Types.IsEmpty() {
+			continue
+		}
+		declared := node.Types.ToStrings()
+		if slices.Contains(declared, "number") {
+			declared = append(declared, "integer")
+		}
+		admitted = slices.DeleteFunc(admitted, func(name string) bool { return !slices.Contains(declared, name) })
+	}
+	return admitted
+}
+
+// resultDistributionTypesWithin reports whether every type a schema node
+// explicitly admits is one of allowed. A node without "type" passes: the
+// extension rejects only declarations whose schema-valid values it would
+// later refuse at admission.
+func resultDistributionTypesWithin(node *jsonschema.Schema, allowed ...string) bool {
+	admitted := resultDistributionEffectiveTypes(node)
+	if len(admitted) == len(resultDistributionJSONTypes) {
+		return true
+	}
+	for _, name := range admitted {
+		if !slices.Contains(allowed, name) {
+			return false
+		}
+	}
+	return true
+}
+
+// resultDistributionTypesAllow reports whether a node's explicit "type"
+// keywords, if any, admit want.
+func resultDistributionTypesAllow(node *jsonschema.Schema, want string) bool {
+	return slices.Contains(resultDistributionEffectiveTypes(node), want)
+}
+
+func sortedSchemaPropertyNames(node *jsonschema.Schema) []string {
+	names := make([]string, 0, len(node.Properties))
+	for name := range node.Properties {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }
 
 func resultDistributionResolveRef(node *jsonschema.Schema) *jsonschema.Schema {

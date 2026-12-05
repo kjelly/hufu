@@ -5,7 +5,7 @@ side_effect: none
 recovery: retry
 delegation: disabled
 result-contract:
-  schema: schemas/forecast-v2.json
+  schema: schemas/forecast-v3.json
   require-structured: true
 ---
 
