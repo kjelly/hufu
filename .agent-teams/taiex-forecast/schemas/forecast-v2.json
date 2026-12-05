@@ -123,6 +123,9 @@
       }
     }
   },
+  "x-hufu-distributions": [
+    {"values_pointer": "/probabilities", "total": 100, "selection_pointer": "/category"}
+  ],
   "x-hufu-evidence-inputs": {
     "runtime_owned": true,
     "items_pointer": "/input_review",

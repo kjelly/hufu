@@ -232,7 +232,7 @@ func TestDatePatternsMatchCalendar(t *testing.T) {
 // reject totals other than 100 and a category below the highest probability
 // before an invalid forecast can be accepted or rendered.
 func TestForecastProbabilitiesSumAndSelectMaximum(t *testing.T) {
-	const path = "schemas/forecast-v1.json"
+	const path = "schemas/forecast-v2.json"
 	raw, err := os.ReadFile("../" + path)
 	if err != nil {
 		t.Fatal(err)

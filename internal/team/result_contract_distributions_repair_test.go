@@ -92,12 +92,12 @@ func TestDistributionRepairSharedByLocalAndExternalAdmission(t *testing.T) {
 // forecast whose model-owned probabilities or category break the declared
 // distribution must still earn a result-only correction.
 func TestForecastContractDistributionRepairIsResultOnly(t *testing.T) {
-	path := filepath.Join(bundledTeamsDir(t), "taiex-forecast", "schemas", "forecast-v1.json")
+	path := filepath.Join(bundledTeamsDir(t), "taiex-forecast", "schemas", "forecast-v2.json")
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	compiled, err := CompileResultContractDocument("forecast-v1.json", raw)
+	compiled, err := CompileResultContractDocument("forecast-v2.json", raw)
 	if err != nil {
 		t.Fatal(err)
 	}
