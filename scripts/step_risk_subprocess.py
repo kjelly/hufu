@@ -96,10 +96,11 @@ def run_bounded(cmd, workdir, timeout):
         try:
             stdout, stderr = proc.communicate(timeout=min(limit, _MAX_WAIT_SEC))
         except subprocess.TimeoutExpired:
+            _kill_group(proc)
             return subprocess.CompletedProcess(cmd, 4, "", timeout_error(limit))
         finally:
-            # Unreaped after a timeout or any exception, Terminated included; an
-            # exception raised in the timeout branch must not skip the kill either.
+            # Still unreaped after any other exception, Terminated included, or
+            # one that interrupted the timeout branch before its kill.
             if proc.returncode is None:
                 _kill_group(proc)
     return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)

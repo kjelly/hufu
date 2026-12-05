@@ -79,6 +79,16 @@ def wait_gone(pids, seconds=5):
     return not any(map(process_alive, pids))
 
 
+def kill_all(evaluator, pids):
+    """Test cleanup: stop the evaluator and any stub process it left behind."""
+    if evaluator.poll() is None:
+        evaluator.kill()
+        evaluator.wait()
+    for pid in (pid for pair in logged_pids(pids) for pid in pair):
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
+
+
 def lock_is_free(capture):
     """Try the capture lock from another process without waiting."""
     probe = ('import fcntl, sys\n'
@@ -225,11 +235,13 @@ class TerminationSignalTests(unittest.TestCase):
                 stub, pids = write_stub(tmp, [evaluation.WARMUP_STEP])
                 out = tmp / 'out'
                 start = time.monotonic()
+                # Default dispositions, as under a supervisor; nohup would otherwise pass SIGHUP ignored.
                 evaluator = subprocess.Popen(
                     [sys.executable, str(script), 'run', '--model', 'fixture:1b', '--hufu', str(stub),
                      '--timeout', '60s', '--out-dir', str(out)],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-                self.addCleanup(lambda p=evaluator: p.poll() is None and p.kill())
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+                    preexec_fn=lambda sig=signum: signal.signal(sig, signal.SIG_DFL))
+                self.addCleanup(kill_all, evaluator, pids)
                 while not logged_pids(pids) and time.monotonic() - start < HANG / 2:
                     time.sleep(0.05)
                 hangs = logged_pids(pids)
