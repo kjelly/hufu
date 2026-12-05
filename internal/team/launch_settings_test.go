@@ -43,6 +43,7 @@ func TestRestoreLaunchSettings(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			original := launchSettingsCoordinator(t)
 			original.session.Config.ProviderAPIKey = "private-fixture-provider-key"
+			original.session.Agents["worker"].ReasoningEffortByModel = map[string]string{"ollama/reviewer": "none"}
 			policy := launchPolicy(t, original)
 			body, err := json.Marshal(policy)
 			if err != nil {
@@ -89,9 +90,9 @@ func TestRestoreLaunchSettings(t *testing.T) {
 				if after.ConfigurationHash != policy.ConfigurationHash || !reflect.DeepEqual(after.Launch, policy.Launch) {
 					t.Fatalf("restoration did not reproduce admitted settings: %s", executionPolicyDifferences(policy, after))
 				}
-				current.session.Agents["worker"].Generation.MaxTokens = "1024"
+				current.session.Agents["worker"].ReasoningEffortByModel["ollama/reviewer"] = "high"
 				if matches, err := current.executionPolicySnapshotMatchesCurrent(policy); err != nil || matches {
-					t.Fatalf("explicit override bypassed drift checks: %v", err)
+					t.Fatalf("per-model reasoning override bypassed drift checks: %v", err)
 				}
 			}
 		})

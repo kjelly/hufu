@@ -5,8 +5,11 @@ role: worker
 tools: view_artifact
 no-net: true
 side_effect: none
-result-transport: runtime
-reasoning-effort: low
+result-transport: tool
+reasoning-effort: {@ if eq .PR_REVIEW_DISABLE_THINKING "true" @}none{@ else @}low{@ end @}
+{@ if ne .PR_REVIEW_DISABLE_THINKING "true" @}reasoning-effort-by-model:
+  "ollama/deepseek-v4.1-flash:cloud": none
+{@ end @}
 ---
 
 Read the assigned `github_pr_evidence` artifact with `view_artifact` and its
@@ -42,10 +45,10 @@ report the gap without opening files from the local checkout.
   `blocked` from `undetermined`. `ready` means the observed signals support
   readiness at collection time. Clarify material evidence gaps.
 
-After the last artifact read, write the final JSON report immediately. Keep
-analysis brief enough to leave room for the full report. Return one object with
-`status`, `summary`, and `structured_payload`. The runtime collects the
-completed report in a separate data-only turn.
+After the last artifact read, call `submit_result` with `status`, `summary`,
+and `structured_payload`. The accepted call completes the assignment. Supply
+`report`, `findings`, and `limitations` in the payload. Hufu binds the PR scope
+and records the actual files read.
 Set `structured_payload.report` to the answer supported by the supplied
 evidence. For a review, keep `report` to a brief statement of coverage and
 verdict. Put each distinct defect and its evidence in `findings` once. For
@@ -55,16 +58,3 @@ actionable defect was found in the reviewed evidence. Use
 `success` for a completed report with empty limitations and
 `completed_with_gaps` when limitations are present. Use `blocked` if the
 evidence cannot be opened.
-
-End the final response with exactly one declaration block:
-
-```hufu-declaration
-{"report_status": "delivered"}
-```
-
-Declare `delivered` only when this response contains the analysis for the
-requested action, written above the block. A reply with only the block has no
-report and is rejected. Declare `unavailable` if the work only read evidence or did
-not produce the requested analysis. The runtime binds `report_status` from
-this block, fills the PR scope and outer `files_read`, and rejects a report
-without a usable declaration. Leave those three fields out of the JSON report.

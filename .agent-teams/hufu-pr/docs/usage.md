@@ -136,14 +136,18 @@ The trusted GitHub adapter masks recognizable credentials before publishing
 evidence. If masking would invalidate a patch's line ranges, the report lists
 the patch as unavailable. The reviewer reads only the assigned artifacts using
 `view_artifact`, with local filesystem tools and worker tool network access
-disabled. The collector validates a JSON report against the team contract.
-The reviewer ends its final response with one `hufu-declaration` block that
-declares `report_status`. The runtime binds that value from the sealed work
-report, and blocking acceptance requires `delivered`. A missing or unusable
-declaration, or a reply that contains only the declaration, rejects the
-result, whatever status the collector claims. The reviewer must run on a
-local language model with runtime result collection; an external backend or
-`result-transport: tool` is rejected before dispatch.
+disabled. Each reviewer delivers its report, findings, and limitations in
+one accepted `submit_result` call. Hufu adds the frozen PR scope and the
+observed files read, validates the cited evidence, and requires a verified
+result from every model assigned to each part.
+
+`ollama/deepseek-v4.1-flash:cloud` uses `reasoning-effort: none` by default. Its
+reasoning stream can otherwise exhaust the output budget before it submits a
+report. `ollama/glm-5.3-flash:cloud` and other reviewer targets use `low`.
+`--var PR_REVIEW_DISABLE_THINKING=true` requests `none` for all selected reviewer
+models. Ollama translates this to disabled thinking on supported models.
+Inspect the run trace for `provider_invocation_settled` events to see the
+finish reason and token usage when the provider reports them.
 
 Each report identifies the GitHub base and head SHAs. Multi-request actions
 verify those SHAs again before publishing evidence. Merge readiness describes

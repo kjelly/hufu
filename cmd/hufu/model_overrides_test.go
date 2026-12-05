@@ -108,9 +108,10 @@ func TestApplyCLIGenerationOverridesToAgents_ForcesCLIOverrides(t *testing.T) {
 		},
 		Agents: map[string]*agent.AgentDef{
 			"helper": {
-				Name:        "Helper",
-				Generation:  agent.GenerationParams{Model: "agent-own-model", MaxTokens: "4096"},
-				ProviderURL: "",
+				Name:                   "Helper",
+				Generation:             agent.GenerationParams{Model: "agent-own-model", MaxTokens: "4096"},
+				ProviderURL:            "",
+				ReasoningEffortByModel: map[string]string{"ollama/cli-model": "none"},
 			},
 			"coordinator": {
 				Name:       "coordinator",
@@ -150,7 +151,7 @@ func TestApplyCLIGenerationOverridesToAgents_ForcesCLIOverrides(t *testing.T) {
 		if def.Generation.TopK != "40" {
 			t.Errorf("[%s] Generation.TopK = %q, want %q", k, def.Generation.TopK, "40")
 		}
-		if def.Generation.ReasoningEffort != "high" {
+		if def.Generation.ReasoningEffort != "high" || len(def.ReasoningEffortByModel) != 0 {
 			t.Errorf("[%s] Generation.ReasoningEffort = %q, want %q", k, def.Generation.ReasoningEffort, "high")
 		}
 	}

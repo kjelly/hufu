@@ -201,7 +201,7 @@ func normalizeResponsesWireUsage(raw *responsesWireUsage) *ProviderInvocationUsa
 	if input < 0 || output < 0 || cached < 0 || cached > input || reasoning < 0 || reasoning > output || input > math.MaxInt64-output || *raw.Total != input+output {
 		return nil
 	}
-	return &ProviderInvocationUsage{InputTokens: input - cached, CacheReadTokens: cached, OutputTokens: output, TotalTokens: *raw.Total}
+	return &ProviderInvocationUsage{InputTokens: input - cached, CacheReadTokens: cached, OutputTokens: output, TotalTokens: *raw.Total, ReasoningTokens: reasoning}
 }
 
 // A trusted fixture can already have recorded usage on this same invocation.

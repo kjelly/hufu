@@ -81,8 +81,6 @@ esac
 			}
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = fmt.Fprint(w, `{"id":"language","object":"chat.completion","created":1,"model":"review-cli-fixture","choices":[{"index":0,"message":{"role":"assistant","content":"\"en\""},"finish_reason":"stop"}]}`)
-		case strings.Contains(prompt, "supplied model-authored claims schema"):
-			writeResumeWorksetTurn(t, w, "", `{"status":"success","summary":"Reviewed the fixture patch","structured_payload":{"report":"Offline verified review","findings":[],"limitations":[]}}`)
 		case strings.Contains(fmt.Sprint(request["tools"]), "name:finish"):
 			switch coordinatorTurns.Add(1) {
 			case 1:
@@ -93,7 +91,7 @@ esac
 				http.Error(w, "provider failed after verification", http.StatusBadRequest)
 			}
 		case strings.Contains(prompt, "FixturePatchMarker"):
-			writeResumeWorksetTurn(t, w, "", "Reviewed the fixture patch with no findings.\n\n```hufu-declaration\n{\"report_status\":\"delivered\"}\n```")
+			writeResumeWorksetTurn(t, w, "submit_result", `{"status":"success","summary":"Reviewed the fixture patch","structured_payload":{"report":"Offline verified review","findings":[],"limitations":[]}}`)
 		default:
 			if match := assignedArtifact.FindStringSubmatch(prompt); len(match) == 2 {
 				writeResumeWorksetTurn(t, w, "view_artifact", fmt.Sprintf(`{"artifact_ref":%q,"byte_offset":0,"byte_limit":16384}`, match[1]))

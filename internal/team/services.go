@@ -36,6 +36,13 @@ func (j eventStoreJournal) Append(ctx context.Context, event RunEvent) (RunEvent
 	return j.store.AppendPersistedContext(ctx, event)
 }
 
+func (j eventStoreJournal) appendBounded(ctx context.Context, event RunEvent) (RunEvent, error) {
+	if j.store == nil {
+		return RunEvent{}, fmt.Errorf("event journal is unavailable")
+	}
+	return j.store.AppendPersistedBoundedContext(ctx, event)
+}
+
 func (j eventStoreJournal) ReadEvents(ctx context.Context) ([]RunEvent, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -348,14 +355,7 @@ func (c *Coordinator) executionModelIDForTarget(target execution.ExecutionTarget
 				return target.Model
 			}
 			if backend.Kind() == execution.BackendKindLLM {
-				// The built-in local backend has no competing provider namespace;
-				// retain its historical leaf model for Fantasy/context telemetry.
-				// Named LLM backends must keep the qualified selector to prevent
-				// provider-profile admission from falling back to local.
-				if execution.IsOllamaBackend(target.Backend) {
-					return target.Model
-				}
-				return target.String()
+				return llmExecutionModelID(target)
 			}
 		}
 	}
