@@ -31,6 +31,7 @@ type lookupIntent struct {
 	Repository  string   `json:"repository"`
 	Number      *int     `json:"number"`
 	SearchTerms []string `json:"search_terms"`
+	Language    string   `json:"report_language"`
 }
 
 type lookupChoice struct {
@@ -77,7 +78,7 @@ func resolve(ctx context.Context, req request, run githubCommand) resolverResult
 		return rejectedLookup("invalid", explicitTargetHint)
 	}
 	if intent.Number != nil {
-		return resolveNumber(ctx, req, target{Action: intent.Action, Repository: intent.Repository, Number: *intent.Number}, run)
+		return resolveNumber(ctx, req, target{Action: intent.Action, Repository: intent.Repository, Number: *intent.Number, Language: intent.Language}, run)
 	}
 	return searchPullRequests(ctx, req.InvocationDir, intent, run)
 }
@@ -213,7 +214,7 @@ func searchPullRequests(ctx context.Context, dir string, intent lookupIntent, ru
 	choices := make([]lookupChoice, 0, maxSearchChoices)
 	seen := make(map[int]bool)
 	for _, item := range found {
-		pr := target{Action: intent.Action, Repository: intent.Repository, Number: item.Number}
+		pr := target{Action: intent.Action, Repository: intent.Repository, Number: item.Number, Language: intent.Language}
 		expectedURL := fmt.Sprintf("https://github.com/%s/pull/%d", pr.Repository, pr.Number)
 		if pr.validate() != nil || !strings.EqualFold(item.URL, expectedURL) {
 			return rejectedLookup("invalid", "GitHub search returned a PR outside the requested scope; "+explicitTargetHint)

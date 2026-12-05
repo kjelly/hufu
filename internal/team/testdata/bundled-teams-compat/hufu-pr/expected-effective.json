@@ -12,7 +12,8 @@
     "max_wall_clock": 1200,
     "acceptance_spec": {
       "required_workers": [
-        "reviewer"
+        "reviewer",
+        "reporter"
       ],
       "required_workers_accept_gaps": true,
       "require_no_unresolved_tasks": true,
@@ -67,6 +68,18 @@
             "success",
             "completed_with_gaps"
           ]
+        },
+        {
+          "type": "task_output_assert",
+          "assertions": [
+            {
+              "pointer": "/passed",
+              "op": "equals",
+              "value": true
+            }
+          ],
+          "source_task": "finish-finding-review",
+          "output": "review_completion"
         }
       ]
     },
@@ -100,7 +113,9 @@
     },
     "delegation": {
       "AllowedWorkers": [
-        "reviewer"
+        "reviewer",
+        "finding-verifier",
+        "reporter"
       ],
       "InitialBatch": null,
       "RequireExactInitialBatch": false,
@@ -124,10 +139,26 @@
       "max_retries": -1
     },
     {
+      "name": "finding-verifier",
+      "role": "worker",
+      "tools": "view_artifact",
+      "side_effect": "none",
+      "max_retries": -1,
+      "no_net": true
+    },
+    {
       "name": "Helper",
       "role": "worker",
       "tools": "view,write,edit,multiedit,grep,glob,ls,random,math",
       "max_retries": -1
+    },
+    {
+      "name": "reporter",
+      "role": "worker",
+      "tools": "submit_result",
+      "side_effect": "none",
+      "max_retries": -1,
+      "no_net": true
     },
     {
       "name": "reviewer",
@@ -150,6 +181,34 @@
       "agent": "reviewer",
       "phase": "VERIFY",
       "side_effect": "none"
+    },
+    {
+      "id": "collect-finding-context",
+      "agent": "reviewer",
+      "phase": "VERIFY",
+      "side_effect": "none",
+      "optional": true
+    },
+    {
+      "id": "verify-findings",
+      "agent": "finding-verifier",
+      "phase": "VERIFY",
+      "side_effect": "none",
+      "optional": true
+    },
+    {
+      "id": "finish-finding-review",
+      "agent": "reviewer",
+      "phase": "VERIFY",
+      "side_effect": "none",
+      "optional": true
+    },
+    {
+      "id": "deliver-pr-report",
+      "agent": "reporter",
+      "phase": "VERIFY",
+      "side_effect": "none",
+      "optional": true
     }
   ]
 }

@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["decisions"],
+  "properties": {
+    "decisions": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "disposition", "reason", "evidence"],
+        "if": {"properties": {"disposition": {"const": "actionable"}}},
+        "then": {"required": ["title", "trigger", "impact"]},
+        "properties": {
+          "id": {"type": "string", "minLength": 3, "maxLength": 128},
+          "disposition": {"type": "string", "enum": ["actionable", "low_priority", "inconclusive", "refuted"]},
+          "reason": {"type": "string", "minLength": 1, "maxLength": 700},
+          "title": {"type": "string", "minLength": 1, "maxLength": 200},
+          "trigger": {"type": "string", "minLength": 1, "maxLength": 500},
+          "impact": {"type": "string", "minLength": 1, "maxLength": 500},
+          "evidence": {"type": "array", "minItems": 1, "maxItems": 1, "items": {"type": "string", "minLength": 1}}
+        }
+      }
+    }
+  },
+  "x-hufu-evidence-keys": {
+    "runtime_owned_files_read": true,
+    "pointers": ["/decisions/*/evidence/*"]
+  }
+}

@@ -3,6 +3,32 @@
   "type": "object",
   "additionalProperties": false,
   "required": ["scope", "report_status", "report", "findings", "limitations"],
+  "if": {
+    "required": ["scope"],
+    "properties": {
+      "scope": {
+        "required": ["requested"],
+        "properties": {
+          "requested": {
+            "required": ["report_language"],
+            "properties": {"report_language": {"not": {"const": "en"}}}
+          }
+        }
+      }
+    }
+  },
+  "then": {
+    "required": ["labels"],
+    "if": {
+      "properties": {
+        "scope": {
+          "required": ["evidence_gap_facts"],
+          "properties": {"evidence_gap_facts": {"minItems": 1}}
+        }
+      }
+    },
+    "then": {"required": ["gap_labels"]}
+  },
   "properties": {
     "scope": {
       "type": "object",
@@ -16,7 +42,8 @@
           "properties": {
             "action": {"type": "string", "enum": ["summarize", "triage_ci", "review", "assess_readiness"]},
             "repository": {"type": "string", "minLength": 3, "maxLength": 140},
-            "number": {"type": "integer", "minimum": 1}
+            "number": {"type": "integer", "minimum": 1},
+            "report_language": {"type": "string", "pattern": "^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8}){0,4}$"}
           }
         },
         "url": {"type": "string", "pattern": "^https://github\\.com/"},
@@ -30,6 +57,33 @@
         "unavailable_files": {"type": "array", "items": {"type": "string"}, "maxItems": 256},
         "evidence_gaps": {"type": "array", "maxItems": 8, "items": {"type": "string"}},
         "readiness": {"type": "string", "enum": ["not_assessed", "blocked", "undetermined", "ready"]},
+        "evidence_gap_facts": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "required": ["kind"],
+            "additionalProperties": false,
+            "properties": {
+              "kind": {"type": "string"},
+              "counts": {"type": "array", "maxItems": 2, "items": {"type": "integer", "minimum": 0}}
+            }
+          }
+        },
+        "readiness_signals": {
+          "type": "object",
+          "required": ["state", "draft", "mergeable", "merge_state", "review_decision", "unresolved_threads", "thread_coverage_complete"],
+          "additionalProperties": false,
+          "properties": {
+            "state": {"type": "string"},
+            "draft": {"type": "boolean"},
+            "mergeable": {"type": "string"},
+            "merge_state": {"type": "string"},
+            "review_decision": {"type": "string"},
+            "unresolved_threads": {"type": "integer", "minimum": 0},
+            "thread_coverage_complete": {"type": "boolean"}
+          }
+        },
         "checks": {
           "type": "object",
           "required": ["passed", "failed", "pending", "other"],
@@ -48,6 +102,33 @@
       "enum": ["delivered", "unavailable"],
       "description": "Bound by the runtime from the reviewer's own hufu-declaration block in its sealed final report. A missing or unusable declaration rejects the result."
     },
+    "gap_labels": {
+      "type": "object",
+      "maxProperties": 8,
+      "propertyNames": {"enum": ["github_patch_gaps", "patch_budget", "patch_redaction", "check_budget", "evidence_redaction", "description_budget", "no_checks", "thread_coverage", "pre_receive_hooks", "unknown_merge_state", "ci_log_coverage"]},
+      "additionalProperties": {"type": "string", "minLength": 1, "maxLength": 180}
+    },
+    "labels": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["head", "base", "old", "source_paths", "actionable", "no_actionable", "low_priority", "inconclusive", "refuted", "limitations", "trigger", "impact", "evidence", "readiness"],
+      "properties": {
+        "head": {"type": "string", "minLength": 1, "maxLength": 100},
+        "base": {"type": "string", "minLength": 1, "maxLength": 100},
+        "old": {"type": "string", "minLength": 1, "maxLength": 100},
+        "source_paths": {"type": "string", "minLength": 1, "maxLength": 100},
+        "actionable": {"type": "string", "minLength": 1, "maxLength": 100},
+        "no_actionable": {"type": "string", "minLength": 1, "maxLength": 100},
+        "low_priority": {"type": "string", "minLength": 1, "maxLength": 100},
+        "inconclusive": {"type": "string", "minLength": 1, "maxLength": 100},
+        "refuted": {"type": "string", "minLength": 1, "maxLength": 100},
+        "limitations": {"type": "string", "minLength": 1, "maxLength": 100},
+        "trigger": {"type": "string", "minLength": 1, "maxLength": 100},
+        "impact": {"type": "string", "minLength": 1, "maxLength": 100},
+        "evidence": {"type": "string", "minLength": 1, "maxLength": 100},
+        "readiness": {"type": "string", "minLength": 1, "maxLength": 100}
+      }
+    },
     "report": {"type": "string", "minLength": 1, "maxLength": 8000},
     "findings": {
       "type": "array",
@@ -56,14 +137,30 @@
         "type": "object",
         "additionalProperties": false,
         "required": ["path", "severity", "summary", "detail", "evidence"],
-        "dependentRequired": {"line": ["side"], "side": ["line"]},
+        "dependentRequired": {"line": ["side"]},
         "properties": {
           "path": {"type": "string", "minLength": 1, "maxLength": 1024},
-          "line": {"type": "integer", "minimum": 1},
+          "line": {"type": "number", "multipleOf": 1, "minimum": 1, "maximum": 2147483647},
           "side": {"type": "string", "enum": ["new", "old"]},
           "severity": {"type": "string", "enum": ["error", "warning", "info"]},
           "summary": {"type": "string", "minLength": 1, "maxLength": 200},
           "detail": {"type": "string", "minLength": 1, "maxLength": 1200},
+          "context": {
+            "type": "array",
+            "maxItems": 2,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["path", "side"],
+              "not": {"required": ["line", "match"]},
+              "properties": {
+                "path": {"type": "string", "minLength": 1, "maxLength": 1024},
+                "side": {"type": "string", "enum": ["new", "old"]},
+                "line": {"type": "number", "multipleOf": 1, "minimum": 1, "maximum": 2147483647},
+                "match": {"type": "string", "minLength": 1, "maxLength": 160}
+              }
+            }
+          },
           "evidence": {"type": "array", "minItems": 1, "maxItems": 4, "items": {"type": "string", "minLength": 1}}
         }
       }
