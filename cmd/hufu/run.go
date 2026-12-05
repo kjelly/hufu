@@ -147,7 +147,10 @@ func runTeam(cmd *cobra.Command, args []string) (runErr error) {
 		initialTeam = "default"
 	}
 
-	routeDecision := maybeAutoSelectTeam(ctx, prompt, initialTeam, registry)
+	routeDecision, err := maybeAutoSelectTeam(ctx, prompt, initialTeam, registry)
+	if err != nil {
+		return err
+	}
 	initialTeam = routeDecision.Team
 
 	ctx, initialSegments, err := prepareRunSegments(ctx, prompt, initialTeam, registry, pr)
@@ -477,8 +480,16 @@ func runWithInjection(ctx context.Context, tc *teamContext, initialResult string
 // maybeAutoSelectTeam implements execution route selection and --auto-team.
 // It uses ExecutionRouter (explicit syntax plus a structured sidecar resolver)
 // to pick the route (fast vs team) and appropriate team, and returns the full
-// RouteDecision so the caller can thread the chosen route into execution.
-func maybeAutoSelectTeam(ctx context.Context, prompt, initialTeam string, registry *team.TeamRegistry) RouteDecision {
+// RouteDecision so the caller can thread the chosen route into execution. An
+// --auto-team request whose decision runtime cannot be resolved fails before
+// any selection model is constructed instead of falling back to manual choice.
+func maybeAutoSelectTeam(ctx context.Context, prompt, initialTeam string, registry *team.TeamRegistry) (RouteDecision, error) {
+	if autoTeamSelectionNeeded(prompt, initialTeam, registry) {
+		if err := checkAutoTeamDecisionRuntime(); err != nil {
+			return RouteDecision{}, err
+		}
+	}
+
 	router := NewExecutionRouter(registry, nil)
 	router.sidecarBuilder = selectionSidecarBuilder
 	decision := router.Route(ctx, prompt, initialTeam)
@@ -489,26 +500,32 @@ func maybeAutoSelectTeam(ctx context.Context, prompt, initialTeam string, regist
 			stderrLog("%s Route decision: %s (team: %s, confidence: %.2f) [%s]\n",
 				boldStyle.Render("→"), teamStyle.Render(string(decision.Route)), teamStyle.Render(decision.Team), decision.Confidence, reasonsStr)
 		}
-		return RouteDecision{Route: decision.Route, Team: strings.ToLower(decision.Team), Confidence: decision.Confidence, Reasons: decision.Reasons}
+		return RouteDecision{Route: decision.Route, Team: strings.ToLower(decision.Team), Confidence: decision.Confidence, Reasons: decision.Reasons}, nil
 	}
 
-	if !opts.autoTeam || initialTeam != "" || team.HasAtName(prompt) || (registry != nil && registry.TeamCount() == 0) {
-		return RouteDecision{Route: decision.Route, Team: initialTeam, Confidence: decision.Confidence, Reasons: decision.Reasons}
+	if !autoTeamSelectionNeeded(prompt, initialTeam, registry) {
+		return RouteDecision{Route: decision.Route, Team: initialTeam, Confidence: decision.Confidence, Reasons: decision.Reasons}, nil
 	}
 
 	if decision.Team != "" {
 		stderrLog("%s Auto-selected route %s (team: %s) [%s]\n",
 			boldStyle.Render("→"), teamStyle.Render(string(decision.Route)), teamStyle.Render(decision.Team), strings.Join(decision.Reasons, "; "))
-		return RouteDecision{Route: decision.Route, Team: strings.ToLower(decision.Team), Confidence: decision.Confidence, Reasons: decision.Reasons}
+		return RouteDecision{Route: decision.Route, Team: strings.ToLower(decision.Team), Confidence: decision.Confidence, Reasons: decision.Reasons}, nil
 	}
 
 	picked, method := autoSelectTeam(ctx, prompt, registry)
 	if picked == "" {
 		stderrLog("%s --auto-team could not confidently pick a team; falling back to selection.\n", dimStyle.Render("·"))
-		return RouteDecision{Route: RouteTeam, Team: initialTeam, Confidence: 0, Reasons: []string{"auto-team fallback to manual selection"}}
+		return RouteDecision{Route: RouteTeam, Team: initialTeam, Confidence: 0, Reasons: []string{"auto-team fallback to manual selection"}}, nil
 	}
 	stderrLog("%s Auto-selected team %s (%s)\n", boldStyle.Render("→"), teamStyle.Render(picked), method)
-	return RouteDecision{Route: RouteTeam, Team: strings.ToLower(picked), Confidence: 0.6, Reasons: []string{"auto-team structured match: " + method}}
+	return RouteDecision{Route: RouteTeam, Team: strings.ToLower(picked), Confidence: 0.6, Reasons: []string{"auto-team structured match: " + method}}, nil
+}
+
+// autoTeamSelectionNeeded reports whether --auto-team must choose a team
+// because neither a flag nor the prompt named one and teams are available.
+func autoTeamSelectionNeeded(prompt, initialTeam string, registry *team.TeamRegistry) bool {
+	return opts.autoTeam && initialTeam == "" && !team.HasAtName(prompt) && (registry == nil || registry.TeamCount() > 0)
 }
 
 // resolveInitialSegments parses the prompt into team/agent segments. When the

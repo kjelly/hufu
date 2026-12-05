@@ -13,6 +13,7 @@ import (
 
 	"github.com/kjelly/hufu/internal/agent"
 	"github.com/kjelly/hufu/internal/config"
+	"github.com/kjelly/hufu/internal/decisionrt/settings"
 	"github.com/kjelly/hufu/internal/sidecar"
 	"github.com/kjelly/hufu/internal/team"
 )
@@ -183,6 +184,32 @@ func teamDescription(dir string) string {
 	return strings.Join(descs, "; ")
 }
 
+// resolveSelectionDecisionRuntime resolves the decision runtime and backend
+// that team selection would use. Errors describe configuration the operator
+// must fix; they are not a model's failure to pick a team.
+func resolveSelectionDecisionRuntime(cfg *config.Config) (settings.Config, string, error) {
+	shared, err := cfg.ResolveDecisionRuntime()
+	if err != nil {
+		return settings.Config{}, "", fmt.Errorf("resolving decision-runtime: %w", err)
+	}
+	backend, _, err := shared.EffectiveBackend("sidecar")
+	if err != nil {
+		return settings.Config{}, "", fmt.Errorf("resolving decision-runtime backend: %w", err)
+	}
+	return shared, backend, nil
+}
+
+// checkAutoTeamDecisionRuntime refuses --auto-team before any route or team
+// selection model is constructed when the decision runtime cannot be resolved.
+// Falling back to manual selection would hide an error that also fails the
+// run after a team is named explicitly.
+func checkAutoTeamDecisionRuntime() error {
+	if _, _, err := resolveSelectionDecisionRuntime(config.LoadConfig()); err != nil {
+		return fmt.Errorf("--auto-team cannot select a team: %w", err)
+	}
+	return nil
+}
+
 // buildSelectionSidecar constructs a preflight coordinator for team matching.
 // It never returns a raw sidecar: the coordinator opens its own private control
 // directory under the selected workspace and installs the prompt preparer before
@@ -197,11 +224,7 @@ func buildSelectionSidecar(ctx context.Context) *preflightSidecarHandle {
 	// Team selection is an auxiliary LLM role. It must not silently inherit a
 	// worker or coordinator target, either of which may be an agent backend.
 	model := firstNonEmpty(opts.sidecarModelOverride, cfg.SidecarModel)
-	shared, err := cfg.ResolveDecisionRuntime()
-	if err != nil {
-		return nil
-	}
-	decisionBackend, _, err := shared.EffectiveBackend("sidecar")
+	shared, decisionBackend, err := resolveSelectionDecisionRuntime(cfg)
 	if err != nil {
 		return nil
 	}
