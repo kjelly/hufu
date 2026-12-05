@@ -56,15 +56,22 @@ func TestRunInputResolverContextInputs(t *testing.T) {
 			} {
 				ctx := withRunInputResolverContext(t.Context(), definitions, run.explicit)
 				got := make(map[string]string)
-				for name, value := range runInputResolverContextInputs(ctx, []string{"flag", "limit"}) {
+				selected, err := runInputResolverContextInputs(ctx, []string{"flag", "limit"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				for name, value := range selected {
 					got[name] = string(value)
 				}
 				if !maps.Equal(got, run.want) {
 					t.Fatalf("context inputs = %v, want %v", got, run.want)
 				}
 			}
-			if got := runInputResolverContextInputs(t.Context(), []string{"flag"}); got != nil {
-				t.Fatalf("context inputs without resolution context = %v", got)
+			if got, err := runInputResolverContextInputs(t.Context(), nil); got != nil || err != nil {
+				t.Fatalf("resolver without context inputs = %v, %v", got, err)
+			}
+			if got, err := runInputResolverContextInputs(t.Context(), []string{"flag"}); got != nil || err == nil {
+				t.Fatalf("context inputs without resolution context = %v, %v; want an error", got, err)
 			}
 		})
 	}

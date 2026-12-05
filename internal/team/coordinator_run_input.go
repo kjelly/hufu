@@ -303,10 +303,14 @@ func (c *Coordinator) callRunInputResolver(ctx context.Context, prompt string, e
 		Workspace: c.session.Workspace, Repository: c.projectDir, TeamName: c.session.Config.Name,
 		RunID: runID, TaskID: "<run-input:" + definition.Name + ">", Attempt: 1, ActionInvocationID: invocationID,
 	})
+	contextInputs, err := runInputResolverContextInputs(ctx, resolver.ContextInputs)
+	if err != nil {
+		return RunInputResolverResponse{}, fmt.Errorf("input_resolver_failed: %s: %w", definition.Name, err)
+	}
 	request := RunInputResolverRequest{
 		Type: "resolve_run_input", InputName: definition.Name, Prompt: prompt,
 		ExplicitValue: slices.Clone(explicit), CandidateValue: slices.Clone(candidate), SchemaHash: schemaHash, ResolverID: resolver.ID,
-		ContextInputs: runInputResolverContextInputs(ctx, resolver.ContextInputs),
+		ContextInputs: contextInputs,
 	}
 	if resolver.LookupSchema != nil {
 		c.mu.RLock()

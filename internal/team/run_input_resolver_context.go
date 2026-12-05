@@ -3,6 +3,7 @@ package team
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 )
@@ -67,9 +68,17 @@ func withRunInputResolverContext(ctx context.Context, definitions []RunInputDefi
 }
 
 // runInputResolverContextInputs returns the named context values that have an
-// explicit or default value. An input with neither is omitted.
-func runInputResolverContextInputs(ctx context.Context, names []string) map[string]json.RawMessage {
-	values, _ := ctx.Value(runInputResolverContextKey{}).(map[string]json.RawMessage)
+// explicit or default value. An input with neither is omitted. It fails when
+// a resolver declares context inputs but ctx carries no resolution context,
+// so a new resolver call site cannot silently drop the values.
+func runInputResolverContextInputs(ctx context.Context, names []string) (map[string]json.RawMessage, error) {
+	if len(names) == 0 {
+		return nil, nil
+	}
+	values, ok := ctx.Value(runInputResolverContextKey{}).(map[string]json.RawMessage)
+	if !ok {
+		return nil, errors.New("resolver context inputs are unavailable outside run input resolution")
+	}
 	var selected map[string]json.RawMessage
 	for _, name := range names {
 		value, ok := values[name]
@@ -81,5 +90,5 @@ func runInputResolverContextInputs(ctx context.Context, names []string) map[stri
 		}
 		selected[name] = slices.Clone(value)
 	}
-	return selected
+	return selected, nil
 }

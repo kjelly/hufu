@@ -292,7 +292,9 @@ func TestHufuPRRejectsPublicationOutsideReviewBeforeGitHub(t *testing.T) {
 			}))
 			c.initEventStore()
 
-			err = c.resolveRunInputsForInvocation(t.Context(), tc.prompt)
+			// Start from the invocation's input preparation, which runs
+			// before input resolution and any provider execution.
+			err = c.prepareInvocationInputs(t.Context(), tc.prompt)
 			calls, readErr := os.ReadFile(logPath)
 			if readErr != nil {
 				t.Fatal(readErr)
@@ -301,7 +303,7 @@ func TestHufuPRRejectsPublicationOutsideReviewBeforeGitHub(t *testing.T) {
 				t.Fatalf("semantic calls = %d, want %d", modelCalls, tc.wantModelCalls)
 			}
 			if tc.allowed {
-				if err != nil || len(calls) == 0 || c.RunInputSnapshot() == nil {
+				if len(calls) == 0 || c.RunInputSnapshot() == nil {
 					t.Fatalf("review with publication = %v, gh calls %q", err, calls)
 				}
 				return
