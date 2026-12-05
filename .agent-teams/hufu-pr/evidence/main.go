@@ -490,6 +490,7 @@ func reviewModelTargets(action string, models []string) ([]string, error) {
 		return nil, fmt.Errorf("pr.review-models requires exactly two models and the review action")
 	}
 	targets := make([]string, 0, 2)
+	identities := make([]string, 0, 2)
 	for _, model := range models {
 		parts := reviewModel.FindStringSubmatch(model)
 		if parts == nil || len(model) > 160 {
@@ -499,10 +500,16 @@ func reviewModelTargets(action string, models []string) ([]string, error) {
 		if backend == "local" {
 			backend = "ollama"
 		}
+		identity, err := reviewModelIdentity(backend, parts[2])
+		if err != nil {
+			return nil, fmt.Errorf("pr.review-models: %w", err)
+		}
 		targets = append(targets, backend+"/"+parts[2])
+		identities = append(identities, identity)
 	}
-	if targets[0] == targets[1] {
-		return nil, fmt.Errorf("pr.review-models requires two distinct models")
+	if identities[0] == identities[1] {
+		return nil, fmt.Errorf("pr.review-models requires two distinct models: %q and %q both resolve to %s",
+			models[0], models[1], identities[1])
 	}
 	return targets, nil
 }
