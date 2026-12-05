@@ -247,9 +247,10 @@ func assertPRLookupEvidence(t *testing.T, c *Coordinator, repo, logPath string) 
 	}
 }
 
-// pr.publish-review is bound into fetch-pr, so a publication request for a
-// non-review action fails before any GitHub evidence or model review runs.
-func TestHufuPRRejectsPublicationOutsideReviewBeforeEvidence(t *testing.T) {
+// The pr.target resolver receives pr.publish-review as a context input, so a
+// publication request for an action other than review fails during input
+// resolution before Hufu reads the checkout or calls GitHub.
+func TestHufuPRRejectsPublicationOutsideReviewBeforeGitHub(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fixture GitHub CLI uses a POSIX shell")
 	}
@@ -257,49 +258,61 @@ func TestHufuPRRejectsPublicationOutsideReviewBeforeEvidence(t *testing.T) {
 	if !ok {
 		t.Fatal("runtime.Caller failed")
 	}
-	checkout, logPath := fakePRLookupCheckout(t, nil)
-	session, err := LoadTeam(filepath.Join(filepath.Dir(source), "..", "..", ".agent-teams", "hufu-pr"), nil, nil, DefaultProviderRegistry)
-	if err != nil {
-		t.Fatal(err)
-	}
-	session.Workspace = t.TempDir()
-	c := newTestCoordinator(t, withCoordinatorWorkspace(session.Workspace))
-	c.session = session
-	c.projectDir = session.Workspace
-	c.SetRunInputInvocationDir(checkout)
-	c.SetSessionData(NewSession())
-	c.SetRunInputAssignments([]RunInputAssignment{
-		{Name: "pr.target", RawValue: []byte(`{"action":"summarize","number":62,"repository":"kjelly/hufu"}`), Source: RunInputSourceCLI},
-		{Name: "pr.publish-review", RawValue: []byte(`true`), Source: RunInputSourceCLI},
-	})
-	c.initEventStore()
-	if err := c.resolveRunInputsForInvocation(t.Context(), "Summarize kjelly/hufu#62"); err != nil {
-		t.Fatal(err)
-	}
-	before, err := os.ReadFile(logPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	index := slices.IndexFunc(c.session.ContractTasks, func(task TaskDef) bool { return task.ID == "fetch-pr" })
-	if index < 0 {
-		t.Fatal("missing fetch-pr contract")
-	}
-	fetch := c.session.ContractTasks[index]
-	bound, _, err := MaterializeAction(*fetch.Action, fetch.Action.InputBindings, c.RunInputSnapshot())
-	if err != nil {
-		t.Fatal(err)
-	}
-	provider, ok := c.session.ProviderRegistry.Get(bound.Capability)
-	if !ok {
-		t.Fatal("missing read-only PR provider")
-	}
-	out, err := provider.Execute(WithActionEnvironment(t.Context(), ActionEnvironment{Workspace: c.session.Workspace}), bound)
-	if err == nil || !strings.Contains(err.Error(), "pr.publish-review requires the review action") {
-		t.Fatalf("fetch-pr with publication for summarize = %+v, %v", out, err)
-	}
-	after, err := os.ReadFile(logPath)
-	if err != nil || string(after) != string(before) {
-		t.Fatalf("rejected fetch-pr called GitHub: %q (%v)", strings.TrimPrefix(string(after), string(before)), err)
+	for _, tc := range []struct {
+		name, prompt, intent, structured string
+		wantModelCalls                   int
+		allowed                          bool
+	}{
+		{name: "explicit target", prompt: "Summarize kjelly/hufu#62", structured: `{"action":"summarize","number":62,"repository":"kjelly/hufu"}`},
+		{name: "prompt number", prompt: "Summarize PR #62", intent: `{"action":"summarize","number":62}`, wantModelCalls: 1},
+		{name: "prompt description", prompt: "Diagnose CI for the race integration PR", intent: `{"action":"triage_ci","search_terms":["race","integration"]}`, wantModelCalls: 1},
+		{name: "review publishes", prompt: "Review PR #62", intent: `{"action":"review","number":62}`, wantModelCalls: 1, allowed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkout, logPath := fakePRLookupCheckout(t, nil)
+			session, err := LoadTeam(filepath.Join(filepath.Dir(source), "..", "..", ".agent-teams", "hufu-pr"), nil, nil, DefaultProviderRegistry)
+			if err != nil {
+				t.Fatal(err)
+			}
+			session.Workspace = t.TempDir()
+			c := newTestCoordinator(t, withCoordinatorWorkspace(session.Workspace))
+			c.session = session
+			c.projectDir = session.Workspace
+			c.SetRunInputInvocationDir(checkout)
+			c.SetSessionData(NewSession())
+			assignments := []RunInputAssignment{{Name: "pr.publish-review", RawValue: []byte(`true`), Source: RunInputSourceCLI}}
+			if tc.structured != "" {
+				assignments = append(assignments, RunInputAssignment{Name: "pr.target", RawValue: []byte(tc.structured), Source: RunInputSourceCLI})
+			}
+			c.SetRunInputAssignments(assignments)
+			modelCalls := 0
+			c.SetSemanticRunInputResolver(prLookupModel(func(context.Context, SemanticRunInputRequest) (json.RawMessage, error) {
+				modelCalls++
+				return json.RawMessage(tc.intent), nil
+			}))
+			c.initEventStore()
+
+			err = c.resolveRunInputsForInvocation(t.Context(), tc.prompt)
+			calls, readErr := os.ReadFile(logPath)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if modelCalls != tc.wantModelCalls {
+				t.Fatalf("semantic calls = %d, want %d", modelCalls, tc.wantModelCalls)
+			}
+			if tc.allowed {
+				if err != nil || len(calls) == 0 || c.RunInputSnapshot() == nil {
+					t.Fatalf("review with publication = %v, gh calls %q", err, calls)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "pr.publish-review requires the review action") || c.RunInputSnapshot() != nil {
+				t.Fatalf("resolution = %v, want a publication rejection and no frozen input", err)
+			}
+			if len(calls) != 0 {
+				t.Fatalf("rejected invocation called GitHub: %q", calls)
+			}
+		})
 	}
 }
 

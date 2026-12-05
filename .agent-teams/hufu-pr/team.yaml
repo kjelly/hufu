@@ -43,6 +43,7 @@ inputs:
       source: invocation_prompt
       side_effect: none
       timeout: 10
+      context-inputs: [pr.publish-review]
       lookup-schema:
         type: object
         properties:

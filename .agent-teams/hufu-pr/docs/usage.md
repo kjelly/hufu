@@ -102,8 +102,8 @@ GitHub account updates its existing Hufu comment or issue for that PR. The run
 returns the publication URL. If GitHub rejects the write or the reviewed head
 has changed, the run reports the failure and the reports remain in Hufu.
 Omit `pr.publish-review` for read-only analysis. Publication applies only to
-`review`; another action with `pr.publish-review=true` fails before Hufu reads
-the PR from GitHub.
+`review`; another action with `pr.publish-review=true` fails while Hufu
+resolves the target, before it reads the checkout or calls GitHub.
 
 | Action | Evidence |
 | --- | --- |

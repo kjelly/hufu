@@ -305,3 +305,39 @@ func TestPublishRequiresReviewBeforeAnyAction(t *testing.T) {
 		}
 	}
 }
+
+func TestResolverRejectsPublicationOutsideReviewBeforeGitHub(t *testing.T) {
+	t.Parallel()
+	summarize := json.RawMessage(`{"action":"summarize","repository":"octo/project","number":42}`)
+	for _, tc := range []struct {
+		name, context, want string
+		explicit, candidate json.RawMessage
+		wantGitHub          bool
+	}{
+		{name: "explicit summarize with publication", context: "true", explicit: summarize, want: "requires the review action"},
+		{name: "candidate triage with publication", context: "true", candidate: json.RawMessage(`{"action":"triage_ci","number":42}`), want: "requires the review action"},
+		{name: "malformed context value", context: `"yes"`, explicit: summarize, want: "must be a boolean"},
+		{name: "summarize without publication", context: "false", explicit: summarize, wantGitHub: true},
+		{name: "review with publication", context: "true", explicit: json.RawMessage(`{"action":"review","repository":"octo/project","number":42}`), wantGitHub: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			req := request{InputName: "pr.target", ResolverID: "github-pr-v3", ExplicitValue: tc.explicit, CandidateValue: tc.candidate,
+				InvocationDir: t.TempDir(), ContextInputs: map[string]json.RawMessage{"pr.publish-review": json.RawMessage(tc.context)}}
+			calls := 0
+			got := resolve(t.Context(), req, func(context.Context, string, []string) ([]byte, error) {
+				calls++
+				return nil, errors.New("test GitHub unavailable")
+			})
+			if tc.wantGitHub {
+				if calls == 0 {
+					t.Fatalf("resolution = %+v, want a GitHub lookup", got)
+				}
+				return
+			}
+			if calls != 0 || got.Status != "invalid" || !strings.Contains(got.Diagnostic, tc.want) {
+				t.Fatalf("resolution = %+v after %d gh calls, want invalid %q", got, calls, tc.want)
+			}
+		})
+	}
+}

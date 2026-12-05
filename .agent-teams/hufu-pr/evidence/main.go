@@ -75,6 +75,8 @@ type request struct {
 	InvocationDir  string          `json:"invocation_dir"`
 	Preview        bool            `json:"preview"`
 	Payload        string          `json:"payload"`
+	// ContextInputs holds the resolver's declared context inputs.
+	ContextInputs map[string]json.RawMessage `json:"context_inputs"`
 }
 
 type resolverResult struct {

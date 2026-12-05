@@ -215,6 +215,7 @@ func (c *Coordinator) resolveRunInputCandidates(ctx context.Context, prompt stri
 	if err != nil {
 		return nil, err
 	}
+	ctx = withRunInputResolverContext(ctx, c.session.RunInputDefinitions, explicit)
 	for _, definition := range c.session.RunInputDefinitions {
 		resolver := definition.Resolver
 		if resolver == nil {
@@ -305,6 +306,7 @@ func (c *Coordinator) callRunInputResolver(ctx context.Context, prompt string, e
 	request := RunInputResolverRequest{
 		Type: "resolve_run_input", InputName: definition.Name, Prompt: prompt,
 		ExplicitValue: slices.Clone(explicit), CandidateValue: slices.Clone(candidate), SchemaHash: schemaHash, ResolverID: resolver.ID,
+		ContextInputs: runInputResolverContextInputs(ctx, resolver.ContextInputs),
 	}
 	if resolver.LookupSchema != nil {
 		c.mu.RLock()
