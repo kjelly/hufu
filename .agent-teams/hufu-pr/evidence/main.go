@@ -130,6 +130,8 @@ type prScope struct {
 	RequestedHash    string      `json:"requested_input_hash"`
 	ReviewModels     []string    `json:"review_models"`
 	ReviewModelsHash string      `json:"review_models_input_hash"`
+	PublishReview    bool        `json:"publish_review"`
+	PublishHash      string      `json:"publish_review_input_hash"`
 	Satisfied        bool        `json:"satisfied"`
 	URL              string      `json:"url"`
 	BaseSHA          string      `json:"base_sha"`
@@ -228,11 +230,11 @@ func Run(ctx context.Context, in io.Reader, out io.Writer) error {
 	var accepted result
 	switch req.Type {
 	case "fetch_github_pr":
-		accepted, err = fetchPR(ctx, payload.Target, workspace, runGitHub, payload.ReviewModels)
+		accepted, err = fetchPR(ctx, payload.Target, workspace, runGitHub, payload.ReviewModels, payload.Publish)
 	case "publish_github_pr_review":
-		accepted, err = publishReviewAction(ctx, payload.Target, payload.Publish, workspace)
+		accepted, err = publishReviewAction(ctx, payload.Target, payload.Publish, workspace, readPublicationSources, runGitHubInput)
 	case "verify_pr_publication":
-		accepted, err = verifyPublicationAction(ctx, payload.Target, payload.Publish)
+		accepted, err = verifyPublicationAction(ctx, payload.Target, payload.Publish, readPublicationSources)
 	default:
 		return fmt.Errorf("unsupported PR adapter action")
 	}
@@ -244,7 +246,7 @@ func Run(ctx context.Context, in io.Reader, out io.Writer) error {
 
 type githubCommand func(context.Context, string, []string) ([]byte, error)
 
-func fetchPR(ctx context.Context, pr target, workspace string, run githubCommand, requestedModels []string) (result, error) {
+func fetchPR(ctx context.Context, pr target, workspace string, run githubCommand, requestedModels []string, publish bool) (result, error) {
 	models, err := reviewModelTargets(pr.Action, requestedModels)
 	if err != nil {
 		return result{}, err
@@ -254,6 +256,8 @@ func fetchPR(ctx context.Context, pr target, workspace string, run githubCommand
 		return result{}, err
 	}
 	scope := newScope(pr, before)
+	scope.PublishReview = publish
+	scope.PublishHash = canonicalBoolHash(publish)
 	if len(requestedModels) > 0 {
 		raw, err := json.Marshal(requestedModels)
 		if err != nil {
@@ -356,8 +360,15 @@ func newScope(pr target, observed pullRequest) prScope {
 		ChangedFiles: observed.ChangedFiles, UnavailableFiles: []string{}, Checks: countChecks(observed.Checks),
 		RequestedHash: "sha256:" + hex.EncodeToString(digest[:]), Satisfied: true,
 		ReviewModels: []string{}, ReviewModelsHash: "sha256:" + hex.EncodeToString(modelsDigest[:]),
-		Gaps: []string{}, Readiness: "not_assessed",
+		PublishHash: canonicalBoolHash(false),
+		Gaps:        []string{}, Readiness: "not_assessed",
 	}
+}
+
+// canonicalBoolHash is the run-input hash of a boolean's canonical JSON.
+func canonicalBoolHash(value bool) string {
+	digest := sha256.Sum256([]byte(strconv.FormatBool(value)))
+	return "sha256:" + hex.EncodeToString(digest[:])
 }
 
 func renderDiff(scope *prScope, pages [][]changedFile, budget int) (string, error) {

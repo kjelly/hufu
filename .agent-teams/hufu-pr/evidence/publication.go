@@ -95,6 +95,9 @@ func verifiedReviewReports(pr target, sources []publicationSource) (prScope, []s
 		return prScope{}, nil, nil, err
 	}
 	scope := source.Result.Outputs.Scope
+	if !scope.PublishReview {
+		return prScope{}, nil, nil, fmt.Errorf("the verified PR evidence was not collected for publication")
+	}
 	if !scope.Satisfied || scope.Requested != pr || !gitSHA.MatchString(scope.HeadSHA) || !gitSHA.MatchString(scope.BaseSHA) ||
 		!strings.EqualFold(scope.URL, fmt.Sprintf("https://github.com/%s/pull/%d", pr.Repository, pr.Number)) {
 		return prScope{}, nil, nil, fmt.Errorf("verified evidence does not match the requested PR")
@@ -116,6 +119,7 @@ func verifiedReviewReports(pr target, sources []publicationSource) (prScope, []s
 		if !source.VerifiedResult || source.Workset == nil || source.Workset.ID == "" ||
 			(worksetID != "" && source.Workset.ID != worksetID) || report.Status != "delivered" || strings.TrimSpace(report.Report) == "" ||
 			report.Scope.RequestedHash != scope.RequestedHash || report.Scope.ReviewModelsHash != scope.ReviewModelsHash ||
+			report.Scope.PublishHash != scope.PublishHash ||
 			report.Scope.URL != scope.URL || report.Scope.BaseSHA != scope.BaseSHA || report.Scope.HeadSHA != scope.HeadSHA {
 			return prScope{}, nil, nil, fmt.Errorf("publication requires verified reports for the same PR snapshot")
 		}
@@ -134,10 +138,14 @@ func verifiedReviewReports(pr target, sources []publicationSource) (prScope, []s
 	return scope, models, reports, nil
 }
 
-func publishReviewAction(ctx context.Context, pr target, enabled bool, workspace string) (result, error) {
+type publicationSourceReader func(context.Context) ([]publicationSource, error)
+
+// publishReviewAction reads no sources and runs no gh command when
+// publication is disabled, so ordinary analysis stays read-only.
+func publishReviewAction(ctx context.Context, pr target, enabled bool, workspace string, read publicationSourceReader, run githubInputCommand) (result, error) {
 	var published publication
 	if enabled {
-		sources, err := readPublicationSources(ctx)
+		sources, err := read(ctx)
 		if err != nil {
 			return result{}, err
 		}
@@ -145,7 +153,7 @@ func publishReviewAction(ctx context.Context, pr target, enabled bool, workspace
 		if err != nil {
 			return result{}, err
 		}
-		published, err = publishReview(ctx, scope, renderReview(scope, models, reports), workspace, runGitHubInput)
+		published, err = publishReview(ctx, scope, renderReview(scope, models, reports), workspace, run)
 		if err != nil {
 			return result{}, err
 		}
@@ -153,20 +161,28 @@ func publishReviewAction(ctx context.Context, pr target, enabled bool, workspace
 	return result{Outputs: map[string]any{"publication": published}}, nil
 }
 
-func verifyPublicationAction(ctx context.Context, pr target, enabled bool) (result, error) {
-	sources, err := readPublicationSources(ctx)
+func verifyPublicationAction(ctx context.Context, pr target, enabled bool, read publicationSourceReader) (result, error) {
+	sources, err := read(ctx)
 	if err != nil {
 		return result{}, err
 	}
-	source, err := verifiedPublicationSource(sources, "publish-pr-review")
+	published, err := verifiedPublication(pr, sources, enabled)
 	if err != nil {
 		return result{}, err
+	}
+	return result{Outputs: map[string]any{"verified": true, "publication": published}}, nil
+}
+
+func verifiedPublication(pr target, sources []publicationSource, enabled bool) (*publication, error) {
+	source, err := verifiedPublicationSource(sources, "publish-pr-review")
+	if err != nil {
+		return nil, err
 	}
 	published := source.Result.Outputs.Publication
 	if published == nil || published.Published != enabled || (enabled && published.URL == "") {
-		return result{}, fmt.Errorf("the GitHub publication result does not match the request for PR #%d", pr.Number)
+		return nil, fmt.Errorf("the GitHub publication result does not match the request for PR #%d", pr.Number)
 	}
-	return result{Outputs: map[string]any{"verified": true, "publication": published}}, nil
+	return published, nil
 }
 
 func renderReview(scope prScope, models []string, reports map[string]reviewReport) string {
@@ -222,8 +238,10 @@ func destinationForPR(pr target, merged bool, login string) publicationDestinati
 
 func publishReview(ctx context.Context, scope prScope, body, workspace string, run githubInputCommand) (publication, error) {
 	pr := scope.Requested
-	marker := fmt.Sprintf("<!-- hufu-pr-review:%d -->\n", pr.Number)
-	body = marker + "\n" + body
+	// The lookup matches the marker without its line ending, because GitHub
+	// can store a body edited in the web UI with CRLF line endings.
+	marker := fmt.Sprintf("<!-- hufu-pr-review:%d -->", pr.Number)
+	body = marker + "\n\n" + body
 	if utf8.RuneCountInString(body) > 65536 {
 		return publication{}, fmt.Errorf("the review exceeds GitHub's 65536-character body limit")
 	}
@@ -311,7 +329,7 @@ func writePublication(ctx context.Context, scope prScope, workspace string, dest
 	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
-		return publication{}, err
+		return publication{}, fmt.Errorf("encode the GitHub review publication: %w", err)
 	}
 	raw, err := run(ctx, workspace, []string{"api", "--hostname", "github.com", "--method", method, "--input", "-", endpoint}, bytes.NewReader(encoded))
 	if err != nil {

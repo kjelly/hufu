@@ -42,6 +42,16 @@
               "input": "pr.review-models"
             },
             {
+              "pointer": "/publish_review",
+              "op": "equals_input",
+              "input": "pr.publish-review"
+            },
+            {
+              "pointer": "/publish_review_input_hash",
+              "op": "equals_input_hash",
+              "input": "pr.publish-review"
+            },
+            {
               "pointer": "/satisfied",
               "op": "equals",
               "value": true

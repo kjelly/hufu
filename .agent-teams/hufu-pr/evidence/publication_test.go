@@ -130,3 +130,178 @@ func TestRenderPublishedReviewPreservesFindings(t *testing.T) {
 		}
 	}
 }
+
+// reviewSources builds a verified fetch-pr source and one verified analyze-pr
+// source per review model for the same PR snapshot.
+func reviewSources(t *testing.T, pr target, models []string) []publicationSource {
+	t.Helper()
+	scope := prScope{Requested: pr, RequestedHash: "request-hash", ReviewModels: models, ReviewModelsHash: "models-hash", PublishReview: true, PublishHash: canonicalBoolHash(true), Satisfied: true,
+		URL: "https://github.com/octo/project/pull/42", BaseSHA: strings.Repeat("b", 40), HeadSHA: strings.Repeat("a", 40)}
+	fetch := publicationSource{ContractID: "fetch-pr", VerifiedOutputs: true}
+	fetch.Result.Outputs.Scope = scope
+	sources := []publicationSource{fetch}
+	bindings := models
+	if len(bindings) == 0 {
+		bindings = []string{""}
+	}
+	for _, model := range bindings {
+		source := publicationSource{ContractID: "analyze-pr", VerifiedOutputs: true, VerifiedResult: true}
+		source.Workset = &struct {
+			ID       string            `json:"workset_id"`
+			Bindings map[string]string `json:"bindings"`
+		}{ID: "workset", Bindings: map[string]string{"review_model": model}}
+		source.Result.Payload.Value = reviewReport{Scope: scope, Status: "delivered", Report: "Report from " + model}
+		sources = append(sources, source)
+	}
+	return sources
+}
+
+func TestVerifiedReviewReportsRequiresEveryDeliveredPass(t *testing.T) {
+	t.Parallel()
+	pr := target{Action: operationReview, Repository: "octo/project", Number: 42}
+	dual := []string{"ollama/first", "ollama/second"}
+	for _, tc := range []struct {
+		name        string
+		models      []string
+		mutate      func([]publicationSource) []publicationSource
+		want        string
+		wantReports int
+	}{
+		{name: "single model pass", wantReports: 1},
+		{name: "dual model passes", models: dual, wantReports: 2},
+		{name: "missing pass", models: dual, mutate: func(s []publicationSource) []publicationSource { return s[:2] }, want: "all verified PR review passes"},
+		{name: "undelivered report", mutate: func(s []publicationSource) []publicationSource {
+			s[1].Result.Payload.Value.Status = "incomplete"
+			return s
+		}, want: "same PR snapshot"},
+		{name: "unverified report", mutate: func(s []publicationSource) []publicationSource {
+			s[1].VerifiedResult = false
+			return s
+		}, want: "same PR snapshot"},
+		{name: "report for another head", mutate: func(s []publicationSource) []publicationSource {
+			s[1].Result.Payload.Value.Scope.HeadSHA = strings.Repeat("c", 40)
+			return s
+		}, want: "same PR snapshot"},
+		{name: "duplicate pass", models: dual, mutate: func(s []publicationSource) []publicationSource {
+			s[2].Workset.Bindings["review_model"] = dual[0]
+			return s
+		}, want: "multiple reports"},
+		{name: "unverified evidence", mutate: func(s []publicationSource) []publicationSource {
+			s[0].VerifiedOutputs = false
+			return s
+		}, want: "expected one verified fetch-pr source"},
+		{name: "evidence collected without publication", mutate: func(s []publicationSource) []publicationSource {
+			s[0].Result.Outputs.Scope.PublishReview = false
+			return s
+		}, want: "not collected for publication"},
+		{name: "evidence for another PR", mutate: func(s []publicationSource) []publicationSource {
+			s[0].Result.Outputs.Scope.Requested.Number = 43
+			return s
+		}, want: "does not match the requested PR"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sources := reviewSources(t, pr, tc.models)
+			if tc.mutate != nil {
+				sources = tc.mutate(sources)
+			}
+			_, _, reports, err := verifiedReviewReports(pr, sources)
+			if tc.want != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("error = %v, want %q", err, tc.want)
+				}
+				return
+			}
+			if err != nil || len(reports) != tc.wantReports {
+				t.Fatalf("reports = %d, %v, want %d", len(reports), err, tc.wantReports)
+			}
+		})
+	}
+}
+
+func TestPublicationActionsHonorTheRunInput(t *testing.T) {
+	t.Parallel()
+	pr := target{Action: operationReview, Repository: "octo/project", Number: 42}
+	published := &publication{Published: true, Kind: "pr_comment", URL: "https://github.com/octo/project/pull/42#issuecomment-1"}
+	withPublication := func(p *publication) []publicationSource {
+		source := publicationSource{ContractID: "publish-pr-review", VerifiedOutputs: true}
+		source.Result.Outputs.Publication = p
+		return []publicationSource{source}
+	}
+	for _, tc := range []struct {
+		name    string
+		sources []publicationSource
+		enabled bool
+		wantErr bool
+	}{
+		{name: "disabled publication verifies", sources: withPublication(&publication{}), enabled: false},
+		{name: "enabled publication verifies", sources: withPublication(published), enabled: true},
+		{name: "write missing for enabled run", sources: withPublication(&publication{}), enabled: true, wantErr: true},
+		{name: "write present for disabled run", sources: withPublication(published), enabled: false, wantErr: true},
+		{name: "enabled write without URL", sources: withPublication(&publication{Published: true}), enabled: true, wantErr: true},
+		{name: "missing publication output", sources: withPublication(nil), enabled: false, wantErr: true},
+		{name: "missing publication source", enabled: false, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := verifiedPublication(pr, tc.sources, tc.enabled)
+			if (err != nil) != tc.wantErr || (err == nil && got.Published != tc.enabled) {
+				t.Fatalf("verifiedPublication = %+v, %v, wantErr %t", got, err, tc.wantErr)
+			}
+		})
+	}
+
+	t.Run("disabled publication reads nothing and writes nothing", func(t *testing.T) {
+		t.Parallel()
+		read := func(context.Context) ([]publicationSource, error) {
+			t.Fatal("disabled publication read review sources")
+			return nil, nil
+		}
+		run := func(_ context.Context, _ string, args []string, _ io.Reader) ([]byte, error) {
+			t.Fatalf("disabled publication ran gh %v", args)
+			return nil, nil
+		}
+		got, err := publishReviewAction(t.Context(), pr, false, t.TempDir(), read, run)
+		if err != nil || got.Outputs["publication"] != (publication{}) {
+			t.Fatalf("disabled publication = %+v, %v", got, err)
+		}
+	})
+
+	t.Run("undelivered review writes nothing", func(t *testing.T) {
+		t.Parallel()
+		sources := reviewSources(t, pr, nil)
+		sources[1].Result.Payload.Value.Status = "incomplete"
+		read := func(context.Context) ([]publicationSource, error) { return sources, nil }
+		run := func(_ context.Context, _ string, args []string, _ io.Reader) ([]byte, error) {
+			t.Fatalf("undelivered review ran gh %v", args)
+			return nil, nil
+		}
+		if got, err := publishReviewAction(t.Context(), pr, true, t.TempDir(), read, run); err == nil {
+			t.Fatalf("undelivered review published %+v", got)
+		}
+	})
+}
+
+func TestPublishRequiresReviewBeforeAnyAction(t *testing.T) {
+	// Run reads PATH and HUFU_WORKSPACE, so this test cannot run in parallel.
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("HUFU_WORKSPACE", t.TempDir())
+	for _, kind := range []string{"fetch_github_pr", "publish_github_pr_review", "verify_pr_publication"} {
+		payload, err := json.Marshal(map[string]any{
+			"target":  map[string]any{"action": operationSummary, "repository": "octo/project", "number": 42},
+			"publish": true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, err := json.Marshal(request{Type: kind, Payload: string(payload)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out strings.Builder
+		err = Run(t.Context(), strings.NewReader(string(req)), &out)
+		if err == nil || !strings.Contains(err.Error(), "requires the review action") || out.Len() != 0 {
+			t.Fatalf("%s with publish for summarize = %q, %v", kind, out.String(), err)
+		}
+	}
+}

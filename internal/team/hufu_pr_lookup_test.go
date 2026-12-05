@@ -247,6 +247,62 @@ func assertPRLookupEvidence(t *testing.T, c *Coordinator, repo, logPath string) 
 	}
 }
 
+// pr.publish-review is bound into fetch-pr, so a publication request for a
+// non-review action fails before any GitHub evidence or model review runs.
+func TestHufuPRRejectsPublicationOutsideReviewBeforeEvidence(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture GitHub CLI uses a POSIX shell")
+	}
+	_, source, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller failed")
+	}
+	checkout, logPath := fakePRLookupCheckout(t, nil)
+	session, err := LoadTeam(filepath.Join(filepath.Dir(source), "..", "..", ".agent-teams", "hufu-pr"), nil, nil, DefaultProviderRegistry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session.Workspace = t.TempDir()
+	c := newTestCoordinator(t, withCoordinatorWorkspace(session.Workspace))
+	c.session = session
+	c.projectDir = session.Workspace
+	c.SetRunInputInvocationDir(checkout)
+	c.SetSessionData(NewSession())
+	c.SetRunInputAssignments([]RunInputAssignment{
+		{Name: "pr.target", RawValue: []byte(`{"action":"summarize","number":62,"repository":"kjelly/hufu"}`), Source: RunInputSourceCLI},
+		{Name: "pr.publish-review", RawValue: []byte(`true`), Source: RunInputSourceCLI},
+	})
+	c.initEventStore()
+	if err := c.resolveRunInputsForInvocation(t.Context(), "Summarize kjelly/hufu#62"); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := slices.IndexFunc(c.session.ContractTasks, func(task TaskDef) bool { return task.ID == "fetch-pr" })
+	if index < 0 {
+		t.Fatal("missing fetch-pr contract")
+	}
+	fetch := c.session.ContractTasks[index]
+	bound, _, err := MaterializeAction(*fetch.Action, fetch.Action.InputBindings, c.RunInputSnapshot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider, ok := c.session.ProviderRegistry.Get(bound.Capability)
+	if !ok {
+		t.Fatal("missing read-only PR provider")
+	}
+	out, err := provider.Execute(WithActionEnvironment(t.Context(), ActionEnvironment{Workspace: c.session.Workspace}), bound)
+	if err == nil || !strings.Contains(err.Error(), "pr.publish-review requires the review action") {
+		t.Fatalf("fetch-pr with publication for summarize = %+v, %v", out, err)
+	}
+	after, err := os.ReadFile(logPath)
+	if err != nil || string(after) != string(before) {
+		t.Fatalf("rejected fetch-pr called GitHub: %q (%v)", strings.TrimPrefix(string(after), string(before)), err)
+	}
+}
+
 type prLookupModel func(context.Context, SemanticRunInputRequest) (json.RawMessage, error)
 
 func (m prLookupModel) Resolve(ctx context.Context, request SemanticRunInputRequest) (json.RawMessage, error) {
@@ -695,7 +751,7 @@ func assertPRPublicationCalls(t *testing.T, logPath string, published bool) {
 		t.Fatal(err)
 	}
 	calls := string(raw)
-	if got := strings.Count(calls, "--method POST"); published != (got == 1) || got > 1 {
+	if got := strings.Count(calls, "--method POST") + strings.Count(calls, "--method PATCH"); published != (got == 1) || got > 1 {
 		t.Fatalf("GitHub writes = %d, publish = %t; calls: %s", got, published, calls)
 	}
 	if published {

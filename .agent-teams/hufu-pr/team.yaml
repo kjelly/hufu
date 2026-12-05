@@ -114,6 +114,8 @@ acceptance:
         - {pointer: /requested_input_hash, op: equals_input_hash, input: pr.target}
         - {pointer: /review_models, op: equals_input, input: pr.review-models}
         - {pointer: /review_models_input_hash, op: equals_input_hash, input: pr.review-models}
+        - {pointer: /publish_review, op: equals_input, input: pr.publish-review}
+        - {pointer: /publish_review_input_hash, op: equals_input_hash, input: pr.publish-review}
         - {pointer: /satisfied, op: equals, value: true}
         - {pointer: /head_sha, op: non_empty}
         - {pointer: /base_sha, op: non_empty}
@@ -136,10 +138,11 @@ contracts:
     action:
       capability: read-github-pr
       type: fetch_github_pr
-      payload: '{"target":{},"review_models":[]}'
+      payload: '{"target":{},"review_models":[],"publish":false}'
       input-bindings:
         - {input: pr.target, target: /target}
         - {input: pr.review-models, target: /review_models}
+        - {input: pr.publish-review, target: /publish}
     verify-spec:
       type: task_result_assert
       task-result-assertions:
