@@ -1,5 +1,5 @@
 name: hufu-pr
-description: Summarize GitHub pull requests, diagnose CI, review changes, and assess merge readiness
+description: Summarize GitHub pull requests, diagnose CI, review changes, and optionally publish verified reviews
 goal-mode: outcome
 execution-profile: fresh-session
 unattended: true
@@ -15,6 +15,10 @@ tools:
   denied: [view, grep, glob, ls, load_skill]
 
 inputs:
+  pr.publish-review:
+    type: boolean
+    default: false
+
   pr.review-models:
     type: array
     default: []
@@ -39,6 +43,7 @@ inputs:
       source: invocation_prompt
       side_effect: none
       timeout: 10
+      context-inputs: [pr.publish-review]
       lookup-schema:
         type: object
         properties:
@@ -53,7 +58,7 @@ inputs:
         required-properties: [action]
         additional-properties: false
       semantic-guidance: |
-        Identify one GitHub.com pull request and one read-only action.
+        Identify one GitHub.com pull request and one analysis action.
         Use summarize for an overview, triage_ci for investigating failed CI,
         review for code review, and assess_readiness for merge readiness.
         An unambiguous PR reference without an action defaults to review.
@@ -67,18 +72,25 @@ inputs:
         Translate descriptions into likely repository terminology where needed.
         Return null for an absent target, multiple requested pull requests or
         actions, an issue URL, a branch or revision, another host, or a
-        request to change a PR, comment, approve, push, rerun CI, or merge.
+        request to change a PR, approve, push, rerun CI, or merge. A request
+        to publish a code review still uses review. Publishing is controlled
+        separately by the explicit pr.publish-review run input.
 
 workflow:
-  phases: [prepare, verify]
+  phases: [prepare, audit, execute, verify]
 policies:
   require_phase_success: true
   allow_phase_skip: true
   fail_fast: true
 capabilities:
-  required: [read-github-pr]
+  required: [read-github-pr, publish-github-pr-review]
 action-providers:
   read-github-pr:
+    runtime: golang
+    source: ./evidence
+    mode: trusted-static
+    timeout: 90
+  publish-github-pr-review:
     runtime: golang
     source: ./evidence
     mode: trusted-static
@@ -103,6 +115,8 @@ acceptance:
         - {pointer: /requested_input_hash, op: equals_input_hash, input: pr.target}
         - {pointer: /review_models, op: equals_input, input: pr.review-models}
         - {pointer: /review_models_input_hash, op: equals_input_hash, input: pr.review-models}
+        - {pointer: /publish_review, op: equals_input, input: pr.publish-review}
+        - {pointer: /publish_review_input_hash, op: equals_input_hash, input: pr.publish-review}
         - {pointer: /satisfied, op: equals, value: true}
         - {pointer: /head_sha, op: non_empty}
         - {pointer: /base_sha, op: non_empty}
@@ -111,6 +125,11 @@ acceptance:
       require-all-terminal: true
       require-all-verified: true
       accepted-statuses: [success, completed_with_gaps]
+    - type: task_output_assert
+      source-task: publish-pr-review
+      output: publication
+      assertions:
+        - {pointer: /published, op: equals_input, input: pr.publish-review}
 
 contracts:
   - id: fetch-pr
@@ -120,10 +139,11 @@ contracts:
     action:
       capability: read-github-pr
       type: fetch_github_pr
-      payload: '{"target":{},"review_models":[]}'
+      payload: '{"target":{},"review_models":[],"publish":false}'
       input-bindings:
         - {input: pr.target, target: /target}
         - {input: pr.review-models, target: /review_models}
+        - {input: pr.publish-review, target: /publish}
     verify-spec:
       type: task_result_assert
       task-result-assertions:
@@ -132,7 +152,7 @@ contracts:
 
   - id: analyze-pr
     agent: reviewer
-    phase: verify
+    phase: audit
     side_effect: none
     result-contract: {schema: schemas/pr-report-v1.json, require-structured: true}
     fan_out:
@@ -157,3 +177,36 @@ contracts:
         - pointer: /status
           op: equals_by_items
           value: {pointer: /structured_payload/value/limitations, empty: success, non_empty: completed_with_gaps}
+
+  - id: publish-pr-review
+    agent: reviewer
+    phase: execute
+    side_effect: external_write
+    recovery: manual
+    action:
+      capability: publish-github-pr-review
+      type: publish_github_pr_review
+      payload: '{"target":{},"publish":false}'
+      input-bindings:
+        - {input: pr.target, target: /target}
+        - {input: pr.publish-review, target: /publish}
+    verify-spec:
+      type: task_result_assert
+      task-result-assertions:
+        - {pointer: /runtime_outputs/publication/published, op: exists}
+
+  - id: verify-pr-publication
+    agent: reviewer
+    phase: verify
+    side_effect: none
+    action:
+      capability: read-github-pr
+      type: verify_pr_publication
+      payload: '{"target":{},"publish":false}'
+      input-bindings:
+        - {input: pr.target, target: /target}
+        - {input: pr.publish-review, target: /publish}
+    verify-spec:
+      type: task_result_assert
+      task-result-assertions:
+        - {pointer: /runtime_outputs/verified, op: equals, value: true}

@@ -6,7 +6,7 @@
   "properties": {
     "scope": {
       "type": "object",
-      "required": ["requested", "requested_input_hash", "review_models", "review_models_input_hash", "satisfied", "url", "base_sha", "head_sha", "changed_files", "unavailable_files", "checks", "evidence_gaps", "readiness"],
+      "required": ["requested", "requested_input_hash", "review_models", "review_models_input_hash", "publish_review", "publish_review_input_hash", "satisfied", "url", "base_sha", "head_sha", "changed_files", "unavailable_files", "checks", "evidence_gaps", "readiness"],
       "additionalProperties": false,
       "properties": {
         "requested": {
@@ -23,6 +23,8 @@
         "requested_input_hash": {"type": "string", "pattern": "^sha256:[a-f0-9]{64}$"},
         "review_models": {"type": "array", "maxItems": 2, "items": {"type": "string", "maxLength": 160}},
         "review_models_input_hash": {"type": "string", "pattern": "^sha256:[a-f0-9]{64}$"},
+        "publish_review": {"type": "boolean"},
+        "publish_review_input_hash": {"type": "string", "pattern": "^sha256:[a-f0-9]{64}$"},
         "satisfied": {"const": true},
         "base_sha": {"type": "string", "pattern": "^[a-f0-9]{40}$"},
         "head_sha": {"type": "string", "pattern": "^[a-f0-9]{40}$"},

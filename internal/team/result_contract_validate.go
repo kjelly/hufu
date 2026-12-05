@@ -132,6 +132,9 @@ func validateStructuredResultPayload(compiled *CompiledResultContract, ref Resul
 	if err := compiled.schema.Validate(value); err != nil {
 		return nil, fmt.Errorf("%s: evidence fallback violates schema: %s", structuredPayloadInvalidCode, formatResultPayloadValidationError(err))
 	}
+	if err := validateResultDistributions(value, compiled.distributions); err != nil {
+		return nil, &resultPayloadSchemaError{contract: ref.ID, cause: err}
+	}
 	canonical, err := json.Marshal(value)
 	if err != nil {
 		return nil, fmt.Errorf("%s: canonicalize structured_payload: %w", structuredPayloadInvalidCode, err)
@@ -144,6 +147,21 @@ func validateStructuredResultPayload(compiled *CompiledResultContract, ref Resul
 	}
 	sum := sha256.Sum256(canonical)
 	return &ResultPayload{Contract: ref, Value: canonical, SHA256: hex.EncodeToString(sum[:]), EvidenceDowngrades: downgrades}, nil
+}
+
+// ValidateStructuredPayload checks a complete structured payload against the
+// compiled contract offline, through the same canonical validation as
+// submit_result: the JSON Schema plus semantic declarations such as
+// x-hufu-distributions. It performs no runtime binding of evidence inputs, so
+// the payload must already contain any runtime-owned fields.
+func (c *CompiledResultContract) ValidateStructuredPayload(raw []byte) error {
+	if c == nil {
+		return errors.New("result contract is not compiled")
+	}
+	if _, err := validateStructuredResultPayload(c, c.ref(true), raw); err != nil {
+		return fmt.Errorf("validate structured payload: %w", err)
+	}
+	return nil
 }
 
 // redactionStableJSON reports whether event redaction leaves canonical JSON
@@ -191,6 +209,17 @@ func validateCompletedTaskPayloadDigest(original, redacted json.RawMessage) erro
 // formatResultPayloadValidationError turns a schema validation error into a
 // bounded list of "location: message" lines the worker can act on.
 func formatResultPayloadValidationError(err error) string {
+	if fields, ok := errors.AsType[resultFieldErrors](err); ok {
+		lines := make([]string, 0, min(len(fields), resultPayloadMaxErrors)+1)
+		for i, problem := range fields {
+			if i == resultPayloadMaxErrors {
+				lines = append(lines, fmt.Sprintf("- ... and %d more", len(fields)-i))
+				break
+			}
+			lines = append(lines, "- "+utils.TruncateRunes(problem.Pointer+": "+problem.Message, resultPayloadErrorMaxRunes))
+		}
+		return strings.Join(lines, "\n")
+	}
 	validation, ok := errors.AsType[*jsonschema.ValidationError](err)
 	if !ok {
 		return "- " + utils.TruncateRunes(err.Error(), resultPayloadErrorMaxRunes)
@@ -594,18 +623,69 @@ func (c *Coordinator) attemptResultContractSchema(task TaskDef) *CompiledResultC
 }
 
 // collectionModelSchemaFailure runs only after source assembly and independent
-// provenance validation. Canonical JSON Schema errors in model-owned fields
-// are repairable even when portability projection omitted their constraints.
-// Runtime-owned values and parent-level constraints involving them stay blocked.
+// provenance validation. Canonical JSON Schema errors and semantic contract
+// errors (such as x-hufu-distributions) in model-owned fields are repairable
+// even when portability projection omitted their constraints. Runtime-owned
+// values and constraints involving them stay blocked.
 func collectionModelSchemaFailure(compiled *CompiledResultContract, plans []resultFixedCollectionPlan, err error) bool {
 	failure, ok := errors.AsType[*resultPayloadSchemaError](err)
 	if !ok || compiled == nil {
 		return false
 	}
+	protected := collectionRuntimeOwnedPointers(compiled, plans)
+	isModelField := func(location string) bool {
+		for _, owned := range protected {
+			if resultPointersOverlap(location, owned) {
+				return false
+			}
+		}
+		return true
+	}
+	if fields, ok := errors.AsType[resultFieldErrors](failure.cause); ok {
+		return resultFieldErrorsModelOwned(fields, isModelField)
+	}
 	validation, ok := errors.AsType[*jsonschema.ValidationError](failure.cause)
 	if !ok {
 		return false
 	}
+	var visit func(*jsonschema.ValidationError) bool
+	visit = func(node *jsonschema.ValidationError) bool {
+		if len(node.Causes) > 0 {
+			for _, cause := range node.Causes {
+				if !visit(cause) {
+					return false
+				}
+			}
+			return true
+		}
+		pointer := ""
+		for _, token := range node.InstanceLocation {
+			pointer += "/" + escapeJSONPointerToken(token)
+		}
+		var fields []string
+		switch problem := node.ErrorKind.(type) {
+		case *kind.Required:
+			fields = problem.Missing
+		case *kind.AdditionalProperties:
+			fields = problem.Properties
+		default:
+			return isModelField(pointer)
+		}
+		// An object-level member error applies to the named fields, even
+		// when other fields in the same object are runtime-owned.
+		for _, field := range fields {
+			if !isModelField(pointer + "/" + escapeJSONPointerToken(field)) {
+				return false
+			}
+		}
+		return len(fields) > 0
+	}
+	return visit(validation)
+}
+
+// collectionRuntimeOwnedPointers lists the payload locations the runtime
+// supplies, which a model correction must never be asked to change.
+func collectionRuntimeOwnedPointers(compiled *CompiledResultContract, plans []resultFixedCollectionPlan) []string {
 	var protected []string
 	for _, input := range compiled.runtimeInputs {
 		protected = append(protected, input.Target)
@@ -631,47 +711,23 @@ func collectionModelSchemaFailure(compiled *CompiledResultContract, plans []resu
 			}
 		}
 	}
-	var visit func(*jsonschema.ValidationError) bool
-	visit = func(node *jsonschema.ValidationError) bool {
-		if len(node.Causes) > 0 {
-			for _, cause := range node.Causes {
-				if !visit(cause) {
-					return false
-				}
-			}
-			return true
+	return protected
+}
+
+// resultFieldErrorsModelOwned reports whether every semantic violation, and
+// every location its constraint reads, is model-owned.
+func resultFieldErrorsModelOwned(fields resultFieldErrors, isModelField func(string) bool) bool {
+	for _, problem := range fields {
+		if !isModelField(problem.Pointer) {
+			return false
 		}
-		pointer := ""
-		for _, token := range node.InstanceLocation {
-			pointer += "/" + escapeJSONPointerToken(token)
-		}
-		isModelField := func(location string) bool {
-			for _, owned := range protected {
-				if resultPointersOverlap(location, owned) {
-					return false
-				}
-			}
-			return true
-		}
-		var fields []string
-		switch problem := node.ErrorKind.(type) {
-		case *kind.Required:
-			fields = problem.Missing
-		case *kind.AdditionalProperties:
-			fields = problem.Properties
-		default:
-			return isModelField(pointer)
-		}
-		// An object-level member error applies to the named fields, even
-		// when other fields in the same object are runtime-owned.
-		for _, field := range fields {
-			if !isModelField(pointer + "/" + escapeJSONPointerToken(field)) {
+		for _, location := range problem.involves {
+			if !isModelField(location) {
 				return false
 			}
 		}
-		return len(fields) > 0
 	}
-	return visit(validation)
+	return len(fields) > 0
 }
 
 // Source checks must see the same scalar normalization as canonical admission

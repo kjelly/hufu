@@ -190,6 +190,11 @@ func TestResultCollectionRepairsClaimsWithoutRepeatingWork(t *testing.T) {
 	conditionalInvalid := strings.Replace(conditionalValid, `"status":"unknown"`, `"status":"unknown","finding_index":0`, 1)
 	const severitySchema = `{"type":"object","required":["findings"],"properties":{"findings":{"type":"array","items":{"type":"object","required":["summary","severity","review_required"],"properties":{"summary":{"type":"string"},"severity":{"type":"string","enum":["warning","info"]},"review_required":{"type":"boolean"}},"allOf":[{"if":{"properties":{"severity":{"const":"warning"}}},"then":{"properties":{"review_required":{"const":true}}}}]}}}}`
 	const requiredSiblingSchema = `{"type":"object","required":["findings","scope"],"properties":{"scope":{"const":"sealed"},"findings":{"type":"array","items":{"type":"object","properties":{"summary":{"type":"string"}}}}},"x-hufu-runtime-inputs":[{"target":"/scope","source_kind":"const"}]}`
+	// A forecast-shaped contract: the runtime owns /scope, the model owns the
+	// distribution and its selected category.
+	const distributionSchema = `{"type":"object","additionalProperties":false,"required":["findings","scope","category","probabilities"],"properties":{"scope":{"const":"sealed"},"findings":{"type":"array","items":{"type":"object","properties":{"summary":{"type":"string"}}}},"category":{"enum":["up","down"]},"probabilities":{"type":"object","additionalProperties":false,"required":["up","down"],"properties":{"up":{"type":"integer","minimum":0,"maximum":100},"down":{"type":"integer","minimum":0,"maximum":100}}}},"x-hufu-runtime-inputs":[{"target":"/scope","source_kind":"const"}],"x-hufu-distributions":[{"values_pointer":"/probabilities","total":100,"selection_pointer":"/category"}]}`
+	distributionValid := strings.Replace(valid, `"structured_payload":{"findings":[{"summary":"observed finding"}]}`, `"structured_payload":{"findings":[{"summary":"observed finding"}],"category":"up","probabilities":{"up":60,"down":40}}`, 1)
+	distributionInvalid := strings.Replace(distributionValid, `"category":"up","probabilities":{"up":60,"down":40}`, `"category":"down","probabilities":{"up":50,"down":30}`, 1)
 	missingFindings := strings.Replace(valid, `"structured_payload":{"findings":[{"summary":"observed finding"}]}`, `"structured_payload":{}`, 1)
 	severityValid := strings.Replace(valid, `"structured_payload":{"findings":[{"summary":"observed finding"}]}`, `"structured_payload":{"findings":[{"summary":"observed finding","severity":"warning","review_required":true}]}`, 1)
 	severityInvalid := strings.Replace(severityValid, `"summary":"observed finding","severity":"warning","review_required":true`, `"severity":"warning","review_required":false`, 1)
@@ -241,6 +246,8 @@ func TestResultCollectionRepairsClaimsWithoutRepeatingWork(t *testing.T) {
 		{name: "normalized_missing_required_model_sibling", first: missingFindings, second: valid, schema: requiredSiblingSchema, normalize: true, normalizerCalls: 2},
 		{name: "normalized_schema_repair_exhausted", first: conditionalInvalid, second: conditionalInvalid, schema: collectedConditionalFindingSchema, normalize: true, normalizerCalls: 1, failureReason: RepairFailureInvalidSchema},
 		{name: "normalized_forged_receipt_fails_before_action", first: forgedReceipt, schema: collectedConditionalFindingSchema, normalize: true, sourceFailure: true, failureReason: RepairFailureSource},
+		{name: "distribution_total_and_selection", first: distributionInvalid, second: distributionValid, schema: distributionSchema},
+		{name: "distribution_budget", first: distributionInvalid, second: distributionInvalid, schema: distributionSchema, failureReason: RepairFailureInvalidSchema},
 		{name: "normalizer_failure_stops_collection", first: valid, schema: collectedFindingSchema, normalize: true, normalizerCalls: 1, failureReason: RepairFailureAction},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -314,6 +321,9 @@ func TestResultCollectionRepairsClaimsWithoutRepeatingWork(t *testing.T) {
 					if prompt := fmt.Sprint(request["messages"]); !strings.Contains(prompt, "format_diagnostic") || (tc.first != "" && !strings.Contains(prompt, "previous_response")) {
 						t.Error("repair lost rejected claims or diagnostic")
 					}
+					if prompt := fmt.Sprint(request["messages"]); tc.schema == distributionSchema && (!strings.Contains(prompt, "values sum to 80, want exactly 100") || !strings.Contains(prompt, "/category: selects")) {
+						t.Error("distribution repair lost the field errors")
+					}
 				}
 				w.Header().Set("Content-Type", "text/event-stream")
 				_, _ = fmt.Fprintf(w, "data: {\"id\":\"claims\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"test\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":%q},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", body)
@@ -356,7 +366,7 @@ func TestResultCollectionRepairsClaimsWithoutRepeatingWork(t *testing.T) {
 			_, err = c.ExecuteTasks(t.Context(), []TaskDef{{ID: "review", Agent: "worker", Model: "ollama/test", Goal: "Review findings", SideEffect: SideEffectNone,
 				Execution: ExecutionContract{RequiresResult: true, ForbidArtifacts: true}, VerifySpec: &VerificationSpec{Type: VerifyTaskResultAssert, TaskResultAssertions: assertions}}})
 			item := c.taskTracker.TodoList().Items()[1]
-			wantSuccess := tc.second == valid || tc.second == richValid || tc.second == conditionalValid || tc.second == severityValid
+			wantSuccess := tc.second == valid || tc.second == richValid || tc.second == conditionalValid || tc.second == severityValid || tc.second == distributionValid
 			if (err == nil) != wantSuccess {
 				t.Fatalf("status=%s detail=%s error=%v", item.Status, item.Detail, err)
 			}
@@ -377,7 +387,7 @@ func TestResultCollectionRepairsClaimsWithoutRepeatingWork(t *testing.T) {
 			if tc.schema == severitySchema && (!strings.Contains(string(item.TypedResult.StructuredPayload.Value), `"severity":"warning"`) || !strings.Contains(string(item.TypedResult.StructuredPayload.Value), `"review_required":true`)) {
 				t.Fatal("repair changed severity or lost the required review flag")
 			}
-			if tc.schema == requiredSiblingSchema && !strings.Contains(string(item.TypedResult.StructuredPayload.Value), `"scope":"sealed"`) {
+			if (tc.schema == requiredSiblingSchema || (tc.schema == distributionSchema && wantSuccess)) && !strings.Contains(string(item.TypedResult.StructuredPayload.Value), `"scope":"sealed"`) {
 				t.Fatal("repair lost the runtime-owned value")
 			}
 			if !wantSuccess && (item.TypedResult != nil || checkpoint.State != ResultCollectionBlocked) {

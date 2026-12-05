@@ -197,6 +197,10 @@ func compileResultContractDocument(id string, raw []byte) (*CompiledResultContra
 	if err != nil {
 		return nil, fmt.Errorf("schema %q: %w", id, err)
 	}
+	distributions, err := compileResultDistributions(root, schema)
+	if err != nil {
+		return nil, fmt.Errorf("schema %q: %w", id, err)
+	}
 	bindFixedCollectionSchemas(collections, schema)
 	bindRuntimeInputSchemas(runtimeInputs, schema)
 	references.bindConditionSchema(schema)
@@ -211,7 +215,7 @@ func compileResultContractDocument(id string, raw []byte) (*CompiledResultContra
 		ID: id, SchemaSHA256: hex.EncodeToString(sum[:]), CanonicalSchema: canonical, schema: schema,
 		envelopeSchema: envelopeSchema, envelopeDocument: envelopeDocument,
 		toolEvidence: evidence, finalReport: report, evidenceInputs: inputs, evidenceReferences: references, worksetInputs: worksetInputs,
-		claimsProjection: projections, fixedCollections: collections, evidenceKeys: evidenceKeys, runtimeInputs: runtimeInputs, runtimeCompletion: completion, submissionFields: fields, worksetPaths: worksetPaths,
+		claimsProjection: projections, fixedCollections: collections, distributions: distributions, evidenceKeys: evidenceKeys, runtimeInputs: runtimeInputs, runtimeCompletion: completion, submissionFields: fields, worksetPaths: worksetPaths,
 	}, nil
 }
 

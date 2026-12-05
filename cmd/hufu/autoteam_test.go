@@ -87,12 +87,15 @@ func TestAutoSelectTeamFallbackReleasesPreflightHandle(t *testing.T) {
 
 	var closeCalls int
 	original := selectionSidecarBuilder
-	selectionSidecarBuilder = func(context.Context) *preflightSidecarHandle {
-		return &preflightSidecarHandle{close: func() { closeCalls++ }}
+	selectionSidecarBuilder = func(context.Context) (*preflightSidecarHandle, error) {
+		return &preflightSidecarHandle{close: func() { closeCalls++ }}, nil
 	}
 	t.Cleanup(func() { selectionSidecarBuilder = original })
 
-	name, method := autoSelectTeam(context.Background(), "write a manual", registry)
+	name, method, err := autoSelectTeam(context.Background(), "write a manual", registry)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if name != "" || method != "" {
 		t.Fatalf("selection = (%q, %q), want unresolved selection", name, method)
 	}
@@ -122,8 +125,8 @@ func TestAutoSelectTeamLLMSuccessReleasesPreflightHandle(t *testing.T) {
 
 	var closeCalls int
 	originalBuilder, originalMatcher := selectionSidecarBuilder, matchTeamWithSelectionSidecar
-	selectionSidecarBuilder = func(context.Context) *preflightSidecarHandle {
-		return &preflightSidecarHandle{sidecar: &sidecar.Sidecar{}, close: func() { closeCalls++ }}
+	selectionSidecarBuilder = func(context.Context) (*preflightSidecarHandle, error) {
+		return &preflightSidecarHandle{sidecar: &sidecar.Sidecar{}, close: func() { closeCalls++ }}, nil
 	}
 	matchTeamWithSelectionSidecar = func(context.Context, *sidecar.Sidecar, string, []sidecar.TeamSummary) (string, error) {
 		return "docs", nil
@@ -133,7 +136,10 @@ func TestAutoSelectTeamLLMSuccessReleasesPreflightHandle(t *testing.T) {
 		matchTeamWithSelectionSidecar = originalMatcher
 	})
 
-	name, method := autoSelectTeam(context.Background(), "write a manual", registry)
+	name, method, err := autoSelectTeam(context.Background(), "write a manual", registry)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if name != "docs" || method != "llm" {
 		t.Fatalf("selection = (%q, %q), want LLM docs", name, method)
 	}
@@ -146,9 +152,9 @@ func TestMaybeAutoSelectTeamExplicitNonDefaultRouteSkipsSelectionPreflight(t *te
 	originalBuilder, originalOpts := selectionSidecarBuilder, opts
 	var buildCalls int
 	var closeCalls int
-	selectionSidecarBuilder = func(context.Context) *preflightSidecarHandle {
+	selectionSidecarBuilder = func(context.Context) (*preflightSidecarHandle, error) {
 		buildCalls++
-		return &preflightSidecarHandle{sidecar: &sidecar.Sidecar{}, close: func() { closeCalls++ }}
+		return &preflightSidecarHandle{sidecar: &sidecar.Sidecar{}, close: func() { closeCalls++ }}, nil
 	}
 	opts = runOptions{routeMode: "auto"}
 	t.Cleanup(func() {
@@ -156,7 +162,10 @@ func TestMaybeAutoSelectTeamExplicitNonDefaultRouteSkipsSelectionPreflight(t *te
 		opts = originalOpts
 	})
 
-	decision := maybeAutoSelectTeam(context.Background(), "review recent commits", "hufu-code-review", nil)
+	decision, err := maybeAutoSelectTeam(context.Background(), "review recent commits", "hufu-code-review", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if decision.Route != RouteTeam || decision.Team != "hufu-code-review" {
 		t.Fatalf("decision = %#v, want explicit named team route", decision)
 	}
@@ -171,22 +180,184 @@ func TestMaybeAutoSelectTeamExplicitNonDefaultRouteSkipsSelectionPreflight(t *te
 func TestMaybeAutoSelectTeamClassifierFallbackBuildsSelectionPreflightLazily(t *testing.T) {
 	originalBuilder, originalOpts := selectionSidecarBuilder, opts
 	var buildCalls int
-	selectionSidecarBuilder = func(context.Context) *preflightSidecarHandle {
+	selectionSidecarBuilder = func(context.Context) (*preflightSidecarHandle, error) {
 		buildCalls++
-		return &preflightSidecarHandle{close: func() {}}
+		return &preflightSidecarHandle{close: func() {}}, nil
 	}
 	opts = runOptions{routeMode: "auto", autoTeam: true}
 	t.Cleanup(func() {
 		selectionSidecarBuilder = originalBuilder
 		opts = originalOpts
 	})
+	t.Setenv("HOME", t.TempDir())
+	t.Chdir(t.TempDir())
 
-	decision := maybeAutoSelectTeam(context.Background(), strings.Repeat("tell me something ", 5), "", nil)
+	decision, err := maybeAutoSelectTeam(context.Background(), strings.Repeat("tell me something ", 5), "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if decision.Route != RouteTeam || decision.Team != "" {
 		t.Fatalf("decision = %#v, want safe unresolved team route", decision)
 	}
 	if buildCalls != 1 {
 		t.Fatalf("selection preflight builds = %d, want 1 for classifier fallback", buildCalls)
+	}
+}
+
+func TestMaybeAutoSelectTeamDecisionRuntimeConfiguration(t *testing.T) {
+	const (
+		conflicting = "decision-runtime:\n" +
+			"  systemone:\n" +
+			"    model: fixture-model\n" +
+			"  sidecar:\n" +
+			"    timeout: 2s\n"
+		valid = "decision-runtime:\n" +
+			"  sidecar:\n" +
+			"    timeout: 2s\n"
+		backendRequired = "decision-runtime.backend is required when both systemone and sidecar settings are configured"
+	)
+	tests := []struct {
+		name         string
+		config       string
+		prompt       string
+		opts         runOptions
+		wantErr      []string
+		wantFallback bool
+	}{
+		{
+			name:    "auto-team with an ambiguous backend fails before selection",
+			config:  conflicting,
+			prompt:  "Review the build",
+			opts:    runOptions{routeMode: "auto", autoTeam: true},
+			wantErr: []string{"--auto-team cannot select a team", backendRequired},
+		},
+		{
+			name:    "auto-team with an unknown @team fails before selection",
+			config:  conflicting,
+			prompt:  "@unknown Review the build",
+			opts:    runOptions{routeMode: "auto", autoTeam: true},
+			wantErr: []string{"--auto-team cannot select a team", backendRequired},
+		},
+		{
+			name:    "auto-team with an explicit team route fails before team matching",
+			config:  conflicting,
+			prompt:  "Review the build",
+			opts:    runOptions{routeMode: "team", autoTeam: true},
+			wantErr: []string{"--auto-team cannot select a team", backendRequired},
+		},
+		{
+			name:    "auto-team dry run reports the configuration error",
+			config:  conflicting,
+			prompt:  "Review the build",
+			opts:    runOptions{routeMode: "auto", autoTeam: true, dryRun: true},
+			wantErr: []string{"--auto-team cannot select a team", backendRequired},
+		},
+		{
+			name:    "route selection without auto-team reports the configuration error",
+			config:  conflicting,
+			prompt:  "Review the build",
+			opts:    runOptions{routeMode: "auto"},
+			wantErr: []string{"selecting an execution route", backendRequired},
+		},
+		{
+			name:         "valid configuration without a selector falls back to manual selection",
+			config:       valid,
+			prompt:       "Review the build",
+			opts:         runOptions{routeMode: "auto", autoTeam: true},
+			wantFallback: true,
+		},
+		{
+			name:   "valid configuration leaves an unknown @team to prompt parsing",
+			config: valid,
+			prompt: "@unknown Review the build",
+			opts:   runOptions{routeMode: "auto", autoTeam: true},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			project := t.TempDir()
+			t.Chdir(project)
+			if err := os.WriteFile(filepath.Join(project, "hufu.yaml"), []byte(tt.config), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			searchPath := filepath.Join(project, "teams")
+			for _, name := range []string{"alpha", "beta"} {
+				dir := filepath.Join(searchPath, name)
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "team.yaml"), []byte("description: "+name+" work\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			registry := team.NewTeamRegistry([]string{searchPath})
+			if err := registry.Discover(); err != nil {
+				t.Fatal(err)
+			}
+
+			originalOpts := opts
+			originalBuilder := selectionSidecarBuilder
+			originalMatcher := matchTeamWithSelectionSidecar
+			originalClassifier := classifyRouteWithSelectionSidecar
+			t.Cleanup(func() {
+				opts = originalOpts
+				selectionSidecarBuilder = originalBuilder
+				matchTeamWithSelectionSidecar = originalMatcher
+				classifyRouteWithSelectionSidecar = originalClassifier
+			})
+			opts = tt.opts
+			opts.workspace = filepath.Join(project, "workspace")
+			opts.startDir = project
+			opts.subjectRoot = project
+			var builds, handles int
+			selectionSidecarBuilder = func(ctx context.Context) (*preflightSidecarHandle, error) {
+				builds++
+				handle, err := buildSelectionSidecar(ctx)
+				if handle != nil {
+					handles++
+				}
+				return handle, err
+			}
+			matchTeamWithSelectionSidecar = func(context.Context, *sidecar.Sidecar, string, []sidecar.TeamSummary) (string, error) {
+				t.Error("team selection model was called")
+				return "", errors.New("unexpected model call")
+			}
+			classifyRouteWithSelectionSidecar = func(context.Context, *sidecar.Sidecar, string) (sidecar.RouteClassification, error) {
+				t.Error("route classification model was called")
+				return sidecar.RouteClassification{}, errors.New("unexpected model call")
+			}
+
+			decision, err := maybeAutoSelectTeam(t.Context(), tt.prompt, "", registry)
+			if len(tt.wantErr) > 0 {
+				if err == nil {
+					t.Fatalf("decision = %#v, want error containing %q", decision, tt.wantErr)
+				}
+				for _, want := range tt.wantErr {
+					if !strings.Contains(err.Error(), want) {
+						t.Fatalf("error = %v, want it to contain %q", err, want)
+					}
+				}
+			} else if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if builds == 0 {
+				t.Fatal("selection builder was not consulted")
+			}
+			if handles != 0 {
+				t.Fatalf("selection preflight handles = %d, want none without a selector", handles)
+			}
+			if err != nil {
+				return
+			}
+			if decision.Route != RouteTeam || decision.Team != "" {
+				t.Fatalf("decision = %#v, want unresolved team route", decision)
+			}
+			gotFallback := len(decision.Reasons) == 1 && decision.Reasons[0] == "auto-team fallback to manual selection"
+			if gotFallback != tt.wantFallback {
+				t.Fatalf("reasons = %v, want manual selection fallback %v", decision.Reasons, tt.wantFallback)
+			}
+		})
 	}
 }
 
@@ -245,7 +416,10 @@ func TestSelectionPreflightDoesNotFreezeTargetWorkspace(t *testing.T) {
 			}))
 			defer server.Close()
 			opts = runOptions{workspace: workspace, startDir: subject, subjectRoot: subject, providerURL: server.URL + "/v1", sidecarModelOverride: "ollama/selection-test", dryRun: dryRun}
-			handle := buildSelectionSidecar(t.Context())
+			handle, err := buildSelectionSidecar(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
 			if dryRun {
 				if handle != nil {
 					handle.Close()
@@ -283,7 +457,10 @@ func TestSelectionPreflightDoesNotFreezeTargetWorkspace(t *testing.T) {
 				t.Fatalf("selection policy poisoned actual team startup: %v", err)
 			}
 			opts.sidecarModelOverride = "ollama/selection-next"
-			next := buildSelectionSidecar(t.Context())
+			next, err := buildSelectionSidecar(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
 			if next == nil {
 				t.Fatal("new auxiliary policy could not open its own selection scope")
 			}
