@@ -824,7 +824,10 @@ JSON Schema 無法比較同一物件內多個欄位的數值。結果需要機�
 `object`，各 property 與 `additionalProperties`、`patternProperties` 只能是
 `number` 或 `integer`，同一 property 在多層宣告時取各層 `type` 的交集；
 selection 必須允許 `string`。不相容的宣告在載入 team 時就被拒絕，不會等到
-接受結果時才發現。鍵名、數值範圍，以及何時必須提供分布，
+接受結果時才發現。檢查會走完所有適用的 schema 層，同一 schema 只算一次，因此
+遞迴或匯流的 `$ref` 也會結束。同一份結果契約的所有分布宣告共用 65536 步的
+檢查預算（每走訪一個 schema 層或比對一個 pattern 算一步）；超過預算時整份契約
+被拒絕，不會只做部分檢查。`values_pointer` 與 `selection_pointer` 最長 512 bytes。鍵名、數值範圍，以及何時必須提供分布，
 仍由 team 的 schema 決定（例如以 `if`/`then` 只在特定狀態要求）。
 
 runtime 在 canonical schema 驗證後、接受結果前檢查：payload 有該 object 時，
