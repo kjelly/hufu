@@ -140,23 +140,32 @@ class _TerminationState:
             # now, and exec resets the handler itself to the default.
             self.signum = self.signum or signum
             return
-        self.raise_terminated(signum)
+        self.raise_for(signum)
 
-    def raise_terminated(self, signum):
-        # Ignore later termination signals so they cannot interrupt the cleanup.
+    def raise_for(self, signum):
+        if signum == signal.SIGINT:
+            raise KeyboardInterrupt
+        # Ignore later signals so they cannot interrupt the cleanup.
         for sig in self.handled:
             signal.signal(sig, signal.SIG_IGN)
         raise Terminated(signum)
 
+    def _owns_signals(self):
+        # Only the main thread receives signals, and only inside the decorator.
+        return bool(self.handled) and threading.current_thread() is threading.main_thread()
+
     def defer(self):
-        self.deferring, self.signum = True, None
+        if self._owns_signals():
+            self.deferring, self.signum = True, None
 
     def resume(self):
-        """Stop deferring and raise Terminated for a signal that arrived meanwhile."""
+        """Stop deferring and act on a signal that arrived meanwhile."""
+        if not self._owns_signals():
+            return
         self.deferring = False
         signum, self.signum = self.signum, None
         if signum is not None:
-            self.raise_terminated(signum)
+            self.raise_for(signum)
 
 
 _termination = _TerminationState()
@@ -170,8 +179,10 @@ def cleanup_on_termination(func):
     signal the caller already ignores (for example SIGHUP under nohup) stays
     ignored, and later termination signals are ignored during that cleanup.
     While run_bounded launches a child the signal is held, and acted on once
-    the child is owned by its cleanup. Python delivers signals only to the
-    main thread, so a call from another thread runs func unchanged.
+    the child is owned by its cleanup; so is SIGINT, which still raises
+    KeyboardInterrupt (only when Python's default SIGINT handler is in place).
+    Python delivers signals only to the main thread, so a call from another
+    thread runs func unchanged.
     """
     @functools.wraps(func)
     def wrapper(*args, **kwargs):
@@ -182,6 +193,8 @@ def cleanup_on_termination(func):
         # which could not be restored afterwards.
         previous = {sig: old for sig in TERMINATION_SIGNALS
                     if (old := signal.getsignal(sig)) not in (signal.SIG_IGN, None)}
+        if signal.getsignal(signal.SIGINT) is signal.default_int_handler:
+            previous[signal.SIGINT] = signal.default_int_handler
 
         _termination.handled = tuple(previous)
         try:

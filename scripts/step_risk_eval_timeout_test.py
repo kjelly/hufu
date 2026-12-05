@@ -238,7 +238,11 @@ class TerminationSignalTests(unittest.TestCase):
             self.skipTest('signal handlers run only in the main thread')
         real_popen = subprocess.Popen
         guarded = bounded.cleanup_on_termination(bounded.run_bounded)
-        for signum in (signal.SIGTERM, signal.SIGHUP):
+        # Prior handlers as under a supervisor or a terminal, not nohup.
+        cases = [(signal.SIGTERM, signal.SIG_DFL, bounded.Terminated),
+                 (signal.SIGHUP, signal.SIG_DFL, bounded.Terminated),
+                 (signal.SIGINT, signal.default_int_handler, KeyboardInterrupt)]
+        for signum, prior, expected in cases:
             with self.subTest(signal=signum.name), tempfile.TemporaryDirectory() as tmp:
                 started = []
 
@@ -248,12 +252,12 @@ class TerminationSignalTests(unittest.TestCase):
                     os.kill(os.getpid(), signum)  # Python runs the handler before os.kill returns
                     return proc
 
-                previous = signal.signal(signum, signal.SIG_DFL)  # as under a supervisor, not nohup
+                previous = signal.signal(signum, prior)
                 try:
                     with mock.patch.object(subprocess, 'Popen', popen_then_signal):
-                        with self.assertRaises(bounded.Terminated) as raised:
+                        with self.assertRaises(expected) as raised:
                             guarded([sys.executable, '-c', f'import time; time.sleep({HANG})'], tmp, '60s')
-                    self.assertEqual(raised.exception.signum, signum)
+                    self.assertEqual(getattr(raised.exception, 'signum', signum), signum)
                     self.assertEqual(len(started), 1)
                     self.assertTrue(wait_gone([started[0].pid]), 'child started during launch outlived the signal')
                 finally:
@@ -262,6 +266,45 @@ class TerminationSignalTests(unittest.TestCase):
                         if proc.poll() is None:
                             proc.kill()
                             proc.wait()
+
+    def test_a_launch_in_another_thread_does_not_hold_the_main_thread_signal(self):
+        # Only the main thread receives signals; a worker's launch must neither
+        # swallow one sent meanwhile nor try to act on it from the worker.
+        if threading.current_thread() is not threading.main_thread():
+            self.skipTest('signal handlers run only in the main thread')
+        real_popen = subprocess.Popen
+        in_launch, released, errors = threading.Event(), threading.Event(), []
+
+        def slow_popen(*args, **kwargs):
+            in_launch.set()
+            released.wait(10)
+            return real_popen(*args, **kwargs)
+
+        def worker(tmp):
+            try:
+                bounded.run_bounded([sys.executable, '-c', 'pass'], tmp, '60s')
+            except BaseException as exc:  # reported to the main thread
+                errors.append(exc)
+
+        @bounded.cleanup_on_termination
+        def signal_during_worker_launch(tmp):
+            thread = threading.Thread(target=worker, args=(tmp,))
+            thread.start()
+            try:
+                self.assertTrue(in_launch.wait(10))
+                os.kill(os.getpid(), signal.SIGTERM)
+            finally:
+                released.set()
+                thread.join(10)
+
+        previous = signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        try:
+            with tempfile.TemporaryDirectory() as tmp, mock.patch.object(subprocess, 'Popen', slow_popen):
+                with self.assertRaises(bounded.Terminated):
+                    signal_during_worker_launch(tmp)
+        finally:
+            signal.signal(signal.SIGTERM, previous)
+        self.assertEqual(errors, [])
 
     def test_group_signal_stops_hufu_removes_the_staged_capture_and_frees_the_lock(self):
         # hufu runs in its own session, so a signal sent to the evaluator's group

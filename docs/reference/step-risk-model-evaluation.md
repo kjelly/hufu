@@ -195,6 +195,7 @@ python3 scripts/step-risk-eval.py analyze /tmp/step-risk/*.jsonl --json /tmp/ste
 將該筆記為 `exit: 4`，`error` 只存固定的逾時診斷，並繼續收集其餘案例；全部呼叫都沒有有效觀測時，
 沿用既有規則保留原擷取檔。執行結束後即釋放擷取鎖。hufu 在獨立的 session 執行，送給腳本程序群組的
 SIGTERM 或 SIGHUP 不會直接到達 hufu；`run` 收到這兩個訊號時會先終止 hufu 的程序群組、刪除暫存擷取檔並
-釋放擷取鎖，再以同一訊號結束。
+釋放擷取鎖，再以同一訊號結束（Ctrl-C 同樣會先清理）。訊號若在啟動 hufu 的途中抵達，腳本會等子程序
+建立並納入清理範圍後才處理，不會留下 hufu。
 修改題組後執行
 `python3 -m unittest discover -s scripts -p 'step_risk_eval_test.py'` 檢查格式。
