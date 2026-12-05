@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"unicode"
 )
 
 // collectionResponseJSON removes only one complete transport code block around
@@ -72,46 +73,58 @@ var collectionResponseFencePrefixes = []string{"```json\n", "```json\r\n", "```\
 // even if the provider reported reaching its limit after writing it. A
 // supported code block that stops before its closing fence is unfinished, even
 // when the enclosed object is complete, because normal parsing rejects it.
+//
+// Only leading whitespace is ignored. A response that ends in whitespace after
+// a partial fence delimiter cannot be completed into an accepted frame, so its
+// right edge is compared verbatim.
 func incompleteCollectionJSON(raw []byte) bool {
-	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" {
+	text := strings.TrimLeftFunc(string(raw), unicode.IsSpace)
+	if text == "" {
 		return true
 	}
-	_, framed := collectionResponseFrame(raw)
-	opened := false
+	if body, framed := collectionResponseFrame(raw); framed {
+		return incompleteCollectionObject(strings.TrimSpace(string(body)))
+	}
+	content, opened := text, false
 	for _, prefix := range collectionResponseFencePrefixes {
-		if !framed && strings.HasPrefix(trimmed, prefix) {
-			opened = true
-		}
 		// The response stopped inside its opening fence line.
-		if strings.HasPrefix(prefix, trimmed) {
+		if strings.HasPrefix(prefix, text) {
 			return true
 		}
+		if body, found := strings.CutPrefix(text, prefix); found && !opened {
+			content, opened = body, true
+		}
 	}
-	body := strings.TrimSpace(collectionSourceInspectionJSON(string(raw)))
+	body := strings.TrimLeftFunc(content, unicode.IsSpace)
+	if !opened || !strings.HasPrefix(body, "{") {
+		return incompleteCollectionObject(body)
+	}
+	decoder := jsontext.NewDecoder(strings.NewReader(body))
+	if _, err := decoder.ReadValue(); err != nil {
+		return errors.Is(err, io.ErrUnexpectedEOF)
+	}
+	// Only whitespace and the start of the closing fence may follow the object.
+	// Like the complete frame, a partial closing fence starts on its own line.
+	tail := body[decoder.InputOffset():]
+	rest := strings.TrimLeftFunc(tail, unicode.IsSpace)
+	if rest == "" {
+		return true
+	}
+	separator := tail[:len(tail)-len(rest)]
+	return len(rest) < len("```") && strings.HasPrefix("```", rest) && strings.HasSuffix(separator, "\n")
+}
+
+// incompleteCollectionObject reports whether body is a JSON object cut off
+// before its end.
+func incompleteCollectionObject(body string) bool {
 	if body == "" {
 		return true
 	}
 	if !strings.HasPrefix(body, "{") {
 		return false
 	}
-	decoder := jsontext.NewDecoder(strings.NewReader(body))
-	_, err := decoder.ReadValue()
-	if errors.Is(err, io.ErrUnexpectedEOF) {
-		return true
-	}
-	if err != nil || !opened {
-		return false
-	}
-	// Only the missing or partial closing fence may follow the object. Like the
-	// complete frame, a partial closing fence must start on its own line.
-	tail := body[decoder.InputOffset():]
-	rest := strings.TrimSpace(tail)
-	if rest == "" {
-		return true
-	}
-	separator := tail[:len(tail)-len(rest)]
-	return len(rest) < len("```") && strings.HasPrefix("```", rest) && strings.HasSuffix(separator, "\n")
+	_, err := jsontext.NewDecoder(strings.NewReader(body)).ReadValue()
+	return errors.Is(err, io.ErrUnexpectedEOF)
 }
 
 // The response channel stores rejected arguments verbatim. A malformed outer

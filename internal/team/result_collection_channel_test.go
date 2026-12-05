@@ -160,6 +160,8 @@ func TestResultCollectionDistinguishesOutputLimitFromInvalidClaims(t *testing.T)
 		{name: "unclosed fence at limit", body: "```json\n{\"status\":\"success\",\"summary\":\"saved report\"}", finish: "length", reason: repairFailureCollectionOutputLimit, calls: 2},
 		{name: "unclosed fence without limit", body: "```json\n{\"status\":\"success\",\"summary\":\"saved report\"}", finish: "stop", reason: RepairFailureInvalidSchema, calls: 2},
 		{name: "complete fence at limit", body: "```json\n{\"status\":\"success\",\"summary\":\"saved report\"}\n```", finish: "length", calls: 1},
+		{name: "partial opening fence before trailing space at limit", body: "```json ", finish: "length", reason: RepairFailureInvalidSchema, calls: 2},
+		{name: "partial closing fence before trailing space at limit", body: "```json\n{\"status\":\"success\",\"summary\":\"saved report\"}\n`` ", finish: "length", reason: RepairFailureInvalidSchema, calls: 2},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var calls atomic.Int32
