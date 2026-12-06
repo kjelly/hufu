@@ -19,6 +19,18 @@ const worksetFinalReportMaxBytes = 16 << 20
 
 var errWorksetReportDelivery = errors.New("verified workset report delivery failed")
 
+func compileFinalReportWorkset(root map[string]any, hasReport bool) (string, error) {
+	raw, present := root["x-hufu-final-report-workset"]
+	if !present {
+		return "", nil
+	}
+	source, ok := raw.(string)
+	if !ok || !hasReport || strings.TrimSpace(source) == "" || len(source) > maxWorksetKeyBytes {
+		return "", errors.New("x-hufu-final-report-workset requires a source task ID and x-hufu-final-report")
+	}
+	return source, nil
+}
+
 type finalReportWorksetItem struct {
 	Key   string
 	Model string
