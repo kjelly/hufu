@@ -5,9 +5,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
 func TestTargetedFindingSource(t *testing.T) {
@@ -163,6 +166,32 @@ func TestActionableDecisionRequiresVerifiedClaim(t *testing.T) {
 			}
 			if validFindingDecision(partial, evidence) {
 				t.Fatal("actionable decision missing required details passed")
+			}
+		})
+	}
+}
+
+func TestFindingContextLocationSchema(t *testing.T) {
+	location := "../schemas/pr-report-v1.json#/properties/findings/items/properties/context/items"
+	schema, err := jsonschema.NewCompiler().Compile(location)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name    string
+		locator map[string]any
+		valid   bool
+	}{
+		{name: "line", locator: map[string]any{"line": 2}, valid: true},
+		{name: "match", locator: map[string]any{"match": "return nil"}, valid: true},
+		{name: "both", locator: map[string]any{"line": 2, "match": "return nil"}},
+		{name: "missing"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			value := map[string]any{"path": "source.go", "side": "new"}
+			maps.Copy(value, test.locator)
+			if err := schema.Validate(value); (err == nil) != test.valid {
+				t.Fatalf("validation error = %v, want valid = %t", err, test.valid)
 			}
 		})
 	}

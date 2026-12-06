@@ -94,7 +94,7 @@ func reviewLimitations(scope prScope, discovery discoveryResults) ([]string, err
 	if scope.Requested.reportLanguage() == "en" {
 		limits = append(limits, scope.Gaps...)
 	} else {
-		if len(scope.Gaps) != len(scope.GapFacts) || len(scope.GapFacts) != len(discovery.GapLabels) {
+		if len(scope.Gaps) != len(scope.GapFacts) {
 			return nil, fmt.Errorf("translated PR evidence gaps do not cover the verified scope")
 		}
 		for _, gap := range scope.GapFacts {
