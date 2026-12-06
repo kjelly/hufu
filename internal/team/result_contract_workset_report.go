@@ -204,6 +204,11 @@ func (c *Coordinator) finalizeCompletedWorksetReport(ctx context.Context) (strin
 		return "", true, fmt.Errorf("%w: %w", errWorksetReportDelivery, err)
 	}
 	if response.IsError {
+		// The finish tool can return a verification error as text. Retain
+		// the cancellation cause for the terminal outcome evaluator.
+		if cause := context.Cause(ctx); cause != nil {
+			return "", true, cause
+		}
 		return "", true, fmt.Errorf("%w: %s", errWorksetReportDelivery, response.Content)
 	}
 	return c.canonicalFinishedResponse(response.Content), true, nil

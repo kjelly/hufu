@@ -44,6 +44,9 @@ func (c *Coordinator) deliverVerifiedWorksetOnResume(ctx context.Context) (strin
 	if finished || err != nil {
 		return report, err
 	}
+	if cause := context.Cause(ctx); cause != nil {
+		return "", c.finalizePublicInvocationFailureError(cause)
+	}
 	return "", c.finalizePublicInvocationFailureError(fmt.Errorf("%w: no completed report", errWorksetReportDelivery))
 }
 

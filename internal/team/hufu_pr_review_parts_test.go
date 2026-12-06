@@ -377,7 +377,18 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 		contract.finalReport = template.Must(template.New("report").Parse(`{{index . 999999}}`))
 		broken.ResultContracts[schema] = &contract
 		failedCoord, previous := reopen(broken)
-		assertFailedWorksetReportDelivery(t, failedCoord, previous, &wireCalls)
+		assertFailedWorksetReportDelivery(t, t.Context(), failedCoord, previous, &wireCalls, errWorksetReportDelivery, StopReasonRunFailed)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		contract.finalReport = template.Must(template.New("report").Funcs(template.FuncMap{
+			"interrupt": func() (string, error) {
+				cancel()
+				return "", context.Canceled
+			},
+		}).Parse(`{{interrupt}}`))
+		cancelledCoord, previous := reopen(broken)
+		assertFailedWorksetReportDelivery(t, ctx, cancelledCoord, previous, &wireCalls, context.Canceled, StopReasonCancelled)
 
 		refused, _ := reopen(session)
 		assertCompletedWorksetResumeRefused(t, workspace, runID, refused.ContinueWithPrompt, &wireCalls)
@@ -515,7 +526,7 @@ func assertCompletedWorksetResumeRefused(t *testing.T, workspace, runID string, 
 	}
 }
 
-func assertFailedWorksetReportDelivery(t *testing.T, c *Coordinator, previous *SessionData, wireCalls *atomic.Int64) {
+func assertFailedWorksetReportDelivery(t *testing.T, ctx context.Context, c *Coordinator, previous *SessionData, wireCalls *atomic.Int64, wantErr error, wantReason StopReason) {
 	t.Helper()
 	assistantEntries := func(entries []SessionEntry) int {
 		count := 0
@@ -533,10 +544,10 @@ func assertFailedWorksetReportDelivery(t *testing.T, c *Coordinator, previous *S
 			successEvent.Store(true)
 		}
 	})
-	report, err := c.Run(WithSessionResume(t.Context()), "Resume the review using a broken template.")
+	report, err := c.Run(WithSessionResume(ctx), "Resume the review using a broken template.")
 	result := c.LastRunResult()
-	if !errors.Is(err, errWorksetReportDelivery) || report != "" || result == nil ||
-		result.StopReason != StopReasonRunFailed || result.GoalSatisfied || successEvent.Load() || wireCalls.Load() != beforeCalls {
+	if !errors.Is(err, wantErr) || report != "" || result == nil ||
+		result.StopReason != wantReason || result.GoalSatisfied || successEvent.Load() || wireCalls.Load() != beforeCalls {
 		t.Fatalf("failed report rendered or completed successfully: report=%.200q error=%v", report, err)
 	}
 	saved, exists, err := LoadSessionReadOnly(c.session.Workspace)
