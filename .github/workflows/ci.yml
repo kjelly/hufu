@@ -4,7 +4,10 @@ on:
   push:
     branches: [ main, master ]
   pull_request:
-    branches: [ main, master ]
+    branches:
+      - main
+      - master
+      - fix/hufu-pr-bounded-review
 
 # Cancel in-flight runs of the same branch / PR.
 concurrency:

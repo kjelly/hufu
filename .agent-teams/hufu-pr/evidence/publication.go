@@ -334,12 +334,22 @@ func findPublication(ctx context.Context, workspace string, destination publicat
 	if err != nil {
 		return githubPublication{}, fmt.Errorf("look up the existing GitHub review publication: %w", err)
 	}
-	if len(bytes.TrimSpace(raw)) == 0 {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 {
 		return githubPublication{}, nil
 	}
 	var existing githubPublication
-	if err := json.Unmarshal(raw, &existing); err != nil || existing.ID <= 0 || (destination.Kind == "issue" && existing.Number <= 0) {
-		return githubPublication{}, fmt.Errorf("GitHub returned an invalid or ambiguous existing review publication")
+	matches := 0
+	for line := range bytes.SplitSeq(raw, []byte{'\n'}) {
+		var match githubPublication
+		if err := json.Unmarshal(line, &match); err != nil || match.ID <= 0 || (destination.Kind == "issue" && match.Number <= 0) {
+			return githubPublication{}, fmt.Errorf("GitHub returned an invalid existing review publication")
+		}
+		existing = match
+		matches++
+	}
+	if matches > 1 {
+		return githubPublication{}, fmt.Errorf("multiple existing GitHub review publications match this PR and CLI account; keep one matching publication before retrying")
 	}
 	return existing, nil
 }

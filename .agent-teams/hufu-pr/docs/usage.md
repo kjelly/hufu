@@ -107,7 +107,9 @@ After every review pass delivers a verified report, Hufu checks the current PR
 state through `gh`. An unmerged PR gets a review summary in its conversation.
 A merged PR gets an issue in the same repository with the original PR link,
 reviewed commit SHAs, findings, and limitations. Re-running under the same
-GitHub account updates its existing Hufu comment or issue for that PR.
+GitHub account updates its matching Hufu comment or issue for that PR.
+A different account can create a separate publication. If the same account
+has multiple matching publications, keep one before rerunning.
 Read the verified publication URL with `hufu results report --team hufu-pr`.
 If GitHub rejects the write or the reviewed head has changed, the run reports
 the failure and the reports remain in Hufu.

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -186,6 +187,14 @@ func TestFetchPullRequestEvidence(t *testing.T) {
 		Checks: []githubCheck{{Name: "lint", Conclusion: "SUCCESS"}, {Name: "tests", Status: "IN_PROGRESS"}},
 	}
 	files := `[[{"filename":"a.go","status":"modified","additions":1,"deletions":1,"patch":"@@ -1 +1 @@\n-old\n+new"}],[{"filename":"truncated.go","status":"modified","additions":2,"deletions":0,"patch":"@@ -0,0 +1,2 @@\n+only one"}]]`
+	overLimit := make([]changedFile, maxFiles+1)
+	for i := range overLimit {
+		overLimit[i].Path = fmt.Sprintf("file-%d.go", i)
+	}
+	overLimitPages, err := json.Marshal([][]changedFile{overLimit})
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name, filePages, movedRef, wantErr string
 	}{
@@ -193,7 +202,9 @@ func TestFetchPullRequestEvidence(t *testing.T) {
 		{name: "head moved", filePages: files, movedRef: "head", wantErr: "changed during"},
 		{name: "base moved", filePages: files, movedRef: "base", wantErr: "changed during"},
 		{name: "incomplete inventory", filePages: `[[]]`, wantErr: "delivered 0"},
-		{name: "duplicate path", filePages: `[[{"filename":"a.go"}],[{"filename":"a.go"}]]`, wantErr: "duplicate"},
+		{name: "duplicate path", filePages: `[[{"filename":"a.go"}],[{"filename":"a.go"}]]`, wantErr: `duplicate PR file path "a.go"`},
+		{name: "missing path", filePages: `[[{}]]`, wantErr: "without a path"},
+		{name: "listing exceeds file limit", filePages: string(overLimitPages), wantErr: "allowed PR files"},
 		{name: "malformed pages", filePages: `{"files":[]}`, wantErr: "invalid PR file pages"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

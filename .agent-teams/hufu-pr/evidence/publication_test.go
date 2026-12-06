@@ -23,12 +23,15 @@ func TestPublishReviewRoutesByCurrentPRState(t *testing.T) {
 	for _, tc := range []struct {
 		name, state, finalState, existing, kind, url, method, endpoint string
 		wantLookups                                                    []string
+		lookupResponse, wantLookupError                                string
 		stale, writeFails                                              bool
 	}{
 		{name: "open PR adds comment", state: "OPEN", kind: "pr_comment", url: commentURL, method: "POST", endpoint: comments, wantLookups: []string{commentList}},
 		{name: "closed unmerged PR updates comment", state: "CLOSED", existing: "pr_comment", kind: "pr_comment", url: commentURL, method: "PATCH", endpoint: issues + "/comments/1234", wantLookups: []string{commentList}},
 		{name: "merged PR opens issue", state: "MERGED", kind: "issue", url: issueURL, method: "POST", endpoint: issues, wantLookups: []string{issueList}},
 		{name: "merged PR reuses issue", state: "MERGED", existing: "issue", kind: "issue", url: issueURL, method: "PATCH", endpoint: issues + "/99", wantLookups: []string{issueList}},
+		{name: "merged PR finds multiple issues", state: "MERGED", wantLookups: []string{issueList}, lookupResponse: "{\"id\":1234,\"number\":99}\n{\"id\":1235,\"number\":100}\n", wantLookupError: "multiple existing"},
+		{name: "merged PR receives invalid issue", state: "MERGED", wantLookups: []string{issueList}, lookupResponse: "{\"id\":1234,\"number\":99}\n{\"id\":1235}\n", wantLookupError: "invalid existing"},
 		{name: "PR merges while looking up its comment", state: "OPEN", finalState: "MERGED", kind: "issue", url: issueURL, method: "POST", endpoint: issues, wantLookups: []string{commentList, issueList}},
 		{name: "head changes before write", state: "OPEN", stale: true, wantLookups: []string{commentList}},
 		{name: "write error has no retry", state: "OPEN", kind: "pr_comment", url: commentURL, method: "POST", endpoint: comments, wantLookups: []string{commentList}, writeFails: true},
@@ -63,6 +66,9 @@ func TestPublishReviewRoutesByCurrentPRState(t *testing.T) {
 					if !strings.Contains(strings.Join(args, " "), `select(.user.login == "fixture"`) || !slices.Contains(args, "--paginate") {
 						t.Fatalf("lookup did not restrict match to caller and read all pages: %v", args)
 					}
+					if tc.lookupResponse != "" {
+						return []byte(tc.lookupResponse), nil
+					}
 					switch tc.existing {
 					case "pr_comment":
 						return json.Marshal(githubPublication{ID: 1234, URL: commentURL})
@@ -94,6 +100,12 @@ func TestPublishReviewRoutesByCurrentPRState(t *testing.T) {
 			got, err := publishReview(t.Context(), scope, "Reviewed behavior.", t.TempDir(), run)
 			if !slices.Equal(lookups, tc.wantLookups) {
 				t.Fatalf("lookups = %v, want %v", lookups, tc.wantLookups)
+			}
+			if tc.wantLookupError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantLookupError) || writes != 0 {
+					t.Fatalf("lookup rejection = %v, writes = %d, want %q and zero writes", err, writes, tc.wantLookupError)
+				}
+				return
 			}
 			if tc.stale {
 				if err == nil || writes != 0 {
