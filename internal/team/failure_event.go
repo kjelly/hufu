@@ -296,16 +296,12 @@ func (c *Coordinator) failureEventForItem(item *TodoItem, class TaskFailureClass
 				event.Stderr = schemaDiagnostic
 				event.Hint = "Correct submit_result using the recorded validation rejection: " + schemaDiagnostic
 			}
-			if c != nil && receiptID != "" {
-				attempt := c.currentTaskAttempt(taskID)
-				registry, _ := c.taskStepReceiptRegistry(taskID, attempt)
-				if receipt, ok := registry.Get(receiptID); ok && receipt.TaskID == taskID && receipt.Attempt == attempt &&
-					receipt.Tool == submitResultToolName && receipt.ExitCode != 0 {
-					event.FailedStepID, event.ReceiptID = receipt.StepID, receipt.ID
-					event.ExitCode = new(receipt.ExitCode)
-					if receipt.Stderr != "" {
-						event.Stderr = receipt.Stderr
-					}
+			stopping := item.ExecutionReceipt.RepairProvenance.StoppingSubmission
+			if receiptID != "" && stopping.ReceiptID == receiptID && stopping.ExitCode != 0 {
+				event.FailedStepID, event.ReceiptID = stopping.StepID, stopping.ReceiptID
+				event.ExitCode = new(stopping.ExitCode)
+				if stopping.Stderr != "" {
+					event.Stderr = stopping.Stderr
 				}
 			}
 			return RedactedFailureEvent(event)

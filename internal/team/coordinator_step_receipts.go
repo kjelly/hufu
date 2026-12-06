@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/kjelly/hufu/internal/utils"
 )
 
 func (c *Coordinator) setCurrentTaskAttempt(todoID string, attempt int) {
@@ -77,14 +79,15 @@ func (c *Coordinator) executionStepReceiptRegistry() *ExecutionStepReceiptRegist
 }
 
 type protocolRepairAttemptKey struct{}
+type submissionReceiptOrdinalKey struct{}
 
-// A provider's call ID is local to its stream. Each repair stream needs a
-// separate receipt under the worker attempt, even when the call ID repeats.
-func protocolRepairSubmissionReceiptID(taskID string, workerAttempt, repairAttempt int, callID string) string {
-	if callID == "" {
+// A provider can reuse call IDs between steps and between repair streams.
+// A submission receipt identifies each local result within the worker attempt.
+func submissionToolReceiptID(taskID string, workerAttempt, repairAttempt, ordinal int, callID string) string {
+	if callID == "" || ordinal < 1 {
 		return ""
 	}
-	return structuredReceiptID(taskID, workerAttempt, submitResultToolName+":"+callID, repairAttempt, 1)
+	return structuredReceiptID(taskID, workerAttempt, submitResultToolName+":"+callID, repairAttempt, ordinal)
 }
 
 func (c *Coordinator) recordActualToolReceipt(ctx context.Context, todoID string, attempt int, toolCallID, tool, input, output string, isError bool, startedAt time.Time) error {
@@ -127,8 +130,8 @@ func (c *Coordinator) recordActualToolReceipt(ctx context.Context, todoID string
 	var repairAttempt int
 	if tool == submitResultToolName {
 		repairAttempt, _ = ctx.Value(protocolRepairAttemptKey{}).(int)
-		if repairAttempt > 0 {
-			receiptID = protocolRepairSubmissionReceiptID(todoID, attempt, repairAttempt, toolCallID)
+		if ordinal, _ := ctx.Value(submissionReceiptOrdinalKey{}).(int); ordinal > 0 {
+			receiptID = submissionToolReceiptID(todoID, attempt, repairAttempt, ordinal, toolCallID)
 		}
 	}
 	receipt := ExecutionStepReceipt{
@@ -171,6 +174,21 @@ func (c *Coordinator) recordActualToolReceipt(ctx context.Context, todoID string
 		}
 	}
 	return c.executionStepReceiptRegistry().Record(receipt)
+}
+
+func (c *Coordinator) captureStoppingSubmission(taskID, receiptID string) submissionRejectionEvidence {
+	attempt := c.currentTaskAttempt(taskID)
+	registry, _ := c.taskStepReceiptRegistry(taskID, attempt)
+	receipt, ok := registry.Get(receiptID)
+	if !ok || receipt.TaskID != taskID || receipt.Attempt != attempt || receipt.Tool != submitResultToolName || receipt.ExitCode == 0 {
+		return submissionRejectionEvidence{}
+	}
+	return submissionRejectionEvidence{
+		ReceiptID: receipt.ID,
+		StepID:    utils.TruncateString(utils.RedactSecrets(receipt.StepID), 200),
+		ExitCode:  receipt.ExitCode,
+		Stderr:    utils.TruncateString(utils.RedactSecrets(receipt.Stderr), 2000),
+	}
 }
 
 func (c *Coordinator) executionStepForTool(todoID string, attempt int, tool string) (ExecutionStep, bool) {

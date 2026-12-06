@@ -85,6 +85,15 @@ type RepairAttemptProvenance struct {
 	Error string `json:"error,omitempty"`
 }
 
+// submissionRejectionEvidence is the bounded, scoped step projection saved
+// before terminalization. The step registry may be empty after a restart.
+type submissionRejectionEvidence struct {
+	ReceiptID string `json:"receipt_id"`
+	StepID    string `json:"step_id"`
+	ExitCode  int    `json:"exit_code"`
+	Stderr    string `json:"stderr,omitempty"`
+}
+
 // RepairProvenance records details of protocol repair attempts.
 type RepairProvenance struct {
 	// Local completion of persisted bytes does not consume another model turn.
@@ -102,6 +111,8 @@ type RepairProvenance struct {
 	ProviderCorrectionTurnID  string                    `json:"provider_correction_turn_id,omitempty"`
 	History                   []RepairAttemptProvenance `json:"history,omitempty"`
 	OperatorGrants            []ResultRepairGrant       `json:"operator_grants,omitempty"`
+
+	StoppingSubmission submissionRejectionEvidence `json:"stopping_submission,omitzero"`
 }
 
 // StepBudgetUsage records how much of an attempt's step budget was consumed and

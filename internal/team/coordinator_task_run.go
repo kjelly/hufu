@@ -1528,7 +1528,7 @@ retryLoop:
 		} else if stopsResultSubmission(receipt.WorkSubmissionFailure) {
 			receipt.RepairProvenance = &RepairProvenance{
 				FailureReason:       receipt.WorkSubmissionFailure,
-				SubmissionReceiptID: submissionFailure.receiptID,
+				SubmissionReceiptID: submissionFailure.receiptID(todoID, attempt, 0),
 				Error:               schemaRepairDiagnostic(submissionFailure.diagnostic),
 			}
 		}
@@ -2015,7 +2015,7 @@ retryLoop:
 								Error:                          repairDiagnostic,
 								Generation:                     protocolRepairGenerationDiagnostic(repairSteps),
 								InterruptedResultNormalization: repairSubmissionFailure.Normalization,
-								SubmissionReceiptID:            protocolRepairSubmissionReceiptID(todoID, attempt, 1, repairSubmissionFailure.receiptID),
+								SubmissionReceiptID:            repairSubmissionFailure.receiptID(todoID, attempt, 1),
 							})
 
 							// Schema correction, failed preparation and a missing tool
@@ -2069,7 +2069,7 @@ retryLoop:
 									Error:                          repairValidationError(schemaRepairSteps),
 									Generation:                     protocolRepairGenerationDiagnostic(schemaRepairSteps),
 									InterruptedResultNormalization: repairSubmissionFailure.Normalization,
-									SubmissionReceiptID:            protocolRepairSubmissionReceiptID(todoID, attempt, len(repairAttempts)+1, repairSubmissionFailure.receiptID),
+									SubmissionReceiptID:            repairSubmissionFailure.receiptID(todoID, attempt, len(repairAttempts)+1),
 								})
 								repairSteps = schemaRepairSteps
 								repairDiagnostic = repairValidationError(schemaRepairSteps)
@@ -4033,7 +4033,7 @@ func (c *Coordinator) resumeProtocolIncompleteResult(parentCtx context.Context, 
 			Error:                          repairDiagnostic,
 			Generation:                     protocolRepairGenerationDiagnostic(steps),
 			InterruptedResultNormalization: repairSubmissionFailure.Normalization,
-			SubmissionReceiptID:            protocolRepairSubmissionReceiptID(item.ID, workerAttempt, attempt, repairSubmissionFailure.receiptID),
+			SubmissionReceiptID:            repairSubmissionFailure.receiptID(item.ID, workerAttempt, attempt),
 		})
 		if err := c.checkpointProtocolRepairAttempt(item, agentName, repairPrompt, repairHistory, typedRes, repairSuccess, repairReason, runErr); err != nil {
 			return "", err
@@ -4841,6 +4841,9 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 	pendingToolInputs := make(map[string]string)
 	pendingToolStarted := make(map[string]time.Time)
 	submitResultFailures := make(map[string]*toolLoopResults)
+	// Local submit_result runs serially. Count its results in the same order
+	// as the steps consumed by submissionFailureDetails, including siblings.
+	var submissionResults atomic.Int64
 	var recoveryMu sync.Mutex
 	pendingRecovery := ""
 	tp := &ThinkParser{}
@@ -5339,6 +5342,10 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 			return nil
 		},
 		OnToolResult: func(tr fantasy.ToolResultContent) (callbackErr error) {
+			receiptCtx := ctx
+			if tr.ToolName == submitResultToolName && !tr.ProviderExecuted {
+				receiptCtx = context.WithValue(ctx, submissionReceiptOrdinalKey{}, int(submissionResults.Add(1)))
+			}
 			defer func() {
 				if isSubmitResultProtocolLoop(callbackErr) {
 					loopDetectMu.Lock()
@@ -5428,7 +5435,7 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 				}
 			}
 			attempt, _ := ctx.Value(executionAttemptKey{}).(int)
-			if receiptErr := c.recordActualToolReceipt(ctx, todoID, attempt, tr.ToolCallID, tr.ToolName, callInput, resultPreview, isErrResult, callStarted); receiptErr != nil {
+			if receiptErr := c.recordActualToolReceipt(receiptCtx, todoID, attempt, tr.ToolCallID, tr.ToolName, callInput, resultPreview, isErrResult, callStarted); receiptErr != nil {
 				return fmt.Errorf("record tool execution receipt: %w", receiptErr)
 			}
 			if c.phaseWorkflow != nil && c.phaseWorkflow.Enabled() {

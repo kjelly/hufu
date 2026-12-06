@@ -16,7 +16,8 @@ type resultSubmissionFailure struct {
 	Reason        RepairFailureReason         `json:"submission_failure"`
 	Normalization ResultNormalizationEvidence `json:"interrupted_normalization,omitzero"`
 	// These fields come from the selected tool result, not its metadata.
-	receiptID  string
+	callID     string
+	ordinal    int
 	diagnostic string
 }
 
@@ -98,11 +99,13 @@ func submissionFailureFromSteps(steps []fantasy.StepResult) RepairFailureReason 
 
 func submissionFailureDetails(steps []fantasy.StepResult) resultSubmissionFailure {
 	var failure resultSubmissionFailure
+	ordinal := 0
 	for _, step := range steps {
 		for _, result := range step.Content.ToolResults() {
-			if result.ToolName != submitResultToolName {
+			if result.ToolName != submitResultToolName || result.ProviderExecuted {
 				continue
 			}
+			ordinal++
 			message, isError := toolResultOutputText(result.Result)
 			if !isError {
 				continue
@@ -116,7 +119,7 @@ func submissionFailureDetails(steps []fantasy.StepResult) resultSubmissionFailur
 			if isTerminalResultSubmissionFailure(failure.Reason) && current.Reason != failure.Reason {
 				continue
 			}
-			current.receiptID, current.diagnostic = result.ToolCallID, message
+			current.callID, current.ordinal, current.diagnostic = result.ToolCallID, ordinal, message
 			failure = current
 		}
 	}
@@ -152,4 +155,8 @@ func resultPersistenceFailure(err error) fantasy.ToolResponse {
 		reason = RepairFailureSource
 	}
 	return submissionFailureResponse(reason, err.Error())
+}
+
+func (f resultSubmissionFailure) receiptID(taskID string, workerAttempt, repairAttempt int) string {
+	return submissionToolReceiptID(taskID, workerAttempt, repairAttempt, f.ordinal, f.callID)
 }
