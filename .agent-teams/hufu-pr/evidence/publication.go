@@ -340,7 +340,7 @@ func findPublication(ctx context.Context, workspace string, destination publicat
 	}
 	var existing githubPublication
 	matches := 0
-	for line := range bytes.SplitSeq(raw, []byte{'\n'}) {
+	for _, line := range bytes.Split(raw, []byte{'\n'}) {
 		var match githubPublication
 		if err := json.Unmarshal(line, &match); err != nil || match.ID <= 0 || (destination.Kind == "issue" && match.Number <= 0) {
 			return githubPublication{}, fmt.Errorf("GitHub returned an invalid existing review publication")
