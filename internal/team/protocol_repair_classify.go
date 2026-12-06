@@ -151,7 +151,8 @@ func stoppingSubmissionEvidence(receipt *ExecutionReceipt) (receiptID, diagnosti
 		return "", ""
 	}
 	proof := receipt.RepairProvenance
-	if proof.Success || !isTerminalResultSubmissionFailure(proof.FailureReason) {
+	exhaustedSchemaRepair := proof.Attempted && proof.FailureReason == RepairFailureInvalidSchema
+	if proof.Success || !isTerminalResultSubmissionFailure(proof.FailureReason) && !exhaustedSchemaRepair {
 		return "", ""
 	}
 	if !proof.Attempted {

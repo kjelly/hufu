@@ -62,6 +62,81 @@ func TestProtocolFailurePreservesStoppingSubmissionEvidence(t *testing.T) {
 	}
 }
 
+func TestProtocolRepairPersistsExhaustedSubmissionEvidence(t *testing.T) {
+	c, id, task := toolEvidenceRepairFixture(t)
+	store, err := NewEventStore(c.session.Workspace, c.executionRunID, "session-repair-evidence")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.eventStore = store
+	c.SetEventJournal(eventStoreJournal{store: store})
+	if _, err := c.admitTaskOccurrence(t.Context(), todoByID(t, c, id), id, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.emitTaskEventsFromCheckpoint(c.taskTracker.TodoList().Items()); err != nil {
+		t.Fatal(err)
+	}
+	worker := scriptWorker(observedDocumentTurn(t))
+	c.workerAgentOverride = worker
+	diagnostics := make(map[string]string)
+	reject := func(callID, input string) scriptedTurn {
+		return scriptedTurn{stream: func(ctx context.Context, call fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
+			toolCall := submitResultCall(callID, input)
+			if err := call.OnToolCall(toolCall); err != nil {
+				return nil, err
+			}
+			response, err := (&submitResultTool{coordinator: c, todoID: id}).Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: input})
+			if err != nil || submissionFailureMetadata(response.Metadata) != RepairFailureInvalidSchema {
+				t.Fatalf("wanted an invalid schema submission, response=%+v err=%v", response, err)
+			}
+			diagnostics[callID] = response.Content
+			result := submitResultOutcome(callID, response.Content)
+			result.ClientMetadata = response.Metadata
+			if err := call.OnToolResult(result); err != nil {
+				return nil, err
+			}
+			return &fantasy.AgentResult{Steps: []fantasy.StepResult{{Response: fantasy.Response{Content: fantasy.ResponseContent{toolCall, result}}}}}, nil
+		}}
+	}
+	repair := scriptWorker(
+		reject("repair-1", `{"status":"invalid","summary":"reviewed"}`),
+		reject("repair-2", `{"status":"success","summary":42}`),
+	)
+	c.repairAgentOverride = repair
+	_, runErr := c.executeTask(withTestProtocolRepairInvocationContext(t.Context()), task, id)
+	if runErr == nil {
+		t.Fatal("exhausted invalid submissions were accepted")
+	}
+	item := todoByID(t, c, id)
+	if worker.Calls() != 1 || repair.Calls() != 2 || item.Status != TaskBlocked || item.ExecutionReceipt == nil {
+		t.Fatalf("wanted one worker and two repairs ending in a block; worker=%d, repair=%d, status=%s, err=%v", worker.Calls(), repair.Calls(), item.Status, runErr)
+	}
+	want := diagnostics["repair-2"]
+	if want == "" || want == diagnostics["repair-1"] {
+		t.Fatalf("expected distinct submission rejections: %v", diagnostics)
+	}
+	proof := item.ExecutionReceipt.RepairProvenance
+	if proof == nil || proof.Error != want || len(proof.History) != 2 || proof.History[1].SubmissionReceiptID != "repair-2" {
+		t.Fatalf("repair provenance omitted the final rejection: %+v", proof)
+	}
+	event := item.FailureEvent
+	if event == nil || event.FailureType != "validation" || event.FailedStepID != "repair-2" || event.ReceiptID != "repair-2" || event.Stderr != want {
+		t.Fatalf("failure event omitted the stopping receipt: %+v", event)
+	}
+	first, ok := c.executionStepReceiptRegistry().Get("repair-1")
+	if !ok || first.RunID != c.executionRunID || first.TaskID != id || first.Attempt != item.ExecutionReceipt.Attempt || first.Stderr != diagnostics["repair-1"] {
+		t.Fatalf("earlier rejection lost its worker occurrence: %+v", first)
+	}
+	events, err := store.ReadEvents()
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayed := ReduceToTodoList(events)
+	if len(replayed) != 1 || replayed[0].FailureEvent == nil || replayed[0].FailureEvent.ReceiptID != "repair-2" || replayed[0].FailureEvent.Stderr != want {
+		t.Fatalf("replay lost the stopping rejection: %+v", replayed)
+	}
+}
+
 func TestProtocolRepairFailureProjectsCurrentValidationEvidence(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

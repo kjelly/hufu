@@ -1942,6 +1942,7 @@ retryLoop:
 								// marker before accounting this auxiliary LLM stream.
 								repairCtx = context.WithValue(repairCtx, llmUsageReceiptExpectedKey{}, false)
 								repairCtx = context.WithValue(repairCtx, todoIDKey{}, todoID)
+								repairCtx = context.WithValue(repairCtx, executionAttemptKey{}, attempt)
 								repairCtx = context.WithValue(repairCtx, modelKey{}, resolvedModel)
 								repairCtx = context.WithValue(repairCtx, tools.AgentNameKey, agentName)
 								// The protocol_incomplete transition above revoked the
@@ -2186,8 +2187,8 @@ retryLoop:
 									}
 									err = withFailureClassOverride(err, FailureProtocol)
 									receipt.RepairProvenance.Error = err.Error()
-									if isTerminalResultSubmissionFailure(repairReason) && repairDiagnostic != "" {
-										receipt.RepairProvenance.Error = repairDiagnostic
+									if _, diagnostic := stoppingSubmissionEvidence(&receipt); diagnostic != "" {
+										receipt.RepairProvenance.Error = diagnostic
 									}
 								}
 							}

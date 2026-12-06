@@ -485,7 +485,8 @@ func testHufuPRDualReview(t *testing.T, tc dualReviewCase) {
 		for i := range session.ContractTasks {
 			task := &session.ContractTasks[i]
 			if task.ID == "analyze-pr" {
-				task.ResultContractSpec.Schema = "schemas/pr-report-v1.json"
+				// Exercise the legacy collector with the current runtime-owned inputs.
+				task.ResultContractSpec.Schema = "testdata/pr-report-legacy-collector.json"
 				task.Execution.SubmitAfterRequiredReads = false
 				task.VerifySpec.TaskResultAssertions = append(task.VerifySpec.TaskResultAssertions, TaskResultAssertion{
 					Pointer: "/structured_payload/value/report_status", Op: "equals", Value: "delivered",
