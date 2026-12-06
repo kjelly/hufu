@@ -1419,6 +1419,12 @@ retryLoop:
 		if checkpointStopped {
 			return "", err
 		}
+		if _, handoff := err.(*requiredReadHistoryHandoff); handoff && !runtimeCollection && attemptContextErr == nil && parentCtx.Err() == nil {
+			// Seal the original transcript and recheck coverage before entering
+			// the result-only continuation. Sealing and validation can still fail.
+			err = nil
+			c.report(c.newEvent("step").withAgent(agentName).withMessage("required reads completed; ambiguous tool history requires result-only continuation").withTodoID(todoID))
+		}
 		if !attemptChangedNothing(steps, attemptDispositions, c.readOnlyToolCall) {
 			changedState = true
 		}
@@ -5071,6 +5077,14 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 						StepNumber: opts.StepNumber, Owner: descriptor.Owner, Scope: descriptor.Scope,
 					}, "worker", todoID, attempt)
 					if admissionErr != nil {
+						// Only the admission error itself can authorize this
+						// handoff. Joined telemetry failures must propagate.
+						if pairing, ok := errors.Unwrap(admissionErr).(*toolPairingError); ok &&
+							admission.RejectionReason == contextWindowReasonInvalidPairing &&
+							pairing.Reason == "duplicate_call_id" && !pairing.PriorResult &&
+							readsComplete && len(readCalls) > 0 {
+							return ctx, fantasy.PrepareStepResult{}, &requiredReadHistoryHandoff{cause: admissionErr, steps: opts.Steps}
+						}
 						return ctx, fantasy.PrepareStepResult{}, admissionErr
 					}
 					if admission.Decision == ContextWindowCannotFit {
@@ -5896,6 +5910,9 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 		if result != nil {
 			output = result.Response.Content.Text()
 			steps = result.Steps
+		} else if handoff, ok := err.(*requiredReadHistoryHandoff); ok {
+			// Fantasy discards prior steps when PrepareStep returns an error.
+			steps = handoff.steps
 		}
 		return output, steps, err
 	}

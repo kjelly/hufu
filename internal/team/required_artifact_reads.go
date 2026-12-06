@@ -21,6 +21,16 @@ const (
 	maxArtifactReadObservationBytes             = 2 << 20
 )
 
+// requiredReadHistoryHandoff preserves the completed work when admission
+// rejects the ambiguous history before the worker's next provider call.
+type requiredReadHistoryHandoff struct {
+	cause error
+	steps []fantasy.StepResult
+}
+
+func (e *requiredReadHistoryHandoff) Error() string { return e.cause.Error() }
+func (e *requiredReadHistoryHandoff) Unwrap() error { return e.cause }
+
 func cloneArtifactReadCoverage(source []tools.ArtifactReadCoverage) []tools.ArtifactReadCoverage {
 	if source == nil {
 		return nil
