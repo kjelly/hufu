@@ -86,12 +86,22 @@ func TestRequiredArtifactReadHandoffKeepsPagesThroughCompaction(t *testing.T) {
 			calls[id] = []string{body + guidance}
 		}
 		transcript.evidence = append(transcript.evidence,
-			taskTranscriptRecord{Event: "tool_call", Tool: tools.ArtifactViewToolName, ToolCallID: id, Input: "{}"},
+			taskTranscriptRecord{Event: "tool_call", Tool: tools.ArtifactViewToolName, ToolCallID: id, Input: "{}"})
+		if id == "first" {
+			// Both calls are recorded before their results. A premature
+			// submission with a recycled ID cannot hide a delivered page.
+			transcript.evidence = append(transcript.evidence, taskTranscriptRecord{Event: "tool_call", Tool: submitResultToolName, ToolCallID: id, Input: "{}"})
+		}
+		transcript.evidence = append(transcript.evidence,
 			taskTranscriptRecord{Event: "tool_result", Tool: tools.ArtifactViewToolName, ToolCallID: id, ReadResponseSHA256: sha256HexBytes([]byte(body + guidance)), Output: utils.RedactSecrets(body) + guidance})
+		if id == "first" {
+			transcript.evidence = append(transcript.evidence, taskTranscriptRecord{Event: "tool_result", Tool: submitResultToolName, ToolCallID: id,
+				Error: true, Output: "premature submission", SubmissionFailure: submissionNeedsArtifactRead})
+		}
 	}
 	utils.RedactSecrets("ipa_admin_password: HandoffFixtureSecret17!")
 	repair, ok, err := gateTestCoordinator().requiredReadRepairObservations(transcript, calls)
-	if err != nil || !ok || strings.Contains(repair, "obsolete") || strings.Contains(repair, "HandoffFixtureSecret17!") || !strings.Contains(repair, "keys: first") || !strings.Contains(repair, "keys: last") {
+	if err != nil || !ok || strings.Contains(repair, "obsolete") || strings.Contains(repair, "premature submission") || strings.Contains(repair, "HandoffFixtureSecret17!") || !strings.Contains(repair, "keys: first") || !strings.Contains(repair, "keys: last") {
 		t.Fatalf("repair failed to select original pages and citations: %v", err)
 	}
 	repairAdmission, err := manager.Admit(t.Context(), ContextWindowRequest{ModelID: modelID, System: repair})

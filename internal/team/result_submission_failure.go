@@ -99,13 +99,13 @@ func submissionFailureFromSteps(steps []fantasy.StepResult) RepairFailureReason 
 
 func submissionFailureDetails(steps []fantasy.StepResult) resultSubmissionFailure {
 	var failure resultSubmissionFailure
-	ordinal := 0
+	occurrences := make(map[string]int)
 	for _, step := range steps {
 		for _, result := range step.Content.ToolResults() {
 			if result.ToolName != submitResultToolName || result.ProviderExecuted {
 				continue
 			}
-			ordinal++
+			occurrences[result.ToolCallID]++
 			message, isError := toolResultOutputText(result.Result)
 			if !isError {
 				continue
@@ -119,7 +119,7 @@ func submissionFailureDetails(steps []fantasy.StepResult) resultSubmissionFailur
 			if isTerminalResultSubmissionFailure(failure.Reason) && current.Reason != failure.Reason {
 				continue
 			}
-			current.callID, current.ordinal, current.diagnostic = result.ToolCallID, ordinal, message
+			current.callID, current.ordinal, current.diagnostic = result.ToolCallID, occurrences[result.ToolCallID], message
 			failure = current
 		}
 	}

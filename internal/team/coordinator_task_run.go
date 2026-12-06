@@ -1761,13 +1761,13 @@ retryLoop:
 			if typedRes == nil {
 				if task.Execution.RequiresResult {
 					if reason := receipt.WorkSubmissionFailure; stopsResultSubmission(reason) {
-						err = fmt.Errorf("result submission stopped (%s): %s", reason, receipt.RepairProvenance.Error)
+						err = stoppedWorkSubmissionError(&receipt)
 						if canResumeDirectNormalization(c.todoItemByID(todoID)) {
 							retainIsolatedNormalization(isolated, true)
 							closeTranscript()
 							return "", errors.Join(rejectLocalResult(reason, err), c.checkpointNormalizedContinuation(parentCtx, todoID, output))
 						}
-						c.PersistFailureWithClassAndStatusAndOutput(agentName, task.Goal, todoID, c.FailureDetail(err, FailureSourceError), NeedsHuman, FailureProtocol, TaskBlocked, output)
+						err = c.persistStoppedWorkSubmission(agentName, task.Goal, todoID, output, err)
 						closeTranscript()
 						return "", err
 					}
@@ -3677,7 +3677,10 @@ func (c *Coordinator) resumeProtocolIncompleteTask(parentCtx context.Context, ta
 func (c *Coordinator) resumeProtocolIncompleteResult(parentCtx context.Context, task TaskDef, item *TodoItem) (string, error) {
 	output := item.Output
 
-	hasCompletedResult := item.TypedResult != nil && isLocalSubmittedResultSource(item.TypedResult.Source) && validateCompletedTaskResult(item.TypedResult) == nil
+	if err := interruptedStoppedWorkSubmission(item); err != nil {
+		return "", c.persistStoppedWorkSubmission(item.Agent, task.Goal, item.ID, output, err)
+	}
+	hasCompletedResult := isCompletedLocalResult(item.TypedResult)
 	if !hasCompletedResult && canResumeDirectNormalization(item) {
 		return c.resumeDirectNormalization(parentCtx, task, item)
 	}
@@ -3733,10 +3736,6 @@ func (c *Coordinator) resumeProtocolIncompleteResult(parentCtx context.Context, 
 		agentName = "worker"
 	}
 	resolvedModel := task.Model
-	if item.ExecutionReceipt != nil && stopsResultSubmission(item.ExecutionReceipt.WorkSubmissionFailure) {
-		return "", fmt.Errorf("result-only repair cannot retry submission failure %q", item.ExecutionReceipt.WorkSubmissionFailure)
-	}
-
 	// If a successful repair was checkpointed before the status transition,
 	// finalize it locally. This avoids spending another repair turn and still
 	// never replays worker execution.
@@ -4838,12 +4837,18 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 	// Maps in-flight tool call IDs to their input so error counting can match
 	// on tool+input; counting by tool name alone lets one failure of input A
 	// plus one failure of input B trip the detector on a first repeat of B.
-	pendingToolInputs := make(map[string]string)
-	pendingToolStarted := make(map[string]time.Time)
+	type pendingToolCall struct {
+		input   string
+		started time.Time
+	}
+	type toolCallKey struct {
+		name, id string
+	}
+	pendingTools := make(map[toolCallKey][]pendingToolCall)
 	submitResultFailures := make(map[string]*toolLoopResults)
-	// Local submit_result runs serially. Count its results in the same order
-	// as the steps consumed by submissionFailureDetails, including siblings.
-	var submissionResults atomic.Int64
+	// Fantasy can reorder results across IDs. Local submit_result is serial
+	// and the returned steps preserve result order within each ID.
+	submissionResults := make(map[string]int)
 	var recoveryMu sync.Mutex
 	pendingRecovery := ""
 	tp := &ThinkParser{}
@@ -5292,8 +5297,8 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 
 			// 🔁 Deadloop / thrashing detection!
 			loopDetectMu.Lock()
-			pendingToolInputs[tc.ToolCallID] = tc.Input
-			pendingToolStarted[tc.ToolCallID] = time.Now().UTC()
+			key := toolCallKey{tc.ToolName, tc.ToolCallID}
+			pendingTools[key] = append(pendingTools[key], pendingToolCall{input: tc.Input, started: time.Now().UTC()})
 			if readHandoffPrepared.Load() && tc.ToolName != submitResultToolName {
 				loopDetectMu.Unlock()
 				return nil
@@ -5343,9 +5348,25 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 		},
 		OnToolResult: func(tr fantasy.ToolResultContent) (callbackErr error) {
 			receiptCtx := ctx
-			if tr.ToolName == submitResultToolName && !tr.ProviderExecuted {
-				receiptCtx = context.WithValue(ctx, submissionReceiptOrdinalKey{}, int(submissionResults.Add(1)))
+			loopDetectMu.Lock()
+			key := toolCallKey{tr.ToolName, tr.ToolCallID}
+			var pending pendingToolCall
+			queue := pendingTools[key]
+			tracked := len(queue) > 0
+			if tracked {
+				pending = queue[0]
+				if len(queue) == 1 {
+					delete(pendingTools, key)
+				} else {
+					pendingTools[key] = queue[1:]
+				}
 			}
+			if tr.ToolName == submitResultToolName && !tr.ProviderExecuted {
+				submissionResults[tr.ToolCallID]++
+				receiptCtx = context.WithValue(ctx, submissionReceiptOrdinalKey{}, submissionResults[tr.ToolCallID])
+			}
+			loopDetectMu.Unlock()
+			callInput, callStarted := pending.input, pending.started
 			defer func() {
 				if isSubmitResultProtocolLoop(callbackErr) {
 					loopDetectMu.Lock()
@@ -5385,10 +5406,6 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 			// detector is watching; results of other in-flight calls of the
 			// same tool must not inflate the counter.
 			loopDetectMu.Lock()
-			callInput, tracked := pendingToolInputs[tr.ToolCallID]
-			callStarted := pendingToolStarted[tr.ToolCallID]
-			delete(pendingToolInputs, tr.ToolCallID)
-			delete(pendingToolStarted, tr.ToolCallID)
 			if tracked && lastToolCall != nil && lastToolCall.toolName == tr.ToolName && lastToolCall.inputFingerprint == toolCallInputFingerprint(callInput) {
 				if isErrResult {
 					if lastToolCall.consecutiveSuccesses > 0 {

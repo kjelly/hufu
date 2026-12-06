@@ -76,20 +76,22 @@ func (c *Coordinator) requiredReadRepairObservations(transcript *taskTranscript,
 			sources[i] = sha256HexBytes([]byte(source))
 		}
 	}
-	var selected taskTranscript
+	var selected []fantasy.ToolResultContent
 	for _, record := range transcript.evidenceRecords() {
-		if record.Event == "tool_result" && (record.Error || !calls.consume(record.ToolCallID, record.ReadResponseSHA256)) {
+		if record.Event != "tool_result" || record.Error || !calls.consume(record.ToolCallID, record.ReadResponseSHA256) {
 			continue
 		}
-		selected.evidence = append(selected.evidence, record)
+		selected = append(selected, fantasy.ToolResultContent{
+			ToolCallID: record.ToolCallID, ToolName: record.Tool,
+			Result: fantasy.ToolResultOutputContentText{Text: record.Output},
+		})
 	}
 	for _, missing := range calls {
 		if len(missing) > 0 {
 			return "", false, fmt.Errorf("required read missing from sealed transcript")
 		}
 	}
-	steps := protocolRepairTranscriptSteps(&selected)
-	text, ok := protocolRepairObservationEvidenceWithinBudget(steps, c.readOnlyToolCall, 16<<20)
+	text, ok := renderProtocolRepairObservations(selected, 16<<20)
 	if !ok {
 		return "", false, fmt.Errorf("required read repair has no contributing page")
 	}

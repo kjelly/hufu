@@ -60,6 +60,136 @@ func TestProtocolFailurePreservesStoppingSubmissionEvidence(t *testing.T) {
 	}
 }
 
+func TestProtocolFailureBindsReceiptAfterSameStepCallIDReuse(t *testing.T) {
+	c, id, task := toolEvidenceRepairFixture(t)
+	const diagnostic = "first submission stopped the turn"
+	const input = `{"status":"success","summary":"first submission"}`
+	worker := scriptWorker(scriptedTurn{stream: func(_ context.Context, call fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
+		first := submitResultCall("A", input)
+		second := submitResultCall("B", `{"status":"success","summary":"another submission"}`)
+		last := submitResultCall("A", `{"status":"success","summary":"duplicate ID submission"}`)
+		for _, toolCall := range []fantasy.ToolCallContent{first, second, last} {
+			if err := call.OnToolCall(toolCall); err != nil {
+				return nil, err
+			}
+		}
+		var results []fantasy.ToolResultContent
+		for index, toolCall := range []fantasy.ToolCallContent{first, second, last} {
+			response := submissionFailureResponse(ignoredSiblingSubmission, "sibling submission ignored")
+			if index == 0 {
+				response = submissionFailureResponse(RepairFailureContract, diagnostic)
+			}
+			result := submitResultOutcome(toolCall.ToolCallID, response.Content)
+			result.ClientMetadata = response.Metadata
+			if err := call.OnToolResult(result); err != nil {
+				return nil, err
+			}
+			results = append(results, result)
+		}
+		// Fantasy sorts returned results using the last position of each
+		// call ID. Callbacks ran in A/B/A order, while history has B/A/A.
+		content := fantasy.ResponseContent{first, second, last, results[1], results[0], results[2]}
+		return &fantasy.AgentResult{Steps: []fantasy.StepResult{{Response: fantasy.Response{Content: content}}}}, nil
+	}})
+	c.workerAgentOverride = worker
+	if _, err := c.executeTask(withTestProtocolRepairInvocationContext(t.Context()), task, id); err == nil {
+		t.Fatal("terminal rejection was accepted")
+	}
+	item := todoByID(t, c, id)
+	receiptID := submissionToolReceiptID(id, 1, 0, 1, "A")
+	if item.Status != TaskBlocked || item.FailureEvent == nil || item.FailureEvent.ReceiptID != receiptID ||
+		item.FailureEvent.FailedStepID != "A" || item.FailureEvent.Stderr != diagnostic {
+		t.Fatalf("failure event did not bind the first call's receipt: %+v", item.FailureEvent)
+	}
+	receipt, ok := c.executionStepReceiptRegistry().Get(receiptID)
+	if !ok || receipt.InputSHA256 != sha256HexBytes([]byte(input)) {
+		t.Fatalf("receipt did not retain the first call's input: %+v", receipt)
+	}
+	for _, sibling := range []string{submissionToolReceiptID(id, 1, 0, 1, "B"), submissionToolReceiptID(id, 1, 0, 2, "A")} {
+		if receipt, ok := c.executionStepReceiptRegistry().Get(sibling); !ok || receipt.Stderr != "sibling submission ignored" {
+			t.Fatalf("duplicate ID lost a sibling receipt: %+v", receipt)
+		}
+	}
+}
+
+func TestResumeSettlesCheckpointedStoppingWorkerSubmission(t *testing.T) {
+	c, id, task := toolEvidenceRepairFixture(t)
+	workspace := c.session.Workspace
+	store, err := NewEventStore(workspace, c.executionRunID, "session-worker-stop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.eventStore = store
+	t.Cleanup(func() { _ = store.Close() })
+	c.SetEventJournal(eventStoreJournal{store: store})
+	if _, err := c.admitTaskOccurrence(t.Context(), todoByID(t, c, id), id, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.emitTaskEventsFromCheckpoint(c.taskTracker.TodoList().Items()); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.commitTaskTransitionFromCurrent(t.Context(), id, TaskInProgress, "attempt started", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	const callID = "stopping-worker-submit"
+	const diagnostic = "authorized source is unavailable"
+	c.setCurrentTaskAttempt(id, 1)
+	identity, ok := c.activeTaskResultOccurrence(id)
+	if !ok {
+		t.Fatal("no original worker occurrence")
+	}
+	ctx := context.WithValue(withSubmitResultRuntimeIdentity(t.Context(), identity), submissionReceiptOrdinalKey{}, 1)
+	if err := c.recordActualToolReceipt(ctx, id, 1, callID, submitResultToolName, "{}", diagnostic, true, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	receiptID := submissionToolReceiptID(id, 1, 0, 1, callID)
+	if err := c.setAttemptReceipt(id, &ExecutionReceipt{
+		TaskID: id, RunID: c.executionRunID, Attempt: 1, ProducerID: task.Agent,
+		WorkSubmissionFailure: RepairFailureSource,
+		RepairProvenance: &RepairProvenance{
+			FailureReason: RepairFailureSource, Error: diagnostic, SubmissionReceiptID: receiptID,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The test coordinator has no session change hook. Publish the same
+	// in-progress projection that saveCheckpoint emits in production.
+	if err := c.emitTaskEventsFromCheckpoint(c.taskTracker.TodoList().Items()); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	restarted := newTestCoordinator(t)
+	restarted.session.Workspace = workspace
+	restarted.executionRunID = "run-after-worker-stop"
+	reopened, err := NewEventStore(workspace, restarted.executionRunID, "session-worker-stop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	restarted.eventStore = reopened
+	t.Cleanup(func() { _ = reopened.Close() })
+	restarted.SetEventJournal(eventStoreJournal{store: reopened})
+	events, err := reopened.ReadEvents()
+	if err != nil {
+		t.Fatal(err)
+	}
+	restarted.taskTracker.TodoList().Restore(ReduceToTodoList(events))
+	if item := todoByID(t, restarted, id); item.Status != TaskInProgress || item.ExecutionReceipt == nil {
+		t.Fatalf("expected unfinished terminal worker checkpoint: %+v", item)
+	}
+	worker, repair := scriptWorker(), scriptWorker()
+	restarted.workerAgentOverride, restarted.repairAgentOverride = worker, repair
+	resumed, err := restarted.ResumeInterruptedTasks(withTestProtocolRepairInvocationContext(t.Context()))
+	item := todoByID(t, restarted, id)
+	event := item.FailureEvent
+	if resumed != 1 || err == nil || worker.Calls() != 0 || repair.Calls() != 0 || item.Status != TaskBlocked ||
+		event == nil || event.ReceiptID != receiptID || event.FailedStepID != callID || event.ExitCode == nil || *event.ExitCode != 1 || event.Stderr != diagnostic {
+		t.Fatalf("resume lost the stopping receipt or replayed work: resumed=%d, err=%v, worker=%d, repair=%d, status=%s, event=%+v",
+			resumed, err, worker.Calls(), repair.Calls(), item.Status, event)
+	}
+}
+
 func TestProtocolRepairPersistsExhaustedSubmissionEvidence(t *testing.T) {
 	c, id, task := toolEvidenceRepairFixture(t)
 	store, err := NewEventStore(c.session.Workspace, c.executionRunID, "session-repair-evidence")
