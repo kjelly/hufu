@@ -76,6 +76,17 @@ func (c *Coordinator) executionStepReceiptRegistry() *ExecutionStepReceiptRegist
 	return registry
 }
 
+type protocolRepairAttemptKey struct{}
+
+// A provider's call ID is local to its stream. Each repair stream needs a
+// separate receipt under the worker attempt, even when the call ID repeats.
+func protocolRepairSubmissionReceiptID(taskID string, workerAttempt, repairAttempt int, callID string) string {
+	if callID == "" {
+		return ""
+	}
+	return structuredReceiptID(taskID, workerAttempt, submitResultToolName+":"+callID, repairAttempt, 1)
+}
+
 func (c *Coordinator) recordActualToolReceipt(ctx context.Context, todoID string, attempt int, toolCallID, tool, input, output string, isError bool, startedAt time.Time) error {
 	if c == nil || strings.TrimSpace(todoID) == "" || attempt <= 0 || strings.TrimSpace(toolCallID) == "" {
 		return nil
@@ -112,11 +123,20 @@ func (c *Coordinator) recordActualToolReceipt(ctx context.Context, todoID string
 	if policyVerdict == "" {
 		policyVerdict = "allowed"
 	}
+	receiptID := toolCallID
+	var repairAttempt int
+	if tool == submitResultToolName {
+		repairAttempt, _ = ctx.Value(protocolRepairAttemptKey{}).(int)
+		if repairAttempt > 0 {
+			receiptID = protocolRepairSubmissionReceiptID(todoID, attempt, repairAttempt, toolCallID)
+		}
+	}
 	receipt := ExecutionStepReceipt{
 		ExecutionKind:    "tool_call",
-		ID:               toolCallID,
+		ID:               receiptID,
 		TaskID:           todoID,
 		Attempt:          attempt,
+		RepairAttempt:    repairAttempt,
 		StepID:           stepID,
 		Tool:             tool,
 		InputSHA256:      hex.EncodeToString(sum[:]),

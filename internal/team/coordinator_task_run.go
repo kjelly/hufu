@@ -1943,6 +1943,7 @@ retryLoop:
 								repairCtx = context.WithValue(repairCtx, llmUsageReceiptExpectedKey{}, false)
 								repairCtx = context.WithValue(repairCtx, todoIDKey{}, todoID)
 								repairCtx = context.WithValue(repairCtx, executionAttemptKey{}, attempt)
+								repairCtx = context.WithValue(repairCtx, protocolRepairAttemptKey{}, len(history)+1)
 								repairCtx = context.WithValue(repairCtx, modelKey{}, resolvedModel)
 								repairCtx = context.WithValue(repairCtx, tools.AgentNameKey, agentName)
 								// The protocol_incomplete transition above revoked the
@@ -2014,7 +2015,7 @@ retryLoop:
 								Error:                          repairDiagnostic,
 								Generation:                     protocolRepairGenerationDiagnostic(repairSteps),
 								InterruptedResultNormalization: repairSubmissionFailure.Normalization,
-								SubmissionReceiptID:            repairSubmissionFailure.receiptID,
+								SubmissionReceiptID:            protocolRepairSubmissionReceiptID(todoID, attempt, 1, repairSubmissionFailure.receiptID),
 							})
 
 							// Schema correction, failed preparation and a missing tool
@@ -2068,7 +2069,7 @@ retryLoop:
 									Error:                          repairValidationError(schemaRepairSteps),
 									Generation:                     protocolRepairGenerationDiagnostic(schemaRepairSteps),
 									InterruptedResultNormalization: repairSubmissionFailure.Normalization,
-									SubmissionReceiptID:            repairSubmissionFailure.receiptID,
+									SubmissionReceiptID:            protocolRepairSubmissionReceiptID(todoID, attempt, len(repairAttempts)+1, repairSubmissionFailure.receiptID),
 								})
 								repairSteps = schemaRepairSteps
 								repairDiagnostic = repairValidationError(schemaRepairSteps)
@@ -3974,6 +3975,7 @@ func (c *Coordinator) resumeProtocolIncompleteResult(parentCtx context.Context, 
 		}
 		c.setCurrentTaskAttempt(item.ID, workerAttempt)
 		attemptCtx := context.WithValue(repairCtx, executionAttemptKey{}, workerAttempt)
+		attemptCtx = context.WithValue(attemptCtx, protocolRepairAttemptKey{}, attempt)
 		if identity, ok := c.activeTaskResultOccurrence(item.ID); ok {
 			attemptCtx = withSubmitResultRuntimeIdentity(attemptCtx, identity)
 		}
@@ -4031,7 +4033,7 @@ func (c *Coordinator) resumeProtocolIncompleteResult(parentCtx context.Context, 
 			Error:                          repairDiagnostic,
 			Generation:                     protocolRepairGenerationDiagnostic(steps),
 			InterruptedResultNormalization: repairSubmissionFailure.Normalization,
-			SubmissionReceiptID:            repairSubmissionFailure.receiptID,
+			SubmissionReceiptID:            protocolRepairSubmissionReceiptID(item.ID, workerAttempt, attempt, repairSubmissionFailure.receiptID),
 		})
 		if err := c.checkpointProtocolRepairAttempt(item, agentName, repairPrompt, repairHistory, typedRes, repairSuccess, repairReason, runErr); err != nil {
 			return "", err

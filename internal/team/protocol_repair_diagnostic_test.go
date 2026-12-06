@@ -78,8 +78,9 @@ func TestProtocolRepairPersistsExhaustedSubmissionEvidence(t *testing.T) {
 	}
 	worker := scriptWorker(observedDocumentTurn(t))
 	c.workerAgentOverride = worker
-	diagnostics := make(map[string]string)
-	reject := func(callID, input string) scriptedTurn {
+	const callID = "reused-submit"
+	var diagnostics []string
+	reject := func(input string) scriptedTurn {
 		return scriptedTurn{stream: func(ctx context.Context, call fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
 			toolCall := submitResultCall(callID, input)
 			if err := call.OnToolCall(toolCall); err != nil {
@@ -89,7 +90,7 @@ func TestProtocolRepairPersistsExhaustedSubmissionEvidence(t *testing.T) {
 			if err != nil || submissionFailureMetadata(response.Metadata) != RepairFailureInvalidSchema {
 				t.Fatalf("wanted an invalid schema submission, response=%+v err=%v", response, err)
 			}
-			diagnostics[callID] = response.Content
+			diagnostics = append(diagnostics, response.Content)
 			result := submitResultOutcome(callID, response.Content)
 			result.ClientMetadata = response.Metadata
 			if err := call.OnToolResult(result); err != nil {
@@ -99,8 +100,8 @@ func TestProtocolRepairPersistsExhaustedSubmissionEvidence(t *testing.T) {
 		}}
 	}
 	repair := scriptWorker(
-		reject("repair-1", `{"status":"invalid","summary":"reviewed"}`),
-		reject("repair-2", `{"status":"success","summary":42}`),
+		reject(`{"status":"invalid","summary":"reviewed"}`),
+		reject(`{"status":"success","summary":42}`),
 	)
 	c.repairAgentOverride = repair
 	_, runErr := c.executeTask(withTestProtocolRepairInvocationContext(t.Context()), task, id)
@@ -111,28 +112,36 @@ func TestProtocolRepairPersistsExhaustedSubmissionEvidence(t *testing.T) {
 	if worker.Calls() != 1 || repair.Calls() != 2 || item.Status != TaskBlocked || item.ExecutionReceipt == nil {
 		t.Fatalf("wanted one worker and two repairs ending in a block; worker=%d, repair=%d, status=%s, err=%v", worker.Calls(), repair.Calls(), item.Status, runErr)
 	}
-	want := diagnostics["repair-2"]
-	if want == "" || want == diagnostics["repair-1"] {
+	if len(diagnostics) != 2 || diagnostics[1] == "" || diagnostics[0] == diagnostics[1] {
 		t.Fatalf("expected distinct submission rejections: %v", diagnostics)
 	}
 	proof := item.ExecutionReceipt.RepairProvenance
-	if proof == nil || proof.Error != want || len(proof.History) != 2 || proof.History[1].SubmissionReceiptID != "repair-2" {
+	if proof == nil || proof.Error != diagnostics[1] || len(proof.History) != 2 {
 		t.Fatalf("repair provenance omitted the final rejection: %+v", proof)
 	}
-	event := item.FailureEvent
-	if event == nil || event.FailureType != "validation" || event.FailedStepID != "repair-2" || event.ReceiptID != "repair-2" || event.Stderr != want {
-		t.Fatalf("failure event omitted the stopping receipt: %+v", event)
+	firstReceiptID := proof.History[0].SubmissionReceiptID
+	finalReceiptID := proof.History[1].SubmissionReceiptID
+	if firstReceiptID == "" || finalReceiptID == "" || firstReceiptID == finalReceiptID {
+		t.Fatalf("reused provider ID collided between repair submissions: %+v", proof.History)
 	}
-	first, ok := c.executionStepReceiptRegistry().Get("repair-1")
-	if !ok || first.RunID != c.executionRunID || first.TaskID != id || first.Attempt != item.ExecutionReceipt.Attempt || first.Stderr != diagnostics["repair-1"] {
-		t.Fatalf("earlier rejection lost its worker occurrence: %+v", first)
+	for index, receiptID := range []string{firstReceiptID, finalReceiptID} {
+		receipt, ok := c.executionStepReceiptRegistry().Get(receiptID)
+		if !ok || receipt.RunID != c.executionRunID || receipt.TaskID != id || receipt.Attempt != item.ExecutionReceipt.Attempt ||
+			receipt.RepairAttempt != index+1 || receipt.StepID != callID || receipt.Stderr != diagnostics[index] {
+			t.Fatalf("rejection %d lost its worker occurrence: %+v", index+1, receipt)
+		}
+	}
+	event := item.FailureEvent
+	if event == nil || event.FailureType != "validation" || event.FailedStepID != callID || event.ReceiptID != finalReceiptID || event.Stderr != diagnostics[1] {
+		t.Fatalf("failure event omitted the stopping receipt: %+v", event)
 	}
 	events, err := store.ReadEvents()
 	if err != nil {
 		t.Fatal(err)
 	}
 	replayed := ReduceToTodoList(events)
-	if len(replayed) != 1 || replayed[0].FailureEvent == nil || replayed[0].FailureEvent.ReceiptID != "repair-2" || replayed[0].FailureEvent.Stderr != want {
+	if len(replayed) != 1 || replayed[0].FailureEvent == nil || replayed[0].FailureEvent.ReceiptID != finalReceiptID ||
+		replayed[0].FailureEvent.FailedStepID != callID || replayed[0].FailureEvent.Stderr != diagnostics[1] {
 		t.Fatalf("replay lost the stopping rejection: %+v", replayed)
 	}
 }
