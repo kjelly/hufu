@@ -36,7 +36,9 @@ report the gap without opening files from the local checkout.
   concurrency, or test defects with a concrete trigger and impact. Use NEW
   line numbers for added/context lines and OLD numbers for deleted lines.
   Supply both `line` and `side` for a line-level finding. Omit both for a
-  file-level finding. Attach an observed evidence key to each finding. Report
+  file-level finding. Write each `detail` in two or three sentences, aiming for
+  600 characters within the 1,200-character limit. Keep the trigger and impact
+  together. Put the source citation in `evidence`. Attach an observed evidence key to each finding. Report
   missing code context or unavailable patches as gaps. For a split review,
   assess the assigned part only and identify its coverage in the report. Use
   the `@@` hunk headers for line numbering. `Fragment of` gives the original

@@ -52,7 +52,11 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 		if err != nil {
 			return "", err
 		}
-		fmt.Fprintf(&excerpt, "\n%s (context for %s; preview only; runtime retains complete value):\n%s\n", pointer, issue.Pointer, fenceUntrusted("json", utils.TruncateRunes(string(data), 1200)))
+		if issue.Code == "max_length" {
+			fmt.Fprintf(&excerpt, "\n%s: Rewrite this string well below its maximum character count. Preserve its meaning and evidence. Original value:\n%s\n", pointer, fenceUntrusted("json", string(data)))
+		} else {
+			fmt.Fprintf(&excerpt, "\n%s (context for %s; preview only; runtime retains complete value):\n%s\n", pointer, issue.Pointer, fenceUntrusted("json", utils.TruncateRunes(string(data), 1200)))
+		}
 	}
 	transcript, _ := ctx.Value(protocolRepairToolEvidenceKey{}).(*taskTranscript)
 	observations, _, err := c.protocolRepairObservations(ctx, item.ID, transcript, protocolRepairTranscriptSteps(transcript))

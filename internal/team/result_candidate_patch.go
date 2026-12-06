@@ -55,8 +55,8 @@ func (t *submitResultTool) Run(ctx context.Context, call fantasy.ToolCall) (fant
 	}
 	// Capture only a structurally rejected object. Evidence/policy/verification
 	// failures are never converted into an automatic formatting repair.
-	issues, truncated, diagnosticErr := resultSubmissionIssues(call.Input, t.candidateValidationInfo())
-	if diagnosticErr != nil || len(issues) == 0 {
+	issues, truncated, diagnosticErr := t.candidateIssues(call.Input)
+	if diagnosticErr != nil || len(issues) == 0 || len(issues) == 1 && issues[0].Code == "projected_status" {
 		return response, nil
 	}
 	diagnostic, _ := json.Marshal(struct {
@@ -74,6 +74,14 @@ func (t *submitResultTool) Run(ctx context.Context, call fantasy.ToolCall) (fant
 	}
 	if _, saveErr := t.coordinator.saveResultCandidate(ctx, t.todoID, call.Input, issues, truncated, nil); saveErr != nil {
 		return resultPersistenceFailure(fmt.Errorf("result_candidate_persistence_failed: %w", saveErr)), nil
+	}
+	// A bounded string must be corrected in its preserved report. End this
+	// full-submission turn so the next provider sees the edits-only tool.
+	for _, issue := range issues {
+		if issue.Code == "max_length" {
+			response.StopTurn = true
+			break
+		}
 	}
 	return response, nil
 }
@@ -128,7 +136,7 @@ func (t *submitResultTool) runPatch(ctx context.Context, call fantasy.ToolCall) 
 	if err != nil {
 		return fantasy.ToolResponse{}, err
 	}
-	issues, truncated, err := resultSubmissionIssues(string(data), t.candidateValidationInfo())
+	issues, truncated, err := t.candidateIssues(string(data))
 	if err != nil {
 		return fantasy.ToolResponse{}, err
 	}
@@ -190,6 +198,27 @@ func moveResultCandidateValue(document map[string]any, edit resultCandidateEdit,
 }
 
 func correctResultCandidateValue(document map[string]any, edit resultCandidateEdit, issues []ResultSubmissionIssue, schema map[string]any) error {
+	if edit.Operation == "replace" && edit.From == "" {
+		for _, issue := range issues {
+			if issue.Pointer == edit.Path && issue.Code == "projected_status" {
+				var status string
+				if len(issue.Expected) != 1 || json.Unmarshal(edit.Value, &status) != nil || status != issue.Expected[0] {
+					return fmt.Errorf("status must match the declared items projection")
+				}
+				document["status"] = status
+				return nil
+			}
+			if issue.Pointer == edit.Path && issue.Code == "max_length" {
+				node := candidateSchemaAt(schema, edit.Path)
+				value, err := decodeResultContractJSON(edit.Value)
+				text, ok := value.(string)
+				if err != nil || !ok || node["maxLength"] == nil {
+					return fmt.Errorf("length repair requires a string at the rejected field")
+				}
+				return replaceJSONPointer(document, fixedCollectionPointerTokens(edit.Path), text)
+			}
+		}
+	}
 	parent, key, err := candidateObjectParent(document, edit.Path)
 	if err != nil {
 		return err
@@ -230,7 +259,7 @@ func candidateMoveSourceAllowed(pointer string, issues []ResultSubmissionIssue) 
 		return false
 	}
 	for _, issue := range issues {
-		if issue.Code != "missing_property" && (issue.Pointer == pointer || strings.HasPrefix(issue.Pointer, pointer+"/")) {
+		if issue.Code != "missing_property" && issue.Code != "max_length" && issue.Code != "projected_status" && (issue.Pointer == pointer || strings.HasPrefix(issue.Pointer, pointer+"/")) {
 			return true
 		}
 	}

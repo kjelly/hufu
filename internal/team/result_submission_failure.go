@@ -137,7 +137,7 @@ func isTerminalResultSubmissionFailure(reason RepairFailureReason) bool {
 }
 
 func (t *submitResultTool) payloadRejectionReason(input string) RepairFailureReason {
-	issues, _, err := resultSubmissionIssues(input, t.candidateValidationInfo())
+	issues, _, err := resultSubmissionIssues(input, localResultCandidateValidationInfo(t.coordinator, t.todoID))
 	if err == nil && len(issues) > 0 {
 		return RepairFailureInvalidSchema
 	}
