@@ -466,6 +466,10 @@ func TestRequiredArtifactReadHandoffAfterDuplicateActiveToolID(t *testing.T) {
 	}})
 	c.workerAgentOverride = worker
 	c.repairAgentOverride = repair
+	modelSpecs := map[string]ModelContextSpec{
+		"test":        GlobalModelSpecRegistry().GetSpec("test"),
+		"ollama/test": GlobalModelSpecRegistry().GetSpec("ollama/test"),
+	}
 	_, err = c.ExecuteTasks(withTestProtocolRepairInvocationContext(t.Context()), []TaskDef{{
 		ID: "reviews", Agent: "worker", Model: "ollama/test", SideEffect: SideEffectNone,
 		Execution: ExecutionContract{RequiresResult: true, SubmitAfterRequiredReads: true},
@@ -479,6 +483,11 @@ func TestRequiredArtifactReadHandoffAfterDuplicateActiveToolID(t *testing.T) {
 	if err != nil || final.Status != TaskDone || final.TypedResult == nil || final.TypedResult.Status != TaskResultStatusSuccess ||
 		worker.Calls() != 1 || repair.Calls() != 1 || reads != 1 {
 		t.Fatalf("status=%s detail=%s result=%+v worker=%d repair=%d reads=%d error=%v", final.Status, final.Detail, final.TypedResult, worker.Calls(), repair.Calls(), reads, err)
+	}
+	for id, initial := range modelSpecs {
+		if current := GlobalModelSpecRegistry().GetSpec(id); current != initial {
+			t.Errorf("local history rejection changed %q model context from %+v to %+v", id, initial, current)
+		}
 	}
 }
 
