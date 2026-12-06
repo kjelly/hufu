@@ -80,6 +80,7 @@
   "x-hufu-runtime-inputs": [
     {"target": "/scope", "source_task": "fetch-pr", "output": "scope"}
   ],
+  "x-hufu-submission-fields": ["status", "summary", "structured_payload"],
   "x-hufu-evidence-keys": {
     "runtime_owned_files_read": true,
     "pointers": ["/findings/*/evidence/*"]

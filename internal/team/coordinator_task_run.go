@@ -1523,7 +1523,11 @@ retryLoop:
 			receipt.RepairProvenance.FailureReason = repairFailure
 			receipt.RepairProvenance.Error = utils.TruncateRunes(utils.RedactSecrets(err.Error()), resultPayloadMaxErrors*resultPayloadErrorMaxRunes)
 		} else if stopsResultSubmission(receipt.WorkSubmissionFailure) {
-			receipt.RepairProvenance = &RepairProvenance{FailureReason: receipt.WorkSubmissionFailure, Error: repairValidationError(steps)}
+			receipt.RepairProvenance = &RepairProvenance{
+				FailureReason:       receipt.WorkSubmissionFailure,
+				SubmissionReceiptID: submissionFailure.receiptID,
+				Error:               schemaRepairDiagnostic(submissionFailure.diagnostic),
+			}
 		}
 		receipt.ToolInvocations, receipt.ToolInvocationsTruncated = dynamicInvocations.snapshot()
 		receipt.setToolLoopEvidence(err)
@@ -1974,6 +1978,7 @@ retryLoop:
 								repairSuccess = false
 								repairReason, reclassifyExecution = RepairFailureNoEvidence, true
 							}
+							repairSubmissionFailure := submissionFailureDetails(repairSteps)
 							repairAttempts = append(repairAttempts, RepairAttemptProvenance{
 								Attempt:                        1,
 								InvocationRunID:                c.executionRunID,
@@ -1983,7 +1988,8 @@ retryLoop:
 								FailureReason:                  repairReason,
 								Error:                          repairDiagnostic,
 								Generation:                     protocolRepairGenerationDiagnostic(repairSteps),
-								InterruptedResultNormalization: submissionFailureDetails(repairSteps).Normalization,
+								InterruptedResultNormalization: repairSubmissionFailure.Normalization,
+								SubmissionReceiptID:            repairSubmissionFailure.receiptID,
 							})
 
 							// Schema correction, failed preparation and a missing tool
@@ -2026,6 +2032,7 @@ retryLoop:
 									repairSuccess = false
 									repairReason, reclassifyExecution = RepairFailureNoEvidence, true
 								}
+								repairSubmissionFailure = submissionFailureDetails(schemaRepairSteps)
 								repairAttempts = append(repairAttempts, RepairAttemptProvenance{
 									Attempt:                        len(repairAttempts) + 1,
 									InvocationRunID:                c.executionRunID,
@@ -2035,7 +2042,8 @@ retryLoop:
 									FailureReason:                  repairReason,
 									Error:                          repairValidationError(schemaRepairSteps),
 									Generation:                     protocolRepairGenerationDiagnostic(schemaRepairSteps),
-									InterruptedResultNormalization: submissionFailureDetails(schemaRepairSteps).Normalization,
+									InterruptedResultNormalization: repairSubmissionFailure.Normalization,
+									SubmissionReceiptID:            repairSubmissionFailure.receiptID,
 								})
 								repairSteps = schemaRepairSteps
 								repairDiagnostic = repairValidationError(schemaRepairSteps)
@@ -2154,6 +2162,9 @@ retryLoop:
 									}
 									err = withFailureClassOverride(err, FailureProtocol)
 									receipt.RepairProvenance.Error = err.Error()
+									if isTerminalResultSubmissionFailure(repairReason) && repairDiagnostic != "" {
+										receipt.RepairProvenance.Error = repairDiagnostic
+									}
 								}
 							}
 							if !repairSuccess && repairReason == RepairFailureNoToolCall && !budgetExhausted && receipt.WorkSubmissionFailure != RepairFailureInvalidSchema &&
@@ -3982,6 +3993,7 @@ func (c *Coordinator) resumeProtocolIncompleteResult(parentCtx context.Context, 
 		}
 		repairDiagnostic := repairValidationError(steps)
 		repairSuccess = typedRes != nil && isLocalSubmittedResultSource(typedRes.Source) && validateCompletedTaskResult(typedRes) == nil
+		repairSubmissionFailure := submissionFailureDetails(steps)
 		repairHistory = append(repairHistory, RepairAttemptProvenance{
 			Attempt:                        attempt,
 			InvocationRunID:                c.executionRunID,
@@ -3992,7 +4004,8 @@ func (c *Coordinator) resumeProtocolIncompleteResult(parentCtx context.Context, 
 			FailureReason:                  repairReason,
 			Error:                          repairDiagnostic,
 			Generation:                     protocolRepairGenerationDiagnostic(steps),
-			InterruptedResultNormalization: submissionFailureDetails(steps).Normalization,
+			InterruptedResultNormalization: repairSubmissionFailure.Normalization,
+			SubmissionReceiptID:            repairSubmissionFailure.receiptID,
 		})
 		if err := c.checkpointProtocolRepairAttempt(item, agentName, repairPrompt, repairHistory, typedRes, repairSuccess, repairReason, runErr); err != nil {
 			return "", err

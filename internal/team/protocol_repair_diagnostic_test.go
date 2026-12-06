@@ -1,11 +1,66 @@
 package team
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
 	"time"
+
+	"charm.land/fantasy"
 )
+
+func TestProtocolFailurePreservesStoppingSubmissionEvidence(t *testing.T) {
+	for _, reason := range []RepairFailureReason{RepairFailureContract, RepairFailureSource} {
+		t.Run(string(reason), func(t *testing.T) {
+			c, id, task := toolEvidenceRepairFixture(t)
+			const diagnostic = "second submission failed its bound contract"
+			worker := scriptWorker(scriptedTurn{stream: func(_ context.Context, call fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
+				var steps []fantasy.StepResult
+				for _, rejection := range []struct {
+					id       string
+					response fantasy.ToolResponse
+				}{
+					{"submit-1", submissionFailureResponse(RepairFailureInvalidSchema, "first submission had an invalid status")},
+					{"submit-2", submissionFailureResponse(reason, diagnostic)},
+				} {
+					input := submitResultCall(rejection.id, `{"status":"success","summary":"reviewed"}`)
+					if err := call.OnToolCall(input); err != nil {
+						return nil, err
+					}
+					result := submitResultOutcome(rejection.id, rejection.response.Content)
+					result.ClientMetadata = rejection.response.Metadata
+					if err := call.OnToolResult(result); err != nil {
+						return nil, err
+					}
+					steps = append(steps, fantasy.StepResult{Response: fantasy.Response{Content: fantasy.ResponseContent{input, result}}})
+				}
+				return &fantasy.AgentResult{Steps: steps}, nil
+			}})
+			c.workerAgentOverride = worker
+			if _, err := c.executeTask(withTestProtocolRepairInvocationContext(t.Context()), task, id); err == nil {
+				t.Fatal("terminal rejection was accepted")
+			}
+			item := todoByID(t, c, id)
+			if worker.Calls() != 1 || item.Status != TaskBlocked || item.ExecutionReceipt == nil {
+				t.Fatalf("wanted a blocked task after two submissions in one stream; streams=%d, status=%s", worker.Calls(), item.Status)
+			}
+			proof := item.ExecutionReceipt.RepairProvenance
+			if proof == nil || proof.Attempted || proof.FailureReason != reason || proof.Error != diagnostic {
+				t.Errorf("repair provenance did not retain the stopping rejection: %+v", proof)
+			}
+			event := item.FailureEvent
+			if event == nil || event.FailureClass != FailureProtocol || event.Command != submitResultToolName ||
+				event.FailedStepID != "submit-2" || event.ReceiptID != "submit-2" || event.Stderr != diagnostic {
+				t.Errorf("failure event did not bind the stopping submission receipt: %+v", event)
+			}
+			first, ok := c.executionStepReceiptRegistry().FirstFailure(id, 1)
+			if !ok || first.ID != "submit-1" {
+				t.Errorf("original receipt was lost: %+v", first)
+			}
+		})
+	}
+}
 
 func TestProtocolRepairFailureProjectsCurrentValidationEvidence(t *testing.T) {
 	t.Parallel()

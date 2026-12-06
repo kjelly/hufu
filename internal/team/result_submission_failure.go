@@ -15,6 +15,9 @@ type resultSubmissionFailure struct {
 	Version       int                         `json:"version"`
 	Reason        RepairFailureReason         `json:"submission_failure"`
 	Normalization ResultNormalizationEvidence `json:"interrupted_normalization,omitzero"`
+	// These fields come from the selected tool result, not its metadata.
+	receiptID  string
+	diagnostic string
 }
 
 type normalizedResultCommitError struct {
@@ -100,17 +103,21 @@ func submissionFailureDetails(steps []fantasy.StepResult) resultSubmissionFailur
 			if result.ToolName != submitResultToolName {
 				continue
 			}
-			if _, isError := fantasy.AsToolResultOutputType[fantasy.ToolResultOutputContentError](result.Result); !isError {
+			message, isError := toolResultOutputText(result.Result)
+			if !isError {
 				continue
 			}
 			current := decodeSubmissionFailure(result.ClientMetadata)
-			switch current.Reason {
-			case RepairFailureSource, RepairFailureContract, RepairFailureCommit, RepairFailureAction:
-				// A later format error cannot erase an earlier non-format rejection.
-				return current
-			case RepairFailureInvalidSchema:
-				failure = current
+			if current.Reason != RepairFailureInvalidSchema && !isTerminalResultSubmissionFailure(current.Reason) {
+				continue
 			}
+			// A stopping rejection owns the outcome. Within that reason, keep
+			// the latest matching diagnostic and its receipt together.
+			if isTerminalResultSubmissionFailure(failure.Reason) && current.Reason != failure.Reason {
+				continue
+			}
+			current.receiptID, current.diagnostic = result.ToolCallID, message
+			failure = current
 		}
 	}
 	return failure

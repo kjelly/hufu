@@ -293,6 +293,26 @@ func (c *Coordinator) failureEventForItem(item *TodoItem, class TaskFailureClass
 		event.Hint = "Correct submit_result using the recorded validation rejection: " + diagnostic
 		return RedactedFailureEvent(event)
 	}
+	if receiptID, diagnostic := stoppingSubmissionEvidence(item.ExecutionReceipt); class == FailureProtocol && receiptID != "" {
+		event.Phase = "protocol"
+		event.FailureType = string(item.ExecutionReceipt.RepairProvenance.FailureReason)
+		event.Command = submitResultToolName
+		event.WorkDir, event.Shell = "", ""
+		event.Stderr = diagnostic
+		if c != nil {
+			attempt := c.currentTaskAttempt(taskID)
+			registry, _ := c.taskStepReceiptRegistry(taskID, attempt)
+			if receipt, ok := registry.Get(receiptID); ok && receipt.TaskID == taskID && receipt.Attempt == attempt &&
+				receipt.Tool == submitResultToolName && receipt.ExitCode != 0 {
+				event.FailedStepID, event.ReceiptID = receipt.StepID, receipt.ID
+				event.ExitCode = new(receipt.ExitCode)
+				if receipt.Stderr != "" {
+					event.Stderr = receipt.Stderr
+				}
+			}
+		}
+		return RedactedFailureEvent(event)
+	}
 	if event.Command == "" && c != nil {
 		event.Command = c.GetCurrentTool()
 	}

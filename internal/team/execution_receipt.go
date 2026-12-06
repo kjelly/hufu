@@ -75,6 +75,7 @@ type RepairAttemptProvenance struct {
 	Prompt                         string                      `json:"prompt,omitempty"`
 	SubmittedResult                *TaskResult                 `json:"submitted_result,omitempty"`
 	FailureReason                  RepairFailureReason         `json:"failure_reason,omitempty"`
+	SubmissionReceiptID            string                      `json:"submission_receipt_id,omitempty"`
 	Generation                     RepairGenerationDiagnostic  `json:"generation,omitzero"`
 	InterruptedResultNormalization ResultNormalizationEvidence `json:"interrupted_result_normalization,omitzero"`
 	// Error preserves the bounded validation/preparation diagnostic that
@@ -94,6 +95,7 @@ type RepairProvenance struct {
 	SubmittedResult           *TaskResult               `json:"submitted_result,omitempty"`
 	Error                     string                    `json:"error,omitempty"`
 	FailureReason             RepairFailureReason       `json:"failure_reason,omitempty"`
+	SubmissionReceiptID       string                    `json:"submission_receipt_id,omitempty"`
 	RepairAttempts            int                       `json:"repair_attempts,omitempty"`
 	ProviderWorkTurnID        string                    `json:"provider_work_turn_id,omitempty"`
 	ProviderWorkTranscriptRef string                    `json:"provider_work_transcript_ref,omitempty"`

@@ -26,10 +26,10 @@ func TestHufuPRReviewerUsesBoundSubmissionContractWithIndependentEffort(t *testi
 	const glm = "glm-5.3-flash:cloud"
 	const namespaced = "vendor/reviewer:tag"
 	t.Run("cloud pair", func(t *testing.T) {
-		testHufuPRReviewerSubmissions(t, []string{deepseek, glm}, map[string]string{deepseek: "none", glm: "low"})
+		testHufuPRReviewerSubmissions(t, []string{deepseek, glm}, map[string]string{deepseek: "none", glm: "low"}, true)
 	})
 	t.Run("namespaced model", func(t *testing.T) {
-		testHufuPRReviewerSubmissions(t, []string{namespaced, glm}, map[string]string{namespaced: "high", glm: "low"},
+		testHufuPRReviewerSubmissions(t, []string{namespaced, glm}, map[string]string{namespaced: "high", glm: "low"}, false,
 			func(session *TeamSession, providerURL string) {
 				session.Agents["reviewer"].ReasoningEffortByModel["ollama/"+namespaced] = "high"
 				session.Config.Providers = map[string]config.ProviderConfig{
@@ -39,13 +39,13 @@ func TestHufuPRReviewerUsesBoundSubmissionContractWithIndependentEffort(t *testi
 	})
 }
 
-func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[string]string, configure ...func(*TeamSession, string)) {
+func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[string]string, repairStatus bool, configure ...func(*TeamSession, string)) {
 	t.Helper()
 	checkout, _ := fakePRLookupCheckout(t, nil)
 	var coordinator atomic.Pointer[Coordinator]
 	var requestsMu sync.Mutex
 	requests := map[string]int{}
-	const limitation = "No callers outside the assigned evidence were inspected."
+	limitations := []string{"No callers outside the assigned evidence were inspected.", "No integration environment was available."}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/unexpected-provider/") {
 			t.Error("namespaced Ollama model switched to a different provider")
@@ -106,20 +106,31 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 				t.Error("the submission turn did not retain the artifact read")
 			}
 			if request.Model == models[1] {
-				writePRCoordinatorTool(t, w, request.Model, submitResultToolName,
-					`{"status":"completed_with_gaps","summary":"Reviewed the assigned source part"}`, int64(turn))
+				submission := `{"status":"completed_with_gaps","summary":"Reviewed the assigned source part"}`
+				if repairStatus {
+					submission = reviewerSubmission(t, TaskResultStatusSuccess, limitations)
+				}
+				writePRCoordinatorTool(t, w, request.Model, submitResultToolName, submission, int64(turn))
 				return
 			}
 			writePRCoordinatorTool(t, w, request.Model, submitResultToolName, reviewerSubmission(t, TaskResultStatusSuccess, []string{}), int64(turn))
 			return
 		case 3:
 			messages := string(request.Messages)
-			if request.Model != models[1] || !strings.Contains(messages, structuredPayloadMissingCode) &&
-				!strings.Contains(messages, "missing required parameter: structured_payload") &&
+			if request.Model != models[1] {
+				t.Error("unexpected correction for primary reviewer")
+			}
+			if repairStatus {
+				for _, want := range append([]string{"/status", TaskResultStatusCompletedWithGaps, "review-call-1", "review-call-2"}, limitations...) {
+					if !strings.Contains(messages, want) {
+						t.Errorf("status correction lost %q", want)
+					}
+				}
+			} else if !strings.Contains(messages, structuredPayloadMissingCode) && !strings.Contains(messages, "missing required parameter: structured_payload") &&
 				!strings.Contains(messages, "structured_payload is required by result contract") {
 				t.Error("the repair turn omitted the missing required payload diagnostic")
 			}
-			writePRCoordinatorTool(t, w, request.Model, submitResultToolName, reviewerSubmission(t, TaskResultStatusCompletedWithGaps, []string{limitation}), int64(turn))
+			writePRCoordinatorTool(t, w, request.Model, submitResultToolName, reviewerSubmission(t, TaskResultStatusCompletedWithGaps, limitations), int64(turn))
 			return
 		}
 		t.Errorf("unexpected turn %d for %s", turn, request.Model)
@@ -174,8 +185,14 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 			t.Errorf("task %s did not settle as %s with observed reads in %d calls, status %s, calls %d", item.ID, wantStatus, wantCalls, item.Status, settlements[item.ID])
 			continue
 		}
-		if needsRepair && (item.TypedResult.StructuredPayload == nil || !strings.Contains(string(item.TypedResult.StructuredPayload.Value), limitation)) {
-			t.Errorf("task %s lost its limitation after repair", item.ID)
+		if needsRepair {
+			var payload struct {
+				Limitations []string `json:"limitations"`
+			}
+			if item.TypedResult.StructuredPayload == nil || json.Unmarshal(item.TypedResult.StructuredPayload.Value, &payload) != nil ||
+				!slices.Equal(payload.Limitations, limitations) {
+				t.Errorf("task %s limitations after repair = %q, want %q", item.ID, payload.Limitations, limitations)
+			}
 		}
 	}
 	if items != len(models) {
@@ -199,6 +216,9 @@ func assertPRReviewerPrompt(t *testing.T, messages jsontext.Value, info fantasy.
 		t.Errorf("reviewer submit_result required fields = %v, want %v", required, want)
 	}
 	properties := slices.Sorted(maps.Keys(info.Parameters))
+	if want := []string{"status", "structured_payload", "summary"}; !slices.Equal(properties, want) {
+		t.Errorf("reviewer submit_result exposed fields = %v, want %v", properties, want)
+	}
 	for _, line := range []string{
 		"Required submit_result fields for this task: `" + strings.Join(required, "`, `") + "`.",
 		"Legal top-level submit_result fields for this task: `" + strings.Join(properties, "`, `") + "`.",

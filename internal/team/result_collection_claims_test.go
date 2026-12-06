@@ -567,7 +567,7 @@ func TestCollectionProjectionFormatFailureKeepsContractBoundaries(t *testing.T) 
 				assertions = append(assertions, TaskResultAssertion{Pointer: "/summary", Op: "equals", Value: "required acceptance"})
 			}
 			contract := taskResultSubmissionContract{SubmissionTaskResultAssertions: assertions}
-			if got := collectionProjectionFormatFailure(contract, result); got != tc.want {
+			if got := submissionProjectionFormatFailure(contract, result); got != tc.want {
 				t.Fatalf("repairable=%t, want %t", got, tc.want)
 			}
 		})

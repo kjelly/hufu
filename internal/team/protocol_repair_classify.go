@@ -125,26 +125,45 @@ func scanRepairStepsForSubmitResult(steps []fantasy.StepResult) (called, resultE
 // schema-only retry keeps the repair coupled to the active generated schema
 // without duplicating field limits in prompts or agent definitions.
 func repairValidationError(steps []fantasy.StepResult) string {
+	if failure := submissionFailureDetails(steps); failure.Reason != "" {
+		return schemaRepairDiagnostic(failure.diagnostic)
+	}
+	// Older responses did not carry a typed submission failure.
 	var latest string
 	for _, step := range steps {
 		for _, result := range step.Content.ToolResults() {
-			if result.ToolName != submitResultToolName {
-				continue
-			}
-			reason := submissionFailureMetadata(result.ClientMetadata)
-			if reason == ignoredSiblingSubmission {
+			if result.ToolName != submitResultToolName || submissionFailureMetadata(result.ClientMetadata) == ignoredSiblingSubmission {
 				continue
 			}
 			message, isError := toolResultOutputText(result.Result)
 			if isError && strings.TrimSpace(message) != "" {
-				if reason != "" {
-					return schemaRepairDiagnostic(message)
-				}
 				latest = message
 			}
 		}
 	}
 	return utils.TruncateRunes(strings.TrimSpace(latest), 2000)
+}
+
+// stoppingSubmissionEvidence identifies the tool rejection that ended the
+// work stream or the final result-only repair.
+func stoppingSubmissionEvidence(receipt *ExecutionReceipt) (receiptID, diagnostic string) {
+	if receipt == nil || receipt.RepairProvenance == nil {
+		return "", ""
+	}
+	proof := receipt.RepairProvenance
+	if proof.Success || !isTerminalResultSubmissionFailure(proof.FailureReason) {
+		return "", ""
+	}
+	if !proof.Attempted {
+		return proof.SubmissionReceiptID, proof.Error
+	}
+	if len(proof.History) > 0 {
+		last := proof.History[len(proof.History)-1]
+		if !last.Success && last.FailureReason == proof.FailureReason {
+			return last.SubmissionReceiptID, last.Error
+		}
+	}
+	return "", ""
 }
 
 func latestRepairAttemptError(history []RepairAttemptProvenance) string {

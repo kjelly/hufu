@@ -7,11 +7,49 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"charm.land/fantasy"
 	"github.com/kjelly/hufu/internal/agent"
 )
+
+func TestResultEnvelopeToolRepairsStatusFromPayloadLimitations(t *testing.T) {
+	const schema = `{"type":"object","additionalProperties":false,"required":["limitations"],"properties":{"limitations":{"type":"array","items":{"type":"string"}}}}`
+	const payload = `{"limitations":["Missing source","Unexecuted verification"]}`
+	compiled, err := CompileResultContractDocument("limitations.json", []byte(schema))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, item, ctx, _ := resultCollectionTaskFixture(t, "http://127.0.0.1:1/v1", false, func(spec *TodoSpec) {
+		spec.ResultContract = new(compiled.ref(true))
+		spec.VerifySpec = &VerificationSpec{Type: VerifyTaskResultAssert, TaskResultAssertions: []TaskResultAssertion{
+			itemsStatusAssertion("/structured_payload/value/limitations"),
+		}}
+	}, func(c *Coordinator) {
+		c.session.Agents["worker"].ResultTransport = agent.ResultTransportTool
+		c.session.ResultContracts = map[string]*CompiledResultContract{compiled.ID: compiled}
+	})
+	tool := &submitResultTool{coordinator: c, todoID: item.ID}
+	call := fantasy.ToolCall{Name: submitResultToolName, Input: collectedStatusClaims(TaskResultStatusSuccess, payload)}
+	rejected, err := tool.Run(ctx, call)
+	if err != nil || !rejected.IsError || rejected.StopTurn ||
+		submissionFailureMetadata(rejected.Metadata) != RepairFailureInvalidSchema || !strings.Contains(rejected.Content, "/status") {
+		t.Fatalf("wanted a recoverable status rejection, got %+v (%v)", rejected, err)
+	}
+	if result := c.GetTaskResult(item.ID); result != nil {
+		t.Fatalf("rejected result reached canonical state: %+v", result)
+	}
+	call.Input = collectedStatusClaims(TaskResultStatusCompletedWithGaps, payload)
+	accepted, err := tool.Run(ctx, call)
+	if err != nil || accepted.IsError {
+		t.Fatalf("status correction was rejected: %+v (%v)", accepted, err)
+	}
+	got := c.GetTaskResult(item.ID)
+	if got == nil || got.Status != TaskResultStatusCompletedWithGaps || got.StructuredPayload == nil || string(got.StructuredPayload.Value) != payload {
+		t.Fatalf("correction did not preserve limitations: %+v", got)
+	}
+}
 
 func TestResultTransportDecodersRejectAmbiguousJSON(t *testing.T) {
 	t.Parallel()
