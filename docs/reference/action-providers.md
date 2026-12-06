@@ -443,6 +443,13 @@ intentional fail-closed consistency check, not an override precedence rule. The
 error shows both canonical values, redacted and bounded, so a misread prompt can
 be told apart from an ambiguous one.
 
+A supplemental semantic resolver can declare
+`skip-semantic-if-explicit: {input: target, property: language}` when it has
+no lookup schema. Hufu skips model-based resolution for the supplemental
+input when a schema-validated explicit input supplies the named property.
+Deterministic resolution and the usual assignment and default rules still
+apply.
+
 ### Lookups with bounded semantic selection
 
 A semantic resolver can declare `lookup-schema` under its resolver settings

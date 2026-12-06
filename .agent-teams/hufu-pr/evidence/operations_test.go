@@ -62,7 +62,7 @@ func TestNonReviewActionsDoNotFetchDiff(t *testing.T) {
 				t.Fatalf("unexpected GitHub command: %v", args)
 				return nil, nil
 			}
-			got, err := fetchPR(t.Context(), pr, workspace, run, nil, false)
+			got, err := fetchPR(t.Context(), pr, workspace, run, nil, "", false)
 			if err != nil {
 				t.Fatal(err)
 			}

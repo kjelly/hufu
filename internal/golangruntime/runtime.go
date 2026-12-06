@@ -59,7 +59,8 @@ var actionStateSymbols = interp.Exports{
 		"ArtifactReadCoverage": reflect.ValueOf((*tools.ArtifactReadCoverage)(nil)),
 	},
 	"github.com/kjelly/hufu/internal/utils/utils": {
-		"RedactSecrets": reflect.ValueOf(utils.RedactSecrets),
+		"RedactSecrets":        reflect.ValueOf(utils.RedactSecrets),
+		"SecretRedactionScope": reflect.ValueOf((*utils.SecretRedactionScope)(nil)),
 	},
 }
 

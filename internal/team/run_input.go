@@ -104,8 +104,14 @@ type RunInputResolverSpec struct {
 	// ContextInputs names other inputs whose explicit or default values the
 	// resolver receives, so it can reject a cross-input combination before
 	// it performs external I/O.
-	ContextInputs []string             `json:"context_inputs,omitempty" yaml:"context-inputs,omitempty"`
-	ResultCheck   *runInputResultCheck `json:"result_check,omitempty" yaml:"result-check,omitempty"`
+	ContextInputs          []string             `json:"context_inputs,omitempty" yaml:"context-inputs,omitempty"`
+	ResultCheck            *runInputResultCheck `json:"result_check,omitempty" yaml:"result-check,omitempty"`
+	SkipSemanticIfExplicit *runInputProperty    `json:"skip_semantic_if_explicit,omitempty" yaml:"skip-semantic-if-explicit,omitempty"`
+}
+
+type runInputProperty struct {
+	Input    string `json:"input" yaml:"input"`
+	Property string `json:"property" yaml:"property"`
 }
 
 type RunInputDefinition struct {
@@ -264,6 +270,12 @@ func normalizeRunInputDefinitions(raw map[string]runInputDefinitionYAML) ([]RunI
 		if err := validateModelRouteInputDefinition(definition); err != nil {
 			return nil, fmt.Errorf("inputs.%s.model-routes: %w", name, err)
 		}
+		if definition.Resolver != nil && definition.Resolver.SkipSemanticIfExplicit != nil {
+			condition := definition.Resolver.SkipSemanticIfExplicit
+			if _, ok := raw[condition.Input].Properties[condition.Property]; !ok {
+				return nil, fmt.Errorf("inputs.%s.resolver.skip-semantic-if-explicit: undeclared property %q of input %q", name, condition.Property, condition.Input)
+			}
+		}
 		definitions = append(definitions, definition)
 	}
 	if err := validateRunInputResolverContexts(definitions); err != nil {
@@ -409,6 +421,9 @@ func validateRunInputResolver(resolver *RunInputResolverSpec) error {
 	}
 	if resolver.LookupSchema != nil && resolver.Mode != runInputResolverModeSemanticJSON {
 		return errors.New("lookup-schema requires mode semantic_json")
+	}
+	if resolver.SkipSemanticIfExplicit != nil && (resolver.Mode != runInputResolverModeSemanticJSON || resolver.LookupSchema != nil) {
+		return errors.New("skip-semantic-if-explicit requires mode semantic_json without lookup-schema")
 	}
 	return nil
 }
@@ -1128,6 +1143,9 @@ func cloneRunInputResolver(src *RunInputResolverSpec) *RunInputResolverSpec {
 	clone.ContextInputs = slices.Clone(src.ContextInputs)
 	if src.LookupSchema != nil {
 		clone.LookupSchema = new(cloneRunInputSchema(*src.LookupSchema))
+	}
+	if src.SkipSemanticIfExplicit != nil {
+		clone.SkipSemanticIfExplicit = new(*src.SkipSemanticIfExplicit)
 	}
 	if src.ResultCheck != nil {
 		resultCheck := *src.ResultCheck

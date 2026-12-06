@@ -524,7 +524,7 @@ func (t *finishTool) run(ctx context.Context, call fantasy.ToolCall) (fantasy.To
 		t.coordinator.requestTerminalResult(ctx, TerminalEntryNoProgress, "no_progress", false, preserved, acceptance)
 		t.coordinator.finishCalled.Store(true)
 		t.coordinator.coordinatorPolicyRepairPending.Store(false)
-		return fantasy.NewTextResponse(fmt.Sprintf("FINISHED:%s", response)), nil
+		return t.modelCompletionResponse(response), nil
 	}
 
 	// Every finish persists a final evidence manifest. Strict profiles already
@@ -576,7 +576,16 @@ func (t *finishTool) run(ctx context.Context, call fantasy.ToolCall) (fantasy.To
 
 	t.coordinator.finishCalled.Store(true)
 	t.coordinator.coordinatorPolicyRepairPending.Store(false)
-	return fantasy.NewTextResponse(fmt.Sprintf("FINISHED:%s", response)), nil
+	return t.modelCompletionResponse(response), nil
+}
+
+func (t *finishTool) modelCompletionResponse(response string) fantasy.ToolResponse {
+	if workset, _ := t.coordinator.configuredFinalReportWorkset(); workset != nil {
+		// The full report is delivered from the committed run result. Keep the
+		// tool response bounded so it does not enter coordinator history.
+		return fantasy.NewTextResponse("FINISHED:Run result recorded.")
+	}
+	return fantasy.NewTextResponse("FINISHED:" + response)
 }
 
 // handleAcceptanceFailure applies the acceptance failure policy to a finish

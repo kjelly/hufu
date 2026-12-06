@@ -642,6 +642,16 @@ Schema 可選用下列通用 runtime 擴充（都包含在 schema hash 中）：
   渲染時，能精確容納於 Go `int` 的 JSON 整數字面值會在獨立的 template
   view 中轉成整數，供 `index` 使用；小數與更大的數值保留原始精度。
   此轉換不改寫已接受的 payload、證據、收據或雜湊，無效索引仍拒絕渲染。
+- 搭配 `x-hufu-final-report-workset` 可指定一個 fan-out 合約的 task ID。
+  工作集模板可用 `verifiedOutput "task-id" "output-name"` 讀取通過收據驗證的 native 輸出。
+  輸出缺少或驗證失敗時回傳空值，供 `with` 略過該段。
+  該 schema 只能由指定的工作流程 task 使用，並要求 artifact 來源、結構化結果和客觀驗證。
+  Hufu 核對該 workset 的 expansion receipt、每個 child 的驗證結果與 payload，
+  再依 item key 排序，將 `.Key`、`.Model`（實際執行模型）和 `.Value`
+  （已驗證 payload）傳給同一個 template。可用 `groupItems` 依指定陣列欄位
+  及完全相同的欄位值分組。每組包含第一筆的 `.Value` 與所有原始 `.Sources`。
+  工作流程完成驗證後，`finish` 或恢復執行可直接交付這份報告，無需再呼叫模型。
+  透過 `hufu results final` 查閱整份報告。少任何一筆、收據不符或報告超過輸出上限時，交付失敗。
 
 例如，在 schema 根節點宣告（欄位名稱與降級值由團隊定義）：
 
