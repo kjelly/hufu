@@ -81,6 +81,7 @@ type runInputDefinitionYAML struct {
 	Required           bool                  `yaml:"required,omitempty"`
 	Default            any                   `yaml:"default,omitempty"`
 	Resolver           *runInputResolverYAML `yaml:"resolver,omitempty"`
+	ModelRoutes        bool                  `yaml:"model-routes,omitempty"`
 }
 
 type runInputResolverYAML struct {
@@ -89,17 +90,21 @@ type runInputResolverYAML struct {
 }
 
 type RunInputResolverSpec struct {
-	ID                     string               `json:"id" yaml:"id"`
-	Capability             string               `json:"capability" yaml:"capability"`
-	Type                   string               `json:"type" yaml:"type"`
-	Mode                   string               `json:"mode,omitempty" yaml:"mode,omitempty"`
-	Source                 string               `json:"source" yaml:"source"`
-	SideEffect             string               `json:"side_effect" yaml:"side_effect"`
-	Timeout                int                  `json:"timeout" yaml:"timeout"`
-	SemanticGuidance       string               `json:"semantic_guidance,omitempty" yaml:"semantic-guidance,omitempty"`
-	LookupSchema           *RunInputSchema      `json:"lookup_schema,omitempty" yaml:"-"`
-	UseCoordinatorModel    bool                 `json:"use_coordinator_model,omitempty" yaml:"use-coordinator-model,omitempty"`
-	ShareWithRequest       bool                 `json:"share_with_request,omitempty" yaml:"share-with-request,omitempty"`
+	ID                  string          `json:"id" yaml:"id"`
+	Capability          string          `json:"capability" yaml:"capability"`
+	Type                string          `json:"type" yaml:"type"`
+	Mode                string          `json:"mode,omitempty" yaml:"mode,omitempty"`
+	Source              string          `json:"source" yaml:"source"`
+	SideEffect          string          `json:"side_effect" yaml:"side_effect"`
+	Timeout             int             `json:"timeout" yaml:"timeout"`
+	SemanticGuidance    string          `json:"semantic_guidance,omitempty" yaml:"semantic-guidance,omitempty"`
+	LookupSchema        *RunInputSchema `json:"lookup_schema,omitempty" yaml:"-"`
+	UseCoordinatorModel bool            `json:"use_coordinator_model,omitempty" yaml:"use-coordinator-model,omitempty"`
+	ShareWithRequest    bool            `json:"share_with_request,omitempty" yaml:"share-with-request,omitempty"`
+	// ContextInputs names other inputs whose explicit or default values the
+	// resolver receives, so it can reject a cross-input combination before
+	// it performs external I/O.
+	ContextInputs          []string             `json:"context_inputs,omitempty" yaml:"context-inputs,omitempty"`
 	ResultCheck            *runInputResultCheck `json:"result_check,omitempty" yaml:"result-check,omitempty"`
 	SkipSemanticIfExplicit *runInputProperty    `json:"skip_semantic_if_explicit,omitempty" yaml:"skip-semantic-if-explicit,omitempty"`
 }
@@ -115,6 +120,9 @@ type RunInputDefinition struct {
 	Required bool                  `json:"required"`
 	Default  json.RawMessage       `json:"default,omitempty"`
 	Resolver *RunInputResolverSpec `json:"resolver,omitempty"`
+	// ModelRoutes marks an input whose explicit operator value names direct
+	// language-model targets admitted into this run's execution policy.
+	ModelRoutes bool `json:"model_routes,omitempty"`
 }
 
 type RunInputSource string
@@ -185,6 +193,9 @@ type RunInputResolverRequest struct {
 	InvocationDir  string          `json:"invocation_dir,omitempty"`
 	Preview        bool            `json:"preview,omitzero"`
 	NoNet          bool            `json:"no_net,omitempty"`
+	// ContextInputs carries the canonical values of the resolver's declared
+	// context inputs that have an explicit or default value.
+	ContextInputs map[string]json.RawMessage `json:"context_inputs,omitempty"`
 }
 
 type RunInputResolverEvidence struct {
@@ -228,7 +239,7 @@ func normalizeRunInputDefinitions(raw map[string]runInputDefinitionYAML) ([]RunI
 		if err != nil {
 			return nil, fmt.Errorf("inputs.%s: %w", name, err)
 		}
-		definition := RunInputDefinition{Name: name, Schema: schema, Required: authored.Required}
+		definition := RunInputDefinition{Name: name, Schema: schema, Required: authored.Required, ModelRoutes: authored.ModelRoutes}
 		if authored.Resolver != nil {
 			definition.Resolver = normalizeRunInputResolver(&authored.Resolver.RunInputResolverSpec)
 			if authored.Resolver.LookupSchema != nil {
@@ -256,6 +267,9 @@ func normalizeRunInputDefinitions(raw map[string]runInputDefinitionYAML) ([]RunI
 		if err := validateRunInputResultCheck(definition); err != nil {
 			return nil, fmt.Errorf("inputs.%s.resolver.result-check: %w", name, err)
 		}
+		if err := validateModelRouteInputDefinition(definition); err != nil {
+			return nil, fmt.Errorf("inputs.%s.model-routes: %w", name, err)
+		}
 		if definition.Resolver != nil && definition.Resolver.SkipSemanticIfExplicit != nil {
 			condition := definition.Resolver.SkipSemanticIfExplicit
 			if _, ok := raw[condition.Input].Properties[condition.Property]; !ok {
@@ -263,6 +277,9 @@ func normalizeRunInputDefinitions(raw map[string]runInputDefinitionYAML) ([]RunI
 			}
 		}
 		definitions = append(definitions, definition)
+	}
+	if err := validateRunInputResolverContexts(definitions); err != nil {
+		return nil, err
 	}
 	return definitions, nil
 }
@@ -1123,6 +1140,7 @@ func cloneRunInputResolver(src *RunInputResolverSpec) *RunInputResolverSpec {
 		return nil
 	}
 	clone := *src
+	clone.ContextInputs = slices.Clone(src.ContextInputs)
 	if src.LookupSchema != nil {
 		clone.LookupSchema = new(cloneRunInputSchema(*src.LookupSchema))
 	}
@@ -1149,6 +1167,9 @@ func normalizeRunInputResolver(src *RunInputResolverSpec) *RunInputResolverSpec 
 	resolver.Mode = strings.ToLower(strings.TrimSpace(resolver.Mode))
 	resolver.Source = strings.ToLower(strings.TrimSpace(resolver.Source))
 	resolver.SideEffect = strings.ToLower(strings.TrimSpace(resolver.SideEffect))
+	for index, name := range resolver.ContextInputs {
+		resolver.ContextInputs[index] = strings.TrimSpace(name)
+	}
 	return resolver
 }
 

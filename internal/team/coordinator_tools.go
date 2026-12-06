@@ -233,7 +233,7 @@ var modelTaskRuntimeOwnedFields = []string{
 
 // modelExecutionRuntimeOwnedFields are execution-contract keys reserved for
 // configuration-owned result contracts.
-var modelExecutionRuntimeOwnedFields = []string{"result", "result_contract", "result-contract", "max_evidence_sources", "max-evidence-sources"}
+var modelExecutionRuntimeOwnedFields = []string{"result", "result_contract", "result-contract", "max_evidence_sources", "max-evidence-sources", "submit_after_required_reads", "submit-after-required-reads"}
 
 func rejectModelExecutionRuntimeOwnedFields(raw json.RawMessage) error {
 	if len(raw) == 0 {

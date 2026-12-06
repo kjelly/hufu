@@ -55,7 +55,7 @@ func evaluateTaskResultItemsProjection(document, value any, resolveErr error, po
 		expected, branch = *projection.NonEmpty, "non_empty"
 	}
 	if !equalJSONValues(value, expected) {
-		return fmt.Errorf("equals_by_items requires the configured %s label for %q (%d items); preserve the referenced array", branch, projection.Pointer, len(items))
+		return fmt.Errorf("equals_by_items requires the configured %s label %q for %q (%d items); preserve the referenced array", branch, expected, projection.Pointer, len(items))
 	}
 	return nil
 }

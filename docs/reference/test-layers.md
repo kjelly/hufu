@@ -73,6 +73,14 @@ the 30-minute package and 40-minute job limits. Other package groups use one
 partition. Every matrix partition must pass for the existing `ci-success` gate.
 No test or integration guard was removed, and no timeout was increased.
 
+The short team shard that included `TestHufuPRReviewsBoundedPartsForEveryModel`
+repeatedly hit its package timeout in
+[run 47634498347](https://github.com/kjelly/hufu/actions/runs/47634498347).
+The `team-review-parts` job runs that entire test with the same short/race
+flags and timeouts. The three ordinary team shards exclude its exact name
+from execution and their shard inventories. Full discovery still includes it,
+and CI verifies that the dedicated job runs and passes it exactly once.
+
 The full race integration job reached its package deadline after the cross-batch
 review case had passed in [run 46377871173](https://github.com/kjelly/hufu/actions/runs/46377871173).
 Integration now uses the same three-index partitioning across its declared
@@ -108,7 +116,7 @@ Each CI partition uploads the complete `inventory.json` plus its selected
 `shard-inventory.json` and actual JSONL results. Artifact and build-cache names
 include the partition, preventing upload collisions and shared immutable cache
 saves between shards. Package elapsed/deadline ratios describe the selected
-partition. The two additional team runners can increase compilation, cache
+partition. Additional team runners can increase compilation, cache
 transfers and total runner seconds; the workflow cost report remains the source
 for observed cost, rather than assuming CPU savings from a shorter job.
 

@@ -75,6 +75,7 @@ type RepairAttemptProvenance struct {
 	Prompt                         string                      `json:"prompt,omitempty"`
 	SubmittedResult                *TaskResult                 `json:"submitted_result,omitempty"`
 	FailureReason                  RepairFailureReason         `json:"failure_reason,omitempty"`
+	SubmissionReceiptID            string                      `json:"submission_receipt_id,omitempty"`
 	Generation                     RepairGenerationDiagnostic  `json:"generation,omitzero"`
 	InterruptedResultNormalization ResultNormalizationEvidence `json:"interrupted_result_normalization,omitzero"`
 	// Error preserves the bounded validation/preparation diagnostic that
@@ -82,6 +83,15 @@ type RepairAttemptProvenance struct {
 	// runtime-owned message instead of asking the model to guess which field
 	// violated the active result contract.
 	Error string `json:"error,omitempty"`
+}
+
+// submissionRejectionEvidence is the bounded, scoped step projection saved
+// before terminalization. The step registry may be empty after a restart.
+type submissionRejectionEvidence struct {
+	ReceiptID string `json:"receipt_id"`
+	StepID    string `json:"step_id"`
+	ExitCode  int    `json:"exit_code"`
+	Stderr    string `json:"stderr,omitempty"`
 }
 
 // RepairProvenance records details of protocol repair attempts.
@@ -94,12 +104,15 @@ type RepairProvenance struct {
 	SubmittedResult           *TaskResult               `json:"submitted_result,omitempty"`
 	Error                     string                    `json:"error,omitempty"`
 	FailureReason             RepairFailureReason       `json:"failure_reason,omitempty"`
+	SubmissionReceiptID       string                    `json:"submission_receipt_id,omitempty"`
 	RepairAttempts            int                       `json:"repair_attempts,omitempty"`
 	ProviderWorkTurnID        string                    `json:"provider_work_turn_id,omitempty"`
 	ProviderWorkTranscriptRef string                    `json:"provider_work_transcript_ref,omitempty"`
 	ProviderCorrectionTurnID  string                    `json:"provider_correction_turn_id,omitempty"`
 	History                   []RepairAttemptProvenance `json:"history,omitempty"`
 	OperatorGrants            []ResultRepairGrant       `json:"operator_grants,omitempty"`
+
+	StoppingSubmission submissionRejectionEvidence `json:"stopping_submission,omitzero"`
 }
 
 // StepBudgetUsage records how much of an attempt's step budget was consumed and

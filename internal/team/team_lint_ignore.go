@@ -28,7 +28,7 @@ var teamLintKnownCodes = func() map[string]bool {
 		FindingDeprecatedMemoryTool, FindingRequiredToolDenied, FindingRequiredToolUnavailable,
 		FindingRequiredEnvMissing, FindingRequiredPathDenied, FindingInteractiveUnattended,
 		FindingNetworkDisabled, FindingPlanFirstRequired, FindingRequirementInvalid,
-		FindingWorksetSourceConflict, FindingWorksetReceiptSource, FindingWorksetChildVerify,
+		FindingWorksetSourceConflict, FindingWorksetReceiptSource, FindingWorksetChildVerify, FindingWorksetModelBindingConflict,
 		FindingActionProviderMissing, FindingActionRecoveryConflict, FindingUnattendedWorksetBudget,
 		FindingUnattendedAcceptance, FindingWorksetCommandBinding, FindingWorksetScopeAssertion, FindingLegacyFanOutDeprecated,
 		FindingDecisionEvidenceInvalid, FindingUnsupportedSchemaVersion, FindingDuplicateAgent,

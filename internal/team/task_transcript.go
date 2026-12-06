@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kjelly/hufu/internal/tools"
 	"github.com/kjelly/hufu/internal/utils"
 )
 
@@ -74,18 +75,20 @@ type taskTranscript struct {
 }
 
 type taskTranscriptRecord struct {
-	ModelInput       *toolModelInputReceipt  `json:"model_input,omitempty"`
-	ProviderResult   *toolModelInputResult   `json:"provider_result,omitempty"`
-	Historical       *ObservationReadPayload `json:"historical,omitempty"`
-	HistoricalTarget string                  `json:"historical_target,omitempty"`
-	Timestamp        string                  `json:"timestamp"`
-	Event            string                  `json:"event"`
-	ToolCallID       string                  `json:"tool_call_id"`
-	Tool             string                  `json:"tool"`
-	Input            string                  `json:"input,omitempty"`
-	Output           string                  `json:"output,omitempty"`
-	Error            bool                    `json:"error,omitempty"`
-	ExitCode         *int                    `json:"exit_code,omitempty"`
+	ReadResponseSHA256 string                  `json:"read_response_sha256,omitempty"`
+	SubmissionFailure  RepairFailureReason     `json:"submission_failure,omitempty"`
+	ModelInput         *toolModelInputReceipt  `json:"model_input,omitempty"`
+	ProviderResult     *toolModelInputResult   `json:"provider_result,omitempty"`
+	Historical         *ObservationReadPayload `json:"historical,omitempty"`
+	HistoricalTarget   string                  `json:"historical_target,omitempty"`
+	Timestamp          string                  `json:"timestamp"`
+	Event              string                  `json:"event"`
+	ToolCallID         string                  `json:"tool_call_id"`
+	Tool               string                  `json:"tool"`
+	Input              string                  `json:"input,omitempty"`
+	Output             string                  `json:"output,omitempty"`
+	Error              bool                    `json:"error,omitempty"`
+	ExitCode           *int                    `json:"exit_code,omitempty"`
 }
 
 // evidenceRecords uses only observations held by this runner-owned attempt,
@@ -258,12 +261,19 @@ func (t *taskTranscript) RecordToolCall(id, tool, input string) error {
 }
 
 func (t *taskTranscript) RecordToolResult(id, tool, output string, isError bool) error {
+	return t.recordToolResult(id, tool, output, isError, "")
+}
+
+func (t *taskTranscript) recordToolResult(id, tool, output string, isError bool, reason RepairFailureReason) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.f == nil {
 		return fmt.Errorf("record task transcript: closed")
 	}
-	record := taskTranscriptRecord{Timestamp: time.Now().Format(time.RFC3339Nano), Event: "tool_result", ToolCallID: id, Tool: tool, Output: utils.RedactSecrets(output), Error: isError}
+	record := taskTranscriptRecord{Timestamp: time.Now().Format(time.RFC3339Nano), Event: "tool_result", ToolCallID: id, Tool: tool, Output: utils.RedactSecrets(output), Error: isError, SubmissionFailure: reason}
+	if !isError && (tool == "view" || tool == tools.ArtifactViewToolName) {
+		record.ReadResponseSHA256 = sha256HexBytes([]byte(output))
+	}
 	if code, ok := transcriptExitCode(tool, output); ok {
 		record.ExitCode = &code
 	}

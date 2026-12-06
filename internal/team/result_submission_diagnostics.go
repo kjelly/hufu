@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"charm.land/fantasy"
@@ -31,6 +32,10 @@ func resultSubmissionIssues(raw string, info fantasy.ToolInfo) ([]ResultSubmissi
 }
 
 func resultSubmissionIssuesForSchema(raw string, sourceSchema map[string]any) ([]ResultSubmissionIssue, bool, error) {
+	return submissionSchemaIssues(raw, sourceSchema, false)
+}
+
+func submissionSchemaIssues(raw string, sourceSchema map[string]any, candidate bool) ([]ResultSubmissionIssue, bool, error) {
 	if _, err := decodeUniqueJSON([]byte(raw)); err != nil {
 		return []ResultSubmissionIssue{{Code: "invalid_json", Pointer: ""}}, false, nil
 	}
@@ -66,7 +71,7 @@ func resultSubmissionIssuesForSchema(raw string, sourceSchema map[string]any) ([
 		return nil, false, err
 	}
 	var issues []ResultSubmissionIssue
-	collectResultIssues(validation, &issues)
+	collectResultIssues(validation, &issues, candidate)
 	slices.SortFunc(issues, func(a, b ResultSubmissionIssue) int {
 		return strings.Compare(a.Pointer+"\x00"+a.Code, b.Pointer+"\x00"+b.Code)
 	})
@@ -74,14 +79,14 @@ func resultSubmissionIssuesForSchema(raw string, sourceSchema map[string]any) ([
 	return issues[:min(len(issues), maxResultIssues)], truncated, nil
 }
 
-func collectResultIssues(e *jsonschema.ValidationError, issues *[]ResultSubmissionIssue) {
+func collectResultIssues(e *jsonschema.ValidationError, issues *[]ResultSubmissionIssue, candidate bool) {
 	// Bound traversal as well as presentation for hostile submissions.
 	if len(*issues) > maxResultIssues {
 		return
 	}
 	if len(e.Causes) > 0 {
 		for _, cause := range e.Causes {
-			collectResultIssues(cause, issues)
+			collectResultIssues(cause, issues, candidate)
 		}
 		return
 	}
@@ -105,6 +110,12 @@ func collectResultIssues(e *jsonschema.ValidationError, issues *[]ResultSubmissi
 		}
 	case *kind.Type:
 		appendIssue("invalid_type", pointer, k.Want)
+	case *kind.MaxLength:
+		if candidate {
+			appendIssue("max_length", pointer, []string{strconv.Itoa(k.Want)})
+		} else {
+			appendIssue("invalid_schema", pointer, []string{fmt.Sprint(k.KeywordPath())})
+		}
 	case *kind.Enum:
 		var expected []string
 		for _, value := range k.Want {
@@ -118,4 +129,54 @@ func collectResultIssues(e *jsonschema.ValidationError, issues *[]ResultSubmissi
 	default:
 		appendIssue("invalid_schema", pointer, []string{fmt.Sprint(e.ErrorKind.KeywordPath())})
 	}
+}
+
+func (t *submitResultTool) candidateIssues(raw string) ([]ResultSubmissionIssue, bool, error) {
+	info := t.candidateValidationInfo()
+	root := submissionSchema(info)
+	issues, truncated, err := submissionSchemaIssues(raw, root, true)
+	if err != nil || truncated {
+		return issues, truncated, err
+	}
+	// A length repair pins the original report. Include a mechanically
+	// determined status correction when its authored source is already present.
+	document, err := decodeResultContractJSON([]byte(raw))
+	if err != nil {
+		return issues, truncated, nil
+	}
+	fields, _ := document.(map[string]any)
+	status, _ := fields["status"].(string)
+	if !taskResultStatusIsSuccessful(status) || fields["artifacts"] != nil {
+		return issues, truncated, nil
+	}
+	for _, assertion := range t.submissionContract().SubmissionTaskResultAssertions {
+		if assertion.Op != "equals_by_items" || !repairableSubmissionRepresentation(assertion) {
+			continue
+		}
+		projection, _ := decodeTaskResultItemsProjection(assertion.Value)
+		suffix, ok := strings.CutPrefix(projection.Pointer, "/structured_payload/value/")
+		if !ok {
+			continue
+		}
+		path := "/structured_payload/" + suffix
+		if candidateSchemaAt(root, path) == nil {
+			continue
+		}
+		value, err := resolveJSONPointer(document, path)
+		items, ok := value.([]any)
+		if err != nil || !ok || len(items) > maxTaskResultAssertionItems {
+			continue
+		}
+		expected := *projection.Empty
+		if len(items) > 0 {
+			expected = *projection.NonEmpty
+		}
+		if expected != status {
+			if len(issues) == maxResultIssues {
+				return issues, true, nil
+			}
+			issues = append(issues, ResultSubmissionIssue{Code: "projected_status", Pointer: "/status", Expected: []string{expected}})
+		}
+	}
+	return issues, false, nil
 }

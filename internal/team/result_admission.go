@@ -386,7 +386,7 @@ func (a *localResultAdmission) commit(ctx context.Context, input SubmitResultInp
 			return rollback(rejectResultSourceRead(fmt.Errorf("invalid artifact declaration: %w", err)))
 		}
 		if err := contract.validateFinalizableResult(res); err != nil {
-			if _, collecting := ctx.Value(resultCollectionAdmissionKey{}).(*ResultCollectionCheckpoint); collecting && collectionProjectionFormatFailure(contract, res) {
+			if submissionProjectionFormatFailure(contract, res) {
 				return rollback(rejectLocalResult(RepairFailureInvalidSchema, err))
 			}
 			return rollback(fmt.Errorf("submit_result contract violation: %w", err))

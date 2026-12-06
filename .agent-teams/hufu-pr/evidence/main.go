@@ -84,6 +84,8 @@ type request struct {
 	InvocationDir  string          `json:"invocation_dir"`
 	Preview        bool            `json:"preview"`
 	Payload        string          `json:"payload"`
+	// ContextInputs holds the resolver's declared context inputs.
+	ContextInputs map[string]json.RawMessage `json:"context_inputs"`
 }
 
 type resolverResult struct {
@@ -139,6 +141,8 @@ type prScope struct {
 	RequestedHash         string      `json:"requested_input_hash"`
 	ReviewModels          []string    `json:"review_models"`
 	ReviewModelsHash      string      `json:"review_models_input_hash"`
+	PublishReview         bool        `json:"publish_review"`
+	PublishHash           string      `json:"publish_review_input_hash"`
 	Satisfied             bool        `json:"satisfied"`
 	URL                   string      `json:"url"`
 	BaseSHA               string      `json:"base_sha"`
@@ -219,13 +223,11 @@ func Run(ctx context.Context, in io.Reader, out io.Writer) error {
 	if req.Type == "resolve_run_input" {
 		return json.NewEncoder(out).Encode(resolve(ctx, req, runGitHub))
 	}
-	if req.Type != "fetch_github_pr" {
-		return fmt.Errorf("unsupported PR adapter action")
-	}
 	var payload struct {
 		Target           target   `json:"target"`
 		ReviewModels     []string `json:"review_models"`
 		ResponseLanguage string   `json:"response_language"`
+		Publish          bool     `json:"publish"`
 	}
 	if err := json.Unmarshal([]byte(req.Payload), &payload); err != nil {
 		return fmt.Errorf("invalid PR action payload")
@@ -233,11 +235,24 @@ func Run(ctx context.Context, in io.Reader, out io.Writer) error {
 	if err := payload.Target.validate(); err != nil {
 		return err
 	}
+	if payload.Publish && payload.Target.Action != operationReview {
+		return fmt.Errorf("pr.publish-review requires the review action")
+	}
 	workspace := os.Getenv("HUFU_WORKSPACE")
 	if !filepath.IsAbs(workspace) {
 		return fmt.Errorf("PR action requires its invocation workspace")
 	}
-	accepted, err := fetchPR(ctx, payload.Target, workspace, runGitHub, payload.ReviewModels, payload.ResponseLanguage)
+	var accepted result
+	switch req.Type {
+	case "fetch_github_pr":
+		accepted, err = fetchPR(ctx, payload.Target, workspace, runGitHub, payload.ReviewModels, payload.ResponseLanguage, payload.Publish)
+	case "publish_github_pr_review":
+		accepted, err = publishReviewAction(ctx, payload.Target, payload.Publish, workspace, readPublicationSources, runGitHubInput)
+	case "verify_pr_publication":
+		accepted, err = verifyPublicationAction(ctx, payload.Target, payload.Publish, readPublicationSources)
+	default:
+		return fmt.Errorf("unsupported PR adapter action")
+	}
 	if err != nil {
 		return err
 	}
@@ -246,7 +261,7 @@ func Run(ctx context.Context, in io.Reader, out io.Writer) error {
 
 type githubCommand func(context.Context, string, []string) ([]byte, error)
 
-func fetchPR(ctx context.Context, pr target, workspace string, run githubCommand, requestedModels []string, responseLanguage string) (result, error) {
+func fetchPR(ctx context.Context, pr target, workspace string, run githubCommand, requestedModels []string, responseLanguage string, publish bool) (result, error) {
 	if !validResponseLanguage(responseLanguage) {
 		return result{}, fmt.Errorf("provide a valid response language tag")
 	}
@@ -259,6 +274,8 @@ func fetchPR(ctx context.Context, pr target, workspace string, run githubCommand
 		return result{}, err
 	}
 	scope := newScope(pr, before)
+	scope.PublishReview = publish
+	scope.PublishHash = canonicalBoolHash(publish)
 	if responseLanguage == "" {
 		responseLanguage = "en"
 	}
@@ -346,6 +363,10 @@ func readPR(ctx context.Context, pr target, workspace string, run githubCommand)
 	case operationReadiness:
 		fields += ",statusCheckRollup,isDraft,mergeStateStatus,mergeable,reviewDecision"
 	}
+	return readPRFields(ctx, pr, workspace, run, fields)
+}
+
+func readPRFields(ctx context.Context, pr target, workspace string, run githubCommand, fields string) (pullRequest, error) {
 	raw, err := run(ctx, workspace, []string{
 		"pr", "view", strconv.Itoa(pr.Number), "--repo", "github.com/" + pr.Repository, "--json", fields,
 	})
@@ -375,8 +396,15 @@ func newScope(pr target, observed pullRequest) prScope {
 		ChangedFiles: observed.ChangedFiles, UnavailableFiles: []string{}, Checks: countChecks(observed.Checks),
 		RequestedHash: "sha256:" + hex.EncodeToString(digest[:]), Satisfied: true,
 		ReviewModels: []string{}, ReviewModelsHash: "sha256:" + hex.EncodeToString(modelsDigest[:]),
-		Gaps: []string{}, Readiness: "not_assessed",
+		PublishHash: canonicalBoolHash(false),
+		Gaps:        []string{}, Readiness: "not_assessed",
 	}
+}
+
+// canonicalBoolHash is the run-input hash of a boolean's canonical JSON.
+func canonicalBoolHash(value bool) string {
+	digest := sha256.Sum256([]byte(strconv.FormatBool(value)))
+	return "sha256:" + hex.EncodeToString(digest[:])
 }
 
 func renderDiff(scope *prScope, pages [][]changedFile, budget int, redact func(string) string) ([]reviewFile, error) {
@@ -390,11 +418,16 @@ func renderDiff(scope *prScope, pages [][]changedFile, budget int, redact func(s
 	remaining := budget - len(reviewDiffHeading)
 	for _, page := range pages {
 		for _, file := range page {
-			if file.Path == "" || seen[file.Path] || len(seen) == maxFiles {
-				return nil, fmt.Errorf("GitHub returned a missing, duplicate, or out-of-budget PR file")
+			path := redact(file.Path)
+			switch {
+			case file.Path == "":
+				return nil, fmt.Errorf("GitHub returned a PR file without a path")
+			case seen[file.Path]:
+				return nil, fmt.Errorf("GitHub returned a duplicate PR file path %q", path)
+			case len(seen) == maxFiles:
+				return nil, fmt.Errorf("GitHub returned more than the %d allowed PR files", maxFiles)
 			}
 			seen[file.Path] = true
-			path := redact(file.Path)
 			header := fmt.Sprintf("\nFile %q (%s, +%d/-%d)\n", path, redact(file.Status), file.Additions, file.Deletions)
 			if file.PreviousPath != "" {
 				header += fmt.Sprintf("Previous path %q\n", redact(file.PreviousPath))
@@ -529,6 +562,7 @@ func reviewModelTargets(action string, models []string) ([]string, error) {
 		return nil, fmt.Errorf("pr.review-models requires exactly two models and the review action")
 	}
 	targets := make([]string, 0, 2)
+	identities := make([]string, 0, 2)
 	for _, model := range models {
 		parts := reviewModel.FindStringSubmatch(model)
 		if parts == nil || len(model) > 160 {
@@ -538,10 +572,16 @@ func reviewModelTargets(action string, models []string) ([]string, error) {
 		if backend == "local" {
 			backend = "ollama"
 		}
+		identity, err := reviewModelIdentity(backend, parts[2])
+		if err != nil {
+			return nil, fmt.Errorf("pr.review-models: %w", err)
+		}
 		targets = append(targets, backend+"/"+parts[2])
+		identities = append(identities, identity)
 	}
-	if targets[0] == targets[1] {
-		return nil, fmt.Errorf("pr.review-models requires two distinct models")
+	if identities[0] == identities[1] {
+		return nil, fmt.Errorf("pr.review-models requires two distinct models: %q and %q both resolve to %s",
+			models[0], models[1], identities[1])
 	}
 	return targets, nil
 }
@@ -625,7 +665,7 @@ func writeEvidence(workspace string, scope prScope, parts []string, models []str
 	if err != nil {
 		return result{}, fmt.Errorf("write PR review workset: %w", err)
 	}
-	return result{Outputs: map[string]any{"scope": scope}, Artifacts: append(artifacts, workset)}, nil
+	return result{Outputs: map[string]any{"scope": scope, "review_parts": len(parts)}, Artifacts: append(artifacts, workset)}, nil
 }
 
 func writeArtifact(workspace, path, kind, description string, data []byte) (artifact, error) {
@@ -649,9 +689,14 @@ func (b *boundedOutput) Write(p []byte) (int, error) {
 }
 
 func runGitHub(ctx context.Context, workspace string, args []string) ([]byte, error) {
+	return runGitHubInput(ctx, workspace, args, nil)
+}
+
+func runGitHubInput(ctx context.Context, workspace string, args []string, stdin io.Reader) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "gh", args...)
 	cmd.Dir = workspace
 	cmd.Env = append(os.Environ(), "GH_PROMPT_DISABLED=1")
+	cmd.Stdin = stdin
 	var stdout boundedOutput
 	cmd.Stdout = &stdout
 	var logs jobLog

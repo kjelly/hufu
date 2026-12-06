@@ -4,7 +4,10 @@ on:
   push:
     branches: [ main, master ]
   pull_request:
-    branches: [ main, master ]
+    branches:
+      - main
+      - master
+      - fix/hufu-pr-bounded-review
 
 # Cancel in-flight runs of the same branch / PR.
 concurrency:
@@ -70,7 +73,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: ${{ matrix.job-timeout }}
     strategy:
-      # Report every partition even when another fails. ci-success needs all six.
+      # Report every partition even when another fails. ci-success needs them all.
       fail-fast: false
       matrix:
         include:
@@ -98,6 +101,12 @@ jobs:
             partition: team-2
             shard-index: 2
             shard-count: 3
+          - scope: team-review-parts
+            package-timeout: 30m
+            job-timeout: 40
+            partition: team-review-parts
+            shard-index: 0
+            shard-count: 1
           - scope: improver
             package-timeout: 30m
             job-timeout: 40
@@ -114,6 +123,8 @@ jobs:
       GOMAXPROCS: "2"
       GOTOOLCHAIN: local
       PACKAGE_TIMEOUT: ${{ matrix.package-timeout }}
+      REVIEW_PARTS_PACKAGE: github.com/kjelly/hufu/internal/team
+      REVIEW_PARTS_TEST: TestHufuPRReviewsBoundedPartsForEveryModel
       # Cache versions include the archived paths. Distinct race paths keep
       # immutable non-race caches and other scopes from winning the save race.
       GOCACHE: ${{ github.workspace }}/.cache/go-race-${{ matrix.partition }}
@@ -137,18 +148,46 @@ jobs:
           TEST_SCOPE: ${{ matrix.scope }}
           TEST_SHARD_INDEX: ${{ matrix.shard-index }}
           TEST_SHARD_COUNT: ${{ matrix.shard-count }}
-        # Discovery preserves all four existing package groups. The integration
-        # matrix below runs every whole-test short guard without -short.
+        # Keep the expensive review parent out of the shared team package clock.
+        # Its dedicated row still runs all children with the ordinary short/race flags.
         run: |
-          set -o pipefail
+          set -euo pipefail
           mkdir -p work/ci-tests
           go run ./scripts/testlayers -list > work/ci-tests/inventory.json
-          go run ./scripts/testlayers -scope "$TEST_SCOPE" -shard-index "$TEST_SHARD_INDEX" -shard-count "$TEST_SHARD_COUNT" -list > work/ci-tests/shard-inventory.json
           du -sk "$(go env GOCACHE)" > work/ci-tests/cache-before.txt
-          /usr/bin/time -f 'wall_seconds=%e\nuser_seconds=%U\nsystem_seconds=%S' \
-            -o work/ci-tests/time.txt \
-            go run ./scripts/testlayers -layer short -scope "$TEST_SCOPE" -shard-index "$TEST_SHARD_INDEX" -shard-count "$TEST_SHARD_COUNT" -- -race -json -timeout "$PACKAGE_TIMEOUT" \
-            | tee work/ci-tests/tests.jsonl
+          timer=(/usr/bin/time -f 'wall_seconds=%e\nuser_seconds=%U\nsystem_seconds=%S' -o work/ci-tests/time.txt)
+          review_filter="^${REVIEW_PARTS_TEST}$"
+          expected=0
+          if [[ "$TEST_SCOPE" == team-review-parts ]]; then
+            expected=1
+            jq -e --arg package "$REVIEW_PARTS_PACKAGE" --arg test "$REVIEW_PARTS_TEST" '
+              [.[] | select(.package == $package) | (.short // [])[] | select(. == $test)] | length == 1
+            ' work/ci-tests/inventory.json > /dev/null
+            jq -n --arg package "$REVIEW_PARTS_PACKAGE" --arg test "$REVIEW_PARTS_TEST" \
+              '[{package: $package, short: [$test], integration: []}]' > work/ci-tests/shard-inventory.json
+            "${timer[@]}" go test -p 2 -count=1 -short -race -json -timeout "$PACKAGE_TIMEOUT" -run "$review_filter" ./internal/team \
+              | tee work/ci-tests/tests.jsonl
+          else
+            go run ./scripts/testlayers -scope "$TEST_SCOPE" -shard-index "$TEST_SHARD_INDEX" -shard-count "$TEST_SHARD_COUNT" -list > work/ci-tests/assigned-inventory.json
+            args=()
+            if [[ "$TEST_SCOPE" == team ]]; then
+              args=(-skip "$review_filter")
+              jq --arg package "$REVIEW_PARTS_PACKAGE" --arg test "$REVIEW_PARTS_TEST" '
+                map(if .package == $package and .short != null then .short -= [$test] else . end)
+              ' work/ci-tests/assigned-inventory.json > work/ci-tests/shard-inventory.json
+              rm work/ci-tests/assigned-inventory.json
+            else
+              mv work/ci-tests/assigned-inventory.json work/ci-tests/shard-inventory.json
+            fi
+            "${timer[@]}" go run ./scripts/testlayers -layer short -scope "$TEST_SCOPE" -shard-index "$TEST_SHARD_INDEX" -shard-count "$TEST_SHARD_COUNT" -- -race -json -timeout "$PACKAGE_TIMEOUT" "${args[@]}" \
+              | tee work/ci-tests/tests.jsonl
+          fi
+          if [[ "$TEST_SCOPE" == team || "$TEST_SCOPE" == team-review-parts ]]; then
+            jq -es --arg package "$REVIEW_PARTS_PACKAGE" --arg test "$REVIEW_PARTS_TEST" --argjson expected "$expected" '
+              def events($action): map(select(.Package == $package and .Test == $test and .Action == $action)) | length;
+              events("run") == $expected and events("pass") == $expected
+            ' work/ci-tests/tests.jsonl
+          fi
 
       - name: Record timing and cache cost
         if: always()

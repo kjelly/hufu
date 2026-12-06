@@ -66,7 +66,46 @@ func projectResultSubmissionFields(info fantasy.ToolInfo, fields []string) fanta
 // Candidate validation retains all issued collection keys even when a provider's
 // portable tool schema must omit them because of its schema-size limit.
 func (t *submitResultTool) candidateValidationInfo() fantasy.ToolInfo {
-	return localResultCandidateValidationInfo(t.coordinator, t.todoID)
+	c := t.coordinator
+	info := localResultCandidateValidationInfo(c, t.todoID)
+	if c == nil {
+		return info
+	}
+	ref, compiled, err := c.boundResultContract(t.todoID)
+	if err != nil || compiled == nil || ref.Normalizer != "" {
+		return info
+	}
+	plans, err := c.fixedCollectionPlans(t.todoID)
+	if err != nil {
+		return info
+	}
+	guidance := fixedCollectionPayloadSchema(*ref, compiled, plans, false, true)
+	advertiseResultEvidenceKeys(guidance, compiled.evidenceKeys)
+	advertiseResultWorksetPaths(guidance, compiled.worksetPaths)
+	payload, _ := info.Parameters["structured_payload"].(map[string]any)
+	copyCandidateStringBounds(payload, guidance)
+	return info
+}
+
+// Keep the provider-portable shape, including omitted runtime-owned fields and
+// keyed collections. The local patch validator also needs authored string limits.
+func copyCandidateStringBounds(target, source map[string]any) {
+	if target == nil || source == nil {
+		return
+	}
+	if limit, ok := source["maxLength"]; ok && target["type"] == "string" {
+		target["maxLength"] = limit
+	}
+	properties, _ := target["properties"].(map[string]any)
+	sources, _ := source["properties"].(map[string]any)
+	for name, raw := range properties {
+		child, _ := raw.(map[string]any)
+		other, _ := sources[name].(map[string]any)
+		copyCandidateStringBounds(child, other)
+	}
+	items, _ := target["items"].(map[string]any)
+	sourceItems, _ := source["items"].(map[string]any)
+	copyCandidateStringBounds(items, sourceItems)
 }
 
 func localResultCandidateValidationInfo(c *Coordinator, taskID string) fantasy.ToolInfo {

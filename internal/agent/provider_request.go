@@ -232,18 +232,20 @@ const (
 // committed invocation. A nil usage in ProviderInvocationResult means the
 // provider did not report complete enough data for an observed-cost charge.
 type ProviderInvocationUsage struct {
-	InputTokens         int64
-	CacheReadTokens     int64
-	CacheCreationTokens int64
-	OutputTokens        int64
-	TotalTokens         int64
+	InputTokens         int64 `json:"input_tokens"`
+	CacheReadTokens     int64 `json:"cache_read_tokens"`
+	CacheCreationTokens int64 `json:"cache_creation_tokens"`
+	OutputTokens        int64 `json:"output_tokens"`
+	TotalTokens         int64 `json:"total_tokens"`
+	ReasoningTokens     int64 `json:"reasoning_tokens,omitempty"`
 }
 
 // ProviderInvocationResult is emitted exactly once after a committed
 // provider invocation reaches a terminal state. ResponseObserved records
 // whether any response object or stream part crossed the transport boundary.
 type ProviderInvocationResult struct {
-	Usage *ProviderInvocationUsage
+	Usage        *ProviderInvocationUsage
+	FinishReason fantasy.FinishReason
 	// UsageReported preserves explicit presence from a trusted transport,
 	// including all-zero usage. SDK zero-value structs alone do not set it.
 	UsageReported    bool
@@ -310,17 +312,21 @@ func (m *admittedLanguageModel) acquireInvocation(ctx context.Context) (func(), 
 type providerStreamState struct {
 	mu               sync.Mutex
 	usage            *ProviderInvocationUsage
+	finishReason     fantasy.FinishReason
 	responseObserved bool
 	providerError    bool
 	abandoned        bool
 }
 
-func (s *providerStreamState) observe(usage *ProviderInvocationUsage, providerError bool) {
+func (s *providerStreamState) observe(usage *ProviderInvocationUsage, finishReason fantasy.FinishReason, providerError bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.responseObserved = true
 	if usage != nil {
 		s.usage = usage
+	}
+	if finishReason != "" {
+		s.finishReason = finishReason
 	}
 	s.providerError = s.providerError || providerError
 }
@@ -343,10 +349,10 @@ func (s *providerStreamState) result(ctx context.Context) ProviderInvocationResu
 	case s.abandoned:
 		outcome = ProviderInvocationStreamAbandoned
 	}
-	return ProviderInvocationResult{Usage: s.usage, Outcome: outcome, ResponseObserved: s.responseObserved}
+	return ProviderInvocationResult{Usage: s.usage, FinishReason: s.finishReason, Outcome: outcome, ResponseObserved: s.responseObserved}
 }
 
-func admittedStream[T any](ctx context.Context, stream iter.Seq[T], state *providerStreamState, cancel context.CancelFunc, stopCancellation func() bool, finalize func(ProviderInvocationResult), observe func(T) (*ProviderInvocationUsage, bool)) iter.Seq[T] {
+func admittedStream[T any](ctx context.Context, stream iter.Seq[T], state *providerStreamState, cancel context.CancelFunc, stopCancellation func() bool, finalize func(ProviderInvocationResult), observe func(T) (*ProviderInvocationUsage, fantasy.FinishReason, bool)) iter.Seq[T] {
 	return func(yield func(T) bool) {
 		defer func() {
 			stopCancellation()
@@ -362,6 +368,22 @@ func admittedStream[T any](ctx context.Context, stream iter.Seq[T], state *provi
 			return keepGoing
 		})
 	}
+}
+
+func observeProviderStreamPart(part fantasy.StreamPart) (*ProviderInvocationUsage, fantasy.FinishReason, bool) {
+	var finish fantasy.FinishReason
+	if part.Type == fantasy.StreamPartTypeFinish {
+		finish = part.FinishReason
+	}
+	return reportedProviderInvocationUsage(part.Usage), finish, part.Error != nil || part.Type == fantasy.StreamPartTypeError
+}
+
+func observeProviderObjectStreamPart(part fantasy.ObjectStreamPart) (*ProviderInvocationUsage, fantasy.FinishReason, bool) {
+	var finish fantasy.FinishReason
+	if part.Type == fantasy.ObjectStreamPartTypeFinish {
+		finish = part.FinishReason
+	}
+	return reportedProviderInvocationUsage(part.Usage), finish, part.Error != nil || part.Type == fantasy.ObjectStreamPartTypeError
 }
 
 func (m *admittedLanguageModel) streamContext(ctx context.Context, request ProviderRequest, state *providerStreamState, release func()) (context.Context, context.CancelFunc, func(ProviderInvocationResult), func() bool) {
@@ -436,7 +458,7 @@ func providerInvocationUsage(usage fantasy.Usage) *ProviderInvocationUsage {
 	return &ProviderInvocationUsage{
 		InputTokens: usage.InputTokens, CacheReadTokens: usage.CacheReadTokens,
 		CacheCreationTokens: usage.CacheCreationTokens, OutputTokens: usage.OutputTokens,
-		TotalTokens: usage.TotalTokens,
+		TotalTokens: usage.TotalTokens, ReasoningTokens: usage.ReasoningTokens,
 	}
 }
 
@@ -473,6 +495,7 @@ func (m *admittedLanguageModel) generateOnce(ctx context.Context, call fantasy.C
 	result := ProviderInvocationResult{Outcome: providerInvocationOutcome(ctx, providerErr), ResponseObserved: response != nil}
 	if response != nil {
 		result.Usage = providerInvocationUsage(response.Usage)
+		result.FinishReason = response.FinishReason
 	}
 	m.settleInvocation(ctx, request, result)
 	return response, wrapProviderRejection(providerErr, response != nil || responsesWireObserved(ctx))
@@ -528,9 +551,7 @@ func (m *admittedLanguageModel) streamOnce(ctx context.Context, call fantasy.Cal
 		return nil, wrapProviderRejection(err, responsesWireObserved(streamCtx))
 	}
 	handedOff = true
-	return admittedStream(ctx, stream, state, cancel, stopCancellation, finalize, func(part fantasy.StreamPart) (*ProviderInvocationUsage, bool) {
-		return reportedProviderInvocationUsage(part.Usage), part.Error != nil || part.Type == fantasy.StreamPartTypeError
-	}), nil
+	return admittedStream(ctx, stream, state, cancel, stopCancellation, finalize, observeProviderStreamPart), nil
 }
 
 func (m *admittedLanguageModel) generateObjectOnce(ctx context.Context, call fantasy.ObjectCall) (*fantasy.ObjectResponse, error) {
@@ -559,6 +580,7 @@ func (m *admittedLanguageModel) generateObjectOnce(ctx context.Context, call fan
 	result := ProviderInvocationResult{Outcome: providerInvocationOutcome(ctx, providerErr), ResponseObserved: response != nil}
 	if response != nil {
 		result.Usage = providerInvocationUsage(response.Usage)
+		result.FinishReason = response.FinishReason
 	}
 	m.settleInvocation(ctx, request, result)
 	return response, wrapProviderRejection(providerErr, response != nil || responsesWireObserved(ctx))
@@ -610,9 +632,7 @@ func (m *admittedLanguageModel) streamObjectOnce(ctx context.Context, call fanta
 		return nil, wrapProviderRejection(err, responsesWireObserved(streamCtx))
 	}
 	handedOff = true
-	return admittedStream(ctx, stream, state, cancel, stopCancellation, finalize, func(part fantasy.ObjectStreamPart) (*ProviderInvocationUsage, bool) {
-		return reportedProviderInvocationUsage(part.Usage), part.Error != nil || part.Type == fantasy.ObjectStreamPartTypeError
-	}), nil
+	return admittedStream(ctx, stream, state, cancel, stopCancellation, finalize, observeProviderObjectStreamPart), nil
 }
 
 func (m *admittedLanguageModel) Provider() string { return m.inner.Provider() }

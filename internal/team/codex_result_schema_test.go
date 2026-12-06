@@ -193,7 +193,7 @@ func TestNamedLLMResultProtocolRemainsLocal(t *testing.T) {
 			{Pointer: "/files_read", Op: "min_items", Value: 1},
 		}},
 	}
-	protocol := c.resultProtocolInstructions(task, map[string]bool{"submit_result": true})
+	protocol := c.resultProtocolInstructions("", task, map[string]bool{"submit_result": true})
 	for _, required := range []string{
 		"This task is not complete until you call `submit_result`",
 		"`files_read` with at least 1 object(s), each containing a non-empty `path`",

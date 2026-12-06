@@ -159,7 +159,14 @@ func eventTraceEntry(indexed IndexedEvent) TraceEntry {
 	event := indexed.Event
 	status, reasonCode := eventStatusAndReason(event.Payload)
 	refs := []string{}
+	var providerInvocation *team.ProviderInvocationSettlement
 	switch team.EventType(event.Type) {
+	case team.EventProviderInvocationSettled:
+		var observation team.ProviderInvocationSettlement
+		if json.Unmarshal(event.Payload, &observation) == nil {
+			providerInvocation = &observation
+			reasonCode = string(observation.FinishReason)
+		}
 	case team.EventHumanVerificationObserved:
 		var observation tools.HumanVerificationObservation
 		if json.Unmarshal(event.Payload, &observation) == nil {
@@ -185,6 +192,7 @@ func eventTraceEntry(indexed IndexedEvent) TraceEntry {
 		},
 		Kind: event.Type, AnchorEventID: event.ID, AnchorEventOrdinal: indexed.Ordinal,
 		Timestamp: event.Timestamp, Status: status, ReasonCode: reasonCode, Refs: refs,
+		ProviderInvocation: providerInvocation,
 	}
 }
 

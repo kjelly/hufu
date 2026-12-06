@@ -185,7 +185,7 @@ func TestDecisionRuntimePerPointPolicyResumeAndDryRunParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = recoveryCoord.Close() })
-	if err := recoveryCoord.prepareRecoveryValidation(); err != nil {
+	if err := recoveryCoord.prepareRecoveryValidation(nil); err != nil {
 		t.Fatalf("prepareRecoveryValidation: %v", err)
 	}
 	wantHash := startupCoord.ExecutionPolicySnapshot().ControlDecisionHash

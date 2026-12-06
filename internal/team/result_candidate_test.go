@@ -14,7 +14,7 @@ import (
 	"charm.land/fantasy"
 )
 
-const candidateTestSchema = `{"type":"object","additionalProperties":false,"x-hufu-submission-fields":["status","summary","structured_payload"],"required":["findings","summary"],"properties":{"summary":{"type":"string"},"findings":{"type":"array","minItems":1,"items":{"type":"object","additionalProperties":false,"required":["claim","verdict"],"properties":{"claim":{"type":"string"},"verdict":{"type":"string","enum":["supported","unverified"]}}}}}}`
+const candidateTestSchema = `{"type":"object","additionalProperties":false,"x-hufu-submission-fields":["status","summary","structured_payload"],"required":["findings","summary"],"properties":{"summary":{"type":"string"},"findings":{"type":"array","minItems":1,"items":{"type":"object","additionalProperties":false,"required":["claim","verdict"],"properties":{"claim":{"type":"string","maxLength":1200},"verdict":{"type":"string","enum":["supported","unverified"]}}}}}}`
 const candidateMisplaced = `{"status":"success","summary":"audit","findings":[{"claim":"preserve the actual finding","verdict":"unverified"}],"structured_payload":{"summary":"review complete"}}`
 const candidateMove = `{"edits":[{"operation":"move","from":"/findings","path":"/structured_payload/findings"}]}`
 
@@ -85,6 +85,40 @@ func TestResultCandidateRepairPreservesContentAndReplays(t *testing.T) {
 				t.Fatal("tool bypassed lifecycle verification")
 			}
 		})
+	}
+}
+
+func TestResultCandidateRepairsOversizedFinding(t *testing.T) {
+	t.Parallel()
+	c, item, ctx, journal := resultCandidateFixture(t)
+	limit := strings.Repeat("證", 1200)
+	raw := `{"status":"success","summary":"audit","structured_payload":{"summary":"review","findings":[{"claim":"` + limit + `尾","verdict":"supported"},{"claim":"keep sibling","verdict":"unverified"}]}}`
+	candidate := rejectCandidate(t, c, item, ctx, raw)
+	path := "/structured_payload/findings/0/claim"
+	if len(candidate.Issues) != 1 || candidate.Issues[0].Pointer != path || candidate.Issues[0].Code != "max_length" || candidateMoveSourceAllowed(path, candidate.Issues) {
+		t.Fatalf("unexpected repair authority: %+v", candidate.Issues)
+	}
+	if replayed := ReduceToTodoList(journal.events); len(replayed) != 1 || replayed[0].ResultCandidate.SHA256 != candidate.SHA256 {
+		t.Fatal("oversized finding was not preserved for repair")
+	}
+	patch := func(value string) fantasy.ToolResponse {
+		t.Helper()
+		tool := &submitResultTool{coordinator: c, todoID: item.ID, candidate: cloneResultCandidate(c.todoItemByID(item.ID).ResultCandidate)}
+		response, err := tool.Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: `{"edits":[{"operation":"replace","path":"` + path + `","value":"` + value + `"}]}`})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return response
+	}
+	if response := patch(limit + "超"); !response.IsError || c.GetTaskResult(item.ID) != nil {
+		t.Fatal("accepted oversized replacement")
+	}
+	if response := patch(limit); response.IsError {
+		t.Fatal(response.Content)
+	}
+	payload := string(c.GetTaskResult(item.ID).StructuredPayload.Value)
+	if !strings.Contains(payload, limit) || !strings.Contains(payload, "keep sibling") || !strings.Contains(payload, "unverified") {
+		t.Fatal("lost valid finding content")
 	}
 }
 

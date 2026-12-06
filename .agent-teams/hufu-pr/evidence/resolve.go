@@ -51,6 +51,9 @@ func resolve(ctx context.Context, req request, run githubCommand) resolverResult
 		if err := decodeLookupValue(req.ExplicitValue, &pr); err != nil {
 			return rejectedLookup("invalid", explicitTargetHint)
 		}
+		if diagnostic := publicationConflict(req, pr.Action); diagnostic != "" {
+			return rejectedLookup("invalid", diagnostic)
+		}
 		return resolveNumber(ctx, req, pr, run)
 	}
 	if req.Preview {
@@ -65,6 +68,9 @@ func resolve(ctx context.Context, req request, run githubCommand) resolverResult
 	}
 	if err := validateAction(intent.Action); err != nil {
 		return rejectedLookup("invalid", err.Error())
+	}
+	if diagnostic := publicationConflict(req, intent.Action); diagnostic != "" {
+		return rejectedLookup("invalid", diagnostic)
 	}
 	if !validLookupSelector(intent) {
 		return rejectedLookup("invalid", "choose one PR number or supply a title fragment or description; "+explicitTargetHint)
@@ -139,6 +145,23 @@ func resolveNumber(ctx context.Context, req request, pr target, run githubComman
 		return rejectedLookup("invalid", "could not encode the verified PR target")
 	}
 	return resolverResult{Status: "matched", Version: resolverVersion, Value: value}
+}
+
+// publicationConflict rejects a publication request for an action other than
+// review before the resolver reads the checkout or calls GitHub.
+func publicationConflict(req request, action string) string {
+	raw, ok := req.ContextInputs["pr.publish-review"]
+	if !ok {
+		return ""
+	}
+	var publish bool
+	if err := json.Unmarshal(raw, &publish); err != nil {
+		return "pr.publish-review must be a boolean"
+	}
+	if publish && action != operationReview {
+		return "pr.publish-review requires the review action; use review or omit pr.publish-review"
+	}
+	return ""
 }
 
 func rejectedLookup(status, diagnostic string) resolverResult {

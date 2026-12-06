@@ -15,6 +15,10 @@ type resultSubmissionFailure struct {
 	Version       int                         `json:"version"`
 	Reason        RepairFailureReason         `json:"submission_failure"`
 	Normalization ResultNormalizationEvidence `json:"interrupted_normalization,omitzero"`
+	// These fields come from the selected tool result, not its metadata.
+	callID     string
+	ordinal    int
+	diagnostic string
 }
 
 type normalizedResultCommitError struct {
@@ -95,22 +99,28 @@ func submissionFailureFromSteps(steps []fantasy.StepResult) RepairFailureReason 
 
 func submissionFailureDetails(steps []fantasy.StepResult) resultSubmissionFailure {
 	var failure resultSubmissionFailure
+	occurrences := make(map[string]int)
 	for _, step := range steps {
 		for _, result := range step.Content.ToolResults() {
-			if result.ToolName != submitResultToolName {
+			if result.ToolName != submitResultToolName || result.ProviderExecuted {
 				continue
 			}
-			if _, isError := fantasy.AsToolResultOutputType[fantasy.ToolResultOutputContentError](result.Result); !isError {
+			occurrences[result.ToolCallID]++
+			message, isError := toolResultOutputText(result.Result)
+			if !isError {
 				continue
 			}
 			current := decodeSubmissionFailure(result.ClientMetadata)
-			switch current.Reason {
-			case RepairFailureSource, RepairFailureContract, RepairFailureCommit, RepairFailureAction:
-				// A later format error cannot erase an earlier non-format rejection.
-				return current
-			case RepairFailureInvalidSchema:
-				failure = current
+			if current.Reason != RepairFailureInvalidSchema && !isTerminalResultSubmissionFailure(current.Reason) {
+				continue
 			}
+			// A stopping rejection owns the outcome. Within that reason, keep
+			// the latest matching diagnostic and its receipt together.
+			if isTerminalResultSubmissionFailure(failure.Reason) && current.Reason != failure.Reason {
+				continue
+			}
+			current.callID, current.ordinal, current.diagnostic = result.ToolCallID, occurrences[result.ToolCallID], message
+			failure = current
 		}
 	}
 	return failure
@@ -130,7 +140,7 @@ func isTerminalResultSubmissionFailure(reason RepairFailureReason) bool {
 }
 
 func (t *submitResultTool) payloadRejectionReason(input string) RepairFailureReason {
-	issues, _, err := resultSubmissionIssues(input, t.candidateValidationInfo())
+	issues, _, err := resultSubmissionIssues(input, localResultCandidateValidationInfo(t.coordinator, t.todoID))
 	if err == nil && len(issues) > 0 {
 		return RepairFailureInvalidSchema
 	}
@@ -145,4 +155,8 @@ func resultPersistenceFailure(err error) fantasy.ToolResponse {
 		reason = RepairFailureSource
 	}
 	return submissionFailureResponse(reason, err.Error())
+}
+
+func (f resultSubmissionFailure) receiptID(taskID string, workerAttempt, repairAttempt int) string {
+	return submissionToolReceiptID(taskID, workerAttempt, repairAttempt, f.ordinal, f.callID)
 }

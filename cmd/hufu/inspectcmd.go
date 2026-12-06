@@ -478,24 +478,7 @@ func renderInspectText(writer io.Writer, envelope *inspectpkg.Envelope) error {
 		}
 		return nil
 	case inspectpkg.TraceData:
-		if _, err := fmt.Fprintf(writer, "Run: %s\nBranch: %s\n", data.RunID, envelope.Query.BranchID); err != nil {
-			return err
-		}
-		for _, entry := range data.Entries {
-			ordinal := entry.Ref.EventOrdinal
-			if ordinal == 0 {
-				ordinal = entry.AnchorEventOrdinal
-			}
-			if _, err := fmt.Fprintf(writer, "%d\t%s\t%s\t%s\t%s\n", ordinal, entry.Ref.Source, entry.Kind, valueOrUnavailable(entry.Status), valueOrUnavailable(entry.ReasonCode)); err != nil {
-				return err
-			}
-			if entry.StructuredStep != nil {
-				if err := renderStructuredStepsText(writer, []team.StructuredStepMetadata{*entry.StructuredStep}); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
+		return renderInspectTraceText(writer, envelope.Query.BranchID, data)
 	case inspectpkg.StorageData:
 		return renderStorageText(writer, data)
 	case inspectpkg.ReplayData:
@@ -511,6 +494,44 @@ func renderInspectText(writer io.Writer, envelope *inspectpkg.Envelope) error {
 	default:
 		return fmt.Errorf("unsupported inspect data %T", envelope.Data)
 	}
+}
+
+func renderInspectTraceText(writer io.Writer, branchID string, data inspectpkg.TraceData) error {
+	if _, err := fmt.Fprintf(writer, "Run: %s\nBranch: %s\n", data.RunID, branchID); err != nil {
+		return err
+	}
+	for _, entry := range data.Entries {
+		ordinal := entry.Ref.EventOrdinal
+		if ordinal == 0 {
+			ordinal = entry.AnchorEventOrdinal
+		}
+		if _, err := fmt.Fprintf(writer, "%d\t%s\t%s\t%s\t%s\n", ordinal, entry.Ref.Source, entry.Kind, valueOrUnavailable(entry.Status), valueOrUnavailable(entry.ReasonCode)); err != nil {
+			return err
+		}
+		if entry.StructuredStep != nil {
+			if err := renderStructuredStepsText(writer, []team.StructuredStepMetadata{*entry.StructuredStep}); err != nil {
+				return err
+			}
+		}
+		invocation := entry.ProviderInvocation
+		if invocation == nil {
+			continue
+		}
+		if _, err := fmt.Fprintf(writer, "  invocation=%s task=%s attempt=%d outcome=%s\n", invocation.InvocationID, entry.Ref.TaskID, entry.Ref.Attempt, invocation.Outcome); err != nil {
+			return err
+		}
+		if usage := invocation.Usage; usage != nil {
+			line := fmt.Sprintf("  uncached_input=%d cache_read=%d cache_creation=%d output=%d total=%d",
+				usage.InputTokens, usage.CacheReadTokens, usage.CacheCreationTokens, usage.OutputTokens, usage.TotalTokens)
+			if usage.ReasoningTokens > 0 {
+				line += fmt.Sprintf(" reasoning=%d", usage.ReasoningTokens)
+			}
+			if _, err := fmt.Fprintln(writer, line); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func renderInspectTaskText(writer io.Writer, branchID string, data inspectpkg.TaskData) error {

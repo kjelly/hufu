@@ -1,7 +1,7 @@
 {
   "team": {
     "name": "hufu-pr",
-    "description": "Summarize GitHub pull requests, diagnose CI, review changes, and assess merge readiness",
+    "description": "Summarize GitHub pull requests, diagnose CI, review changes, and optionally publish verified reviews",
     "max_rounds": 12,
     "max_steps": 45,
     "timeout": 1200,
@@ -42,6 +42,16 @@
               "input": "pr.review-models"
             },
             {
+              "pointer": "/publish_review",
+              "op": "equals_input",
+              "input": "pr.publish-review"
+            },
+            {
+              "pointer": "/publish_review_input_hash",
+              "op": "equals_input_hash",
+              "input": "pr.publish-review"
+            },
+            {
               "pointer": "/requested_language",
               "op": "equals_input",
               "input": "pr.target-language"
@@ -77,6 +87,18 @@
             "success",
             "completed_with_gaps"
           ]
+        },
+        {
+          "type": "task_output_assert",
+          "assertions": [
+            {
+              "pointer": "/published",
+              "op": "equals_input",
+              "input": "pr.publish-review"
+            }
+          ],
+          "source_task": "publish-pr-review",
+          "output": "publication"
         }
       ]
     },
@@ -92,6 +114,8 @@
     "workflow": {
       "phases": [
         "prepare",
+        "audit",
+        "execute",
         "verify"
       ]
     },
@@ -102,7 +126,8 @@
     },
     "capabilities": {
       "required": [
-        "read-github-pr"
+        "read-github-pr",
+        "publish-github-pr-review"
       ]
     },
     "verification": {
@@ -157,6 +182,19 @@
     },
     {
       "id": "analyze-pr",
+      "agent": "reviewer",
+      "phase": "AUDIT",
+      "side_effect": "none"
+    },
+    {
+      "id": "publish-pr-review",
+      "agent": "reviewer",
+      "phase": "EXECUTE",
+      "side_effect": "external_write",
+      "recovery": "manual"
+    },
+    {
+      "id": "verify-pr-publication",
       "agent": "reviewer",
       "phase": "VERIFY",
       "side_effect": "none"

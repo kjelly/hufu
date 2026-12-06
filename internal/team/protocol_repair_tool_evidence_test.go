@@ -5,12 +5,15 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"charm.land/fantasy"
+	"github.com/kjelly/hufu/internal/agent"
+	"github.com/kjelly/hufu/internal/tools"
 )
 
 func toolEvidenceRepairFixture(t *testing.T) (*Coordinator, string, TaskDef) {
@@ -324,5 +327,207 @@ func TestSubmissionRepairEvidenceScope(t *testing.T) {
 				t.Fatalf("scope %s: records=%d error=%v", mismatch, len(records), err)
 			}
 		})
+	}
+}
+
+func TestRequiredArtifactReadHandoffAfterDuplicateActiveToolID(t *testing.T) {
+	t.Parallel()
+	const page = "The complete assigned source page"
+	c, producer, _, receipt := resultCollectionIdentityFixture(t, "http://127.0.0.1:1/v1", false, "", nil, func(c *Coordinator, spec *TodoSpec, _ []string) {
+		if err := c.resolveRunInputsForInvocation(t.Context(), "review the assigned source page"); err != nil {
+			t.Fatal(err)
+		}
+		snapshot := c.RunInputSnapshot()
+		spec.RunInputSnapshotID, spec.RunInputSnapshotHash = snapshot.ID, snapshot.SnapshotHash
+	}, func(c *Coordinator) {
+		worker := c.session.Agents["worker"]
+		worker.Tools = "view"
+		worker.ResultTransport = agent.ResultTransportTool
+		worker.Generation.ContextWindow = 32_768
+		c.session.Agents["coordinator"] = &agent.AgentDef{Name: "coordinator", Role: "coordinator", Generation: worker.Generation}
+		c.session.Scope = WorkspaceScope{Managed: true, ControlRoot: c.session.Workspace, SubjectRoot: c.projectDir}
+		c.coreTools = []fantasy.AgentTool{tools.NewViewTool(tools.WithArtifactOpener(c.openArtifactRef))}
+	})
+	c.providerBoundaryStart = func(context.Context, string) error { return nil }
+	c.delegatedTasks = make(map[string]int)
+	store, err := NewFileArtifactStore(c.session.Workspace, c.projectDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err := store.Put(t.Context(), PutArtifactRequest{
+		Kind: "source", Path: "source.txt", Content: []byte(page),
+		RunID: c.executionRunID, TaskID: producer.ID, Attempt: 1, Agent: producer.Agent,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared := &TaskResult{TaskID: producer.ID, Attempt: 1, Agent: producer.Agent, Status: TaskResultStatusSuccess,
+		Summary: "prepared the assigned page", Source: "runtime", Artifacts: []ArtifactRef{source.ArtifactRef}}
+	if err := c.taskTracker.TodoList().SetTypedResult(producer.ID, prepared); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.setAttemptReceipt(producer.ID, &receipt); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.CommitTaskTransition(t.Context(), producer.ID, TaskInProgress, TaskDone, "prepared", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	manifest := WorksetManifest{SchemaVersion: WorksetSchemaVersion, Items: []WorksetItem{{
+		Key: "one", Bindings: map[string]string{"name": "one"}, Inputs: []ArtifactRef{source.ArtifactRef},
+		RequiredReads: []tools.ArtifactReadCoverage{{
+			ArtifactID: source.ID, SHA256: source.SHA256, ByteSize: source.ByteSize,
+			Ranges: []tools.ArtifactByteRange{{Start: 0, End: source.ByteSize}},
+		}},
+	}}}
+	data, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeWorksetManifest(t, c.session.Workspace, string(data))
+	view := c.coreTools[0]
+	input := fmt.Sprintf(`{"artifact_ref":%q,"byte_offset":0}`, source.ID)
+	resultInput := `{"status":"success","summary":"Reviewed the complete source page"}`
+	reads := 0
+	worker := scriptWorker(scriptedTurn{stream: func(ctx context.Context, call fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
+		model := contextWindowTestModel{modelID: "ollama/test"}
+		ctx, _, err := call.PrepareStep(ctx, fantasy.PrepareStepFunctionOptions{
+			Model: model, Messages: []fantasy.Message{fantasy.NewUserMessage("Read the assigned source page.")},
+		})
+		if err != nil {
+			return nil, err
+		}
+		taskID, _ := ctx.Value(todoIDKey{}).(string)
+		submit := &submitResultTool{coordinator: c, todoID: taskID}
+		gated := c.gatePolicyTools([]fantasy.AgentTool{submit, view})
+		premature := submitResultCall("shared", resultInput)
+		read := fantasy.ToolCallContent{ToolCallID: "shared", ToolName: view.Info().Name, Input: input}
+		assistant := fantasy.Message{Role: fantasy.MessageRoleAssistant}
+		tool := fantasy.Message{Role: fantasy.MessageRoleTool}
+		var contents fantasy.ResponseContent
+		for _, tc := range []fantasy.ToolCallContent{premature, read} {
+			if err := call.OnToolCall(tc); err != nil {
+				return nil, err
+			}
+			assistant.Content = append(assistant.Content, fantasy.ToolCallPart{
+				ToolCallID: tc.ToolCallID, ToolName: tc.ToolName, Input: tc.Input,
+			})
+			contents = append(contents, tc)
+		}
+		for i, tc := range []fantasy.ToolCallContent{premature, read} {
+			response, err := gated[i].Run(ctx, fantasy.ToolCall{ID: tc.ToolCallID, Name: tc.ToolName, Input: tc.Input})
+			if err != nil || response.IsError != (i == 0) || response.StopTurn {
+				return nil, fmt.Errorf("tool %s response = %#v, error = %v", tc.ToolName, response, err)
+			}
+			result := submitResultOutcome(tc.ToolCallID, response.Content)
+			result.ToolName = tc.ToolName
+			if i == 1 {
+				reads++
+				result.Result = fantasy.ToolResultOutputContentText{Text: response.Content}
+			}
+			if err := call.OnToolResult(result); err != nil {
+				return nil, err
+			}
+			contents = append(contents, result)
+			tool.Content = append(tool.Content, fantasy.ToolResultPart{
+				ToolCallID: tc.ToolCallID, Output: result.Result,
+			})
+		}
+		messages := []fantasy.Message{fantasy.NewUserMessage("Read the assigned source page."), assistant, tool}
+		_, _, err = call.PrepareStep(ctx, fantasy.PrepareStepFunctionOptions{
+			Model: model, Messages: messages, StepNumber: 1,
+			Steps: []fantasy.StepResult{{Messages: messages[1:], Response: fantasy.Response{Content: contents}}},
+		})
+		var pairing *toolPairingError
+		if !errors.As(err, &pairing) || pairing.Reason != "duplicate_call_id" || pairing.PriorResult {
+			return nil, fmt.Errorf("duplicate active ID admitted to provider: %v", err)
+		}
+		// Fantasy returns no result when preparing the next step fails.
+		return nil, err
+	}})
+	repair := scriptWorker(scriptedTurn{stream: func(ctx context.Context, call fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
+		if !strings.Contains(call.Prompt, page) {
+			return nil, errors.New("repair did not receive the authenticated source page")
+		}
+		tc := submitResultCall("repair-submit", resultInput)
+		if err := call.OnToolCall(tc); err != nil {
+			return nil, err
+		}
+		taskID, _ := ctx.Value(todoIDKey{}).(string)
+		submit := &submitResultTool{coordinator: c, todoID: taskID}
+		response, err := submit.Run(ctx, fantasy.ToolCall{ID: tc.ToolCallID, Name: tc.ToolName, Input: tc.Input})
+		if err != nil || response.IsError {
+			return nil, fmt.Errorf("repair submission = %#v, error = %v", response, err)
+		}
+		result := submitResultOutcome(tc.ToolCallID, "")
+		if err := call.OnToolResult(result); err != nil {
+			return nil, err
+		}
+		return &fantasy.AgentResult{Steps: []fantasy.StepResult{{Response: fantasy.Response{Content: fantasy.ResponseContent{tc, result}}}}}, nil
+	}})
+	c.workerAgentOverride = worker
+	c.repairAgentOverride = repair
+	modelSpecs := map[string]ModelContextSpec{
+		"test":        GlobalModelSpecRegistry().GetSpec("test"),
+		"ollama/test": GlobalModelSpecRegistry().GetSpec("ollama/test"),
+	}
+	_, err = c.ExecuteTasks(withTestProtocolRepairInvocationContext(t.Context()), []TaskDef{{
+		ID: "reviews", Agent: "worker", Model: "ollama/test", SideEffect: SideEffectNone,
+		Execution: ExecutionContract{RequiresResult: true, SubmitAfterRequiredReads: true},
+		FanOut:    &FanOutSpec{Source: "manifest.json", GoalTemplate: "Review {name}"},
+	}})
+	items := c.taskTracker.TodoList().Items()
+	if len(items) != 2 {
+		t.Fatalf("expected the producer and one worker, got %d tasks: %v", len(items), err)
+	}
+	final := items[1]
+	if err != nil || final.Status != TaskDone || final.TypedResult == nil || final.TypedResult.Status != TaskResultStatusSuccess ||
+		worker.Calls() != 1 || repair.Calls() != 1 || reads != 1 {
+		t.Fatalf("status=%s detail=%s result=%+v worker=%d repair=%d reads=%d error=%v", final.Status, final.Detail, final.TypedResult, worker.Calls(), repair.Calls(), reads, err)
+	}
+	for id, initial := range modelSpecs {
+		if current := GlobalModelSpecRegistry().GetSpec(id); current != initial {
+			t.Errorf("local history rejection changed %q model context from %+v to %+v", id, initial, current)
+		}
+	}
+}
+
+func TestRequiredArtifactReadHandoffRestoresOriginalLease(t *testing.T) {
+	c, item, ctx, receipt, view := requiredReadTaskFixture(t, "complete document", false, func(spec *TodoSpec) {
+		spec.Execution.SubmitAfterRequiredReads = true
+	})
+	deliverRequiredRead(t, c, ctx, view, "original-read", `{"artifact_ref":"`+item.WorksetBinding.Inputs[0].ID+`"}`)
+	work, err := submitResultRuntimeIdentityFromContext(ctx, c, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt.ResultWorkDispatchID, receipt.ResultWorkOccurrenceRevision = work.DispatchID, work.OccurrenceRevision
+	if err := c.setAttemptReceipt(item.ID, &receipt); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.commitTaskTransitionFromCurrent(ctx, item.ID, TaskProtocolIncomplete, "missing submission", "complete work report", nil); err != nil {
+		t.Fatal(err)
+	}
+	events, err := c.EventJournal().ReadEvents(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayed := ReduceToTodoList(events)
+	if len(replayed) != 1 {
+		t.Fatalf("replayed %d tasks", len(replayed))
+	}
+	evidence, err := c.restoreProtocolRepairToolEvidence(ctx, replayed[0])
+	if err != nil || evidence == nil {
+		t.Fatalf("restore sealed transcript: %v", err)
+	}
+	c.setCurrentTaskAttempt(item.ID, 1)
+	lease, ok := c.activeTaskResultOccurrence(item.ID)
+	if !ok || lease.DispatchID == work.DispatchID {
+		t.Fatal("repair did not acquire a fresh lease")
+	}
+	repair := withProtocolRepairToolEvidence(withSubmitResultRuntimeIdentity(ctx, lease), evidence)
+	repair = context.WithValue(repair, protocolRepairExecutionKey{}, true)
+	response, err := (&submitResultTool{coordinator: c, todoID: item.ID}).Run(repair, fantasy.ToolCall{ID: "repair-submit", Name: submitResultToolName, Input: `{"status":"success","summary":"Complete document reviewed"}`})
+	if err != nil || response.IsError {
+		t.Fatalf("result-only submission: %s, %v", response.Content, err)
 	}
 }

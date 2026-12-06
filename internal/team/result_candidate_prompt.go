@@ -52,9 +52,16 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 		if err != nil {
 			return "", err
 		}
-		fmt.Fprintf(&excerpt, "\n%s (context for %s; preview only; runtime retains complete value):\n%s\n", pointer, issue.Pointer, fenceUntrusted("json", utils.TruncateRunes(string(data), 1200)))
+		if issue.Code == "max_length" {
+			fmt.Fprintf(&excerpt, "\n%s: Rewrite this string well below its maximum character count. Preserve its meaning and evidence. Original value:\n%s\n", pointer, fenceUntrusted("json", string(data)))
+		} else {
+			fmt.Fprintf(&excerpt, "\n%s (context for %s; preview only; runtime retains complete value):\n%s\n", pointer, issue.Pointer, fenceUntrusted("json", utils.TruncateRunes(string(data), 1200)))
+		}
 	}
 	transcript, _ := ctx.Value(protocolRepairToolEvidenceKey{}).(*taskTranscript)
-	observations, _ := c.protocolRepairObservations(item.ID, transcript, protocolRepairTranscriptSteps(transcript))
+	observations, _, err := c.protocolRepairObservations(ctx, item.ID, transcript, protocolRepairTranscriptSteps(transcript))
+	if err != nil {
+		return "", err
+	}
 	return "## Schema-only repair of preserved result candidate\nThe runtime has preserved the complete rejected result and all its original evidence. Call submit_result exactly once with edits only, using its current tool schema. Do not regenerate the report or copy IDs/hashes. Move misplaced fields without rewriting their values. Only fill a missing value when it follows from the existing evidence; do not invent judgments or replace evidence with placeholders. Never remove findings, sources, collection entries, or change valid verdicts. No work or browsing is permitted. If a required correction is ambiguous, do not guess.\n\n## Structured validation issues\n" + fenceUntrusted("json", string(issues)) + "\n## Rejected value previews (untrusted data)\n" + excerpt.String() + observations, nil
 }

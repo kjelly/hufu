@@ -204,15 +204,16 @@ type TraceRef struct {
 }
 
 type TraceEntry struct {
-	StructuredStep     *team.StructuredStepMetadata `json:"structured_step,omitempty"`
-	Ref                TraceRef                     `json:"ref"`
-	Kind               string                       `json:"kind"`
-	AnchorEventID      string                       `json:"anchor_event_id,omitempty"`
-	AnchorEventOrdinal int64                        `json:"anchor_event_ordinal,omitzero"`
-	Timestamp          string                       `json:"timestamp,omitempty"`
-	Status             string                       `json:"status,omitempty"`
-	ReasonCode         string                       `json:"reason_code,omitempty"`
-	Refs               []string                     `json:"refs,omitempty"`
+	StructuredStep     *team.StructuredStepMetadata       `json:"structured_step,omitempty"`
+	ProviderInvocation *team.ProviderInvocationSettlement `json:"provider_invocation,omitempty"`
+	Ref                TraceRef                           `json:"ref"`
+	Kind               string                             `json:"kind"`
+	AnchorEventID      string                             `json:"anchor_event_id,omitempty"`
+	AnchorEventOrdinal int64                              `json:"anchor_event_ordinal,omitzero"`
+	Timestamp          string                             `json:"timestamp,omitempty"`
+	Status             string                             `json:"status,omitempty"`
+	ReasonCode         string                             `json:"reason_code,omitempty"`
+	Refs               []string                           `json:"refs,omitempty"`
 }
 
 type Diagnostic struct {

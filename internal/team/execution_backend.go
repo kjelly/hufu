@@ -127,7 +127,7 @@ func (b *LLMExecutionBackend) LanguageModel(ctx context.Context, target executio
 	if err != nil {
 		return nil, err
 	}
-	return provider.LanguageModel(ctx, target.Model)
+	return provider.LanguageModel(ctx, llmExecutionModelID(target))
 }
 
 func (b *LLMExecutionBackend) ListModelNames(ctx context.Context, target execution.ExecutionTarget) ([]string, error) {
@@ -157,7 +157,7 @@ func (b *LLMExecutionBackend) AgentProvider(ctx context.Context, target executio
 	if err := b.admit(); err != nil {
 		return nil, fmt.Errorf("admit execution policy before provider access: %w", err)
 	}
-	return b.manager.GetProvider(b.providerModelID(target)), nil
+	return b.manager.GetProvider(llmExecutionModelID(target)), nil
 }
 
 func (b *LLMExecutionBackend) RunAttempt(ctx context.Context, request AttemptRequest) (AttemptResult, error) {
@@ -170,7 +170,7 @@ func (b *LLMExecutionBackend) RunAttempt(ctx context.Context, request AttemptReq
 	if err := b.admit(); err != nil {
 		return AttemptResult{}, fmt.Errorf("admit execution policy before LLM attempt: %w", err)
 	}
-	request.ModelID = b.providerModelID(request.ExecutionTarget)
+	request.ModelID = llmExecutionModelID(request.ExecutionTarget)
 	return b.runner.RunAttempt(ctx, request)
 }
 
@@ -181,11 +181,13 @@ func (b *LLMExecutionBackend) admit() error {
 	return b.admitExecution()
 }
 
-func (b *LLMExecutionBackend) providerModelID(target execution.ExecutionTarget) string {
-	if execution.IsOllamaBackend(target.Backend) {
+// Preserve the legacy spelling of simple Ollama IDs. A namespaced Ollama
+// model needs its backend prefix so routing and the SDK strip only that prefix.
+func llmExecutionModelID(target execution.ExecutionTarget) string {
+	if execution.IsOllamaBackend(target.Backend) && !strings.Contains(target.Model, "/") {
 		return target.Model
 	}
-	return b.name + "/" + target.Model
+	return target.String()
 }
 
 // AgentExecutionBackend adapts an existing external SubagentProvider without
