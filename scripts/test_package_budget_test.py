@@ -36,7 +36,7 @@ class PackageBudgetTests(unittest.TestCase):
         self.assertIn('TEST_SHARD_COUNT: ${{ matrix.shard-count }}', test_job)
         self.assertIn('name: short-${{ matrix.partition }}', test_job)
         self.assertIn('.cache/go-race-${{ matrix.partition }}', test_job)
-        self.assertIn('-shard-count "$TEST_SHARD_COUNT" -list > work/ci-tests/shard-inventory.json', test_job)
+        self.assertIn('-shard-count "$TEST_SHARD_COUNT" -list > work/ci-tests/assigned-inventory.json', test_job)
         self.assertIn('-layer short -scope "$TEST_SCOPE" -shard-index "$TEST_SHARD_INDEX" -shard-count "$TEST_SHARD_COUNT" -- -race -json -timeout "$PACKAGE_TIMEOUT"', test_job)
         self.assertIn('shard-index: [0, 1, 2, review-scale]', integration)
         self.assertIn('TEST_SHARD_INDEX: ${{ matrix.shard-index }}', integration)
@@ -57,6 +57,21 @@ class PackageBudgetTests(unittest.TestCase):
         cgo_free = workflow.split('\n  cgo-free:\n', 1)[1].split('\n  eval-core:\n', 1)[0]
         self.assertIn('CGO_ENABLED=0 go test -timeout 30m ./... ./.agent-teams/hufu-dev/diagnostic-pilot/...', cgo_free)
         self.assertIn('needs: [lint, vet, test, integration, build, cgo-free, docs, eval-core, contracts]', workflow)
+
+    def test_review_parts_has_one_short_race_owner(self):
+        workflow = (SCRIPT.parents[1] / '.github/workflows/ci.yml').read_text()
+        job = workflow.split('\n  test:\n', 1)[1].split('\n  integration:\n', 1)[0]
+        self.assertIn(
+            'scope: team-review-parts\n            package-timeout: 30m\n'
+            '            job-timeout: 40\n            partition: team-review-parts',
+            job,
+        )
+        self.assertIn('REVIEW_PARTS_TEST: TestHufuPRReviewsBoundedPartsForEveryModel', job)
+        self.assertIn('review_filter="^${REVIEW_PARTS_TEST}$"', job)
+        self.assertIn('args=(-skip "$review_filter")', job)
+        self.assertIn('go test -p 2 -count=1 -short -race -json -timeout "$PACKAGE_TIMEOUT" -run "$review_filter" ./internal/team', job)
+        self.assertIn('.short -= [$test]', job)
+        self.assertIn('events("run") == $expected and events("pass") == $expected', job)
 
     def test_package_elapsed_not_sum_of_test_or_command_elapsed(self):
         events = [
