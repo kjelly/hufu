@@ -326,3 +326,44 @@ func TestSubmissionRepairEvidenceScope(t *testing.T) {
 		})
 	}
 }
+
+func TestRequiredArtifactReadHandoffRestoresOriginalLease(t *testing.T) {
+	c, item, ctx, receipt, view := requiredReadTaskFixture(t, "complete document", false, func(spec *TodoSpec) {
+		spec.Execution.SubmitAfterRequiredReads = true
+	})
+	deliverRequiredRead(t, c, ctx, view, "original-read", `{"artifact_ref":"`+item.WorksetBinding.Inputs[0].ID+`"}`)
+	work, err := submitResultRuntimeIdentityFromContext(ctx, c, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt.ResultWorkDispatchID, receipt.ResultWorkOccurrenceRevision = work.DispatchID, work.OccurrenceRevision
+	if err := c.setAttemptReceipt(item.ID, &receipt); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.commitTaskTransitionFromCurrent(ctx, item.ID, TaskProtocolIncomplete, "missing submission", "complete work report", nil); err != nil {
+		t.Fatal(err)
+	}
+	events, err := c.EventJournal().ReadEvents(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayed := ReduceToTodoList(events)
+	if len(replayed) != 1 {
+		t.Fatalf("replayed %d tasks", len(replayed))
+	}
+	evidence, err := c.restoreProtocolRepairToolEvidence(ctx, replayed[0])
+	if err != nil || evidence == nil {
+		t.Fatalf("restore sealed transcript: %v", err)
+	}
+	c.setCurrentTaskAttempt(item.ID, 1)
+	lease, ok := c.activeTaskResultOccurrence(item.ID)
+	if !ok || lease.DispatchID == work.DispatchID {
+		t.Fatal("repair did not acquire a fresh lease")
+	}
+	repair := withProtocolRepairToolEvidence(withSubmitResultRuntimeIdentity(ctx, lease), evidence)
+	repair = context.WithValue(repair, protocolRepairExecutionKey{}, true)
+	response, err := (&submitResultTool{coordinator: c, todoID: item.ID}).Run(repair, fantasy.ToolCall{ID: "repair-submit", Name: submitResultToolName, Input: `{"status":"success","summary":"Complete document reviewed"}`})
+	if err != nil || response.IsError {
+		t.Fatalf("result-only submission: %s, %v", response.Content, err)
+	}
+}

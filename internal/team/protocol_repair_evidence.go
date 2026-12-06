@@ -160,7 +160,9 @@ func lastRejectedSubmitResult(steps []fantasy.StepResult) (input, rejection stri
 				continue
 			}
 			submitted, tracked := inputs[result.ToolCallID]
-			if !tracked || submissionFailureMetadata(result.ClientMetadata) == ignoredSiblingSubmission {
+			delete(inputs, result.ToolCallID)
+			reason := submissionFailureMetadata(result.ClientMetadata)
+			if !tracked || result.ToolName != submitResultToolName || reason == ignoredSiblingSubmission || reason == submissionNeedsArtifactRead {
 				continue
 			}
 			text, isError := toolResultOutputText(result.Result)

@@ -313,6 +313,17 @@ func (t *policyGatedTool) Run(ctx context.Context, call fantasy.ToolCall) (respo
 		})
 		return fantasy.NewTextErrorResponse(denial), nil
 	}
+	if complete, scoped := ctx.Value(requiredReadsCompleteKey{}).(bool); scoped && !complete && t.Info().Name == submitResultToolName {
+		tools.ReportToolExecutionDisposition(ctx, tools.ToolExecutionDisposition{Kind: string(ToolExecutionPolicyDenied), ReasonCode: "required_reads_pending", ToolName: t.Info().Name, ToolCallID: call.ID, Executed: false})
+		return fantasy.WithResponseMetadata(fantasy.NewTextErrorResponse("required_reads_pending: finish reading the assigned pages before submitting on the next turn"), resultSubmissionFailure{Version: 1, Reason: submissionNeedsArtifactRead}), nil
+	} else if complete && t.Info().Name != submitResultToolName {
+		tools.ReportToolExecutionDisposition(ctx, tools.ToolExecutionDisposition{
+			Kind: string(ToolExecutionPolicyDenied), ReasonCode: "required_reads_complete", ToolName: t.Info().Name, ToolCallID: call.ID, Executed: false,
+		})
+		response := fantasy.NewTextErrorResponse("required_reads_complete: submit the result using the delivered evidence")
+		response.StopTurn = true
+		return response, nil
+	}
 	if terminalOnly, _ := ctx.Value(workerStepBudgetTerminalOnlyKey{}).(bool); terminalOnly && t.Info().Name != submitResultToolName {
 		tools.ReportToolExecutionDisposition(ctx, tools.ToolExecutionDisposition{
 			Kind:       string(ToolExecutionBudgetExceeded),
@@ -511,7 +522,7 @@ func (t *policyGatedTool) Run(ctx context.Context, call fantasy.ToolCall) (respo
 		if captureErr == nil && !response.IsError {
 			// Decision admission may withhold the entire response. Only delivered
 			// source bytes earn coverage; appended runtime guidance adds no bytes.
-			captureErr = t.coordinator.captureRequiredArtifactRead(ctx, t.inner, call, sourceResponse)
+			captureErr = t.coordinator.captureRequiredArtifactRead(ctx, t.inner, call, sourceResponse, strings.TrimPrefix(response.Content, sourceResponse.Content))
 		}
 		if captureErr != nil {
 			// The read ran, but its result must not escape without the required

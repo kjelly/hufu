@@ -486,6 +486,7 @@ func testHufuPRDualReview(t *testing.T, tc dualReviewCase) {
 			task := &session.ContractTasks[i]
 			if task.ID == "analyze-pr" {
 				task.ResultContractSpec.Schema = "schemas/pr-report-v1.json"
+				task.Execution.SubmitAfterRequiredReads = false
 				task.VerifySpec.TaskResultAssertions = append(task.VerifySpec.TaskResultAssertions, TaskResultAssertion{
 					Pointer: "/structured_payload/value/report_status", Op: "equals", Value: "delivered",
 				})

@@ -57,7 +57,14 @@ func (s directNormalizationSubmission) evidenceIdentity() submitResultRuntimeIde
 }
 
 func normalizationWorkEvidenceIdentity(item *TodoItem) (submitResultRuntimeIdentity, bool) {
-	if item == nil || item.ResultContract == nil || item.ResultContract.Normalizer == "" || item.ExecutionReceipt == nil {
+	if item == nil || item.ResultContract == nil || item.ResultContract.Normalizer == "" {
+		return submitResultRuntimeIdentity{}, false
+	}
+	return receiptWorkEvidenceIdentity(item)
+}
+
+func receiptWorkEvidenceIdentity(item *TodoItem) (submitResultRuntimeIdentity, bool) {
+	if item == nil || item.ExecutionReceipt == nil {
 		return submitResultRuntimeIdentity{}, false
 	}
 	receipt := item.ExecutionReceipt
@@ -75,7 +82,15 @@ func (c *Coordinator) originalNormalizationEvidence(ctx context.Context, taskID 
 		return recovery.submission.evidenceIdentity(), true, nil
 	}
 	if protocolRepairExecution(ctx) {
-		source, ok := normalizationWorkEvidenceIdentity(c.todoItemByID(taskID))
+		item := c.todoItemByID(taskID)
+		if item != nil && item.Execution.SubmitAfterRequiredReads {
+			source, ok := receiptWorkEvidenceIdentity(item)
+			if !ok {
+				return source, false, errTaskResultStale
+			}
+			return source, true, nil
+		}
+		source, ok := normalizationWorkEvidenceIdentity(item)
 		return source, ok, nil
 	}
 	return submitResultRuntimeIdentity{}, false, nil

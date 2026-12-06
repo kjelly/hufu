@@ -197,6 +197,7 @@ contracts:
     execution:
       requires-result: true
       requires-grounded-result: true
+      submit-after-required-reads: true
       forbid-artifacts: true
     verify-spec:
       type: task_result_assert

@@ -57,9 +57,10 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 			return
 		}
 		var request struct {
-			Model    string         `json:"model"`
-			Messages jsontext.Value `json:"messages"`
-			Tools    []struct {
+			ToolChoice jsontext.Value `json:"tool_choice"`
+			Model      string         `json:"model"`
+			Messages   jsontext.Value `json:"messages"`
+			Tools      []struct {
 				Function struct {
 					Name       string `json:"name"`
 					Parameters struct {
@@ -85,23 +86,56 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 		requests[request.Model]++
 		turn := requests[request.Model]
 		requestsMu.Unlock()
+		if turn >= 3 && (len(request.Tools) != 1 || request.Tools[0].Function.Name != submitResultToolName) {
+			t.Errorf("turn %d after complete coverage advertised tools %v", turn, request.Tools)
+		}
+		if turn >= 3 {
+			var choice struct {
+				Function struct {
+					Name string `json:"name"`
+				} `json:"function"`
+			}
+			if err := json.Unmarshal(request.ToolChoice, &choice); err != nil || choice.Function.Name != submitResultToolName {
+				t.Errorf("post-coverage tool choice = %s", request.ToolChoice)
+			}
+		}
 		switch turn {
-		case 1:
+		case 1, 2:
 			var info fantasy.ToolInfo
 			for _, tool := range request.Tools {
 				if tool.Function.Name == submitResultToolName {
 					info = fantasy.ToolInfo{Name: tool.Function.Name, Parameters: tool.Function.Parameters.Properties, Required: tool.Function.Parameters.Required}
 				}
 			}
-			assertPRReviewerPrompt(t, request.Messages, info)
+			if turn == 1 {
+				assertPRReviewerPrompt(t, request.Messages, info)
+			}
+			viewerAvailable := false
+			for _, tool := range request.Tools {
+				viewerAvailable = viewerAvailable || tool.Function.Name == "view_artifact"
+			}
+			if !viewerAvailable {
+				t.Error("missing viewer before required byte coverage")
+			}
 			for _, item := range coordinator.Load().taskTracker.TodoList().Items() {
 				if item.WorksetBinding != nil && len(item.WorksetBinding.Inputs) > 0 {
-					args := fmt.Sprintf(`{"artifact_ref":%q,"byte_offset":0,"byte_limit":16384}`, item.WorksetBinding.Inputs[0].ID)
-					writePRCoordinatorTool(t, w, request.Model, "view_artifact", args, int64(turn))
+					offset, limit := 0, 64
+					if turn == 2 {
+						offset, limit = 64, 16384
+					}
+					args := fmt.Sprintf(`{"artifact_ref":%q,"byte_offset":%d,"byte_limit":%d}`, item.WorksetBinding.Inputs[0].ID, offset, limit)
+					if turn == 2 && repairStatus && request.Model == models[0] {
+						writeNativeRepairStream(t, w, map[string]any{"role": "assistant", "tool_calls": []any{
+							map[string]any{"index": 0, "type": "function", "id": "review-call-2", "function": map[string]any{"name": "view_artifact", "arguments": args}},
+							map[string]any{"index": 1, "type": "function", "id": "premature", "function": map[string]any{"name": submitResultToolName, "arguments": reviewerSubmission(t, TaskResultStatusSuccess, []string{})}},
+						}}, "tool_calls", request.Model)
+					} else {
+						writePRCoordinatorTool(t, w, request.Model, "view_artifact", args, int64(turn))
+					}
 					return
 				}
 			}
-		case 2:
+		case 3:
 			if !strings.Contains(string(request.Messages), "review-call-1") {
 				t.Error("the submission turn did not retain the artifact read")
 			}
@@ -113,12 +147,30 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 				writePRCoordinatorTool(t, w, request.Model, submitResultToolName, submission, int64(turn))
 				return
 			}
-			writePRCoordinatorTool(t, w, request.Model, submitResultToolName, reviewerSubmission(t, TaskResultStatusSuccess, []string{}), int64(turn))
+			if !repairStatus {
+				writeNativeRepairStream(t, w, map[string]any{"role": "assistant", "content": "Reviewed the delivered evidence."}, "stop", request.Model)
+				return
+			}
+			writePRCoordinatorTool(t, w, request.Model, "view_artifact", `{"byte_offset":"invalid"}`, 2)
 			return
-		case 3:
+		case 4:
 			messages := string(request.Messages)
+			if !repairStatus && request.Model == models[0] {
+				for _, evidence := range []string{"Reviewed the delivered evidence.", "Repair Instructions", "package example", "[end of artifact]"} {
+					if !strings.Contains(messages, evidence) {
+						t.Errorf("handoff after prose lost %q", evidence)
+					}
+				}
+			}
 			if request.Model != models[1] {
-				t.Error("unexpected correction for primary reviewer")
+				if repairStatus && strings.Contains(messages, "## Last rejected submit_result") {
+					t.Error("repair reused a premature review")
+				}
+				if repairStatus && !strings.Contains(messages, "Repair Instructions") {
+					t.Error("stale inspection did not terminate the work stream for result-only repair")
+				}
+				writePRCoordinatorTool(t, w, request.Model, submitResultToolName, reviewerSubmission(t, TaskResultStatusSuccess, []string{}), int64(turn))
+				return
 			}
 			if repairStatus {
 				for _, want := range append([]string{"/status", TaskResultStatusCompletedWithGaps, "review-call-1", "review-call-2"}, limitations...) {
@@ -159,12 +211,16 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 		t.Fatal(err)
 	}
 	settlements := map[string]int{}
+	observations := map[string]int{}
 	for _, event := range events {
+		if event.Type == string(EventArtifactReadCoverageObserved) {
+			observations[event.TaskID]++
+		}
 		if event.Type != string(EventProviderInvocationSettled) {
 			continue
 		}
 		record, err := decodeProviderInvocationSettlement(event)
-		if err != nil || event.Attempt == 0 || record.FinishReason != fantasy.FinishReasonToolCalls {
+		if err != nil || event.Attempt == 0 || (record.FinishReason != fantasy.FinishReasonToolCalls && record.FinishReason != fantasy.FinishReasonStop) {
 			t.Fatalf("settlement for task %s = %+v, %v (attempt %d)", event.TaskID, record, err, event.Attempt)
 		}
 		settlements[event.TaskID]++
@@ -175,16 +231,23 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 			continue
 		}
 		items++
-		wantCalls, wantStatus := 2, TaskResultStatusSuccess
+		wantCalls, wantStatus := 4, TaskResultStatusSuccess
 		needsRepair := item.WorksetBinding.Bindings["review_model"] == selectors[1]
 		if needsRepair {
-			wantCalls, wantStatus = 3, TaskResultStatusCompletedWithGaps
+			wantCalls, wantStatus = 4, TaskResultStatusCompletedWithGaps
+		}
+		if !needsRepair && (item.ExecutionReceipt == nil || item.ExecutionReceipt.RepairProvenance == nil || !item.ExecutionReceipt.RepairProvenance.Success) {
+			t.Error("missing result-only repair receipt")
+		}
+		if observations[item.ID] != 2 {
+			t.Errorf("task %s produced %d artifact read receipts, want two", item.ID, observations[item.ID])
 		}
 		if item.Status != TaskDone || item.TypedResult == nil || item.TypedResult.Status != wantStatus ||
 			len(item.TypedResult.FilesRead) == 0 || settlements[item.ID] != wantCalls {
 			t.Errorf("task %s did not settle as %s with observed reads in %d calls, status %s, calls %d", item.ID, wantStatus, wantCalls, item.Status, settlements[item.ID])
 			continue
 		}
+
 		if needsRepair {
 			var payload struct {
 				Limitations []string `json:"limitations"`

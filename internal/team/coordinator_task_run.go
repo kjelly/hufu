@@ -1148,6 +1148,9 @@ retryLoop:
 			taskCtx = context.WithValue(taskCtx, attemptBudgetKey{}, attemptTokens)
 			taskCtx = context.WithValue(taskCtx, tools.AgentNameKey, agentName)
 			taskCtx = context.WithValue(taskCtx, workerStepBudgetKey{}, stepBudget)
+			if task.Execution.SubmitAfterRequiredReads {
+				taskCtx = context.WithValue(taskCtx, submitAfterRequiredReadsKey{}, true)
+			}
 			// Read-only teams that explicitly opt into free-text handoffs must
 			// still get a usable final budget step.  Their contract deliberately
 			// has no submit_result tool, so the terminal step below closes every
@@ -1508,7 +1511,7 @@ retryLoop:
 		if rejectedExternalSubmission {
 			repairFailure = externalSubmission.reason
 		}
-		if item := c.todoItemByID(todoID); !runtimeCollection && item != nil && item.ResultContract != nil && item.ResultContract.Normalizer != "" && attemptIdentityOK {
+		if item := c.todoItemByID(todoID); !runtimeCollection && item != nil && (normalizationContract(item) || task.Execution.SubmitAfterRequiredReads) && attemptIdentityOK {
 			receipt.ResultWorkDispatchID = attemptIdentity.DispatchID
 			receipt.ResultWorkOccurrenceRevision = attemptIdentity.OccurrenceRevision
 		}
@@ -1691,6 +1694,17 @@ retryLoop:
 			c.report(c.newEvent("step").withAgent(agentName).withMessage("submit_result validation loop detected; entering result-only protocol repair").withTodoID(todoID))
 		}
 
+		if err == nil && task.Execution.SubmitAfterRequiredReads && c.GetTaskResult(todoID) == nil && !stopsResultSubmission(receipt.WorkSubmissionFailure) {
+			// A submit-only continuation can correct a report only after work
+			// delivered all assigned ranges. Route unfinished reads through
+			// normal execution recovery while the original lease is available.
+			readCtx := withSubmitResultRuntimeIdentity(parentCtx, attemptIdentity)
+			readCtx = withInvocationMetadata(readCtx, invocationMetadataFromRequest(request, contextManifest))
+			if readErr := c.validateRequiredArtifactReadSubmission(readCtx, todoID); readErr != nil {
+				err = withFailureClassOverride(readErr, FailureExecution)
+			}
+		}
+
 		if err == nil {
 			var typedRes *TaskResult
 			c.pendingPlansMu.Lock()
@@ -1758,7 +1772,7 @@ retryLoop:
 						return "", err
 					}
 					budgetExhausted := receipt.StepBudget != nil && receipt.StepBudget.Exhausted
-					safePolicyDenial := !budgetExhausted && attemptDispositions.onlyPolicyDeniedToolCalls(steps) && parentCtx.Err() == nil
+					safePolicyDenial := !task.Execution.SubmitAfterRequiredReads && !budgetExhausted && attemptDispositions.onlyPolicyDeniedToolCalls(steps) && parentCtx.Err() == nil
 					if safePolicyDenial {
 						receipt.HandoffState = ResultHandoffMissingAfterSafeDenial
 						if protocolCapabilityRetryUsed {
@@ -1810,9 +1824,13 @@ retryLoop:
 						c.report(c.newEvent("step").withAgent(agentName).withMessage(protocolErrMsg).withTodoID(todoID))
 
 						{
-							observationEvidence, hasSuccessfulObservation := c.protocolRepairObservations(todoID, transcript, steps)
+							observationEvidence, hasSuccessfulObservation, observationErr := c.protocolRepairObservations(parentCtx, todoID, transcript, steps)
 							repairEvidence := utils.TruncateRunes(output, 12000) + observationEvidence
-							rejectedSubmission := protocolRepairRejectedSubmission(attemptEvidence, steps)
+							rejectionSteps := steps
+							if task.Execution.SubmitAfterRequiredReads {
+								rejectionSteps = protocolRepairTranscriptSteps(transcript)
+							}
+							rejectedSubmission := protocolRepairRejectedSubmission(attemptEvidence, rejectionSteps)
 							repairEvidence += rejectedSubmission
 							// A repair turn can only restate evidence it is given. With
 							// neither output text, a successful observation, nor a submission, a completed_with_gaps
@@ -1842,6 +1860,9 @@ retryLoop:
 							var repairTools ResolvedWorkerTools
 							var repairCallEvidence *toolCallEvidence
 							runRepair := func(prompt, rejected string, correction bool, history []RepairAttemptProvenance) ([]fantasy.StepResult, error) {
+								if observationErr != nil {
+									return nil, observationErr
+								}
 								var repairAg fantasy.Agent
 								workerCtx := withoutCoordinatorRequestPreflight(parentCtx)
 								workerCtx = withInvocationMetadata(workerCtx, invocationMetadataFromRequest(request, contextManifest))
@@ -1961,6 +1982,9 @@ retryLoop:
 							repairSteps, repairErr := runRepair(repairPrompt, rejectedSubmission, receipt.WorkSubmissionFailure == RepairFailureInvalidSchema, nil)
 							repairSuccess := typedRes != nil && isLocalSubmittedResultSource(typedRes.Source) && validateCompletedTaskResult(typedRes) == nil
 							repairDiagnostic := repairValidationError(repairSteps)
+							if observationErr != nil {
+								repairDiagnostic = observationErr.Error()
+							}
 							// §7: classify the repair failure sub-reason so the next-step
 							// disposition is driven by evidence rather than a generic
 							// "protocol failed" message. progress_not_final and
@@ -2962,7 +2986,7 @@ func promoteValidatedReadOnlyHandoff(task TaskDef, todoID, agentName, output str
 	// A grounded task must be completed by a typed submit_result, either the
 	// worker's own or one made in the result-only repair turn. Prose is never
 	// grounded evidence, however well it validates.
-	if task.Execution.RequiresGroundedResult {
+	if task.Execution.RequiresGroundedResult || task.Execution.SubmitAfterRequiredReads {
 		return nil
 	}
 	// Free text can never carry a validated structured payload.
@@ -3801,7 +3825,8 @@ func (c *Coordinator) resumeProtocolIncompleteResult(parentCtx context.Context, 
 		}
 	}
 	restoredSteps := protocolRepairTranscriptSteps(repairEvidence)
-	observationText, hasSuccessfulObservation := c.protocolRepairObservations(item.ID, repairEvidence, restoredSteps)
+	observationText, hasSuccessfulObservation, observationErr := c.protocolRepairObservations(parentCtx, item.ID, repairEvidence, restoredSteps)
+	bindErr = errors.Join(bindErr, observationErr)
 	rejectedSubmission, rejectionErr := c.recoveredNormalizationRejection(parentCtx, item)
 	if rejectionErr != nil {
 		return "", c.settleNormalizedRecoveryRead(item, task, rejectNormalizationRecoveryRead(rejectionErr))
@@ -3913,10 +3938,10 @@ func (c *Coordinator) resumeProtocolIncompleteResult(parentCtx context.Context, 
 	repairCtx = context.WithValue(repairCtx, hooks.TaskDescKey, task.Goal)
 	if task.InvariantVerification != "" {
 		repairCtx = withInvocationMetadata(repairCtx, invariantRepairMetadata)
-	} else if item.ResultContract != nil && item.ResultContract.Normalizer != "" && item.ExecutionReceipt != nil && item.ExecutionReceipt.ResultWorkDispatchID != "" {
+	} else if (normalizationContract(item) || item.Execution.SubmitAfterRequiredReads) && item.ExecutionReceipt != nil && item.ExecutionReceipt.ResultWorkDispatchID != "" {
 		manifest, manifestErr := authoritativeTaskContextManifest(item, item.ExecutionReceipt.Attempt, item.ExecutionReceipt.ModelExecutionID)
 		if manifestErr != nil {
-			return "", fmt.Errorf("restore normalization repair context: %w", manifestErr)
+			return "", fmt.Errorf("restore work evidence for result repair: %w", manifestErr)
 		}
 		repairCtx = withInvocationMetadata(repairCtx, invocationMetadataFromManifest(manifest))
 	}
@@ -4444,6 +4469,8 @@ type toolCallEvidenceKey struct{}
 type workerStepBudgetKey struct{}
 
 type workerStepBudgetTerminalOnlyKey struct{}
+type submitAfterRequiredReadsKey struct{}
+type requiredReadsCompleteKey struct{}
 
 // workerFreeTextFinalizationKey marks the narrow compatibility mode in which
 // a read-only worker is expected to finish in prose rather than submit a typed
@@ -4838,7 +4865,19 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 		})
 	}
 
+	submitAfterReads, _ := ctx.Value(submitAfterRequiredReadsKey{}).(bool)
+	var readHandoffPrepared atomic.Bool
 	stopWhen := append([]fantasy.StopCondition(nil), extraStop...)
+	stopWhen = append(stopWhen, func(steps []fantasy.StepResult) bool {
+		if readHandoffPrepared.Load() && len(steps) > 0 {
+			for _, call := range steps[len(steps)-1].Content.ToolCalls() {
+				if call.ToolName != submitResultToolName {
+					return true
+				}
+			}
+		}
+		return false
+	})
 	stopWhen = append(stopWhen, func([]fantasy.StepResult) bool {
 		// finish seals both successful and failed coordinator outcomes. Stop
 		// before another model turn can reinterpret that terminal tool result.
@@ -4910,7 +4949,12 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 			freeTextFinalization, _ := ctx.Value(workerFreeTextFinalizationKey{}).(bool)
 			stepBudgetCheckpoint := ""
 			var runtimeRequiredMessages []fantasy.Message
+			var readCalls requiredReadCalls
+			if submitAfterReads {
+				readCalls = make(requiredReadCalls)
+			}
 			terminalOnly := false
+			readsComplete := false
 			if hasStepBudget && stepBudget > 0 {
 				remaining := stepBudget - opts.StepNumber
 				// Reserve the same final 20% window used for the checkpoint as a
@@ -4943,7 +4987,11 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 				runtimeRequiredMessages = append(runtimeRequiredMessages, directive)
 			}
 			if collector, _ := ctx.Value(resultCollectionInvocationKey{}).(string); collector == "" {
-				if readErr := c.validateRequiredArtifactReadSubmission(ctx, todoID); readErr != nil {
+				readErr := c.validateRequiredArtifactReadDelivery(ctx, todoID, readCalls)
+				if submitAfterReads {
+					runtimeRequiredMessages = append(requiredReadHistory(opts.Steps, readCalls), runtimeRequiredMessages...)
+				}
+				if readErr != nil {
 					if _, missing := readErr.(*artifactReadCoverageIncomplete); !missing {
 						return ctx, fantasy.PrepareStepResult{}, readErr
 					}
@@ -4951,6 +4999,11 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 					preparedMessages = append(append([]fantasy.Message(nil), preparedMessages...), directive)
 					runtimeRequiredMessages = append(runtimeRequiredMessages, directive)
 					terminalOnly = false
+				} else if submitAfterReads {
+					readsComplete = true
+					directive := fantasy.NewUserMessage("All required artifact ranges have been delivered. Call submit_result with the report supported by that evidence.")
+					preparedMessages = append(append([]fantasy.Message(nil), preparedMessages...), directive)
+					runtimeRequiredMessages = append(runtimeRequiredMessages, directive)
 				}
 			}
 			recoveryMu.Lock()
@@ -4970,6 +5023,10 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 			}
 			preparedMessages = historicalMessages
 			runtimeRequiredMessages = append(runtimeRequiredMessages, historicalProtected...)
+			stepDescriptor := workerDescriptor
+			if readsComplete {
+				stepDescriptor.Tools = filterConcreteToolsByNames(workerDescriptor.Tools, []string{submitResultToolName})
+			}
 			var preflightSystem string
 			var preflightTools []fantasy.AgentTool
 			preflightApplied := false
@@ -4977,7 +5034,7 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 			if contextManager != nil {
 				if activePreflight == nil {
 					attempt, _ := ctx.Value(executionAttemptKey{}).(int)
-					descriptor := workerDescriptor
+					descriptor := stepDescriptor
 					if descriptor.ModelID == "" {
 						descriptor.ModelID = modelID
 					}
@@ -4996,9 +5053,10 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 					admission, admissionErr := c.admitCoordinatorContext(ctx, contextManager, ContextWindowRequest{
 						ModelID: descriptor.ModelID, System: descriptor.System, Tools: descriptor.Tools,
 						Messages: preparedMessages, Prompt: admissionPrompt, Window: descriptor.Window,
-						AdmissionContext:     descriptor.AdmissionContext,
-						ProtectedMessages:    runtimeRequiredMessages,
-						ReservedOutputTokens: descriptor.ReservedOutputTokens, SafetyMarginTokens: descriptor.SafetyMarginTokens,
+						AdmissionContext:       descriptor.AdmissionContext,
+						ProtectedMessages:      runtimeRequiredMessages,
+						PreserveFittingRequest: submitAfterReads,
+						ReservedOutputTokens:   descriptor.ReservedOutputTokens, SafetyMarginTokens: descriptor.SafetyMarginTokens,
 						StepNumber: opts.StepNumber, Owner: descriptor.Owner, Scope: descriptor.Scope,
 					}, "worker", todoID, attempt)
 					if admissionErr != nil {
@@ -5101,7 +5159,7 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 			requestTokens := estimateStepRequestTokens(preparedMessages, admissionPrompt)
 			if nativeWorkerInput(ctx) || agent.MessagesHaveToolMedia(preparedMessages) {
 				var countErr error
-				requestTokens, countErr = nativeWorkerStepTokens(ctx, workerDescriptor, preparedMessages)
+				requestTokens, countErr = nativeWorkerStepTokens(ctx, stepDescriptor, preparedMessages)
 				if countErr != nil {
 					return ctx, fantasy.PrepareStepResult{}, countErr
 				}
@@ -5130,13 +5188,20 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 			llmLogMu.Lock()
 			loggedMsgs, lastReqBytes = llmLogRequest(logWrite, opts, preparedMessages, loggedMsgs)
 			llmLogMu.Unlock()
-			if contextChanged || terminalOnly || stepBudgetCheckpoint != "" || preflightApplied {
+			if submitAfterReads {
+				readHandoffPrepared.Store(readsComplete)
+				ctx = context.WithValue(ctx, requiredReadsCompleteKey{}, readsComplete)
+			}
+			if contextChanged || readsComplete || terminalOnly || stepBudgetCheckpoint != "" || preflightApplied {
 				result := fantasy.PrepareStepResult{Messages: preparedMessages}
 				if preflightApplied {
 					result.System = &preflightSystem
 					result.Tools = preflightTools
 				}
-				if terminalOnly {
+				if readsComplete {
+					result.ActiveTools = []string{submitResultToolName}
+					result.ToolChoice = new(fantasy.SpecificToolChoice(submitResultToolName))
+				} else if terminalOnly {
 					if freeTextFinalization {
 						// An empty active-tool set is intentional: it gives the model a
 						// final text-only turn without advertising a result tool that
@@ -5223,6 +5288,10 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 			loopDetectMu.Lock()
 			pendingToolInputs[tc.ToolCallID] = tc.Input
 			pendingToolStarted[tc.ToolCallID] = time.Now().UTC()
+			if readHandoffPrepared.Load() && tc.ToolName != submitResultToolName {
+				loopDetectMu.Unlock()
+				return nil
+			}
 			inputFingerprint := toolCallInputFingerprint(tc.Input)
 			if lastToolCall != nil && lastToolCall.toolName == tc.ToolName && lastToolCall.inputFingerprint == inputFingerprint {
 				if consecutiveErrCount >= maxRepeatedFailedToolCalls {
@@ -5286,8 +5355,12 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 			llmLogStreamEvent(logWrite, "tool_result", formatToolResultContent(tr))
 			_, isErrResult := fantasy.AsToolResultOutputType[fantasy.ToolResultOutputContentError](tr.Result)
 			var repeatedProtocolErr error
+			submissionFailure := submissionFailureMetadata(tr.ClientMetadata)
+			if submitAfterReads && tr.ToolName == submitResultToolName && !readHandoffPrepared.Load() {
+				submissionFailure = submissionNeedsArtifactRead
+			}
 			if transcript, _ := ctx.Value(taskTranscriptKey{}).(*taskTranscript); transcript != nil {
-				if err := transcript.RecordToolResult(tr.ToolCallID, tr.ToolName, resultPreview, isErrResult); err != nil {
+				if err := transcript.recordToolResult(tr.ToolCallID, tr.ToolName, resultPreview, isErrResult, submissionFailure); err != nil {
 					return err
 				}
 			}
@@ -5322,7 +5395,6 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 				}
 				lastToolCall.recordResult(toolLoopResult(ctx, tr.ToolCallID, tr.ToolName))
 			}
-			submissionFailure := submissionFailureMetadata(tr.ClientMetadata)
 			if tr.ToolName == submitResultToolName && tracked && submissionFailure != ignoredSiblingSubmission && submissionFailure != submissionNeedsArtifactRead {
 				if ev, _ := ctx.Value(toolCallEvidenceKey{}).(*toolCallEvidence); ev != nil {
 					if isErrResult {
@@ -5706,7 +5778,7 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 	// A planning worker that already submitted its plan must stop for review.
 	requiresResult, _ := ctx.Value(taskRequiresResultKey{}).(bool)
 	runtimeResult, _ := ctx.Value(workerRuntimeResultKey{}).(bool)
-	if err == nil && ctx.Err() == nil && result != nil && todoID != "" && requiresResult && c.GetTaskResult(todoID) == nil && !c.planSubmittedFor(todoID) && stalledWithoutToolCall(result.Steps) {
+	if err == nil && ctx.Err() == nil && result != nil && todoID != "" && requiresResult && c.GetTaskResult(todoID) == nil && !c.planSubmittedFor(todoID) && !submitAfterReads && stalledWithoutToolCall(result.Steps) {
 		continuationPrompt := stallContinuationPrompt(result.Steps)
 		stallReason := "model stopped without a tool call or submit_result"
 		if stalledAtOutputLimit(result.Steps) {

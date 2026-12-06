@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"charm.land/fantasy"
+	"github.com/kjelly/hufu/internal/agent"
 	"github.com/kjelly/hufu/internal/execution"
 	"github.com/kjelly/hufu/internal/tools"
 )
@@ -97,6 +98,15 @@ func taskRequiredArtifactReads(task TaskDef) []tools.ArtifactReadCoverage {
 // local built-in view protocol and are rejected before execution instead.
 func (c *Coordinator) validateRequiredArtifactReadExecution(ctx context.Context, task TaskDef, item *TodoItem, resolved ResolvedWorkerTools) error {
 	required := taskRequiredArtifactReads(task)
+	if task.Execution.SubmitAfterRequiredReads {
+		transport, err := c.resultTransportForTaskContext(ctx, c.agentDefByName(task.Agent), task)
+		if err != nil {
+			return err
+		}
+		if len(required) == 0 || !task.Execution.RequiresResult || transport != agent.ResultTransportTool || c.allowsFreeTextWorkerResult(task) || task.PlanFirst {
+			return fmt.Errorf("submit-after-required-reads requires assigned read ranges and a tool result worker")
+		}
+	}
 	if len(required) == 0 {
 		return nil
 	}
@@ -145,6 +155,60 @@ func hasDeclaredArtifactView(grant string, denied []string) bool {
 	return false
 }
 
+// Keep calls and results together in provider order when a final handoff
+// depends on these pages. If they cannot fit, admission fails before send.
+type requiredReadCalls map[string][]string
+
+func (calls requiredReadCalls) consume(id, text string) bool {
+	for i, source := range calls[id] {
+		if text == source || strings.HasPrefix(text, source+"\n[runtime evidence keys:") {
+			calls[id] = slices.Delete(calls[id], i, i+1)
+			return true
+		}
+	}
+	return false
+}
+
+func requiredReadHistory(steps []fantasy.StepResult, calls requiredReadCalls) []fantasy.Message {
+	remaining := make(requiredReadCalls, len(calls))
+	for id, contents := range calls {
+		remaining[id] = slices.Clone(contents)
+	}
+	var protected []fantasy.Message
+	for _, step := range steps {
+		selected := make(map[string]bool)
+		for _, message := range step.Messages {
+			for _, part := range message.Content {
+				if result, ok := fantasy.AsMessagePart[fantasy.ToolResultPart](part); ok {
+					if output, ok := fantasy.AsToolResultOutputType[fantasy.ToolResultOutputContentText](result.Output); ok && remaining.consume(result.ToolCallID, output.Text) {
+						selected[result.ToolCallID] = true
+					}
+				}
+			}
+		}
+		for _, message := range step.Messages {
+			var parts []fantasy.MessagePart
+			for _, part := range message.Content {
+				switch value := part.(type) {
+				case fantasy.ToolCallPart:
+					if selected[value.ToolCallID] {
+						parts = append(parts, part)
+					}
+				case fantasy.ToolResultPart:
+					if selected[value.ToolCallID] {
+						parts = append(parts, part)
+					}
+				}
+			}
+			if len(parts) > 0 {
+				message.Content = parts
+				protected = append(protected, message)
+			}
+		}
+	}
+	return protected
+}
+
 type artifactReadObservation struct {
 	Version            int                          `json:"version"`
 	Scope              string                       `json:"scope"`
@@ -158,6 +222,7 @@ type artifactReadObservation struct {
 }
 
 type artifactReadResponse struct {
+	Guidance string `json:"guidance,omitempty"`
 	Content  string `json:"content"`
 	Metadata string `json:"metadata"`
 }
@@ -189,7 +254,7 @@ func validateArtifactReadObservationEvent(event RunEvent) error {
 
 // Only the central policy gate calls this after an authentic successful view.
 // The serialized response retains its content digest binding for process replay.
-func (c *Coordinator) captureRequiredArtifactRead(ctx context.Context, inner fantasy.AgentTool, call fantasy.ToolCall, response fantasy.ToolResponse) error {
+func (c *Coordinator) captureRequiredArtifactRead(ctx context.Context, inner fantasy.AgentTool, call fantasy.ToolCall, response fantasy.ToolResponse, guidance string) error {
 	if c == nil || response.IsError || !trustedArtifactView(inner) {
 		return nil
 	}
@@ -231,7 +296,7 @@ func (c *Coordinator) captureRequiredArtifactRead(ctx context.Context, inner fan
 		return err
 	}
 	observation := artifactReadObservation{Version: 1, Scope: decisionPrimitiveScope(events, c.activeBranchID(), metadata), ContractSHA256: contractHash, OccurrenceRevision: identity.OccurrenceRevision, DispatchID: identity.DispatchID, ModelExecutionID: metadata.ModelExecutionID, CallID: call.ID, Coverage: coverage}
-	raw, err := json.Marshal(artifactReadResponse{Content: response.Content, Metadata: response.Metadata}, json.Deterministic(true))
+	raw, err := json.Marshal(artifactReadResponse{Content: response.Content, Metadata: response.Metadata, Guidance: guidance}, json.Deterministic(true))
 	if err != nil || len(raw) > maxArtifactReadObservationBytes {
 		return fmt.Errorf("artifact_read_observation_too_large")
 	}
@@ -306,6 +371,10 @@ func missingArtifactByteRanges(required, observed []tools.ArtifactByteRange) []t
 }
 
 func (c *Coordinator) validateRequiredArtifactReadSubmission(ctx context.Context, taskID string) error {
+	return c.validateRequiredArtifactReadDelivery(ctx, taskID, nil)
+}
+
+func (c *Coordinator) validateRequiredArtifactReadDelivery(ctx context.Context, taskID string, calls requiredReadCalls) error {
 	if c == nil {
 		return nil
 	}
@@ -345,7 +414,7 @@ func (c *Coordinator) validateRequiredArtifactReadSubmission(ctx context.Context
 			}
 		}
 	}
-	observed, err := c.observedRequiredArtifactReads(ctx, binding, identity, metadata, workRevision, workDispatch)
+	observed, err := c.observedRequiredArtifactReads(ctx, binding, identity, metadata, workRevision, workDispatch, calls)
 	if err != nil {
 		return err
 	}
@@ -367,7 +436,21 @@ func (c *Coordinator) validateRequiredArtifactReadSubmission(ctx context.Context
 }
 
 // Revalidate the durable response binding; replay never infers delivery from a scan.
-func (c *Coordinator) observedRequiredArtifactReads(ctx context.Context, binding *WorksetBinding, identity submitResultRuntimeIdentity, metadata InvocationMetadata, workRevision int, workDispatch string) (map[string][]tools.ArtifactByteRange, error) {
+func requiredReadContributes(want, read tools.ArtifactReadCoverage, previous []tools.ArtifactByteRange) bool {
+	if read.ByteSize == 0 {
+		return previous == nil
+	}
+	for _, missing := range missingArtifactByteRanges(want.Ranges, previous) {
+		for _, delivered := range read.Ranges {
+			if delivered.Start < missing.End && missing.Start < delivered.End {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (c *Coordinator) observedRequiredArtifactReads(ctx context.Context, binding *WorksetBinding, identity submitResultRuntimeIdentity, metadata InvocationMetadata, workRevision int, workDispatch string, calls requiredReadCalls) (map[string][]tools.ArtifactByteRange, error) {
 	events, err := c.readActiveLineageEvents(ctx)
 	if err != nil {
 		return nil, err
@@ -420,15 +503,22 @@ func (c *Coordinator) observedRequiredArtifactReads(ctx context.Context, binding
 		if err != nil || actualHash != declaredHash || len(actual) == 0 {
 			return nil, fmt.Errorf("artifact_read_observation_invalid: delivered coverage differs")
 		}
+		contributed := false
 		for _, read := range actual {
 			for _, want := range binding.RequiredReads {
 				if read.ArtifactID == want.ArtifactID && read.SHA256 == want.SHA256 && read.ByteSize == want.ByteSize {
+					if calls != nil && requiredReadContributes(want, read, observed[want.ArtifactID]) {
+						contributed = true
+					}
 					if _, exists := observed[want.ArtifactID]; !exists {
 						observed[want.ArtifactID] = []tools.ArtifactByteRange{}
 					}
 					observed[want.ArtifactID] = append(observed[want.ArtifactID], read.Ranges...)
 				}
 			}
+		}
+		if contributed {
+			calls[observation.CallID] = append(calls[observation.CallID], delivered.Content+delivered.Guidance)
 		}
 	}
 	return observed, nil

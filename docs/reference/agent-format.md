@@ -477,6 +477,8 @@ identity 與半開 byte ranges `[start,end)` 定義必須交付給 worker 的內
 成功讀取。Runtime 將宣告複製至 durable `WorksetBinding`，納入原 workset 收據與
 occurrence 的完整性驗證。未宣告的既有任務維持原契約。
 
+使用工具交件的 worker 可以在靜態任務設定 `execution.submit-after-required-reads: true`。當本次任務的收據涵蓋所有指定範圍，下一輪只開放 `submit_result`，格式修正也沿用已交付的證據。適用於讀完指定材料就能交件的任務。
+
 只有授權的 built-in `view` 成功回傳內容才計入覆蓋；連續讀取與重疊區間取聯集，
 搜尋只計實際回傳片段，不計內部掃描範圍。失敗、未交付、內容或 artifact identity
 不符的回應不算已讀。Local worker 以外或無原生 `view`／durable journal 的執行
