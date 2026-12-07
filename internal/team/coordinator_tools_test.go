@@ -181,7 +181,7 @@ func TestTerminalUnresolvedWorkerResponseStopsCoordinatorToolTurn(t *testing.T) 
 	if !coord.terminalUnresolvedRun() {
 		t.Fatal("blocked worker in wrap-up must be terminal")
 	}
-	response := terminalUnresolvedWorkerResponse(coord)
+	response := terminalUnresolvedWorkerResponse(t.Context(), coord)
 	if !response.IsError || !strings.Contains(response.Content, "non-replayable checkpoint") {
 		t.Fatalf("terminal worker response = %#v, want error containing failed task", response)
 	}

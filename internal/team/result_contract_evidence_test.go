@@ -345,12 +345,15 @@ func TestContractFinalReportIndexesPersistedNumbers(t *testing.T) {
 
 func TestRenderAcceptedResultReportChecksFrozenIdentity(t *testing.T) {
 	t.Parallel()
-	for _, scenario := range []string{"valid", "schema drift", "tampered payload", "failed result", "no template", "invalid index"} {
+	for _, scenario := range []string{"valid", "schema drift", "tampered payload", "failed result", "no template", "invalid index", "workset section", "former schema now a workset"} {
 		t.Run(scenario, func(t *testing.T) {
 			dir := t.TempDir()
 			schema := `{"type":"object","required":["rows","position"],"properties":{"rows":{"type":"array"},"position":{"type":"integer"}},"x-hufu-final-report":"{{index .rows .position}}"}`
+			workset := strings.TrimSuffix(schema, "}") + `,"x-hufu-final-report-workset":"review"}`
 			if scenario == "no template" {
 				schema = `{"type":"object"}`
+			} else if scenario == "workset section" {
+				schema = workset
 			}
 			writeResultContractSchema(t, dir, "result.json", schema)
 			compiled, err := compileResultContractSchema(dir, "result.json")
@@ -373,6 +376,8 @@ func TestRenderAcceptedResultReportChecksFrozenIdentity(t *testing.T) {
 				payload.Value = append(payload.Value, ' ')
 			case "failed result":
 				result.Status = TaskResultStatusBlocked
+			case "former schema now a workset":
+				writeResultContractSchema(t, dir, "result.json", workset)
 			}
 			before, err := jsonv2.Marshal(result)
 			if err != nil {
@@ -383,7 +388,7 @@ func TestRenderAcceptedResultReportChecksFrozenIdentity(t *testing.T) {
 				if err != nil || !declared || text != "qualified conclusion" {
 					t.Fatalf("text=%q declared=%v error=%v", text, declared, err)
 				}
-			} else if scenario == "no template" {
+			} else if scenario == "no template" || scenario == "workset section" || scenario == "former schema now a workset" {
 				if err != nil || declared || text != "" {
 					t.Fatalf("undeclared report: %q %v %v", text, declared, err)
 				}

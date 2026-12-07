@@ -210,14 +210,14 @@ func TestCIShardsCoverEveryScopeWithUniquePartitions(t *testing.T) {
 		if entry.Scope == "team" {
 			wantCount = 3
 		}
-		if entry.Scope == "team" || entry.Scope == "improver" {
+		if entry.Scope == "team" || entry.Scope == "team-bounded-parts" || entry.Scope == "improver" {
 			wantTimeout, wantJobTimeout = "30m", 40
 		}
 		if *entry.Count != wantCount || entry.PackageTimeout != wantTimeout || entry.JobTimeout != wantJobTimeout {
 			t.Fatalf("partition changed coverage count or timeout contract: %+v", entry)
 		}
 	}
-	if !reflect.DeepEqual(counts, map[string]int{"cli": 1, "team": 3, "improver": 1, "other": 1}) {
+	if !reflect.DeepEqual(counts, map[string]int{"cli": 1, "team": 3, "team-bounded-parts": 1, "improver": 1, "other": 1}) {
 		t.Fatalf("CI scope/partition counts = %v", counts)
 	}
 }

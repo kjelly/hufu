@@ -225,7 +225,7 @@ func TestEnsureFinishedContinuationHonorsLimitAndCancellation(t *testing.T) {
 		calls++
 		return "progress", nil, nil
 	}
-	result, _ := c.ensureFinished(context.Background(), &agent.AgentDef{Name: "coordinator"}, "initial", nil)
+	result, _, _ := c.ensureFinished(context.Background(), &agent.AgentDef{Name: "coordinator"}, "initial", nil)
 	if result != "progress" {
 		t.Fatalf("continuation result = %q, want progress", result)
 	}
@@ -240,7 +240,7 @@ func TestEnsureFinishedContinuationHonorsLimitAndCancellation(t *testing.T) {
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
 	calls = 0
-	_, _ = c.ensureFinished(cancelled, &agent.AgentDef{Name: "coordinator"}, "initial", nil)
+	_, _, _ = c.ensureFinished(cancelled, &agent.AgentDef{Name: "coordinator"}, "initial", nil)
 	if calls != 0 {
 		t.Fatalf("cancelled continuation invoked orchestrator %d times", calls)
 	}
@@ -276,7 +276,7 @@ func TestEnsureFinishedInterruptedContinuationIsResumable(t *testing.T) {
 		return "", nil, errors.New("provider stream interrupted")
 	}
 
-	result, _ := c.ensureFinished(context.Background(), &agent.AgentDef{Name: "coordinator"}, "initial", nil)
+	result, _, _ := c.ensureFinished(context.Background(), &agent.AgentDef{Name: "coordinator"}, "initial", nil)
 	if calls != 1 {
 		t.Fatalf("orchestrator calls = %d, want one failed continuation without forced finish", calls)
 	}
@@ -319,7 +319,7 @@ func TestEnsureFinishedBudgetProducesPartialOutcome(t *testing.T) {
 		calls++
 		return "wrap-up", nil, nil
 	}
-	_, _ = c.ensureFinished(context.Background(), &agent.AgentDef{Name: "coordinator"}, "progress", nil)
+	_, _, _ = c.ensureFinished(context.Background(), &agent.AgentDef{Name: "coordinator"}, "progress", nil)
 	result := c.LastRunResult()
 	if calls != 1 || result == nil || result.Outcome != RunOutcomePartial || result.GoalSatisfied || result.Reason == "" {
 		t.Fatalf("budget continuation calls=%d result=%#v, want one wrap-up and partial outcome", calls, result)
@@ -436,7 +436,7 @@ func TestNoFinishPath_AcceptanceNotRun_ProducesPartialOutcome(t *testing.T) {
 	}
 
 	// Call ensureFinished when finish tool was NEVER called by LLM
-	res, _ := c.ensureFinished(context.Background(), orchDef, "narration text", nil)
+	res, _, _ := c.ensureFinished(context.Background(), orchDef, "narration text", nil)
 	if res == "" {
 		t.Error("expected non-empty result")
 	}

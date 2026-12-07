@@ -70,7 +70,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: ${{ matrix.job-timeout }}
     strategy:
-      # Report every partition even when another fails. ci-success needs all six.
+      # Report every partition even when another fails. ci-success needs all seven.
       fail-fast: false
       matrix:
         include:
@@ -98,6 +98,16 @@ jobs:
             partition: team-2
             shard-index: 2
             shard-count: 3
+          # The bounded review lifecycle runs multiple offline coordinator
+          # lifecycles. Under race it exhausted a shared team shard in
+          # https://github.com/kjelly/hufu/actions/runs/47650438058, so it owns
+          # one runner and the three team shards skip exactly that test.
+          - scope: team-bounded-parts
+            package-timeout: 30m
+            job-timeout: 40
+            partition: team-bounded-parts
+            shard-index: 0
+            shard-count: 1
           - scope: improver
             package-timeout: 30m
             job-timeout: 40
@@ -114,6 +124,7 @@ jobs:
       GOMAXPROCS: "2"
       GOTOOLCHAIN: local
       PACKAGE_TIMEOUT: ${{ matrix.package-timeout }}
+      BOUNDED_PARTS_CASE: TestHufuPRReviewsBoundedPartsForEveryModel
       # Cache versions include the archived paths. Distinct race paths keep
       # immutable non-race caches and other scopes from winning the save race.
       GOCACHE: ${{ github.workspace }}/.cache/go-race-${{ matrix.partition }}
@@ -139,16 +150,40 @@ jobs:
           TEST_SHARD_COUNT: ${{ matrix.shard-count }}
         # Discovery preserves all four existing package groups. The integration
         # matrix below runs every whole-test short guard without -short.
+        # The bounded-parts partition runs exactly one lifecycle test with the
+        # same race and short flags; every other partition skips that test.
         run: |
           set -o pipefail
           mkdir -p work/ci-tests
-          go run ./scripts/testlayers -list > work/ci-tests/inventory.json
-          go run ./scripts/testlayers -scope "$TEST_SCOPE" -shard-index "$TEST_SHARD_INDEX" -shard-count "$TEST_SHARD_COUNT" -list > work/ci-tests/shard-inventory.json
           du -sk "$(go env GOCACHE)" > work/ci-tests/cache-before.txt
-          /usr/bin/time -f 'wall_seconds=%e\nuser_seconds=%U\nsystem_seconds=%S' \
-            -o work/ci-tests/time.txt \
-            go run ./scripts/testlayers -layer short -scope "$TEST_SCOPE" -shard-index "$TEST_SHARD_INDEX" -shard-count "$TEST_SHARD_COUNT" -- -race -json -timeout "$PACKAGE_TIMEOUT" \
-            | tee work/ci-tests/tests.jsonl
+          timer=(/usr/bin/time -f 'wall_seconds=%e\nuser_seconds=%U\nsystem_seconds=%S' -o work/ci-tests/time.txt)
+          package=github.com/kjelly/hufu/internal/team
+          selector="^${BOUNDED_PARTS_CASE}$"
+          go run ./scripts/testlayers -list > work/ci-tests/inventory.json
+          if [[ "$TEST_SCOPE" == team-bounded-parts ]]; then
+            jq -e --arg package "$package" --arg test "$BOUNDED_PARTS_CASE" '
+              [.[] | select(.package == $package) | (.short // [])[] | select(. == $test)] | length == 1
+            ' work/ci-tests/inventory.json > /dev/null
+            jq -n --arg package "$package" --arg test "$BOUNDED_PARTS_CASE" \
+              '[{package: $package, short: [$test], integration: []}]' > work/ci-tests/shard-inventory.json
+            "${timer[@]}" go test -p 2 -count=1 -race -json -short -timeout "$PACKAGE_TIMEOUT" -run "$selector" ./internal/team \
+              | tee work/ci-tests/tests.jsonl
+            # The owning runner must report exactly one successful execution.
+            jq -es --arg package "$package" --arg test "$BOUNDED_PARTS_CASE" '
+              def events($action): map(select(.Package == $package and .Test == $test and .Action == $action)) | length;
+              events("run") == 1 and events("pass") == 1 and events("fail") == 0
+            ' work/ci-tests/tests.jsonl
+          else
+            go run ./scripts/testlayers -scope "$TEST_SCOPE" -shard-index "$TEST_SHARD_INDEX" -shard-count "$TEST_SHARD_COUNT" -list \
+              | jq --arg package "$package" --arg test "$BOUNDED_PARTS_CASE" '
+                  map(if .package == $package and .short != null then .short -= [$test] else . end)
+                ' > work/ci-tests/shard-inventory.json
+            "${timer[@]}" go run ./scripts/testlayers -layer short -scope "$TEST_SCOPE" -shard-index "$TEST_SHARD_INDEX" -shard-count "$TEST_SHARD_COUNT" -- -race -json -timeout "$PACKAGE_TIMEOUT" -skip "$selector" \
+              | tee work/ci-tests/tests.jsonl
+            # An ordinary partition must not execute the dedicated test.
+            jq -es --arg package "$package" --arg test "$BOUNDED_PARTS_CASE" \
+              'all(.[]; .Package != $package or .Test != $test)' work/ci-tests/tests.jsonl
+          fi
 
       - name: Record timing and cache cost
         if: always()
