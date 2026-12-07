@@ -146,8 +146,14 @@ func (t *submitResultTool) candidateIssues(raw string) ([]ResultSubmissionIssue,
 	}
 	fields, _ := document.(map[string]any)
 	status, _ := fields["status"].(string)
-	if !taskResultStatusIsSuccessful(status) || fields["artifacts"] != nil {
+	if !taskResultStatusIsSuccessful(status) {
 		return issues, truncated, nil
+	}
+	if artifacts := fields["artifacts"]; artifacts != nil {
+		items, ok := artifacts.([]any)
+		if !ok || len(items) > 0 {
+			return issues, truncated, nil
+		}
 	}
 	for _, assertion := range t.submissionContract().SubmissionTaskResultAssertions {
 		if assertion.Op != "equals_by_items" || !repairableSubmissionRepresentation(assertion) {

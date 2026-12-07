@@ -241,6 +241,7 @@ func (contract *taskResultSubmissionContract) bindStructuredResult(ref *ResultCo
 	if compiled != nil {
 		contract.claimsProjection = compiled.claimsProjection
 		contract.runtimeCompletion = hasRuntimeCompletion(compiled)
+		contract.pinnedCandidateRepair = compiled.pinnedCandidateRepair
 	}
 }
 

@@ -25,6 +25,7 @@ type taskResultSubmissionContract struct {
 	SubmissionTaskResultAssertions []TaskResultAssertion
 	FilesReadMinItems              int
 	RuntimeOwnedFilesRead          bool
+	pinnedCandidateRepair          bool
 	AllowEvidence                  bool
 	AllowArtifacts                 bool
 	InvariantVerification          InvariantVerificationMode
@@ -196,6 +197,13 @@ func submissionProjectionFormatFailure(contract taskResultSubmissionContract, re
 		}
 		if !repairableSubmissionRepresentation(assertion) {
 			return false
+		}
+		if contract.pinnedCandidateRepair && assertion.Op == "equals_by_items" {
+			source, err := resolveJSONPointer(document, taskResultAssertionReferencePointer(assertion))
+			items, ok := source.([]any)
+			if err != nil || !ok || len(items) > maxTaskResultAssertionItems {
+				return false
+			}
 		}
 		found = true
 	}

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"slices"
 
 	"github.com/kjelly/hufu/internal/utils"
@@ -16,6 +17,27 @@ import (
 
 const EventTaskResultCandidate EventType = "task_result_candidate"
 const resultCandidateMaxBytes = 256 << 10
+
+var errResultCandidatePinned = errors.New("candidate_pinned: full submission cannot replace a preserved candidate")
+var errResultCandidateRedaction = errors.New("candidate edit would change under persistence redaction")
+
+// validateResultCandidateSubmissionBinding is called under the occurrence
+// reservation, which protects the same pin observed by candidate persistence.
+func validateResultCandidateSubmissionBinding(ctx context.Context, item *TodoItem, pinnedRepair bool) error {
+	base, patch := ctx.Value(resultPatchBaseKey{}).(string)
+	if patch && (item == nil || item.ResultCandidate == nil || !item.ResultCandidate.Prepared || item.ResultCandidate.SHA256 != base) {
+		return rejectLocalResult(RepairFailureSource, errors.New("candidate_stale"))
+	}
+	if pinnedRepair && !patch && item != nil && item.ResultCandidate != nil {
+		return rejectLocalResult(RepairFailureContract, errResultCandidatePinned)
+	}
+	return nil
+}
+
+func (c *Coordinator) usesPinnedCandidateRepair(ref *ResultContractRef) bool {
+	compiled, err := c.compiledResultContract(ref)
+	return err == nil && compiled != nil && compiled.pinnedCandidateRepair
+}
 
 // ResultCandidate is unaccepted submission evidence, never a TaskResult. Its
 // immutable bytes live in CAS; this descriptor is carried by canonical events.
@@ -97,6 +119,10 @@ func (c *Coordinator) saveResultCandidate(ctx context.Context, taskID, raw strin
 		return nil, err
 	}
 	defer func() { _ = tx.rollback() }()
+	pinnedRepair := c.usesPinnedCandidateRepair(item.ResultContract)
+	if pinnedRepair && base == nil && item.ResultCandidate != nil {
+		return nil, errResultCandidatePinned
+	}
 	if base != nil && (item.ResultCandidate == nil || item.ResultCandidate.SHA256 != base.SHA256 || item.ResultCandidate.Version != base.Version) {
 		return nil, errTaskResultStale
 	}
@@ -111,6 +137,18 @@ func (c *Coordinator) saveResultCandidate(ctx context.Context, taskID, raw strin
 	}
 	if _, err := decodeUniqueJSON(redacted); err != nil {
 		return nil, err
+	}
+	if base != nil {
+		before, beforeErr := decodeResultContractJSON([]byte(raw))
+		after, afterErr := decodeResultContractJSON(redacted)
+		if err := errors.Join(beforeErr, afterErr); err != nil {
+			return nil, err
+		}
+		// Keep the validated patch and the durable arguments equivalent.
+		// Never publish a prepared record for a different value.
+		if !reflect.DeepEqual(before, after) {
+			return nil, errResultCandidateRedaction
+		}
 	}
 	evidenceHash, err := c.resultCandidateEvidenceHash(ctx, item)
 	if err != nil {

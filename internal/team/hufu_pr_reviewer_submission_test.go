@@ -19,6 +19,8 @@ import (
 	"github.com/kjelly/hufu/internal/config"
 )
 
+const paddedReviewDetail = "The patch ignores the cleanup error and loses its diagnostic. 原文末尾"
+
 func TestHufuPRReviewerUsesBoundSubmissionContractWithIndependentEffort(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fixture GitHub CLI uses a POSIX shell")
@@ -27,13 +29,18 @@ func TestHufuPRReviewerUsesBoundSubmissionContractWithIndependentEffort(t *testi
 	const glm = "glm-5.3-flash:cloud"
 	const namespaced = "vendor/reviewer:tag"
 	t.Run("cloud pair", func(t *testing.T) {
-		testHufuPRReviewerSubmissions(t, []string{deepseek, glm}, map[string]string{deepseek: "none", glm: "low"}, true, false)
+		testHufuPRReviewerSubmissions(t, []string{deepseek, glm}, map[string]string{deepseek: "none", glm: "low"}, true, "")
 	})
-	t.Run("oversized finding", func(t *testing.T) {
-		testHufuPRReviewerSubmissions(t, []string{deepseek, glm}, map[string]string{deepseek: "none", glm: "low"}, true, true)
+	t.Run("finding with excess surrounding whitespace", func(t *testing.T) {
+		testHufuPRReviewerSubmissions(t, []string{deepseek, glm}, map[string]string{deepseek: "none", glm: "low"}, true, "length")
 	})
+	for _, mode := range []string{"type", "status"} {
+		t.Run("full report cannot replace a pinned candidate/"+mode, func(t *testing.T) {
+			testHufuPRReviewerSubmissions(t, []string{deepseek, glm}, map[string]string{deepseek: "none", glm: "low"}, true, mode)
+		})
+	}
 	t.Run("namespaced model", func(t *testing.T) {
-		testHufuPRReviewerSubmissions(t, []string{namespaced, glm}, map[string]string{namespaced: "high", glm: "low"}, false, false,
+		testHufuPRReviewerSubmissions(t, []string{namespaced, glm}, map[string]string{namespaced: "high", glm: "low"}, false, "",
 			func(session *TeamSession, providerURL string) {
 				session.Agents["reviewer"].ReasoningEffortByModel["ollama/"+namespaced] = "high"
 				session.Config.Providers = map[string]config.ProviderConfig{
@@ -43,8 +50,9 @@ func TestHufuPRReviewerUsesBoundSubmissionContractWithIndependentEffort(t *testi
 	})
 }
 
-func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[string]string, repairStatus, repairLength bool, configure ...func(*TeamSession, string)) {
+func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[string]string, repairStatus bool, repairMode string, configure ...func(*TeamSession, string)) {
 	t.Helper()
+	repairLength, rejectFullRepair := repairMode == "length", repairMode == "type" || repairMode == "status"
 	checkout, _ := fakePRLookupCheckout(t, nil)
 	var coordinator atomic.Pointer[Coordinator]
 	var requestsMu sync.Mutex
@@ -143,12 +151,20 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 			if !strings.Contains(string(request.Messages), "review-call-1") {
 				t.Error("the submission turn did not retain the artifact read")
 			}
+			if rejectFullRepair && request.Model == models[0] {
+				raw := reviewerSubmission(t, TaskResultStatusSuccess, limitations)
+				if repairMode == "type" {
+					raw = strings.Replace(reviewerSubmission(t, TaskResultStatusSuccess, []string{}), `"limitations":[]`, `"limitations":"Outside callers were not inspected."`, 1)
+				}
+				writePRCoordinatorTool(t, w, request.Model, submitResultToolName, raw, int64(turn))
+				return
+			}
 			if repairLength && request.Model == models[0] {
 				key := regexp.MustCompile(`ev_[0-9a-f]{12}`).FindString(string(request.Messages))
 				if key == "" {
 					t.Error("missing issued evidence key")
 				}
-				detail := strings.Repeat("長", 1225) + "原文末尾"
+				detail := strings.Repeat(" ", 1200) + paddedReviewDetail
 				raw := strings.Replace(reviewerSubmission(t, TaskResultStatusSuccess, limitations), `"findings":[]`, fmt.Sprintf(`"findings":[{"path":"example.go","severity":"warning","summary":"review evidence","detail":%q,"evidence":[%q]}]`, detail, key), 1)
 				writePRCoordinatorTool(t, w, request.Model, submitResultToolName, raw, int64(turn))
 				return
@@ -167,14 +183,21 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 			}
 			writePRCoordinatorTool(t, w, request.Model, "view_artifact", `{"byte_offset":"invalid"}`, 2)
 			return
-		case 4:
+		case 4, 5:
+			if rejectFullRepair && request.Model == models[0] {
+				if len(request.Tools) != 1 || !slices.Equal(request.Tools[0].Function.Parameters.Required, []string{"edits"}) {
+					t.Error("a pinned candidate did not switch to edits-only repair")
+				}
+				writePRCoordinatorTool(t, w, request.Model, submitResultToolName, reviewerSubmission(t, TaskResultStatusSuccess, []string{}), int64(turn))
+				return
+			}
 			messages := string(request.Messages)
 			if repairLength && request.Model == models[0] {
 				if len(request.Tools) != 1 || !slices.Equal(request.Tools[0].Function.Parameters.Required, []string{"edits"}) ||
 					!strings.Contains(messages, "原文末尾") || !strings.Contains(messages, "max_length") {
 					t.Error("oversized finding did not reach field-only repair with its complete text")
 				}
-				writePRCoordinatorTool(t, w, request.Model, submitResultToolName, `{"edits":[{"operation":"replace","path":"/structured_payload/findings/0/detail","value":"Concise review evidence."},{"operation":"replace","path":"/status","value":"completed_with_gaps"}]}`, int64(turn))
+				writePRCoordinatorTool(t, w, request.Model, submitResultToolName, fmt.Sprintf(`{"edits":[{"operation":"replace","path":"/structured_payload/findings/0/detail","value":%q},{"operation":"replace","path":"/status","value":"completed_with_gaps"}]}`, paddedReviewDetail), int64(turn))
 				return
 			}
 			if !repairStatus && request.Model == models[0] {
@@ -195,11 +218,16 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 				return
 			}
 			if repairStatus {
-				for _, want := range append([]string{"/status", TaskResultStatusCompletedWithGaps, "review-call-1", "review-call-2"}, limitations...) {
+				if len(request.Tools) != 1 || !slices.Equal(request.Tools[0].Function.Parameters.Required, []string{"edits"}) {
+					t.Error("status correction must be edits only")
+				}
+				for _, want := range []string{"/status", TaskResultStatusCompletedWithGaps, "[end of artifact]"} {
 					if !strings.Contains(messages, want) {
 						t.Errorf("status correction lost %q", want)
 					}
 				}
+				writePRCoordinatorTool(t, w, request.Model, submitResultToolName, `{"edits":[{"operation":"replace","path":"/status","value":"completed_with_gaps"}]}`, int64(turn))
+				return
 			} else if !strings.Contains(messages, structuredPayloadMissingCode) && !strings.Contains(messages, "missing required parameter: structured_payload") &&
 				!strings.Contains(messages, "structured_payload is required by result contract") {
 				t.Error("the repair turn omitted the missing required payload diagnostic")
@@ -224,7 +252,7 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 	ctx, _ := startPRReviewTestRun(t, c)
 	for _, contractID := range []string{"fetch-pr", "analyze-pr"} {
 		output, err := c.ExecuteTasks(ctx, []TaskDef{{Agent: "reviewer", ContractID: contractID, Goal: contractID}})
-		if err != nil {
+		if err != nil && !(rejectFullRepair && contractID == "analyze-pr") {
 			t.Fatalf("%s: %v (%s)", contractID, err, output)
 		}
 	}
@@ -258,6 +286,14 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 		if needsRepair || repairLength {
 			wantCalls, wantStatus = 4, TaskResultStatusCompletedWithGaps
 		}
+		if rejectFullRepair && !needsRepair {
+			if item.Status != TaskBlocked || item.TypedResult != nil && taskResultStatusIsSuccessful(item.TypedResult.Status) ||
+				item.ResultCandidate == nil || item.ResultCandidate.Version != 1 ||
+				observations[item.ID] != 2 || settlements[item.ID] < 4 || settlements[item.ID] > 5 {
+				t.Errorf("full result replaced the candidate or reopened work: status=%s candidate=%v reads=%d calls=%d", item.Status, item.ResultCandidate != nil, observations[item.ID], settlements[item.ID])
+			}
+			continue
+		}
 		if !needsRepair && (item.ExecutionReceipt == nil || item.ExecutionReceipt.RepairProvenance == nil || !item.ExecutionReceipt.RepairProvenance.Success) {
 			t.Error("missing result-only repair receipt")
 		}
@@ -275,7 +311,7 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 				Findings []map[string]any `json:"findings"`
 			}
 			expected := []map[string]any{{"path": "example.go", "severity": "warning", "summary": "review evidence",
-				"detail": "Concise review evidence.", "evidence": []any{item.WorksetBinding.Inputs[0].ID}}}
+				"detail": paddedReviewDetail, "evidence": []any{item.WorksetBinding.Inputs[0].ID}}}
 			if item.TypedResult.StructuredPayload == nil || json.Unmarshal(item.TypedResult.StructuredPayload.Value, &payload) != nil ||
 				!sameCanonicalEvidence(expected, payload.Findings) {
 				t.Errorf("task %s repaired finding or source changed: %v", item.ID, payload.Findings)

@@ -15,7 +15,16 @@ import (
 )
 
 func TestResultEnvelopeToolRepairsStatusFromPayloadLimitations(t *testing.T) {
-	const schema = `{"type":"object","additionalProperties":false,"required":["limitations"],"properties":{"limitations":{"type":"array","items":{"type":"string"}}}}`
+	t.Run("pinned schema uses a status edit", func(t *testing.T) { testResultEnvelopeToolLimitations(t, true) })
+	t.Run("legacy schema rejects the projection mismatch", func(t *testing.T) { testResultEnvelopeToolLimitations(t, false) })
+}
+
+func testResultEnvelopeToolLimitations(t *testing.T, pinnedRepair bool) {
+	t.Helper()
+	schema := `{"type":"object","additionalProperties":false,"x-hufu-pinned-candidate-repair":true,"required":["limitations"],"properties":{"limitations":{"type":"array","items":{"type":"string"}}}}`
+	if !pinnedRepair {
+		schema = strings.Replace(schema, `"x-hufu-pinned-candidate-repair":true,`, "", 1)
+	}
 	const payload = `{"limitations":["Missing source","Unexecuted verification"]}`
 	compiled, err := CompileResultContractDocument("limitations.json", []byte(schema))
 	if err != nil {
@@ -31,23 +40,56 @@ func TestResultEnvelopeToolRepairsStatusFromPayloadLimitations(t *testing.T) {
 		c.session.ResultContracts = map[string]*CompiledResultContract{compiled.ID: compiled}
 	})
 	tool := &submitResultTool{coordinator: c, todoID: item.ID}
-	call := fantasy.ToolCall{Name: submitResultToolName, Input: collectedStatusClaims(TaskResultStatusSuccess, payload)}
+	call := fantasy.ToolCall{Name: submitResultToolName, Input: strings.TrimSuffix(collectedStatusClaims(TaskResultStatusSuccess, payload), "}") + `,"artifacts":[]}`}
 	rejected, err := tool.Run(ctx, call)
-	if err != nil || !rejected.IsError || rejected.StopTurn ||
+	if !pinnedRepair {
+		if err != nil || !rejected.IsError || !rejected.StopTurn || submissionFailureMetadata(rejected.Metadata) != RepairFailureContract ||
+			c.todoItemByID(item.ID).ResultCandidate != nil || c.GetTaskResult(item.ID) != nil {
+			t.Fatalf("legacy schema opened automatic correction after a contract rejection: %+v (%v)", rejected, err)
+		}
+		return
+	}
+	if err != nil || !rejected.IsError || !rejected.StopTurn ||
 		submissionFailureMetadata(rejected.Metadata) != RepairFailureInvalidSchema || !strings.Contains(rejected.Content, "/status") {
 		t.Fatalf("wanted a recoverable status rejection, got %+v (%v)", rejected, err)
 	}
 	if result := c.GetTaskResult(item.ID); result != nil {
 		t.Fatalf("rejected result reached canonical state: %+v", result)
 	}
-	call.Input = collectedStatusClaims(TaskResultStatusCompletedWithGaps, payload)
-	accepted, err := tool.Run(ctx, call)
+	candidate := c.todoItemByID(item.ID).ResultCandidate
+	if candidate == nil {
+		t.Fatal("status rejection did not pin the report")
+	}
+	call.Input = `{"edits":[{"operation":"replace","path":"/status","value":"completed_with_gaps"}]}`
+	accepted, err := (&submitResultTool{coordinator: c, todoID: item.ID, candidate: candidate}).Run(ctx, call)
 	if err != nil || accepted.IsError {
 		t.Fatalf("status correction was rejected: %+v (%v)", accepted, err)
 	}
 	got := c.GetTaskResult(item.ID)
 	if got == nil || got.Status != TaskResultStatusCompletedWithGaps || got.StructuredPayload == nil || string(got.StructuredPayload.Value) != payload {
 		t.Fatalf("correction did not preserve limitations: %+v", got)
+	}
+}
+
+func TestResultEnvelopeStopsStatusRepairWithoutProjectionSource(t *testing.T) {
+	const schema = `{"type":"object","additionalProperties":false,"x-hufu-pinned-candidate-repair":true,"properties":{"limitations":{"type":"array","items":{"type":"string"}}}}`
+	compiled, err := CompileResultContractDocument("optional-limitations.json", []byte(schema))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, item, ctx, _ := resultCollectionTaskFixture(t, "http://127.0.0.1:1/v1", false, func(spec *TodoSpec) {
+		spec.ResultContract = new(compiled.ref(true))
+		spec.VerifySpec = &VerificationSpec{Type: VerifyTaskResultAssert, TaskResultAssertions: []TaskResultAssertion{
+			itemsStatusAssertion("/structured_payload/value/limitations"),
+		}}
+	}, func(c *Coordinator) {
+		c.session.Agents["worker"].ResultTransport = agent.ResultTransportTool
+		c.session.ResultContracts = map[string]*CompiledResultContract{compiled.ID: compiled}
+	})
+	tool := &submitResultTool{coordinator: c, todoID: item.ID}
+	response, err := tool.Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: collectedStatusClaims(TaskResultStatusSuccess, `{}`)})
+	if err != nil || !response.IsError || !response.StopTurn || submissionFailureMetadata(response.Metadata) != RepairFailureContract || c.GetTaskResult(item.ID) != nil {
+		t.Fatalf("unresolved projection left the submission open: reason=%s, err=%v", submissionFailureMetadata(response.Metadata), err)
 	}
 }
 

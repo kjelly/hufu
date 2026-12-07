@@ -14,14 +14,19 @@ import (
 	"charm.land/fantasy"
 )
 
-const candidateTestSchema = `{"type":"object","additionalProperties":false,"x-hufu-submission-fields":["status","summary","structured_payload"],"required":["findings","summary"],"properties":{"summary":{"type":"string"},"findings":{"type":"array","minItems":1,"items":{"type":"object","additionalProperties":false,"required":["claim","verdict"],"properties":{"claim":{"type":"string","maxLength":1200},"verdict":{"type":"string","enum":["supported","unverified"]}}}}}}`
+const candidateTestSchema = `{"type":"object","additionalProperties":false,"x-hufu-pinned-candidate-repair":true,"x-hufu-submission-fields":["status","summary","structured_payload"],"required":["findings","summary"],"properties":{"summary":{"type":"string"},"limitations":{"type":"array","items":{"type":"string","maxLength":500}},"findings":{"type":"array","minItems":1,"items":{"type":"object","additionalProperties":false,"required":["claim","verdict"],"properties":{"claim":{"type":"string","maxLength":1200},"verdict":{"type":"string","enum":["supported","unverified"]}}}}}}`
 const candidateMisplaced = `{"status":"success","summary":"audit","findings":[{"claim":"preserve the actual finding","verdict":"unverified"}],"structured_payload":{"summary":"review complete"}}`
 const candidateMove = `{"edits":[{"operation":"move","from":"/findings","path":"/structured_payload/findings"}]}`
 
 func resultCandidateFixture(t *testing.T) (*Coordinator, *TodoItem, context.Context, *uniqueRecordingJournal) {
 	t.Helper()
+	return resultCandidateFixtureWithSchema(t, candidateTestSchema)
+}
+
+func resultCandidateFixtureWithSchema(t *testing.T, schema string) (*Coordinator, *TodoItem, context.Context, *uniqueRecordingJournal) {
+	t.Helper()
 	c := newTestCoordinator(t)
-	compiled, err := compileResultContractDocument("candidate.json", []byte(candidateTestSchema))
+	compiled, err := compileResultContractDocument("candidate.json", []byte(schema))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,11 +93,11 @@ func TestResultCandidateRepairPreservesContentAndReplays(t *testing.T) {
 	}
 }
 
-func TestResultCandidateRepairsOversizedFinding(t *testing.T) {
+func TestResultCandidateLengthRepairPreservesFinding(t *testing.T) {
 	t.Parallel()
 	c, item, ctx, journal := resultCandidateFixture(t)
 	limit := strings.Repeat("證", 1200)
-	raw := `{"status":"success","summary":"audit","structured_payload":{"summary":"review","findings":[{"claim":"` + limit + `尾","verdict":"supported"},{"claim":"keep sibling","verdict":"unverified"}]}}`
+	raw := `{"status":"success","summary":"audit","structured_payload":{"summary":"review","findings":[{"claim":"` + limit + ` ","verdict":"supported"},{"claim":"keep sibling","verdict":"unverified"}]}}`
 	candidate := rejectCandidate(t, c, item, ctx, raw)
 	path := "/structured_payload/findings/0/claim"
 	if len(candidate.Issues) != 1 || candidate.Issues[0].Pointer != path || candidate.Issues[0].Code != "max_length" || candidateMoveSourceAllowed(path, candidate.Issues) {
@@ -110,8 +115,13 @@ func TestResultCandidateRepairsOversizedFinding(t *testing.T) {
 		}
 		return response
 	}
-	if response := patch(limit + "超"); !response.IsError || c.GetTaskResult(item.ID) != nil {
-		t.Fatal("accepted oversized replacement")
+	for _, replacement := range []string{"No issue found.", limit[:len(limit)-len("證")], limit + "超"} {
+		if response := patch(replacement); !response.IsError || c.GetTaskResult(item.ID) != nil {
+			t.Fatal("accepted a replacement that changes the original claim")
+		}
+		if c.todoItemByID(item.ID).ResultCandidate.SHA256 != candidate.SHA256 {
+			t.Fatal("rejected edit mutated the original candidate")
+		}
 	}
 	if response := patch(limit); response.IsError {
 		t.Fatal(response.Content)
@@ -119,6 +129,97 @@ func TestResultCandidateRepairsOversizedFinding(t *testing.T) {
 	payload := string(c.GetTaskResult(item.ID).StructuredPayload.Value)
 	if !strings.Contains(payload, limit) || !strings.Contains(payload, "keep sibling") || !strings.Contains(payload, "unverified") {
 		t.Fatal("lost valid finding content")
+	}
+}
+
+func TestResultCandidateRejectsClaimErasure(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, finding, limitation, path, replacement string
+	}{
+		{name: "oversized finding", finding: `"` + strings.Repeat("證", 1200) + `尾"`, limitation: `[]`, path: "/findings/0/claim", replacement: `"No issue found."`},
+		{name: "limitation encoded as text", finding: `"keep finding"`, limitation: `"` + strings.Repeat("缺", 501) + `"`, path: "/limitations", replacement: `[]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, item, ctx, journal := resultCandidateFixture(t)
+			raw := `{"status":"success","summary":"audit","structured_payload":{"summary":"review","limitations":` + tc.limitation + `,"findings":[{"claim":` + tc.finding + `,"verdict":"supported"}]}}`
+			candidate := rejectCandidate(t, c, item, ctx, raw)
+			patch := `{"edits":[{"operation":"replace","path":"/structured_payload` + tc.path + `","value":` + tc.replacement + `}]}`
+			tool := &submitResultTool{coordinator: c, todoID: item.ID, candidate: candidate}
+			response, err := tool.Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: patch})
+			if err != nil || !response.IsError || !response.StopTurn || c.GetTaskResult(item.ID) != nil {
+				t.Fatalf("claim-erasing edit did not stop repair: %+v, %v", response, err)
+			}
+			replayed := ReduceToTodoList(journal.events)
+			if len(replayed) != 1 || replayed[0].ResultCandidate == nil || replayed[0].ResultCandidate.SHA256 != candidate.SHA256 || replayed[0].TypedResult != nil {
+				t.Fatal("rejected edit changed the durable candidate or result")
+			}
+		})
+	}
+}
+
+func TestResultCandidateLegacyRepairCanWrapScalar(t *testing.T) {
+	t.Parallel()
+	schema := strings.Replace(candidateTestSchema, `"x-hufu-pinned-candidate-repair":true,`, "", 1)
+	c, item, ctx, _ := resultCandidateFixtureWithSchema(t, schema)
+	raw := `{"status":"completed_with_gaps","summary":"audit","structured_payload":{"summary":"review","limitations":"missing source","findings":[{"claim":"keep finding","verdict":"supported"}]}}`
+	candidate := rejectCandidate(t, c, item, ctx, raw)
+	tool := &submitResultTool{coordinator: c, todoID: item.ID, candidate: candidate}
+	response, err := tool.Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: `{"edits":[{"operation":"replace","path":"/structured_payload/limitations","value":["missing source"]}]}`})
+	if err != nil || response.IsError {
+		t.Fatalf("legacy type repair: %s, %v", response.Content, err)
+	}
+	if result := c.GetTaskResult(item.ID); result == nil || result.StructuredPayload == nil || !strings.Contains(string(result.StructuredPayload.Value), `"limitations":["missing source"]`) {
+		t.Fatalf("legacy repair did not retain the limitation: %+v", result)
+	}
+}
+
+func TestResultCandidateStopsRepairWhenReportExceedsPreservationLimit(t *testing.T) {
+	t.Parallel()
+	for name, raw := range map[string]string{
+		"oversized claim":                     `{"status":"success","summary":"audit","structured_payload":{"summary":"review","findings":[{"claim":"` + strings.Repeat("x", resultCandidateMaxBytes) + `","verdict":"supported"}]}}`,
+		"normalization shrinks raw arguments": strings.Repeat(" ", resultCandidateMaxBytes) + strings.Replace(candidateMisplaced, `"success"`, `"SUCCESS"`, 1),
+		"sequence substitutes arguments":      strings.Repeat(" ", resultCandidateMaxBytes) + `{}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, item, ctx, _ := resultCandidateFixture(t)
+			ctx = context.WithValue(ctx, protocolRepairExecutionKey{}, true)
+			if name == "sequence substitutes arguments" {
+				var substitute map[string]any
+				if err := json.Unmarshal([]byte(candidateMisplaced), &substitute); err != nil {
+					t.Fatal(err)
+				}
+				sequence := newTaskToolSequenceWithBindings([]string{submitResultToolName}, []map[string]any{substitute}, "", nil, nil, []bool{true}, nil)
+				ctx = context.WithValue(ctx, taskToolSequenceKey{}, sequence)
+			}
+			tool := &policyGatedTool{coordinator: c, inner: &submitResultTool{coordinator: c, todoID: item.ID}}
+			response, err := tool.Run(ctx, fantasy.ToolCall{ID: "review", Name: submitResultToolName, Input: raw})
+			if err != nil || !response.IsError || !response.StopTurn || submissionFailureMetadata(response.Metadata) != RepairFailureContract {
+				t.Fatalf("unpreservable report left correction open: reason=%s, err=%v", submissionFailureMetadata(response.Metadata), err)
+			}
+			if c.GetTaskResult(item.ID) != nil || c.todoItemByID(item.ID).ResultCandidate != nil {
+				t.Fatal("unpreservable report was committed or partially retained")
+			}
+		})
+	}
+}
+
+func TestPinnedResultCandidateRejectsFullSubmission(t *testing.T) {
+	t.Parallel()
+	c, item, ctx, _ := resultCandidateFixture(t)
+	candidate := rejectCandidate(t, c, item, ctx, candidateMisplaced)
+	for _, raw := range []string{
+		`{"status":"success","summary":"audit","structured_payload":{"summary":"review","findings":[{"claim":"different finding","verdict":"supported"}]}}`,
+		candidateMisplaced,
+	} {
+		tool := &submitResultTool{coordinator: c, todoID: item.ID}
+		response, err := tool.Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: raw})
+		if err != nil || !response.IsError || submissionFailureMetadata(response.Metadata) != RepairFailureContract || c.GetTaskResult(item.ID) != nil {
+			t.Fatalf("full submission bypassed the candidate: %+v %v", response, err)
+		}
+		if c.todoItemByID(item.ID).ResultCandidate.SHA256 != candidate.SHA256 {
+			t.Fatal("full submission changed the original candidate")
+		}
 	}
 }
 
@@ -156,7 +257,7 @@ func TestCandidateMovePreservesNumbersAndValidFields(t *testing.T) {
 	}
 	document := value.(map[string]any)
 	schema := map[string]any{"properties": map[string]any{"structured_payload": map[string]any{"properties": map[string]any{"misplaced": map[string]any{"type": "object"}}}}}
-	err = applyResultCandidateEdit(document, resultCandidateEdit{Operation: "move", From: "/misplaced", Path: "/structured_payload/misplaced"}, []ResultSubmissionIssue{{Code: "additional_property", Pointer: "/misplaced"}}, schema)
+	err = applyResultCandidateEdit(document, resultCandidateEdit{Operation: "move", From: "/misplaced", Path: "/structured_payload/misplaced"}, []ResultSubmissionIssue{{Code: "additional_property", Pointer: "/misplaced"}}, schema, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +296,9 @@ func TestResultCandidateRejectsStaleBindings(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "newer_candidate":
-				rejectCandidate(t, c, item, ctx, candidateMisplaced)
+				if _, err := c.saveResultCandidate(ctx, item.ID, candidateMisplaced, candidate.Issues, false, candidate); err != nil {
+					t.Fatal(err)
+				}
 			case "stale_lease":
 				c.setCurrentTaskAttempt(item.ID, 2)
 			}
@@ -212,11 +315,36 @@ func TestResultCandidateAppendFailureLeavesProjectionUntouched(t *testing.T) {
 	c, item, ctx, _ := resultCandidateFixture(t)
 	c.SetEventJournal(failingJournal{err: errors.New("disk unavailable")})
 	response, err := (&submitResultTool{coordinator: c, todoID: item.ID}).Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: candidateMisplaced})
-	if err != nil || !response.IsError || c.todoItemByID(item.ID).ResultCandidate != nil || c.GetTaskResult(item.ID) != nil {
-		t.Fatal("failed append published a candidate/result")
+	if err != nil || !response.IsError || submissionFailureMetadata(response.Metadata) != RepairFailureCommit ||
+		c.todoItemByID(item.ID).ResultCandidate != nil || c.GetTaskResult(item.ID) != nil {
+		t.Fatalf("append failure was not retained as a commit failure: reason=%s, err=%v", submissionFailureMetadata(response.Metadata), err)
 	}
 	if c.occurrenceController(item.ID).snapshot().reserved {
 		t.Fatal("failed append leaked reservation")
+	}
+}
+
+func TestResultCandidateRejectsEditChangedByPersistenceRedaction(t *testing.T) {
+	t.Parallel()
+	legacySchema := strings.Replace(candidateTestSchema, `"x-hufu-pinned-candidate-repair":true,`, "", 1)
+	for _, tc := range []struct{ name, schema string }{{"pinned", candidateTestSchema}, {"legacy", legacySchema}} {
+		t.Run(tc.name, func(t *testing.T) { testResultCandidateRedaction(t, tc.schema) })
+	}
+}
+
+func testResultCandidateRedaction(t *testing.T, schema string) {
+	t.Helper()
+	c, item, ctx, journal := resultCandidateFixtureWithSchema(t, schema)
+	raw := `{"status":"success","summary":"audit","structured_payload":{"summary":"review","findings":[{"verdict":"supported"}]}}`
+	candidate := rejectCandidate(t, c, item, ctx, raw)
+	patch := `{"edits":[{"operation":"add","path":"/structured_payload/findings/0/claim","value":"Authorization: Bearer ` + "redaction-fixture-only" + `"}]}`
+	response, err := (&submitResultTool{coordinator: c, todoID: item.ID, candidate: candidate}).Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: patch})
+	if err != nil || !response.IsError || submissionFailureMetadata(response.Metadata) != RepairFailureInvalidSchema || c.GetTaskResult(item.ID) != nil {
+		t.Fatalf("edit that redacts differently was admitted: reason=%s, err=%v", submissionFailureMetadata(response.Metadata), err)
+	}
+	replayed := ReduceToTodoList(journal.events)
+	if len(replayed) != 1 || replayed[0].ResultCandidate == nil || replayed[0].ResultCandidate.SHA256 != candidate.SHA256 || replayed[0].ResultCandidate.Prepared {
+		t.Fatal("persistence changed the original candidate or prepared a different result")
 	}
 }
 
@@ -237,6 +365,14 @@ func TestResultCandidatePartialCorrectionCreatesVersion(t *testing.T) {
 	response, err = (&submitResultTool{coordinator: c, todoID: item.ID, candidate: cloneResultCandidate(next)}).Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: patch})
 	if err != nil || response.IsError {
 		t.Fatalf("second patch: %s %v", response.Content, err)
+	}
+}
+
+func TestResultCandidateRepairOptInMustBeBoolean(t *testing.T) {
+	t.Parallel()
+	raw := strings.Replace(candidateTestSchema, `"x-hufu-pinned-candidate-repair":true`, `"x-hufu-pinned-candidate-repair":"true"`, 1)
+	if _, err := compileResultContractDocument("candidate.json", []byte(raw)); err == nil {
+		t.Fatal("accepted a non-boolean pinned repair declaration")
 	}
 }
 
@@ -354,7 +490,7 @@ func TestCandidateMoveBuildsOnlyMissingDeclaredContainers(t *testing.T) {
 			}
 			issues := []ResultSubmissionIssue{{Code: "additional_property", Pointer: "/row_a"}, {Code: "additional_property", Pointer: "/row_b"}, {Code: "missing_property", Pointer: "/structured_payload/decisions"}}
 			for _, key := range []string{"row_a", "row_b"} {
-				err = applyResultCandidateEdit(document, resultCandidateEdit{Operation: "move", From: "/" + key, Path: "/structured_payload/decisions/" + key}, issues, schema)
+				err = applyResultCandidateEdit(document, resultCandidateEdit{Operation: "move", From: "/" + key, Path: "/structured_payload/decisions/" + key}, issues, schema, true)
 				if shape != "missing" {
 					if err == nil {
 						t.Fatal("move overwrote or invented a parent")
@@ -392,7 +528,7 @@ func TestCandidateMoveRejectsAliasedArrayPointers(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = applyResultCandidateEdit(value.(map[string]any), resultCandidateEdit{Operation: "move", From: "/rows/0/findings", Path: "/rows/" + index + "/findings/sub/findings"}, []ResultSubmissionIssue{{Code: "additional_property", Pointer: "/rows/0/findings/wrong"}}, schema.(map[string]any))
+			err = applyResultCandidateEdit(value.(map[string]any), resultCandidateEdit{Operation: "move", From: "/rows/0/findings", Path: "/rows/" + index + "/findings/sub/findings"}, []ResultSubmissionIssue{{Code: "additional_property", Pointer: "/rows/0/findings/wrong"}}, schema.(map[string]any), true)
 			if err == nil {
 				t.Fatal("aliased pointer bypassed overlap protection")
 			}

@@ -309,6 +309,11 @@ func (a *localResultAdmission) bindStructuredClaims(ctx context.Context, compile
 
 // commit reserves the occurrence before materializing artifacts and publishing
 // canonical results. Only the coordinator's existing lifecycle may complete it.
+func resultProjectionAllowsFormatRepair(ctx context.Context, contract taskResultSubmissionContract, res *TaskResult) bool {
+	_, collecting := ctx.Value(resultCollectionAdmissionKey{}).(*ResultCollectionCheckpoint)
+	return (collecting || contract.pinnedCandidateRepair) && submissionProjectionFormatFailure(contract, res)
+}
+
 func (a *localResultAdmission) commit(ctx context.Context, input SubmitResultInput, res *TaskResult, contract taskResultSubmissionContract) error {
 	sink := a.sink
 	if sink == nil && a.coordinator != nil {
@@ -351,11 +356,8 @@ func (a *localResultAdmission) commit(ctx context.Context, input SubmitResultInp
 			}
 			return cause
 		}
-		if base, ok := ctx.Value(resultPatchBaseKey{}).(string); ok {
-			current := a.coordinator.todoItemByID(a.todoID)
-			if current == nil || current.ResultCandidate == nil || current.ResultCandidate.SHA256 != base {
-				return rollback(rejectLocalResult(RepairFailureSource, errors.New("candidate_stale")))
-			}
+		if err := validateResultCandidateSubmissionBinding(ctx, a.coordinator.todoItemByID(a.todoID), contract.pinnedCandidateRepair); err != nil {
+			return rollback(err)
 		}
 		// Runtime ownership begins only after the occurrence is reserved. The
 		// candidate now contains the values that worker-independent assertions
@@ -386,7 +388,7 @@ func (a *localResultAdmission) commit(ctx context.Context, input SubmitResultInp
 			return rollback(rejectResultSourceRead(fmt.Errorf("invalid artifact declaration: %w", err)))
 		}
 		if err := contract.validateFinalizableResult(res); err != nil {
-			if submissionProjectionFormatFailure(contract, res) {
+			if resultProjectionAllowsFormatRepair(ctx, contract, res) {
 				return rollback(rejectLocalResult(RepairFailureInvalidSchema, err))
 			}
 			return rollback(fmt.Errorf("submit_result contract violation: %w", err))

@@ -1,0 +1,61 @@
+# 0006. Pinned result repair
+
+> Status: active
+> Authority: reference
+> Verified-Commit: — (working tree; pending commit)
+> Supersedes: —
+> Superseded-By: —
+
+- Date: 2026-12-07
+
+## Context
+
+A local structured result candidate records the model's rejected claims before
+result-only correction. In PR #104, a length edit could replace a finding with
+unrelated short text. Offline regressions reproduced additional loss paths:
+a text limitation replaced by an empty array, a malformed limitation dropped
+by a second full submission, and an over-cap rejection opening another full
+submission. Independent review found the same full-submission escape for a
+status-only rejection, and found that immediate commit and replay could consume
+different arguments if candidate persistence redacted a patch.
+
+## Options considered
+
+1. Permit rewriting at one diagnosed pointer and rely on the model to preserve
+   meaning. The schema and evidence checks cannot prove that two valid strings
+   convey the same claim.
+2. Ask the model to regenerate the full result. This can also lose unrelated
+   findings and limitations and does not preserve the original candidate.
+3. Make the durable candidate the only authority for a bounded local correction.
+
+## Decision
+
+Choose option 3 for local result schemas that explicitly set
+`x-hufu-pinned-candidate-repair: true`. The schema hash freezes that choice.
+The offline contract gate showed that existing tool-evidence and decision
+contracts depend on full correction of rejected references. Those schemas
+keep their existing submission transport unless they opt in. The hufu-pr
+v2 reviewer enables the new mode. In that mode a pinned candidate ends
+full-submission mode. Both ordinary
+admission and candidate persistence reject attempts to overwrite the pin.
+An over-cap rejected report stops instead of reopening full submission.
+Allowed edits do not move a scalar into a collection or replace valid content.
+A length correction can only trim surrounding whitespace when that fits. A
+status correction is derived from the pinned limitation array, never from a
+new report. Only a prepared, authenticated candidate can commit; the original
+work, evidence and receipts are not replayed. An edit whose arguments would be
+changed by persistence redaction is rejected before a successor is written.
+
+Current commit and resumed commit consume the prepared artifact's arguments.
+Historical accepted results are not retroactively rewritten. A genuinely
+overlength claim remains blocked for review rather than being shortened at
+the cost of its meaning.
+
+## Confirmation
+
+Offline tests exercise unrelated and truncated text, invalid collection types,
+status-only repair, full replacement through a stale tool and through a
+scripted reviewer, retention cap and redaction failures, and append failure.
+They verify the original candidate and read receipts survive unsuccessful
+repair, and that valid edits reach the same canonical admission on immediate
+commit and replay. Run the offline contract gate for the full handoff.

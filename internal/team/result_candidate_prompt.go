@@ -53,7 +53,7 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 			return "", err
 		}
 		if issue.Code == "max_length" {
-			fmt.Fprintf(&excerpt, "\n%s: Rewrite this string well below its maximum character count. Preserve its meaning and evidence. Original value:\n%s\n", pointer, fenceUntrusted("json", string(data)))
+			fmt.Fprintf(&excerpt, "\n%s: Only remove whitespace at the beginning and end of this string. Do not rewrite or truncate any content. If the trimmed value still exceeds the limit, there is no safe automatic edit. Original value:\n%s\n", pointer, fenceUntrusted("json", string(data)))
 		} else {
 			fmt.Fprintf(&excerpt, "\n%s (context for %s; preview only; runtime retains complete value):\n%s\n", pointer, issue.Pointer, fenceUntrusted("json", utils.TruncateRunes(string(data), 1200)))
 		}

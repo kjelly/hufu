@@ -511,8 +511,11 @@ func (t *policyGatedTool) Run(ctx context.Context, call fantasy.ToolCall) (respo
 	// Offload is bound only now, after every authorization, sequence,
 	// checkpoint, and commit-gate check has admitted this exact call.
 	ctx = contextArtifactServiceFromContext(ctx).withToolOffloader(ctx, t.Info().Name, call.ID)
-	if _, isResult := t.inner.(*submitResultTool); isResult && !canonicalized && originalInput != call.Input {
-		ctx = context.WithValue(ctx, originalSubmitResultInputKey{}, originalInput)
+	if _, isResult := t.inner.(*submitResultTool); isResult {
+		ctx = context.WithValue(ctx, originalSubmitResultSizeKey{}, len(originalInput))
+		if !canonicalized && originalInput != call.Input {
+			ctx = context.WithValue(ctx, originalSubmitResultInputKey{}, originalInput)
+		}
 	}
 	response, err := t.inner.Run(ctx, call)
 	var captureErr error

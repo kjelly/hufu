@@ -72,7 +72,7 @@ func (t *submitResultTool) candidateValidationInfo() fantasy.ToolInfo {
 		return info
 	}
 	ref, compiled, err := c.boundResultContract(t.todoID)
-	if err != nil || compiled == nil || ref.Normalizer != "" {
+	if err != nil || compiled == nil || !compiled.pinnedCandidateRepair || ref.Normalizer != "" {
 		return info
 	}
 	plans, err := c.fixedCollectionPlans(t.todoID)
