@@ -75,10 +75,9 @@ Keep **author declarations (claims)** and **CI receipts** distinct:
   Self-reported `checks[].result: "passed"` entries are author claims, not
   independently verified execution receipts.
 - **CI receipts**: The actual GitHub Actions run/job outcomes, run URL, head
-  SHA, and exit statuses produced by the `CI` workflow (`lint`, `vet`, `test`,
-  `integration`, `build`, `cgo-free`, `docs`, `eval-core`, `contracts`,
-  aggregated by `CI / ci-success` and summarized in the `ci-success` job
-  summary).
+  SHA, and exit statuses produced by the `CI` workflow (`lint`, `checks`,
+  `test`, `integration`, `cgo-free`, aggregated by `CI / ci-success` and
+  summarized in the `ci-success` job summary).
 
 For changes under `cmd/` or `internal/`, explain in the PR how another
 agent team can use the changed behavior. Keep policies specific to code

@@ -22,6 +22,9 @@ class PackageBudgetTests(unittest.TestCase):
         integration = workflow.split('\n  integration:\n', 1)[1].split('\n  cgo-free:\n', 1)[0]
         checks_job = workflow.split('\n  checks:\n', 1)[1].split('\n  test:\n', 1)[0]
         self.assertIn('run: go mod tidy -diff', checks_job)
+        self.assertIn('go vet -p 2 ', checks_job)
+        self.assertIn('timeout-minutes: 5', checks_job)
+        self.assertIn("if: always() && steps.setup-go.outcome == 'success'", checks_job)
         self.assertNotIn('|| true', checks_job)
         self.assertNotIn('Only the known x/sys', checks_job)
         self.assertIn('scope: team\n            package-timeout: 30m\n            job-timeout: 40', test_job)

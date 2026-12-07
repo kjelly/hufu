@@ -22,7 +22,7 @@ env:
 
 jobs:
   # Parallel jobs: each gates independently, so a lint config bug no longer
-  # hides test or build results, and the merge gate is the aggregate of nine
+  # hides test or build results, and the merge gate is the aggregate of five
   # independent required job groups.
   lint:
     # NOTE: jobs.<id>.name cannot reference the env context (workflow-level
@@ -50,39 +50,51 @@ jobs:
   checks:
     name: checks (docs, vet, build, eval-core)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
       GOTOOLCHAIN: local
     steps:
       - name: Checkout
+        id: checkout
         uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
 
       - name: Check documentation lifecycle and links
         run: bin/check-docs
 
       - name: Set up Go ${{ env.GO_VERSION }}
+        id: setup-go
+        if: always() && steps.checkout.outcome == 'success'
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
 
       - name: go mod tidy -diff
+        if: always() && steps.setup-go.outcome == 'success'
         # The pinned toolchain must produce an empty diff. Preserve tidy's
         # exit status for dependency drift and command/download failures alike.
         run: go mod tidy -diff
 
       - name: go vet
-        run: go vet -p 4 ./... ./.agent-teams/hufu-dev/diagnostic-pilot/... ./.agent-teams/hufu-dev/review-repair ./.agent-teams/hufu-code-review/reviewprep/... ./.agent-teams/hufu-code-review/reviewgate/... ./.agent-teams/hufu-code-review/reports/review-scope ./.agent-teams/hufu-pr/evidence ./.agent-teams/web-research/tests ./.agent-teams/taiex-forecast/tests
+        if: always() && steps.setup-go.outcome == 'success'
+        run: go vet -p 2 ./... ./.agent-teams/hufu-dev/diagnostic-pilot/... ./.agent-teams/hufu-dev/review-repair ./.agent-teams/hufu-code-review/reviewprep/... ./.agent-teams/hufu-code-review/reviewgate/... ./.agent-teams/hufu-code-review/reports/review-scope ./.agent-teams/hufu-pr/evidence ./.agent-teams/web-research/tests ./.agent-teams/taiex-forecast/tests
 
       - name: Build
+        id: build
+        if: always() && steps.setup-go.outcome == 'success'
         run: go build -v -o /tmp/hufu ./cmd/hufu
 
       - name: Build Darwin release target
+        if: always() && steps.setup-go.outcome == 'success'
         run: GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go build -v ./cmd/hufu
 
       - name: Compile Darwin debug tests
+        if: always() && steps.setup-go.outcome == 'success'
         run: GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go test -c -o /tmp/hufu-darwin.test ./cmd/hufu
 
       - name: Run every eval suite (offline, no live model, no network)
+        if: always() && steps.build.outcome == 'success'
+        timeout-minutes: 5
         run: |
           set -uo pipefail
           mkdir -p eval-reports
@@ -98,7 +110,7 @@ jobs:
           exit "$status"
 
       - name: Upload eval reports
-        if: always()
+        if: always() && steps.build.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: eval-reports
