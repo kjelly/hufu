@@ -234,6 +234,11 @@ func correctResultCandidateValue(document map[string]any, edit resultCandidateEd
 			}
 		}
 	}
+	// A type or enum error diagnoses a representation mismatch; it does
+	// not tell us which value preserves the model's original judgment.
+	if pinnedRepair && edit.Operation == "replace" {
+		return fmt.Errorf("pinned replacement requires an exact length trim or runtime-projected status")
+	}
 	parent, key, err := candidateObjectParent(document, edit.Path)
 	if err != nil {
 		return err
@@ -264,14 +269,6 @@ func correctResultCandidateValue(document map[string]any, edit resultCandidateEd
 	v, err := decodeResultContractJSON(edit.Value)
 	if err != nil {
 		return err
-	}
-	if pinnedRepair && edit.Operation == "replace" {
-		// Replacing text with a collection (including an empty one) can
-		// discard claims even when the new value passes the result schema.
-		switch v.(type) {
-		case map[string]any, []any:
-			return fmt.Errorf("cannot replace a scalar with an object or array")
-		}
 	}
 	parent[key] = v
 	return nil

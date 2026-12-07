@@ -350,7 +350,17 @@ func testResultCandidateRedaction(t *testing.T, schema string) {
 
 func TestResultCandidatePartialCorrectionCreatesVersion(t *testing.T) {
 	t.Parallel()
-	c, item, ctx, _ := resultCandidateFixture(t)
+	t.Run("pinned", func(t *testing.T) { testResultCandidatePartialCorrection(t, true) })
+	t.Run("legacy", func(t *testing.T) { testResultCandidatePartialCorrection(t, false) })
+}
+
+func testResultCandidatePartialCorrection(t *testing.T, pinned bool) {
+	t.Helper()
+	schema := candidateTestSchema
+	if !pinned {
+		schema = strings.Replace(schema, `"x-hufu-pinned-candidate-repair":true,`, "", 1)
+	}
+	c, item, ctx, _ := resultCandidateFixtureWithSchema(t, schema)
 	raw := strings.Replace(candidateMisplaced, `"unverified"`, `"unknown"`, 1)
 	candidate := rejectCandidate(t, c, item, ctx, raw)
 	response, err := (&submitResultTool{coordinator: c, todoID: item.ID, candidate: candidate}).Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: candidateMove})
@@ -363,8 +373,11 @@ func TestResultCandidatePartialCorrectionCreatesVersion(t *testing.T) {
 	}
 	patch := `{"edits":[{"operation":"replace","path":"/structured_payload/findings/0/verdict","value":"unverified"}]}`
 	response, err = (&submitResultTool{coordinator: c, todoID: item.ID, candidate: cloneResultCandidate(next)}).Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: patch})
-	if err != nil || response.IsError {
-		t.Fatalf("second patch: %s %v", response.Content, err)
+	if err != nil || response.IsError != pinned {
+		t.Fatalf("second patch (pinned=%t): %s %v", pinned, response.Content, err)
+	}
+	if pinned && (c.GetTaskResult(item.ID) != nil || c.todoItemByID(item.ID).ResultCandidate.SHA256 != next.SHA256) {
+		t.Fatal("rejected enum edit changed the pinned successor")
 	}
 }
 

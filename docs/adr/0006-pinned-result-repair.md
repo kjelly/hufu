@@ -17,7 +17,10 @@ a text limitation replaced by an empty array, a malformed limitation dropped
 by a second full submission, and an over-cap rejection opening another full
 submission. Independent review found the same full-submission escape for a
 status-only rejection, and found that immediate commit and replay could consume
-different arguments if candidate persistence redacted a patch.
+different arguments if candidate persistence redacted a patch. A follow-up
+review found that a finding with an invalid severity such as `critical` could
+still be accepted as `info` after an enum correction. A scalar of the wrong
+type had the same replacement path.
 
 ## Options considered
 
@@ -39,10 +42,11 @@ v2 reviewer enables the new mode. In that mode a pinned candidate ends
 full-submission mode. Both ordinary
 admission and candidate persistence reject attempts to overwrite the pin.
 An over-cap rejected report stops instead of reopening full submission.
-Allowed edits do not move a scalar into a collection or replace valid content.
-A length correction can only trim surrounding whitespace when that fits. A
-status correction is derived from the pinned limitation array, never from a
-new report. Only a prepared, authenticated candidate can commit; the original
+In this mode, replacement is allowed only for an exact surrounding-whitespace
+trim that fits the length limit or the status derived by the runtime from the
+pinned array. Type and enum diagnostics do not prove any replacement preserves
+the original judgment. Legacy schemas retain their existing type and enum
+correction behavior. Only a prepared, authenticated candidate can commit; the original
 work, evidence and receipts are not replayed. An edit whose arguments would be
 changed by persistence redaction is rejected before a successor is written.
 
@@ -56,6 +60,8 @@ the cost of its meaning.
 Offline tests exercise unrelated and truncated text, invalid collection types,
 status-only repair, full replacement through a stale tool and through a
 scripted reviewer, retention cap and redaction failures, and append failure.
+The v2 reviewer fixture attempts to downgrade rejected enum and wrong-type
+severities; replay must authenticate the original unprepared candidate.
 They verify the original candidate and read receipts survive unsuccessful
 repair, and that valid edits reach the same canonical admission on immediate
 commit and replay. Run the offline contract gate for the full handoff.

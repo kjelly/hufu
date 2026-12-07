@@ -39,6 +39,11 @@ func TestHufuPRReviewerUsesBoundSubmissionContractWithIndependentEffort(t *testi
 			testHufuPRReviewerSubmissions(t, []string{deepseek, glm}, map[string]string{deepseek: "none", glm: "low"}, true, mode)
 		})
 	}
+	for _, severity := range []string{`"critical"`, `5`} {
+		t.Run("pinned severity cannot be downgraded/"+severity, func(t *testing.T) {
+			testHufuPRReviewerSubmissions(t, []string{deepseek, glm}, map[string]string{deepseek: "none", glm: "low"}, true, severity)
+		})
+	}
 	t.Run("namespaced model", func(t *testing.T) {
 		testHufuPRReviewerSubmissions(t, []string{namespaced, glm}, map[string]string{namespaced: "high", glm: "low"}, false, "",
 			func(session *TeamSession, providerURL string) {
@@ -53,6 +58,8 @@ func TestHufuPRReviewerUsesBoundSubmissionContractWithIndependentEffort(t *testi
 func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[string]string, repairStatus bool, repairMode string, configure ...func(*TeamSession, string)) {
 	t.Helper()
 	repairLength, rejectFullRepair := repairMode == "length", repairMode == "type" || repairMode == "status"
+	rejectSeverity := repairMode == `"critical"` || repairMode == `5`
+	rejectRepair := rejectFullRepair || rejectSeverity
 	checkout, _ := fakePRLookupCheckout(t, nil)
 	var coordinator atomic.Pointer[Coordinator]
 	var requestsMu sync.Mutex
@@ -159,13 +166,17 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 				writePRCoordinatorTool(t, w, request.Model, submitResultToolName, raw, int64(turn))
 				return
 			}
-			if repairLength && request.Model == models[0] {
+			if (repairLength || rejectSeverity) && request.Model == models[0] {
 				key := regexp.MustCompile(`ev_[0-9a-f]{12}`).FindString(string(request.Messages))
 				if key == "" {
 					t.Error("missing issued evidence key")
 				}
-				detail := strings.Repeat(" ", 1200) + paddedReviewDetail
-				raw := strings.Replace(reviewerSubmission(t, TaskResultStatusSuccess, limitations), `"findings":[]`, fmt.Sprintf(`"findings":[{"path":"example.go","severity":"warning","summary":"review evidence","detail":%q,"evidence":[%q]}]`, detail, key), 1)
+				detail, severity := strings.Repeat(" ", 1200)+paddedReviewDetail, `"warning"`
+				status := TaskResultStatusSuccess
+				if rejectSeverity {
+					detail, severity, status = paddedReviewDetail, repairMode, TaskResultStatusCompletedWithGaps
+				}
+				raw := strings.Replace(reviewerSubmission(t, status, limitations), `"findings":[]`, fmt.Sprintf(`"findings":[{"path":"example.go","severity":%s,"summary":"review evidence","detail":%q,"evidence":[%q]}]`, severity, detail, key), 1)
 				writePRCoordinatorTool(t, w, request.Model, submitResultToolName, raw, int64(turn))
 				return
 			}
@@ -184,11 +195,15 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 			writePRCoordinatorTool(t, w, request.Model, "view_artifact", `{"byte_offset":"invalid"}`, 2)
 			return
 		case 4, 5:
-			if rejectFullRepair && request.Model == models[0] {
+			if rejectRepair && request.Model == models[0] {
 				if len(request.Tools) != 1 || !slices.Equal(request.Tools[0].Function.Parameters.Required, []string{"edits"}) {
 					t.Error("a pinned candidate did not switch to edits-only repair")
 				}
-				writePRCoordinatorTool(t, w, request.Model, submitResultToolName, reviewerSubmission(t, TaskResultStatusSuccess, []string{}), int64(turn))
+				args := reviewerSubmission(t, TaskResultStatusSuccess, []string{})
+				if rejectSeverity {
+					args = `{"edits":[{"operation":"replace","path":"/structured_payload/findings/0/severity","value":"info"}]}`
+				}
+				writePRCoordinatorTool(t, w, request.Model, submitResultToolName, args, int64(turn))
 				return
 			}
 			messages := string(request.Messages)
@@ -252,7 +267,7 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 	ctx, _ := startPRReviewTestRun(t, c)
 	for _, contractID := range []string{"fetch-pr", "analyze-pr"} {
 		output, err := c.ExecuteTasks(ctx, []TaskDef{{Agent: "reviewer", ContractID: contractID, Goal: contractID}})
-		if err != nil && !(rejectFullRepair && contractID == "analyze-pr") {
+		if err != nil && !(rejectRepair && contractID == "analyze-pr") {
 			t.Fatalf("%s: %v (%s)", contractID, err, output)
 		}
 	}
@@ -286,11 +301,14 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 		if needsRepair || repairLength {
 			wantCalls, wantStatus = 4, TaskResultStatusCompletedWithGaps
 		}
-		if rejectFullRepair && !needsRepair {
+		if rejectRepair && !needsRepair {
 			if item.Status != TaskBlocked || item.TypedResult != nil && taskResultStatusIsSuccessful(item.TypedResult.Status) ||
 				item.ResultCandidate == nil || item.ResultCandidate.Version != 1 ||
 				observations[item.ID] != 2 || settlements[item.ID] < 4 || settlements[item.ID] > 5 {
-				t.Errorf("full result replaced the candidate or reopened work: status=%s candidate=%v reads=%d calls=%d", item.Status, item.ResultCandidate != nil, observations[item.ID], settlements[item.ID])
+				t.Fatalf("rejected repair replaced the candidate or reopened work: status=%s candidate=%v reads=%d calls=%d", item.Status, item.ResultCandidate != nil, observations[item.ID], settlements[item.ID])
+			}
+			if rejectSeverity {
+				assertPinnedPRSeverity(t, c, events, item, repairMode)
 			}
 			continue
 		}
@@ -331,6 +349,30 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 	if items != len(models) {
 		t.Fatalf("review tasks = %d, want %d", items, len(models))
 	}
+}
+
+func assertPinnedPRSeverity(t *testing.T, c *Coordinator, events []RunEvent, item *TodoItem, severity string) {
+	t.Helper()
+	for _, replayed := range ReduceToTodoList(events) {
+		if replayed.ID != item.ID {
+			continue
+		}
+		pin := replayed.ResultCandidate
+		if replayed.Status != TaskBlocked || pin == nil || pin.Prepared || pin.Version != 1 || pin.SHA256 != item.ResultCandidate.SHA256 {
+			t.Fatalf("replay did not retain the original unprepared pin: status=%s, candidate=%v", replayed.Status, pin != nil)
+		}
+		document, err := c.loadResultCandidate(t.Context(), replayed, pin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		value, err := resolveJSONPointer(document, "/structured_payload/findings/0/severity")
+		got, marshalErr := json.Marshal(value)
+		if err != nil || marshalErr != nil || string(got) != severity {
+			t.Fatalf("pinned severity = %s, want %s (%v, %v)", got, severity, err, marshalErr)
+		}
+		return
+	}
+	t.Fatal("replay omitted the rejected reviewer task")
 }
 
 func reviewerSubmission(t *testing.T, status string, limitations []string) string {
