@@ -16,7 +16,21 @@ import (
 	"github.com/kjelly/hufu/internal/team"
 )
 
+// isolateContextLearningCLIGlobals resets the package-level flag targets that
+// `context learning` reads. The cobra commands are package-level, so an earlier
+// test's --json (for example a consolidation doctor run) would otherwise still
+// select JSON output when this package's tests are sharded or reordered.
+func isolateContextLearningCLIGlobals(t *testing.T) {
+	t.Helper()
+	workspace, project, teamName, searchPath, asJSON := contextWorkspace, contextProject, contextTeam, contextLearningSearchPath, contextQueryJSON
+	t.Cleanup(func() {
+		contextWorkspace, contextProject, contextTeam, contextLearningSearchPath, contextQueryJSON = workspace, project, teamName, searchPath, asJSON
+	})
+	contextWorkspace, contextProject, contextTeam, contextLearningSearchPath, contextQueryJSON = "", "", "", "", false
+}
+
 func TestContextLearningEmptyAndQueryFailureStayDistinct(t *testing.T) {
+	isolateContextLearningCLIGlobals(t)
 	search := t.TempDir()
 	helperSetupTeam(t, search, "demo")
 	emptyWorkspace := t.TempDir()

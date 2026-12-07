@@ -291,3 +291,104 @@ func Example() {
 		})
 	}
 }
+
+func TestOversizedShardFiltersSplitWithinArgumentLimit(t *testing.T) {
+	var large []string
+	for n := range 6000 {
+		large = append(large, fmt.Sprintf("TestLargePackageScenarioWithDescriptiveName%05d", n))
+	}
+	selected := []suite{
+		{Package: "example/large", Short: large[:4000], Integration: large[4000:]},
+		{Package: "example/small", Short: []string{"TestSmall"}, Integration: []string{"TestSmallProcess"}},
+		{Package: "example/auxiliary"},
+	}
+	for _, tc := range []struct {
+		layer string
+		count int
+	}{
+		{"short", 1}, {"short", 2}, {"integration", 1}, {"integration", 2}, {"full", 2}, {"full", 3},
+	} {
+		t.Run(fmt.Sprintf("%s/%d", tc.layer, tc.count), func(t *testing.T) {
+			for index := range tc.count {
+				shard := testShard{Index: index, Count: tc.count}
+				if tc.count == 1 && tc.layer != "integration" {
+					// Unsharded short/full runs pass packages without -run.
+					continue
+				}
+				commands, err := shard.commands(tc.layer, selected, []string{"-json"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				matches := map[string]int{}
+				for _, command := range commands {
+					patternIndex := slices.Index(command, "-run")
+					if patternIndex < 0 || len(command[patternIndex+1]) > maxRunPatternBytes {
+						t.Fatalf("missing or oversized -run filter (%d bytes)", len(command[patternIndex+1]))
+					}
+					pattern := regexp.MustCompile(command[patternIndex+1])
+					for _, entry := range selected {
+						if !slices.Contains(command[patternIndex+2:], entry.Package) {
+							continue
+						}
+						for _, name := range append(append(slices.Clone(entry.Short), entry.Integration...), "Example", "FuzzInput") {
+							if pattern.MatchString(name) {
+								matches[entry.Package+"/"+name]++
+							}
+						}
+					}
+				}
+				for _, entry := range selected {
+					for _, name := range append(append(slices.Clone(entry.Short), entry.Integration...), "Example", "FuzzInput") {
+						eligible := (tc.layer != "integration" && slices.Contains(entry.Short, name)) || (tc.layer != "short" && slices.Contains(entry.Integration, name))
+						want := 0
+						if eligible && shard.contains(entry.Package, name) || (index == 0 && tc.layer != "integration" && (name == "Example" || name == "FuzzInput")) {
+							want = 1
+						}
+						if got := matches[entry.Package+"/"+name]; got != want {
+							t.Fatalf("shard %d/%d: %s/%s selected %d times, want %d", index, tc.count, entry.Package, name, got, want)
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestRunPatternChunksStayWithinLimitAndKeepOrder(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		names     int
+		auxiliary bool
+		minChunks int
+	}{
+		{"empty auxiliary", 0, true, 1},
+		{"empty", 0, false, 1},
+		{"fits", 10, true, 1},
+		{"oversized", 5000, false, 2},
+		{"oversized auxiliary", 5000, true, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var names []string
+			for n := range tc.names {
+				names = append(names, fmt.Sprintf("TestChunkedScenario.With[Meta]Characters%05d", n))
+			}
+			chunks := runPatternChunks(names, tc.auxiliary)
+			if len(chunks) < tc.minChunks {
+				t.Fatalf("got %d chunks, want at least %d", len(chunks), tc.minChunks)
+			}
+			var joined []string
+			for index, chunk := range chunks {
+				if size := len(runPattern(chunk, tc.auxiliary && index == 0)); size > maxRunPatternBytes {
+					t.Fatalf("chunk %d pattern is %d bytes", index, size)
+				}
+				if index > 0 && len(chunk) == 0 {
+					t.Fatalf("chunk %d is empty", index)
+				}
+				joined = append(joined, chunk...)
+			}
+			if !slices.Equal(joined, names) {
+				t.Fatal("chunking dropped, duplicated, or reordered names")
+			}
+		})
+	}
+}
