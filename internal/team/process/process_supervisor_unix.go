@@ -1,6 +1,6 @@
 //go:build !windows
 
-package team
+package process
 
 import (
 	"context"
@@ -27,19 +27,21 @@ func (h *unixProcessHandle) Pid() int { return h.cmd.Process.Pid }
 
 func (h *unixProcessHandle) Wait() error { return h.cmd.Wait() }
 
-func (h *unixProcessHandle) groupExists() (bool, error) {
-	err := signalProcessGroup(h.pgid, 0)
+// GroupExists reports whether any process remains in the child's process group.
+func (h *unixProcessHandle) GroupExists() (bool, error) {
+	err := SignalProcessGroup(h.pgid, 0)
 	if errors.Is(err, syscall.ESRCH) {
 		return false, nil
 	}
 	return err == nil, err
 }
 
-func (h *unixProcessHandle) waitAfterGroupKill(ctx context.Context) error {
+// WaitAfterGroupKill polls until the process group exits or ctx expires.
+func (h *unixProcessHandle) WaitAfterGroupKill(ctx context.Context) error {
 	poll := time.NewTicker(10 * time.Millisecond)
 	defer poll.Stop()
 	for {
-		exists, err := h.groupExists()
+		exists, err := h.GroupExists()
 		if !exists || err != nil {
 			return err
 		}
@@ -84,15 +86,22 @@ func (unixProcessSupervisor) KillTree(_ context.Context, handle ProcessHandle) e
 	return signalProcessTree(handle, syscall.SIGKILL)
 }
 
-// signalProcessTree delegates to the existing signalProcessGroup helper
-// (terminal_session.go), which already implements "signal -pgid" correctly
-// for this codebase's PTY/terminal session process management.
+// SignalProcessGroup sends signal to every member of the given process group.
+func SignalProcessGroup(pgid int, signal syscall.Signal) error {
+	if pgid <= 0 {
+		return errors.New("invalid process-group ID")
+	}
+	return syscall.Kill(-pgid, signal)
+}
+
+// signalProcessTree delegates to SignalProcessGroup, which signals -pgid so
+// every descendant in the process group receives the signal.
 func signalProcessTree(handle ProcessHandle, sig syscall.Signal) error {
 	h, ok := handle.(*unixProcessHandle)
 	if !ok || h == nil {
 		return fmt.Errorf("process supervisor: invalid process handle")
 	}
-	if err := signalProcessGroup(h.pgid, sig); err != nil && !errors.Is(err, syscall.ESRCH) {
+	if err := SignalProcessGroup(h.pgid, sig); err != nil && !errors.Is(err, syscall.ESRCH) {
 		return fmt.Errorf("process supervisor: signal %v to process group %d: %w", sig, h.pgid, err)
 	}
 	return nil
