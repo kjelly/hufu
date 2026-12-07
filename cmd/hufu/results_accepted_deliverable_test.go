@@ -120,6 +120,37 @@ func TestResultsDeliverableRejectsMissingAmbiguousOrStaleReports(t *testing.T) {
 	}
 }
 
+func TestResultsDeliverableDoesNotPresentWorksetSections(t *testing.T) {
+	for _, scenario := range []string{"one accepted child", "all children accepted"} {
+		t.Run(scenario, func(t *testing.T) {
+			workspace, deps, rows := acceptedDeliverableFixture(t)
+			dir := t.TempDir()
+			const schema = "review.json"
+			raw := []byte(`{"type":"object","x-hufu-final-report":"section","x-hufu-final-report-workset":"review"}`)
+			if err := os.WriteFile(filepath.Join(dir, schema), raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			rows[1].TypedResult.StructuredPayload.Contract.ID = schema
+			if scenario == "all children accepted" {
+				rows[0].Status = "completed"
+				other := rows[1]
+				other.ResultID = "res-other-section"
+				rows = append(rows, other)
+			}
+			deps.load = func(_ context.Context, scope inspectpkg.HistoricalResultScope) (inspectpkg.HistoricalSnapshot, error) {
+				return inspectpkg.HistoricalSnapshot{Coverage: inspectpkg.HistoricalCoverage{Scope: scope}, Results: rows}, nil
+			}
+			deps.deliverable = func(_ context.Context, row inspectpkg.HistoricalResult) (string, bool, error) {
+				return team.RenderAcceptedResultReport(dir, row.TypedResult)
+			}
+			_, output, err := executeResultsTest(t, deps, "deliverable", "--workspace", workspace, "--team", "review", "--run", "current")
+			if err == nil || !strings.Contains(err.Error(), "no accepted task") || output != "" {
+				t.Fatalf("a workset section was selected as the deliverable: %q (%v)", output, err)
+			}
+		})
+	}
+}
+
 func TestResultsDeliverableFindsLatestAcceptedReportAfterEmptyRun(t *testing.T) {
 	workspace, deps, rows := acceptedDeliverableFixture(t)
 	rows = append(rows, inspectpkg.HistoricalResult{Kind: "run_response", ResultID: "res-latest-empty", Workspace: workspace, Team: "review", RunID: "empty", SessionID: "session", Branches: []string{"main"}, Status: "failed", CompletedAt: time.Unix(30, 0)})

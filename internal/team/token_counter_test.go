@@ -584,18 +584,34 @@ func TestIsContextOverflowError(t *testing.T) {
 	}
 }
 
-func TestPreProviderCannotFitIsNotProviderOverflow(t *testing.T) {
-	err := &CannotFitError{
-		ModelID:       "glm-5.3-flash:cloud",
-		RequestTokens: 94029,
-		Available:     93232,
-		ProvenNoSend:  true,
+func TestLocalContextAdmissionErrorIsNotProviderOverflow(t *testing.T) {
+	duplicate := fantasy.ToolCallPart{ToolCallID: "reused", ToolName: "view"}
+	_, pairing := NewContextWindowManager(defaultCounter, nil).Admit(t.Context(), ContextWindowRequest{
+		Messages: []fantasy.Message{
+			fantasy.NewUserMessage("read the page"),
+			{Role: fantasy.MessageRoleAssistant, Content: []fantasy.MessagePart{duplicate, duplicate}},
+		},
+	})
+	if _, ok := errors.AsType[*toolPairingError](pairing); !ok {
+		t.Fatalf("expected admission to reject the duplicate active call, got %v", pairing)
 	}
-	if IsContextOverflowError(err) {
-		t.Fatal("pre-provider CannotFitError was classified as provider overflow")
-	}
-	if got, ok := ParseObservedContextWindow(err); ok || got != 0 {
-		t.Fatalf("ParseObservedContextWindow() = (%d, %v), want (0, false)", got, ok)
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"cannot fit", &CannotFitError{ModelID: "glm-5.3-flash:cloud", RequestTokens: 94029, Available: 93232, ProvenNoSend: true}},
+		{"missing metadata", &ContextWindowMetadataUnavailableError{ModelID: "llama3.1"}},
+		{"invalid tool pairing", pairing},
+		{"required read handoff", &requiredReadHistoryHandoff{cause: pairing}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if IsContextOverflowError(tc.err) {
+				t.Errorf("local admission error was classified as provider overflow: %v", tc.err)
+			}
+			if got, ok := ParseObservedContextWindow(tc.err); ok || got != 0 {
+				t.Errorf("ParseObservedContextWindow() = (%d, %t), want (0, false)", got, ok)
+			}
+		})
 	}
 }
 

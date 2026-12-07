@@ -31,6 +31,9 @@ lists their numbers, titles, and URLs so you can rerun with an explicit target.
 A structured target supplied with `--input` or `--input-file` takes precedence
 over the prompt. The `action` values are
 `summarize`, `triage_ci`, `review`, and `assess_readiness`.
+The resolver records the language requested in the prompt or the language
+the user writes in. Set `response_language` on a structured target to
+override it explicitly with a language tag such as `zh-TW`.
 
 ```bash
 hufu run --team hufu-pr --new --input 'pr.target={"action":"triage_ci","repository":"kjelly/hufu","number":51}' "Check CI failures for kjelly/hufu#51"
@@ -76,12 +79,17 @@ resuming, or repeat the same value; to review with different models, start
 a new run with `--new`. A resolver, the coordinator or the PR workset cannot
 add models to the run.
 
-The `reviewer` executes both passes concurrently against the same frozen PR
-evidence, subject to provider concurrency limits. Each pass must submit a
-valid evidence-backed report. The coordinator combines both reports and
-attributes findings to the models that raised them. A failed pass blocks
-completion. Omit this input to use the regular single-model review. Summaries,
+The `reviewer` assesses each part of the same frozen PR evidence with both
+models, subject to the team's concurrency limit. Every part and model must
+submit a valid evidence-backed report. Hufu builds the final report directly
+from accepted results, including the evidence gaps and unavailable patches
+from the evidence collection. Findings with identical locations, severity,
+summary, and detail appear once with every model and source listed. Each part
+keeps its analysis and limitations. If the coordinator is interrupted after the workflow has verified the parts
+and publication status, resume delivers those results without contacting a model
+provider. A failed report blocks completion. Omit this input to use the regular single-model review. Summaries,
 CI diagnosis and merge-readiness assessments use the regular model selection.
+Use `hufu results final --team hufu-pr --all-branches` to read saved final reports.
 
 ### Publish a code review
 
@@ -98,9 +106,12 @@ After every review pass delivers a verified report, Hufu checks the current PR
 state through `gh`. An unmerged PR gets a review summary in its conversation.
 A merged PR gets an issue in the same repository with the original PR link,
 reviewed commit SHAs, findings, and limitations. Re-running under the same
-GitHub account updates its existing Hufu comment or issue for that PR. The run
-returns the publication URL. If GitHub rejects the write or the reviewed head
-has changed, the run reports the failure and the reports remain in Hufu.
+GitHub account updates its matching Hufu comment or issue for that PR.
+A different account can create a separate publication. If the same account
+has multiple matching publications, keep one before rerunning.
+Read the verified publication URL with `hufu results report --team hufu-pr`.
+If GitHub rejects the write or the reviewed head has changed, the run reports
+the failure and the reports remain in Hufu.
 Omit `pr.publish-review` for read-only analysis. Publication applies only to
 `review`; another action with `pr.publish-review=true` fails while Hufu
 resolves the target, before it reads the checkout or calls GitHub.
@@ -112,10 +123,14 @@ resolves the target, before it reads the checkout or calls GitHub.
 | Review | PR metadata, checks, the complete changed-file list, and complete patches that fit the evidence budget |
 | Assess readiness | Draft and merge state, GitHub review decision, checks, and up to 100 review threads |
 
-Review takes up to 256 changed files and 128 KiB of evidence. It reserves
+Review takes up to 256 changed files and 128 KiB of source evidence. It reserves
 space for the file list before adding patches and identifies paths whose
-patches are unavailable or exceed the remaining budget. The other actions
-use metadata or logs and do not download patches. CI excerpts include
+patches are unavailable or exceed the remaining budget. Larger reviews use
+up to 16 parts of at most 32 KiB each. Parts keep the frozen base and head
+SHAs. Hunk fragments retain the original context and show the exact line
+ranges covered in each part. An oversized diff line is marked as omitted.
+A reviewer records material gaps in the context of its assigned part.
+Other actions use metadata or logs and do not download patches. CI excerpts include
 selected diagnostics and a bounded log tail. The availability of job logs
 depends on GitHub access and retention.
 
@@ -123,14 +138,18 @@ The trusted GitHub adapter masks recognizable credentials before publishing
 evidence. If masking would invalidate a patch's line ranges, the report lists
 the patch as unavailable. The reviewer reads only the assigned artifacts using
 `view_artifact`, with local filesystem tools and worker tool network access
-disabled. The collector validates a JSON report against the team contract.
-The reviewer ends its final response with one `hufu-declaration` block that
-declares `report_status`. The runtime binds that value from the sealed work
-report, and blocking acceptance requires `delivered`. A missing or unusable
-declaration, or a reply that contains only the declaration, rejects the
-result, whatever status the collector claims. The reviewer must run on a
-local language model with runtime result collection; an external backend or
-`result-transport: tool` is rejected before dispatch.
+disabled. Each reviewer delivers its report, findings, and limitations in
+one accepted `submit_result` call. Hufu adds the frozen PR scope and the
+observed files read, validates the cited evidence, and requires a verified
+result from every model assigned to each part.
+
+`ollama/deepseek-v4.1-flash:cloud` uses `reasoning-effort: none` by default. Its
+reasoning stream can otherwise exhaust the output budget before it submits a
+report. `ollama/glm-5.3-flash:cloud` and other reviewer targets use `low`.
+`--var PR_REVIEW_DISABLE_THINKING=true` requests `none` for all selected reviewer
+models. Ollama translates this to disabled thinking on supported models.
+Inspect the run trace for `provider_invocation_settled` events to see the
+finish reason and token usage when the provider reports them.
 
 Each report identifies the GitHub base and head SHAs. Multi-request actions
 verify those SHAs again before publishing evidence. Merge readiness describes

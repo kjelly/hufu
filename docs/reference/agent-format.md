@@ -263,6 +263,8 @@ max-retries: 3
 | `name` | ✗ | 檔名（不含副檔名） | Agent 名稱（唯一） |
 | `description` | ✗ | 空字串 | Agent 描述 |
 | `model` | ✗ | 團隊設定 | LLM 模型（執行期覆寫見下方） |
+| `reasoning-effort` | ✗ | 團隊設定 | 這個 agent 的預設思考強度。 |
+| `reasoning-effort-by-model` | ✗ | 空 | 以 `backend/model` 為 key 的 agent 專屬對照表。 |
 | `max-tokens` | ✗ | 團隊設定 | 最大生成 token 數 |
 | `temperature` | ✗ | 團隊設定 | 生成溫度（0-1） |
 | `role` | ✗ | 檔名慣例 | `coordinator.md` 為 coordinator，其餘為 worker |
@@ -287,6 +289,18 @@ coordinator/orchestrator（改用 `--coordinator-model`），也不會改變 pro
 `ExecutionTarget`；每個 worker 的 target 也屬於 run 的 execution-policy
 snapshot，因此 resume 必須沿用原 run 的相同覆寫（或相同 profile），改變 target
 會因 snapshot drift 被拒絕；要換 target 請用 `--new` 開新 session。
+
+不同 worker 可各自設定 `reasoning-effort`。同一 worker 使用多個模型時，可在
+Markdown frontmatter 依實際執行的目標設定強度。未列出的模型沿用該 worker 的
+`reasoning-effort`，再沿用團隊設定。可用值為 `none`、`low`、`medium`、`high`，
+由 provider 決定支援範圍。明示 `--reasoning-effort` 時，該值覆寫這些 worker 設定。
+
+```yaml
+reasoning-effort: low
+reasoning-effort-by-model:
+  "ollama/deepseek-v4.1-flash:cloud": none
+```
+
 `--plan`（plan-first）的 task 不能在 external agent backend（例如 Codex）上
 規劃：這類 backend 無法呼叫 `submit_plan`，規劃的那一輪會在 plan 審查前就做完
 工作，因此 admission 會以 `plan_first_external_backend` 拒絕，extra-model 的
@@ -463,6 +477,8 @@ identity 與半開 byte ranges `[start,end)` 定義必須交付給 worker 的內
 有效且有界的 ranges。空 artifact 使用 `byte_size: 0`、`ranges: []`，仍須一次
 成功讀取。Runtime 將宣告複製至 durable `WorksetBinding`，納入原 workset 收據與
 occurrence 的完整性驗證。未宣告的既有任務維持原契約。
+
+使用工具交件的 worker 可以在靜態任務設定 `execution.submit-after-required-reads: true`。當本次任務的收據涵蓋所有指定範圍，下一輪只開放 `submit_result`，格式修正也沿用已交付的證據。適用於讀完指定材料就能交件的任務。
 
 只有授權的 built-in `view` 成功回傳內容才計入覆蓋；連續讀取與重疊區間取聯集，
 搜尋只計實際回傳片段，不計內部掃描範圍。失敗、未交付、內容或 artifact identity
@@ -642,6 +658,16 @@ Schema 可選用下列通用 runtime 擴充（都包含在 schema hash 中）：
   渲染時，能精確容納於 Go `int` 的 JSON 整數字面值會在獨立的 template
   view 中轉成整數，供 `index` 使用；小數與更大的數值保留原始精度。
   此轉換不改寫已接受的 payload、證據、收據或雜湊，無效索引仍拒絕渲染。
+- 搭配 `x-hufu-final-report-workset` 可指定一個 fan-out 合約的 task ID。
+  工作集模板可用 `verifiedOutput "task-id" "output-name"` 讀取通過收據驗證的 native 輸出。
+  輸出缺少或驗證失敗時回傳空值，供 `with` 略過該段。
+  該 schema 只能由指定的工作流程 task 使用，並要求 artifact 來源、結構化結果和客觀驗證。
+  Hufu 核對該 workset 的 expansion receipt、每個 child 的驗證結果與 payload，
+  再依 item key 排序，將 `.Key`、`.Model`（實際執行模型）和 `.Value`
+  （已驗證 payload）傳給同一個 template。可用 `groupItems` 依指定陣列欄位
+  及完全相同的欄位值分組。每組包含第一筆的 `.Value` 與所有原始 `.Sources`。
+  工作流程完成驗證後，`finish` 或恢復執行可直接交付這份報告，無需再呼叫模型。
+  透過 `hufu results final` 查閱整份報告。少任何一筆、收據不符或報告超過輸出上限時，交付失敗。
 
 例如，在 schema 根節點宣告（欄位名稱與降級值由團隊定義）：
 
@@ -1549,7 +1575,8 @@ SHA-256 為值的物件。每個群組沿用 `max-sources` 上限，同一來源
 
 - `move` 只搬移診斷指出的錯置欄位，保留欄名與完整值；不得覆寫不同值。
   缺少的目的 object 容器只可依 schema 與缺欄位診斷建立，不生成任何語意值。
-- `add` 只補診斷指出的缺少欄位；`replace` 只修正型別或 enum 錯誤的 scalar。
+- `add` 只補診斷指出的缺少欄位。未啟用 pinned repair 的 schema 保留原有的純量型別與 enum 修正。對超過 `maxLength` 的字串，只接受移除原值前後空白後的精確內容，且結果必須符合長度上限。若仍超長，保留原候選並拒絕修改，不自動摘要或刪節。若同一份候選的成功狀態與項目數不符，只接受契約依原陣列推導的狀態值。
+- 使用 `x-hufu-pinned-candidate-repair: true` 的結果 schema：候選一經保存即結束完整交件回合；後續只能提交局部修正，不得以整份報告覆蓋候選。`replace` 僅允許精確移除首尾空白或使用 runtime 推導的狀態，不得依型別或 enum 錯誤猜測其他值。若被拒絕的交件無法保存為候選（例如超過保存上限，或 canonical schema 拒絕但 portable schema 沒有對應診斷），停止修復並保留原始拒絕原因，不重新開放完整交件。未啟用此選項的 schema 保留原有的完整交件修正流程。
 - 每回合最多 16 個互不重疊的修改。禁止刪除、重排陣列、重命名集合 key、
   修改有效判定、寫入 runtime-owned 欄位或重交整份報告。
 

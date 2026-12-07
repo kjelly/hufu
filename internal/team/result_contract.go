@@ -41,25 +41,27 @@ func (r *ResultContractRef) clone() *ResultContractRef {
 // CompiledResultContract is one compiled result schema. It exists only in
 // the loaded TeamSession and is never persisted.
 type CompiledResultContract struct {
-	ID                 string
-	SchemaSHA256       string
-	CanonicalSchema    []byte
-	schema             *jsonschema.Schema
-	envelopeSchema     *jsonschema.Schema
-	envelopeDocument   []byte
-	toolEvidence       *resultToolEvidenceSpec
-	evidenceInputs     *resultEvidenceInputsSpec
-	evidenceKeys       *resultEvidenceKeysSpec
-	evidenceReferences *resultEvidenceReferencesSpec
-	worksetInputs      *resultWorksetInputsSpec
-	worksetPaths       *resultWorksetPathsSpec
-	claimsProjection   *resultClaimsProjection
-	fixedCollections   []resultFixedCollectionSpec
-	distributions      []resultDistributionSpec
-	runtimeInputs      []resultRuntimeInputSpec
-	runtimeCompletion  string
-	submissionFields   []string
-	finalReport        *template.Template
+	ID                    string
+	SchemaSHA256          string
+	CanonicalSchema       []byte
+	schema                *jsonschema.Schema
+	envelopeSchema        *jsonschema.Schema
+	envelopeDocument      []byte
+	toolEvidence          *resultToolEvidenceSpec
+	evidenceInputs        *resultEvidenceInputsSpec
+	evidenceKeys          *resultEvidenceKeysSpec
+	evidenceReferences    *resultEvidenceReferencesSpec
+	worksetInputs         *resultWorksetInputsSpec
+	worksetPaths          *resultWorksetPathsSpec
+	claimsProjection      *resultClaimsProjection
+	fixedCollections      []resultFixedCollectionSpec
+	distributions         []resultDistributionSpec
+	runtimeInputs         []resultRuntimeInputSpec
+	runtimeCompletion     string
+	submissionFields      []string
+	pinnedCandidateRepair bool
+	finalReport           *template.Template
+	finalReportWorkset    string
 }
 
 // ref binds the compiled schema to one declaration's require-structured

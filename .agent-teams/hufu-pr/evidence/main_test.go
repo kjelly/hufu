@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -113,16 +114,12 @@ func TestReviewMasksCredentialsBeforePublishingEvidence(t *testing.T) {
 		Patch: "@@ -0,0 +1,3 @@\n+-----BEGIN PRIVATE KEY-----\n+fixture-private-material\n+-----END PRIVATE KEY-----",
 	}
 	scope := prScope{Requested: target{Action: operationReview}, ChangedFiles: 2}
-	header, err := evidenceHeader(&scope, pullRequest{Title: "URL https://example:fixture-pass@example.test/", Body: `{"api_key":"fixture-body-secret"}`})
-	if err != nil {
-		t.Fatal(err)
-	}
-	diff, err := renderDiff(&scope, [][]changedFile{{file, privateKey}}, maxEvidenceBytes-len(header))
+	header, diff, err := prepareReviewEvidence(&scope, pullRequest{Title: "URL https://example:fixture-pass@example.test/", Body: `{"api_key":"fixture-body-secret"}`}, [][]changedFile{{file, privateKey}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	workspace := t.TempDir()
-	got, err := writeEvidence(workspace, scope, append(header, diff...), nil)
+	got, err := writeReviewEvidence(workspace, scope, string(header), diff, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,8 +160,26 @@ func TestCompletePatch(t *testing.T) {
 	}
 }
 
+func TestResolveReportLanguage(t *testing.T) {
+	for _, tc := range []struct {
+		name, candidate, explicit, status, value string
+	}{
+		{name: "semantic candidate", candidate: `"zh-TW"`, explicit: "null", status: "matched", value: `"zh-TW"`},
+		{name: "explicit value", candidate: "null", explicit: `"ja"`, status: "matched", value: `"ja"`},
+		{name: "default", candidate: "null", explicit: "null", status: "no_match"},
+		{name: "invalid tag", candidate: `"not a language"`, status: "invalid"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := resolveReportLanguage(request{CandidateValue: json.RawMessage(tc.candidate), ExplicitValue: json.RawMessage(tc.explicit)})
+			if got.Status != tc.status || string(got.Value) != tc.value {
+				t.Fatalf("language resolution = %s/%s, want %s/%s", got.Status, got.Value, tc.status, tc.value)
+			}
+		})
+	}
+}
+
 func TestFetchPullRequestEvidence(t *testing.T) {
-	pr := target{Action: operationReview, Repository: "example/project", Number: 53}
+	pr := target{Action: operationReview, Repository: "example/project", Number: 53, ResponseLanguage: "zh-TW"}
 	metadata := pullRequest{
 		Number: 53, URL: "https://github.com/example/project/pull/53",
 		BaseSHA: strings.Repeat("a", 40), HeadSHA: strings.Repeat("b", 40),
@@ -172,6 +187,14 @@ func TestFetchPullRequestEvidence(t *testing.T) {
 		Checks: []githubCheck{{Name: "lint", Conclusion: "SUCCESS"}, {Name: "tests", Status: "IN_PROGRESS"}},
 	}
 	files := `[[{"filename":"a.go","status":"modified","additions":1,"deletions":1,"patch":"@@ -1 +1 @@\n-old\n+new"}],[{"filename":"truncated.go","status":"modified","additions":2,"deletions":0,"patch":"@@ -0,0 +1,2 @@\n+only one"}]]`
+	overLimit := make([]changedFile, maxFiles+1)
+	for i := range overLimit {
+		overLimit[i].Path = fmt.Sprintf("file-%d.go", i)
+	}
+	overLimitPages, err := json.Marshal([][]changedFile{overLimit})
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name, filePages, movedRef, wantErr string
 	}{
@@ -179,7 +202,9 @@ func TestFetchPullRequestEvidence(t *testing.T) {
 		{name: "head moved", filePages: files, movedRef: "head", wantErr: "changed during"},
 		{name: "base moved", filePages: files, movedRef: "base", wantErr: "changed during"},
 		{name: "incomplete inventory", filePages: `[[]]`, wantErr: "delivered 0"},
-		{name: "duplicate path", filePages: `[[{"filename":"a.go"}],[{"filename":"a.go"}]]`, wantErr: "duplicate"},
+		{name: "duplicate path", filePages: `[[{"filename":"a.go"}],[{"filename":"a.go"}]]`, wantErr: `duplicate PR file path "a.go"`},
+		{name: "missing path", filePages: `[[{}]]`, wantErr: "without a path"},
+		{name: "listing exceeds file limit", filePages: string(overLimitPages), wantErr: "allowed PR files"},
 		{name: "malformed pages", filePages: `{"files":[]}`, wantErr: "invalid PR file pages"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -210,7 +235,7 @@ func TestFetchPullRequestEvidence(t *testing.T) {
 				}
 				return json.Marshal(observed)
 			}
-			got, err := fetchPR(t.Context(), pr, workspace, runner, nil, false)
+			got, err := fetchPR(t.Context(), pr, workspace, runner, nil, "en", false)
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("expected %q, got %v", tc.wantErr, err)
@@ -226,6 +251,7 @@ func TestFetchPullRequestEvidence(t *testing.T) {
 			}
 			scope, ok := got.Outputs["scope"].(prScope)
 			if !ok || scope.Requested != pr || scope.HeadSHA != metadata.HeadSHA ||
+				scope.RequestedLanguage != "en" || scope.ResponseLanguage != "zh-TW" ||
 				!reflect.DeepEqual(scope.UnavailableFiles, []string{"truncated.go"}) ||
 				scope.Checks != (checkCounts{Passed: 1, Pending: 1}) {
 				t.Fatalf("incorrect frozen scope: %+v", scope)
@@ -235,6 +261,7 @@ func TestFetchPullRequestEvidence(t *testing.T) {
 			sum := sha256.Sum256(data)
 			if err != nil || ref.Kind != "github_pr_evidence" || ref.Bytes != len(data) ||
 				ref.SHA256 != hex.EncodeToString(sum[:]) || !strings.Contains(string(data), "\n-old\n+new\n") ||
+				!strings.Contains(string(data), "Response language: zh-TW") ||
 				strings.Contains(string(data), "+only one") {
 				t.Fatalf("bad evidence artifact: %+v, %v\n%s", ref, err, data)
 			}
@@ -262,7 +289,7 @@ func TestReviewPublishesEvidenceWhenPatchExceedsBudget(t *testing.T) {
 		return json.Marshal(metadata)
 	}
 	workspace := t.TempDir()
-	got, err := fetchPR(t.Context(), pr, workspace, run, nil, false)
+	got, err := fetchPR(t.Context(), pr, workspace, run, nil, "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -349,7 +376,7 @@ func TestSameReviewModelRejectedBeforeEvidence(t *testing.T) {
 				t.Fatal("PR evidence was requested for review models that cannot be told apart")
 				return nil, nil
 			}
-			_, err := fetchPR(t.Context(), pr, t.TempDir(), runner, test.models, false)
+			_, err := fetchPR(t.Context(), pr, t.TempDir(), runner, test.models, "en", false)
 			for _, want := range test.want {
 				if err == nil || !strings.Contains(err.Error(), want) {
 					t.Fatalf("fetchPR error = %v, want it to contain %s", err, want)

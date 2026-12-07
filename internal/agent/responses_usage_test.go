@@ -85,7 +85,7 @@ func TestResponsesUsagePresenceAndSettlement(t *testing.T) {
 		}{
 			{name: "absent"}, {name: "null", raw: "null"},
 			{name: "zero", raw: `{"input_tokens":0,"output_tokens":0,"total_tokens":0}`, want: &ProviderInvocationUsage{}},
-			{name: "cached and reasoning", raw: `{"input_tokens":10,"input_tokens_details":{"cached_tokens":4},"output_tokens":6,"output_tokens_details":{"reasoning_tokens":3},"total_tokens":16}`, want: &ProviderInvocationUsage{InputTokens: 6, CacheReadTokens: 4, OutputTokens: 6, TotalTokens: 16}},
+			{name: "cached and reasoning", raw: `{"input_tokens":10,"input_tokens_details":{"cached_tokens":4},"output_tokens":6,"output_tokens_details":{"reasoning_tokens":3},"total_tokens":16}`, want: &ProviderInvocationUsage{InputTokens: 6, CacheReadTokens: 4, OutputTokens: 6, TotalTokens: 16, ReasoningTokens: 3}},
 			{name: "missing total", raw: `{"input_tokens":4,"output_tokens":2}`},
 			{name: "negative", raw: `{"input_tokens":4,"output_tokens":-2,"total_tokens":2}`},
 			{name: "cache exceeds input", raw: `{"input_tokens":4,"input_tokens_details":{"cached_tokens":5},"output_tokens":2,"total_tokens":6}`},

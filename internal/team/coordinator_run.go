@@ -4,6 +4,7 @@ package team
 // think-mode event emission.
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -271,7 +272,7 @@ func (c *Coordinator) directAgentWorkflowPrompt(task string, agentDef *agent.Age
 	}
 	prompt += c.sharedKnowledgeInstructions(granted)
 	if granted["submit_result"] {
-		prompt += c.resultProtocolInstructions(syntheticTask, granted)
+		prompt += c.resultProtocolInstructions(todoID, syntheticTask, granted)
 	}
 	prompt += toolUsageNotes(granted)
 	if c.phaseWorkflow != nil && c.phaseWorkflow.Enabled() {
@@ -715,7 +716,7 @@ func (c *Coordinator) runDirectAgent(ctx context.Context, agentName string, task
 	syntheticTask := TaskDef{Agent: resolvedName, Goal: task, Execution: ExecutionContract{RequiresResult: true}}
 	instructions := c.sharedKnowledgeInstructions(granted)
 	if granted["submit_result"] {
-		instructions += c.resultProtocolInstructions(syntheticTask, granted)
+		instructions += c.resultProtocolInstructions(todoID, syntheticTask, granted)
 	}
 	instructions += toolUsageNotes(granted)
 	skillContext, skillErr := c.buildSkillContextItems(agentDef, resolvedName, task, todoID, granted)
@@ -1473,12 +1474,15 @@ func (c *Coordinator) runOrchestratorWithNoProgressGuard(ctx context.Context, or
 // The original steps are appended to history here so the wrap-up turn can see
 // them; on success only the wrap-up steps are returned so the caller's
 // saveHistoryAndSession does not append the originals twice.
-func (c *Coordinator) ensureFinished(ctx context.Context, orchDef *agent.AgentDef, result string, steps []fantasy.StepResult) (string, []fantasy.StepResult) {
+func (c *Coordinator) ensureFinished(ctx context.Context, orchDef *agent.AgentDef, result string, steps []fantasy.StepResult) (string, []fantasy.StepResult, error) {
 	if summary, finished := c.finalizeWorkflowWrapUp(ctx); finished {
-		return summary, steps
+		return summary, steps, nil
 	}
 	if c.finishCalled.Load() || ctx.Err() != nil {
-		return result, steps
+		return result, steps, nil
+	}
+	if report, handled, err := c.finalizeCompletedWorksetReport(ctx); handled {
+		return report, steps, err
 	}
 	if c.terminalUnresolvedRun() {
 		// A terminal worker disposition is evidence, not a request for an
@@ -1486,7 +1490,7 @@ func (c *Coordinator) ensureFinished(ctx context.Context, orchDef *agent.AgentDe
 		// coordinator whose available tools were intentionally restricted an
 		// opportunity to call a denied finish, team_info, or agent tool while
 		// trying to summarize the already-terminal run.
-		return c.finalizeTerminalUnresolvedRun(), steps
+		return c.finalizeTerminalUnresolvedRun(ctx), steps, nil
 	}
 	if c.noProgressStopPending() {
 		// A task-boundary hard stop may arrive here through the coordinator's
@@ -1495,14 +1499,14 @@ func (c *Coordinator) ensureFinished(ctx context.Context, orchDef *agent.AgentDe
 		if summary := c.summaryFromTodos(fmt.Errorf("no-progress budget exhausted")); summary != "" {
 			result = summary
 		}
-		return result, steps
+		return result, steps, nil
 	}
 	return c.continueCoordinatorUntilFinished(ctx, orchDef, result, steps)
 }
 
 // continueCoordinatorUntilFinished owns the bounded continuation and final
 // summary turns after ensureFinished has checked the initial stop conditions.
-func (c *Coordinator) continueCoordinatorUntilFinished(ctx context.Context, orchDef *agent.AgentDef, result string, steps []fantasy.StepResult) (string, []fantasy.StepResult) {
+func (c *Coordinator) continueCoordinatorUntilFinished(ctx context.Context, orchDef *agent.AgentDef, result string, steps []fantasy.StepResult) (string, []fantasy.StepResult, error) {
 	maxContinuationTurns := 5
 	if c.session != nil && c.session.Config.MaxCoordinatorTurns > 0 {
 		maxContinuationTurns = c.session.Config.MaxCoordinatorTurns
@@ -1514,7 +1518,7 @@ func (c *Coordinator) continueCoordinatorUntilFinished(ctx context.Context, orch
 	continuationInterrupted := false
 	for turn := 1; turn <= maxContinuationTurns; turn++ {
 		if summary, finished := c.finalizeWorkflowWrapUp(ctx); finished {
-			return summary, steps
+			return summary, steps, nil
 		}
 		if c.finishCalled.Load() || ctx.Err() != nil {
 			break
@@ -1548,7 +1552,7 @@ func (c *Coordinator) continueCoordinatorUntilFinished(ctx context.Context, orch
 		contPrompt := "The step limit for the previous turn was reached. Please continue coordinating and executing the tasks required to satisfy the user's request. When complete, call finish."
 		wrapResult, wrapSteps, err := c.runOrchestrator(ctx, orchDef, contPrompt)
 		if summary, finished := c.finalizeWorkflowWrapUp(ctx); finished {
-			return summary, wrapSteps
+			return summary, wrapSteps, nil
 		}
 		if err != nil || strings.TrimSpace(wrapResult) == "" {
 			continuationReason = "continuation turn returned no result"
@@ -1570,6 +1574,9 @@ func (c *Coordinator) continueCoordinatorUntilFinished(ctx context.Context, orch
 		}
 	}
 
+	if report, handled, err := c.finalizeCompletedWorksetReport(ctx); handled {
+		return report, steps, err
+	}
 	if continuationInterrupted && c.canResumeInterruptedWorkflow() {
 		// A coordinator continuation can end because its provider stalls or
 		// returns no result. The current workflow phase and completed task
@@ -1577,7 +1584,7 @@ func (c *Coordinator) continueCoordinatorUntilFinished(ctx context.Context, orch
 		// permission to force finish or run acceptance against an incomplete
 		// workflow.
 		result = c.recordInterruptedContinuation(continuationTurns, maxContinuationTurns, continuationReason, result)
-		return result, steps
+		return result, steps, nil
 	}
 
 	if noProgressStopped {
@@ -1592,7 +1599,7 @@ func (c *Coordinator) continueCoordinatorUntilFinished(ctx context.Context, orch
 		c.saveHistoryAndSession(ctx, steps)
 		wrapResult, wrapSteps, err := c.runOrchestrator(ctx, orchDef, stepLimitWrapUpPrompt)
 		if summary, finished := c.finalizeWorkflowWrapUp(ctx); finished {
-			return summary, wrapSteps
+			return summary, wrapSteps, nil
 		}
 		if err == nil && strings.TrimSpace(wrapResult) != "" {
 			result = wrapResult
@@ -1604,6 +1611,9 @@ func (c *Coordinator) continueCoordinatorUntilFinished(ctx context.Context, orch
 				budgetStopped = true
 			}
 		}
+	}
+	if report, handled, err := c.finalizeCompletedWorksetReport(ctx); handled {
+		return report, steps, err
 	}
 	if c.canDeterministicallyFinishCompletedTasks(ctx) {
 		// The coordinator has no remaining work to authorize or verify: every
@@ -1621,11 +1631,12 @@ func (c *Coordinator) continueCoordinatorUntilFinished(ctx context.Context, orch
 	}
 
 	if c.LastRunResult() == nil {
+		items := c.taskTracker.TodoList().Items()
+		result = cmp.Or(c.verifiedWorksetFailureResponse(ctx, continuationReason, items), result)
 		accRes, accErr := c.runAcceptance(ctx, strings.TrimPrefix(result, "FINISHED:"))
 		if manifestErr := c.finalizeEvidenceManifest(ctx, accRes); manifestErr != nil {
 			c.report(c.newEvent("error").withMessage("evidence manifest finalization failed: " + manifestErr.Error()))
 		}
-		items := c.taskTracker.TodoList().Items()
 		failedTasks := failedTodoItems(items)
 		unresolvedPending := pendingTodoItems(items)
 		allUnresolved := append(failedTasks, unresolvedPending...)
@@ -1679,7 +1690,7 @@ func (c *Coordinator) continueCoordinatorUntilFinished(ctx context.Context, orch
 		c.saveContinuationCheckpoint(continuationTurns, maxContinuationTurns, continuationReason, status)
 	}
 
-	return result, steps
+	return result, steps, nil
 }
 
 func (c *Coordinator) allTasksCompletedSuccessfully() bool {
@@ -1797,7 +1808,7 @@ func (c *Coordinator) attemptWrapUpRecovery(ctx context.Context, orchDef *agent.
 		// boundary it produces) into a summary-model turn. The deterministic
 		// result below preserves the failed task IDs and produces a nonzero run
 		// outcome without exposing any more coordinator tools.
-		return c.finalizeTerminalUnresolvedRun(), nil, true
+		return c.finalizeTerminalUnresolvedRun(ctx), nil, true
 	}
 	if errors.Is(runErr, errCoordinatorPolicyRepairExhausted) {
 		return c.finalizeCoordinatorPolicyRepairRun(), nil, true
@@ -1864,7 +1875,7 @@ func (c *Coordinator) terminalUnresolvedRun() bool {
 // agent-tool path and finalization paths; each call derives the same result
 // from durable todo state and never runs acceptance or another coordinator
 // turn.
-func (c *Coordinator) finalizeTerminalUnresolvedRun() string {
+func (c *Coordinator) finalizeTerminalUnresolvedRun(ctx context.Context) string {
 	const reason = "terminal unresolved worker task; coordinator continuation disabled"
 	if c == nil {
 		return reason
@@ -1873,7 +1884,7 @@ func (c *Coordinator) finalizeTerminalUnresolvedRun() string {
 	if c.taskTracker != nil && c.taskTracker.TodoList() != nil {
 		items = c.taskTracker.TodoList().Items()
 	}
-	summary := c.summaryFromTodos(errors.New(reason))
+	summary := c.failedWorkflowResponse(ctx, reason, items)
 	if summary == "" {
 		summary = reason
 	}
@@ -1966,6 +1977,9 @@ func (c *Coordinator) recordRunAborted(runErr error) {
 	} else if errors.Is(runErr, context.Canceled) {
 		entryPoint = TerminalEntrySignal
 		cause = "cancelled"
+	} else if errors.Is(runErr, errWorksetReportDelivery) {
+		entryPoint = TerminalEntryFinishTool
+		cause = "workset_report_delivery_failed"
 	}
 	c.requestTerminalResult(context.Background(), entryPoint, cause, false, &evaluated, nil)
 	checkpoint := c.ContinuationCheckpoint()
@@ -2339,7 +2353,7 @@ func (c *Coordinator) validateInvocationWorkspace(ctx context.Context) error {
 }
 
 func (c *Coordinator) runRequest(ctx context.Context, userPrompt string) (string, error) {
-	ctx, endExecutionRun, err := c.beginPublicInvocationExecutionRun(c.withLocalCollectionCommit(ctx))
+	ctx, endExecutionRun, err := c.beginWorkflowInvocation(c.withLocalCollectionCommit(ctx), true)
 	if err != nil {
 		return "", err
 	}
@@ -2374,7 +2388,9 @@ func (c *Coordinator) runRequest(ctx context.Context, userPrompt string) (string
 		c.finalizePublicInvocationFailure(err)
 		return "", err
 	}
-	if err := c.prepareInvocationInputs(ctx, userPrompt); err != nil {
+	resume, _ := ctx.Value(sessionResumeKey{}).(bool)
+	reportDeliveryOnly := resume && c.PendingWorksetReportDelivery()
+	if err := c.prepareInvocationInputSources(ctx, userPrompt, reportDeliveryOnly); err != nil {
 		c.finalizePublicInvocationFailure(err)
 		return "", err
 	}
@@ -2388,6 +2404,12 @@ func (c *Coordinator) runRequest(ctx context.Context, userPrompt string) (string
 		c.initialPrompt = userPrompt
 	}
 	c.advanceRequestContractRevision("")
+
+	// Completed workflow resume was admitted under the invocation lease.
+	// Its receipts are already frozen and it must never redispatch workers.
+	if reportDeliveryOnly {
+		return c.deliverVerifiedWorksetOnResume(ctx)
+	}
 
 	// Model discovery is advisory for invocations that can generate.
 	c.validateModelsOnce.Do(func() {
@@ -2505,34 +2527,7 @@ func (c *Coordinator) runRequest(ctx context.Context, userPrompt string) (string
 		}
 	}
 
-	result, steps = c.ensureFinished(ctx, &orchDefCopy, result, steps)
-	if c.continuationInterrupted.Load() {
-		return c.returnResumableContinuation(ctx, result, steps, "coordinator continuation interrupted; workflow checkpointed for resume")
-	}
-	if invocationErr := context.Cause(ctx); invocationErr != nil && (!c.finishCalled.Load() || errors.Is(invocationErr, ErrInvocationStalled)) {
-		if cleanupErr := c.cleanupRunTerminalResources(TerminalCleanupRunCancelled); cleanupErr != nil {
-			c.report(c.newEvent("error").withMessage("terminal cleanup error: " + cleanupErr.Error()))
-		}
-		c.finalizeRemainingTasks(invocationErr)
-		c.saveHistoryAndSession(ctx, steps)
-		c.recordRunAborted(invocationErr)
-		return "", invocationErr
-	}
-
-	c.saveHistoryAndSession(ctx, steps)
-
-	finalResult := c.canonicalFinishedResponse(result)
-
-	c.addSessionAssistantMessage(finalResult)
-	c.persistSessionRounds()
-
-	c.finalizeNormalCompletion()
-	c.report(c.newEvent("done").withAgent(orchDef.Name).withMessage("coordinator finished").withData(runResultStatusData(c.LastRunResult())).withTodoID(CoordTodoID))
-	c.SetCurrentStage("idle")
-	if lastRes := c.LastRunResult(); lastRes != nil && !IsRunOutcomeSuccess(lastRes.Outcome) {
-		return finalResult, runCompletionError(lastRes)
-	}
-	return finalResult, nil
+	return c.completeCoordinatorTurn(ctx, &orchDefCopy, result, steps, false)
 }
 
 func (c *Coordinator) ContinueWithPrompt(ctx context.Context, additionalPrompt string) (string, error) {
@@ -2542,7 +2537,7 @@ func (c *Coordinator) ContinueWithPrompt(ctx context.Context, additionalPrompt s
 	if pendingHistoricalResultRequest(ctx) != nil {
 		return "", fmt.Errorf("historical result intake requires a new coordinator Run")
 	}
-	ctx, endExecutionRun, err := c.beginPublicInvocationExecutionRun(ctx)
+	ctx, endExecutionRun, err := c.beginWorkflowInvocation(ctx, false)
 	if err != nil {
 		return "", err
 	}
@@ -2670,7 +2665,17 @@ func (c *Coordinator) ContinueWithPrompt(ctx context.Context, additionalPrompt s
 		}
 	}
 
-	result, steps = c.ensureFinished(ctx, &orchDefCopy, result, steps)
+	return c.completeCoordinatorTurn(ctx, &orchDefCopy, result, steps, true)
+}
+
+func (c *Coordinator) completeCoordinatorTurn(ctx context.Context, orchDef *agent.AgentDef, result string, steps []fantasy.StepResult, continuation bool) (string, error) {
+	result, steps, err := c.ensureFinished(ctx, orchDef, result, steps)
+	if err != nil {
+		return "", c.finalizePublicInvocationFailureError(err)
+	}
+	if err := c.checkWorksetReportCommit(); err != nil {
+		return "", err
+	}
 	if c.continuationInterrupted.Load() {
 		return c.returnResumableContinuation(ctx, result, steps, "coordinator continuation interrupted; workflow checkpointed for resume")
 	}
@@ -2692,7 +2697,14 @@ func (c *Coordinator) ContinueWithPrompt(ctx context.Context, additionalPrompt s
 	c.persistSessionRounds()
 
 	c.finalizeNormalCompletion()
-	c.report(c.newEvent("done").withAgent(orchDef.Name).withMessage("continuation finished").withData(runResultStatusData(c.LastRunResult())).withTodoID(CoordTodoID))
+	message := "coordinator finished"
+	if continuation {
+		message = "continuation finished"
+	}
+	c.report(c.newEvent("done").withAgent(orchDef.Name).withMessage(message).withData(runResultStatusData(c.LastRunResult())).withTodoID(CoordTodoID))
+	if !continuation {
+		c.SetCurrentStage("idle")
+	}
 	if lastRes := c.LastRunResult(); lastRes != nil && !IsRunOutcomeSuccess(lastRes.Outcome) {
 		return finalResult, runCompletionError(lastRes)
 	}

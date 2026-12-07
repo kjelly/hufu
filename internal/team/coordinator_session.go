@@ -1229,6 +1229,16 @@ func (c *Coordinator) ResumeInterruptedTasks(ctx context.Context) (int, error) {
 			count++
 			continue
 		}
+		// A stopping rejection is a completed protocol outcome. Settle it
+		// from the worker's receipt before considering candidate or replay.
+		if err := interruptedStoppedWorkSubmission(it); err != nil {
+			err = c.persistStoppedWorkSubmission(it.Agent, task.Goal, it.ID, it.Output, err)
+			if firstErr == nil {
+				firstErr = err
+			}
+			count++
+			continue
+		}
 		// A durable submission proves execution reached finalization. Never
 		// send that occurrence back to a worker after an interrupted commit.
 		if it.ResultCandidate != nil && it.Status != TaskProtocolIncomplete {

@@ -51,6 +51,9 @@ type publicationSource struct {
 			Publication *publication `json:"publication"`
 		} `json:"runtime_outputs"`
 		Payload struct {
+			Contract struct {
+				ID string `json:"id"`
+			} `json:"contract"`
 			Value reviewReport `json:"value"`
 		} `json:"structured_payload"`
 	} `json:"typed_result"`
@@ -89,7 +92,12 @@ func verifiedPublicationSource(sources []publicationSource, contract string) (pu
 	return *selected, nil
 }
 
-func verifiedReviewReports(pr target, sources []publicationSource) (prScope, []string, map[string]reviewReport, error) {
+type reviewPass struct {
+	part  string
+	model string
+}
+
+func verifiedReviewReports(pr target, sources []publicationSource) (prScope, []reviewPass, map[reviewPass]reviewReport, error) {
 	source, err := verifiedPublicationSource(sources, "fetch-pr")
 	if err != nil {
 		return prScope{}, nil, nil, err
@@ -109,33 +117,45 @@ func verifiedReviewReports(pr target, sources []publicationSource) (prScope, []s
 	if len(models) == 0 {
 		models = []string{""}
 	}
-	reports := make(map[string]reviewReport)
+	if scope.EvidenceParts < 1 || scope.EvidenceParts > maxReviewParts {
+		return prScope{}, nil, nil, fmt.Errorf("publication requires a valid evidence part count")
+	}
+	var passes []reviewPass
+	for part := 1; part <= scope.EvidenceParts; part++ {
+		for _, model := range models {
+			passes = append(passes, reviewPass{part: evidencePartBinding(part, scope.EvidenceParts), model: model})
+		}
+	}
+	reports := make(map[reviewPass]reviewReport, len(passes))
 	worksetID := ""
 	for _, source := range sources {
 		if source.ContractID != "analyze-pr" {
 			continue
 		}
-		report := source.Result.Payload.Value
+		payload := source.Result.Payload
+		report := payload.Value
+		delivered := report.Status == "delivered" || (payload.Contract.ID == "schemas/pr-report-v2.json" && report.Status == "")
 		if !source.VerifiedResult || source.Workset == nil || source.Workset.ID == "" ||
-			(worksetID != "" && source.Workset.ID != worksetID) || report.Status != "delivered" || strings.TrimSpace(report.Report) == "" ||
+			(worksetID != "" && source.Workset.ID != worksetID) || !delivered || strings.TrimSpace(report.Report) == "" ||
 			report.Scope.RequestedHash != scope.RequestedHash || report.Scope.ReviewModelsHash != scope.ReviewModelsHash ||
-			report.Scope.PublishHash != scope.PublishHash ||
+			report.Scope.PublishHash != scope.PublishHash || report.Scope.RequestedLanguageHash != scope.RequestedLanguageHash ||
+			report.Scope.ResponseLanguage != scope.ResponseLanguage || report.Scope.EvidenceParts != scope.EvidenceParts ||
 			report.Scope.URL != scope.URL || report.Scope.BaseSHA != scope.BaseSHA || report.Scope.HeadSHA != scope.HeadSHA {
 			return prScope{}, nil, nil, fmt.Errorf("publication requires verified reports for the same PR snapshot")
 		}
 		worksetID = source.Workset.ID
-		model := source.Workset.Bindings["review_model"]
-		if _, duplicate := reports[model]; duplicate {
+		pass := reviewPass{part: source.Workset.Bindings["evidence_part"], model: source.Workset.Bindings["review_model"]}
+		if _, duplicate := reports[pass]; duplicate {
 			return prScope{}, nil, nil, fmt.Errorf("multiple reports for one PR review pass")
 		}
-		reports[model] = report
+		reports[pass] = report
 	}
-	for _, model := range models {
-		if _, found := reports[model]; !found || len(reports) != len(models) {
+	for _, pass := range passes {
+		if _, found := reports[pass]; !found || len(reports) != len(passes) {
 			return prScope{}, nil, nil, fmt.Errorf("publication requires all verified PR review passes")
 		}
 	}
-	return scope, models, reports, nil
+	return scope, passes, reports, nil
 }
 
 type publicationSourceReader func(context.Context) ([]publicationSource, error)
@@ -149,11 +169,11 @@ func publishReviewAction(ctx context.Context, pr target, enabled bool, workspace
 		if err != nil {
 			return result{}, err
 		}
-		scope, models, reports, err := verifiedReviewReports(pr, sources)
+		scope, passes, reports, err := verifiedReviewReports(pr, sources)
 		if err != nil {
 			return result{}, err
 		}
-		published, err = publishReview(ctx, scope, renderReview(scope, models, reports), workspace, run)
+		published, err = publishReview(ctx, scope, renderReview(scope, passes, reports), workspace, run)
 		if err != nil {
 			return result{}, err
 		}
@@ -185,13 +205,19 @@ func verifiedPublication(pr target, sources []publicationSource, enabled bool) (
 	return published, nil
 }
 
-func renderReview(scope prScope, models []string, reports map[string]reviewReport) string {
+func renderReview(scope prScope, passes []reviewPass, reports map[reviewPass]reviewReport) string {
 	var body strings.Builder
 	fmt.Fprintf(&body, "## Code review\n\nSource PR: %s\n\nReviewed head: `%s`  \nReviewed base: `%s`\n", scope.URL, scope.HeadSHA, scope.BaseSHA)
-	for _, model := range models {
-		report := reports[model]
-		if model != "" {
-			fmt.Fprintf(&body, "\n### %s\n", model)
+	for _, pass := range passes {
+		report := reports[pass]
+		if scope.EvidenceParts > 1 {
+			fmt.Fprintf(&body, "\n### Evidence part %s", pass.part)
+			if pass.model != "" {
+				fmt.Fprintf(&body, " (%s)", pass.model)
+			}
+			body.WriteByte('\n')
+		} else if pass.model != "" {
+			fmt.Fprintf(&body, "\n### %s\n", pass.model)
 		}
 		var details strings.Builder
 		details.WriteString(strings.TrimSpace(report.Report))
@@ -304,12 +330,22 @@ func findPublication(ctx context.Context, workspace string, destination publicat
 	if err != nil {
 		return githubPublication{}, fmt.Errorf("look up the existing GitHub review publication: %w", err)
 	}
-	if len(bytes.TrimSpace(raw)) == 0 {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 {
 		return githubPublication{}, nil
 	}
 	var existing githubPublication
-	if err := json.Unmarshal(raw, &existing); err != nil || existing.ID <= 0 || (destination.Kind == "issue" && existing.Number <= 0) {
-		return githubPublication{}, fmt.Errorf("GitHub returned an invalid or ambiguous existing review publication")
+	matches := 0
+	for _, line := range bytes.Split(raw, []byte{'\n'}) {
+		var match githubPublication
+		if err := json.Unmarshal(line, &match); err != nil || match.ID <= 0 || (destination.Kind == "issue" && match.Number <= 0) {
+			return githubPublication{}, fmt.Errorf("GitHub returned an invalid existing review publication")
+		}
+		existing = match
+		matches++
+	}
+	if matches > 1 {
+		return githubPublication{}, fmt.Errorf("multiple existing GitHub review publications match this PR and CLI account; keep one matching publication before retrying")
 	}
 	return existing, nil
 }

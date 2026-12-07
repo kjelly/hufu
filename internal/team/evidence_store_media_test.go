@@ -228,7 +228,8 @@ func TestMediaPublicationWithoutOccurrenceGrantsNoTaskOwnership(t *testing.T) {
 }
 
 func TestMediaReaderRetainsReservationUntilClosed(t *testing.T) {
-	t.Parallel()
+	// This probe holds most of the process-wide budget while reserving the
+	// freed bytes. A queued parallel waiter could block that second acquire.
 	workspace := mediaStoreDirectory(t)
 	store, err := NewFileArtifactStore(workspace, workspace)
 	if err != nil {

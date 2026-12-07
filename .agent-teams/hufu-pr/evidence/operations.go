@@ -28,7 +28,10 @@ func summarizeInput(pr pullRequest, scope *prScope) string {
 }
 
 func boundedDescription(body string, scope *prScope) string {
-	body = utils.RedactSecrets(body)
+	return limitDescription(utils.RedactSecrets(body), scope)
+}
+
+func limitDescription(body string, scope *prScope) string {
 	if len(body) <= maxDescriptionBytes {
 		return body
 	}

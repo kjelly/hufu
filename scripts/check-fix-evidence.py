@@ -71,7 +71,22 @@ def documentation_only(paths):
     )
 
 
-def validate(value, root):
+def compact_eligible(paths):
+    return bool(paths) and all(
+        documentation_only([path])
+        or (path.startswith('.agents/skills/') and path.endswith('.md'))
+        for path in paths
+    )
+
+
+def validate_check(check):
+    require(isinstance(check, dict) and text(check.get('command'))
+            and text(check.get('evidence')), 'checks need command and evidence')
+    require(isinstance(check.get('result'), str)
+            and check['result'] in {'passed', 'failed', 'not_run'}, 'invalid check result')
+
+
+def validate(value, root, *, compact_allowed=False):
     kind = value.get('kind')
     require(isinstance(kind, str) and kind in {'bugfix', 'behavior', 'maintenance'}, 'invalid change kind')
     require(text(value.get('acceptance')), 'acceptance must describe an observable outcome')
@@ -102,13 +117,19 @@ def validate(value, root):
                 or (path.name.startswith('test_') and path.suffix == '.py'),
                 'regression must reference a Go or Python test')
 
+    if compact_allowed and kind == 'maintenance' and 'workflow' not in value:
+        require(text(value.get('limitations')), 'compact maintenance declarations require limitations')
+        if 'checks' in value:
+            checks = value['checks']
+            require(isinstance(checks, list), 'checks must be an array')
+            for check in checks:
+                validate_check(check)
+        return
+
     checks = value.get('checks')
     require(isinstance(checks, list) and bool(checks), 'source checks are required')
     for check in checks:
-        require(isinstance(check, dict) and text(check.get('command'))
-                and text(check.get('evidence')), 'checks need command and evidence')
-        require(isinstance(check.get('result'), str)
-                and check['result'] in {'passed', 'failed', 'not_run'}, 'invalid check result')
+        validate_check(check)
 
     workflow = value.get('workflow')
     require(isinstance(workflow, dict), 'workflow declaration is required')
@@ -186,18 +207,19 @@ def main():
             print('No PR payload: description evidence does not apply to this event.')
             return 0
         require(isinstance(pr, dict), 'pull_request must be an object')
-        if documentation_only(changed_paths(args.root, pr)):
+        paths = changed_paths(args.root, pr)
+        if documentation_only(paths):
             print('Documentation-only diff: no source-fix declaration required.')
             return 0
         if args.refresh_pr:
             pr = refresh_description(event, os.environ.get('GH_TOKEN'))
-        validate(parse_block(pr.get('body')), args.root)
+        validate(parse_block(pr.get('body')), args.root, compact_allowed=compact_eligible(paths))
     except (EvidenceError, OSError, ValueError, KeyError, TypeError,
             subprocess.CalledProcessError, RecursionError) as exc:
         # Do not echo PR contents, private artifact URLs or git command output.
         print(f'Fix evidence rejected: {exc if isinstance(exc, EvidenceError) else "invalid event or unavailable repository diff"}', file=sys.stderr)
         return 1
-    print('Evidence declarations are consistent; RCA truth and workflow success still require review.')
+    print('Evidence declaration format is consistent (author claims only; CI job receipts and review provide verification).')
     return 0
 
 

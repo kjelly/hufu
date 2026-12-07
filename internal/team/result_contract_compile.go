@@ -105,6 +105,10 @@ func compileResultContractDocument(id string, raw []byte) (*CompiledResultContra
 	if err != nil {
 		return nil, fmt.Errorf("schema %q: %w", id, err)
 	}
+	reportWorkset, err := compileFinalReportWorkset(root, report != nil)
+	if err != nil {
+		return nil, fmt.Errorf("schema %q: %w", id, err)
+	}
 	inputs, err := compileResultEvidenceInputs(root)
 	if err != nil {
 		return nil, fmt.Errorf("schema %q: %w", id, err)
@@ -153,6 +157,14 @@ func compileResultContractDocument(id string, raw []byte) (*CompiledResultContra
 
 	if err := validateResultProjectionTargets(projections, evidence, inputs, runtimeInputs, collections); err != nil {
 		return nil, err
+	}
+	var pinnedCandidateRepair bool
+	if raw, present := root["x-hufu-pinned-candidate-repair"]; present {
+		var ok bool
+		pinnedCandidateRepair, ok = raw.(bool)
+		if !ok {
+			return nil, fmt.Errorf("schema %q: x-hufu-pinned-candidate-repair must be a boolean", id)
+		}
 	}
 	canonical, err := json.Marshal(doc)
 	if err != nil {
@@ -214,8 +226,9 @@ func compileResultContractDocument(id string, raw []byte) (*CompiledResultContra
 	return &CompiledResultContract{
 		ID: id, SchemaSHA256: hex.EncodeToString(sum[:]), CanonicalSchema: canonical, schema: schema,
 		envelopeSchema: envelopeSchema, envelopeDocument: envelopeDocument,
-		toolEvidence: evidence, finalReport: report, evidenceInputs: inputs, evidenceReferences: references, worksetInputs: worksetInputs,
+		toolEvidence: evidence, finalReport: report, finalReportWorkset: reportWorkset, evidenceInputs: inputs, evidenceReferences: references, worksetInputs: worksetInputs,
 		claimsProjection: projections, fixedCollections: collections, distributions: distributions, evidenceKeys: evidenceKeys, runtimeInputs: runtimeInputs, runtimeCompletion: completion, submissionFields: fields, worksetPaths: worksetPaths,
+		pinnedCandidateRepair: pinnedCandidateRepair,
 	}, nil
 }
 
@@ -412,6 +425,9 @@ func compileTeamResultContracts(session *TeamSession) error {
 		task.ResultContract = &ref
 	}
 	if err := validateResultProjectionModes(session, schemas, agentRefs); err != nil {
+		return fmt.Errorf("%s: %w", resultContractInvalidCode, err)
+	}
+	if err := validateFinalReportWorkset(session, schemas, agentRefs); err != nil {
 		return fmt.Errorf("%s: %w", resultContractInvalidCode, err)
 	}
 	if err := validateFixedCollectionSourceContracts(schemas); err != nil {

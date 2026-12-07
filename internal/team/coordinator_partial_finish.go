@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"charm.land/fantasy"
 )
@@ -42,7 +43,7 @@ func (t *finishTool) finishFailedWorkflow(ctx context.Context) (fantasy.ToolResp
 	c.SetWrapUp()
 	c.acceptanceRecovery.Store(false)
 	const reason = "workflow failed; ending with an acknowledged partial result"
-	response := c.summaryFromTodos(errors.New(reason))
+	response := c.failedWorkflowResponse(ctx, reason, items)
 	acceptance, acceptanceErr := c.runAcceptance(ctx, response)
 	if acceptanceErr != nil {
 		response += "\n\nAcceptance failed: " + acceptanceErr.Error()
@@ -73,5 +74,31 @@ func (t *finishTool) finishFailedWorkflow(ctx context.Context) (fantasy.ToolResp
 	}
 	c.finishCalled.Store(true)
 	c.coordinatorPolicyRepairPending.Store(false)
-	return fantasy.NewTextResponse(fmt.Sprintf("FINISHED:%s", response)), nil
+	return t.modelCompletionResponse(response), nil
+}
+
+// A downstream failure does not invalidate a complete, verified workset.
+// Retain the ordinary failure detail and render only through the existing
+// workset verifier, which refuses incomplete or stale evidence.
+func (c *Coordinator) verifiedWorksetFailureResponse(ctx context.Context, reason string, items []*TodoItem) string {
+	if ctx.Err() != nil || c.phaseWorkflow == nil || c.phaseWorkflow.State() != PhaseFailed {
+		return ""
+	}
+	failed := failedTodoItems(items)
+	contract, err := c.configuredFinalReportWorkset()
+	if err != nil || contract == nil || len(failed) == 0 {
+		return ""
+	}
+	report, err := c.renderFinalReportWorkset(ctx, contract)
+	if err != nil || ctx.Err() != nil {
+		return ""
+	}
+	return fmt.Sprintf("The run stopped early (%s).\n\n%s\n\n%s", reason, formatFailedTasks(failed), strings.TrimSpace(report))
+}
+
+func (c *Coordinator) failedWorkflowResponse(ctx context.Context, reason string, items []*TodoItem) string {
+	if response := c.verifiedWorksetFailureResponse(ctx, reason, items); response != "" {
+		return response
+	}
+	return c.summaryFromTodos(errors.New(reason))
 }

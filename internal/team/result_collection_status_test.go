@@ -210,7 +210,7 @@ func TestCollectionItemsProjectionRepairKeepsAuthorityBoundaries(t *testing.T) {
 			if variant == "acceptance_failure" {
 				assertions = append(assertions, TaskResultAssertion{Pointer: "/summary", Op: "equals", Value: "required acceptance"})
 			}
-			if got := collectionProjectionFormatFailure(taskResultSubmissionContract{SubmissionTaskResultAssertions: assertions}, result); got != (variant == "status") {
+			if got := submissionProjectionFormatFailure(taskResultSubmissionContract{SubmissionTaskResultAssertions: assertions}, result); got != (variant == "status") {
 				t.Fatalf("repair eligibility %s = %t", variant, got)
 			}
 		})

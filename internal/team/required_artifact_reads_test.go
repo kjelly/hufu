@@ -63,7 +63,7 @@ func deliverRequiredRead(t *testing.T, c *Coordinator, ctx context.Context, view
 	if err != nil || response.IsError {
 		t.Fatalf("view: %v %s", err, response.Content)
 	}
-	if err := c.captureRequiredArtifactRead(ctx, view, call, response); err != nil {
+	if err := c.captureRequiredArtifactRead(ctx, view, call, response, ""); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -240,7 +240,7 @@ func TestRequiredArtifactReadObservationRejectsContentTampering(t *testing.T) {
 		t.Fatal(err)
 	}
 	response.Content = "substituted"
-	if err := c.captureRequiredArtifactRead(ctx, view, call, response); err != nil {
+	if err := c.captureRequiredArtifactRead(ctx, view, call, response, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.validateRequiredArtifactReadSubmission(ctx, item.ID); err == nil {
