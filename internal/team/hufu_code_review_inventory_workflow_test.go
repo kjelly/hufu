@@ -27,17 +27,60 @@ func TestHufuCodeReviewCompletesReportFromAcceptedInventory(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration: mise run test-integration")
 	}
+	t.Parallel()
 	// Two critiques distinguish charging once per batch from charging per task.
-	t.Run("accepted report under the default task budget", func(t *testing.T) { runOfflineReviewReport(t, "", 2) })
-	t.Run("blocked report", func(t *testing.T) { runOfflineReviewReport(t, "The assigned snapshot evidence is incomplete.", 1) })
-	t.Run("accepted report over a single evidence inventory", func(t *testing.T) { runOfflineReviewReport(t, "", 31) })
+	t.Run("accepted report under the default task budget", func(t *testing.T) { t.Parallel(); runOfflineReviewReport(t, "", 2, 32) })
+	t.Run("blocked report", func(t *testing.T) { t.Parallel(); runOfflineReviewReport(t, "The assigned snapshot evidence is incomplete.", 1, 32) })
+	t.Run("accepted report over a single evidence inventory", func(t *testing.T) {
+		t.Parallel()
+		primaryCount, batchLimit := 2, 3
+		if os.Getenv("HUFU_FULL_SCALE_REVIEW") == "1" {
+			primaryCount, batchLimit = 31, 32
+		}
+		runOfflineReviewReport(t, "", primaryCount, batchLimit)
+	})
 }
 
-func runOfflineReviewReport(t *testing.T, blocker string, primaryCount int) {
+func runOfflineReviewReport(t *testing.T, blocker string, primaryCount, batchLimit int) {
 	t.Helper()
-	grouped := primaryCount+2 > 32
-	groupCount := (primaryCount + 2 + 31) / 32
+	if batchLimit <= 0 {
+		batchLimit = 32
+	}
+	grouped := primaryCount+2 > batchLimit
+	groupCount := (primaryCount + 2 + batchLimit - 1) / batchLimit
 	session := loadHufuCodeReviewTeam(t)
+	maxSourcesContracts := map[string]bool{
+		"critic-review":            false,
+		"synthesize-review":        false,
+		"critic-review-batched":    false,
+		"synthesize-review-batched": false,
+	}
+	for i := range session.ContractTasks {
+		task := &session.ContractTasks[i]
+		if _, tracked := maxSourcesContracts[task.ID]; tracked {
+			if task.EvidenceInventory == nil || task.EvidenceInventory.MaxSources != 32 {
+				t.Fatalf("production contract %s MaxSources = %+v, want 32", task.ID, task.EvidenceInventory)
+			}
+			maxSourcesContracts[task.ID] = true
+		}
+		if batchLimit < 32 && task.Action != nil && (task.ID == "inventory-review-handoffs" || task.ID == "verify-batched-review-report" || task.ID == "verify-review-completion") {
+			var payload map[string]any
+			if err := json.Unmarshal([]byte(task.Action.Payload), &payload); err != nil {
+				t.Fatal(err)
+			}
+			payload["max_batch_size"] = batchLimit
+			encoded, err := json.Marshal(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			task.Action.Payload = string(encoded)
+		}
+	}
+	for id, seen := range maxSourcesContracts {
+		if !seen {
+			t.Fatalf("missing production contract %s", id)
+		}
+	}
 	session.Workspace = t.TempDir()
 	if err := session.SetCompatibilityWorkspaceScope(t.TempDir()); err != nil {
 		t.Fatal(err)
@@ -60,7 +103,7 @@ func runOfflineReviewReport(t *testing.T, blocker string, primaryCount int) {
 		session.Agents[role].ResultTransport = agent.ResultTransportTool
 	}
 	session.InvariantCatalog = nil
-	preparation := offlineReviewPreparation{primaryCount: primaryCount}
+	preparation := offlineReviewPreparation{primaryCount: primaryCount, batchLimit: batchLimit}
 	session.ProviderRegistry.Register("produce-workset", preparation)
 	session.ProviderRegistry.Register("verify-review-tests", preparation)
 
@@ -338,6 +381,7 @@ func (g offlineReviewDecision) ModelID() string { return g.model }
 
 type offlineReviewPreparation struct {
 	primaryCount int
+	batchLimit   int
 }
 
 func (offlineReviewPreparation) Validate(Action) error { return nil }
@@ -386,7 +430,7 @@ func (p offlineReviewPreparation) Execute(ctx context.Context, action Action) (a
 		hash := fmt.Sprintf("%x", sha256.Sum256(evidence.data))
 		artifacts = append(artifacts, ArtifactRef{Path: evidence.path, Kind: evidence.kind})
 		ref := ArtifactRef{ID: "sha256-" + hash, SHA256: hash, ByteSize: int64(len(evidence.data))}
-		if p.primaryCount+2 <= 32 {
+		if p.primaryCount+2 <= p.batchLimit {
 			ref.Path, ref.Kind = evidence.path, evidence.kind
 		}
 		inputs = append(inputs, ref)

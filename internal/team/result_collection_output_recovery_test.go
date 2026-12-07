@@ -17,6 +17,7 @@ import (
 )
 
 func TestResultCollectionRaisesOutputLimitForRemainingCorrection(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/chat/completions" {
@@ -93,6 +94,7 @@ func TestResultCollectionRaisesOutputLimitForRemainingCorrection(t *testing.T) {
 }
 
 func TestResultCollectionRecoversOutputExhaustionWithoutWorkerReplay(t *testing.T) {
+	t.Parallel()
 	const limit = 32768
 	const increased = 65536
 	const partial = `{"status":"success","summary":"truncated`
@@ -120,6 +122,7 @@ func TestResultCollectionRecoversOutputExhaustionWithoutWorkerReplay(t *testing.
 		{name: "legacy correction gets only one turn", legacy: true, outputTokens: limit, failRepair: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var calls atomic.Int32
 			cancelCorrection := make(chan context.CancelFunc, 1)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

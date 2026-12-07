@@ -28,6 +28,7 @@ func writeWorksetManifest(t *testing.T, workspace string, content string) string
 }
 
 func TestWorksetBudgetStopResumesPendingOccurrences(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name        string
 		pauseError  error
@@ -41,6 +42,7 @@ func TestWorksetBudgetStopResumesPendingOccurrences(t *testing.T) {
 		{"repeated failure fingerprint", errors.New("read-only work failed transiently"), errors.New("read-only work failed transiently"), 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			testWorksetBudgetStopResumesPendingOccurrences(t, tc.pauseError, tc.resumeError, tc.maxRetries)
 		})
 	}
@@ -322,12 +324,14 @@ func TestWorksetQueueResumeHonorsResolvedRecoveryPolicy(t *testing.T) {
 }
 
 func TestStructuredFanOutPublishesWorksetWithOneCheckpoint(t *testing.T) {
+	t.Parallel()
 	for _, fail := range []bool{true, false} {
 		name := "complete batch"
 		if fail {
 			name = "failed append leaves no prefix"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			c := newTestCoordinator(t)
 			manager, err := agent.NewProviderManager("http://127.0.0.1:1/v1", "", nil)
 			if err != nil {

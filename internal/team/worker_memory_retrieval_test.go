@@ -85,7 +85,11 @@ func TestWorkerMemoryRecallsAncestorBeyondPostForkCandidateCeiling(t *testing.T)
 		t.Skip("integration: mise run test-integration")
 	}
 	t.Parallel()
-	repo, scope, allowed := workerAncestorRetrievalFixture(t, 100_010, true)
+	if got := workerMemorySessionSearch(WorkerMemoryRecallRequest{}, WorkerMemoryLineageBranch{BranchID: "main"}, "q").Limit; got != defaultWorkerMemorySessionSearchLimit {
+		t.Fatalf("default session search limit = %d, want %d", got, defaultWorkerMemorySessionSearchLimit)
+	}
+	const ceiling = 200
+	repo, scope, allowed := workerAncestorRetrievalFixture(t, ceiling+10, true)
 	scope.BranchID = "child"
 	var work contextstore.QueryWork
 	ctx := contextstore.WithQueryWorkObserver(t.Context(), func(_ context.Context, observed contextstore.QueryWork) { work = observed })
@@ -94,16 +98,18 @@ func TestWorkerMemoryRecallsAncestorBeyondPostForkCandidateCeiling(t *testing.T)
 		Policy:         agent.WorkerMemoryPolicy{Mode: agent.WorkerMemorySession, MaxItems: 8, MaxTokens: 5000},
 		SessionLineage: []WorkerMemoryLineageBranch{{BranchID: "main", RestrictItems: true, AllowedItemIDs: allowed}},
 	}
-	bundle, err := NewWorkerMemoryService(repo, nil).Recall(ctx, request)
+	service := &defaultWorkerMemoryService{repo: repo, options: WorkerMemoryOptions{Mode: contextstore.RetrievalOff}, sessionSearchLimit: ceiling}
+	bundle, err := service.Recall(ctx, request)
 	if err != nil {
 		t.Fatal(err)
 	}
 	request.SessionLineage = []WorkerMemoryLineageBranch{{BranchID: "main"}}
-	oracle, err := NewWorkerMemoryService(completeWorkerLineageOracle{Repository: repo, allowed: allowed}, nil).Recall(t.Context(), request)
+	oracle := &defaultWorkerMemoryService{repo: completeWorkerLineageOracle{Repository: repo, allowed: allowed}, options: WorkerMemoryOptions{Mode: contextstore.RetrievalOff}, sessionSearchLimit: ceiling}
+	oracleBundle, err := oracle.Recall(t.Context(), request)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := oracle.Trace.ItemIDs
+	want := oracleBundle.Trace.ItemIDs
 	if len(want) != len(allowed) {
 		t.Fatalf("incomplete oracle: %v", want)
 	}
@@ -121,9 +127,9 @@ type completeWorkerLineageOracle struct {
 }
 
 func (o completeWorkerLineageOracle) search(ctx context.Context, req contextstore.SearchRequest, lexical bool) ([]contextstore.SearchResult, error) {
-	// This fixture has 100,010 rows. Fetch all scoped matches without an
+	// Fetch all scoped matches beyond the configured ceiling without an
 	// allowed-ID SQL predicate, then authorize before hybrid ranking.
-	req.Limit, req.AllowedItemIDs = 100_011, nil
+	req.Limit, req.AllowedItemIDs = 211, nil
 	search := o.Repository.SearchExact
 	if lexical {
 		search = o.Repository.SearchLexical

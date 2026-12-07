@@ -103,7 +103,7 @@ func collectReviewHandoffs(current sourceSession) (handoffInventory, error) {
 			inventory.RequiredCriticSources = append(inventory.RequiredCriticSources, source.TaskID)
 		}
 	}
-	if len(inventory.Sources) > reviewHandoffBatchSize {
+	if len(inventory.Sources) > current.handoffBatchSize() {
 		batches, err := batchReviewHandoffs(current, inventory.Sources)
 		if err != nil {
 			return handoffInventory{}, err
@@ -123,6 +123,7 @@ func collectReviewHandoffs(current sourceSession) (handoffInventory, error) {
 // A supplement and the review whose gap it addresses travel together. Their
 // verified bindings define membership independently of task completion order.
 func batchReviewHandoffs(current sourceSession, sources []handoffSource) ([]handoffBatch, error) {
+	batchSize := current.handoffBatchSize()
 	originals := make(map[string]bool)
 	supplementOrigins := make(map[string]string)
 	for _, item := range current.Tasks {
@@ -153,10 +154,10 @@ func batchReviewHandoffs(current sourceSession, sources []handoffSource) ([]hand
 			continue
 		}
 		extra := supplements[source.TaskID]
-		if len(extra)+1 > reviewHandoffBatchSize {
+		if len(extra)+1 > batchSize {
 			return nil, fmt.Errorf("review %s and its supplements exceed a handoff batch", source.TaskID)
 		}
-		if len(batch.SourceTaskIDs)+1+len(extra) > reviewHandoffBatchSize {
+		if len(batch.SourceTaskIDs)+1+len(extra) > batchSize {
 			batches = append(batches, batch)
 			batch = newHandoffBatch()
 		}

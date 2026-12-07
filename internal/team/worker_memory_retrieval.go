@@ -2,11 +2,20 @@ package team
 
 import contextstore "github.com/kjelly/hufu/internal/context"
 
+const defaultWorkerMemorySessionSearchLimit = 100000
+
 func workerMemorySessionSearch(req WorkerMemoryRecallRequest, branch WorkerMemoryLineageBranch, query string) contextstore.SearchRequest {
+	return workerMemorySessionSearchWithLimit(req, branch, query, defaultWorkerMemorySessionSearchLimit)
+}
+
+func workerMemorySessionSearchWithLimit(req WorkerMemoryRecallRequest, branch WorkerMemoryLineageBranch, query string, limit int) contextstore.SearchRequest {
+	if limit <= 0 {
+		limit = defaultWorkerMemorySessionSearchLimit
+	}
 	scope := req.Scope
 	scope.BranchID = branch.BranchID
 	search := contextstore.SearchRequest{
-		Query: query, SemanticQuery: req.SemanticQuery, Scope: scope, Limit: 100000,
+		Query: query, SemanticQuery: req.SemanticQuery, Scope: scope, Limit: limit,
 	}
 	if !branch.RestrictItems {
 		return search

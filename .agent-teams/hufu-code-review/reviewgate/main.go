@@ -145,6 +145,14 @@ type sourceSession struct {
 	InputID               string       `json:"input_id"`
 	Tasks                 []sourceTask `json:"tasks"`
 	ArtifactDataDirectory string       `json:"artifact_data_directory"`
+	batchSize             int
+}
+
+func (s sourceSession) handoffBatchSize() int {
+	if s.batchSize <= 0 {
+		return reviewHandoffBatchSize
+	}
+	return s.batchSize
 }
 
 // Run is the only embedded action entrypoint. Runtime-owned action identity,
@@ -177,12 +185,18 @@ func Run(ctx context.Context, in io.Reader, out io.Writer) error {
 		return fmt.Errorf("unsupported review gate action")
 	}
 	var arguments struct {
-		Scope json.RawMessage `json:"scope"`
+		Scope        json.RawMessage `json:"scope"`
+		MaxBatchSize *int            `json:"max_batch_size,omitempty"`
 	}
 	payloadDecoder := json.NewDecoder(strings.NewReader(envelope.Payload))
 	payloadDecoder.DisallowUnknownFields()
 	if err := payloadDecoder.Decode(&arguments); err != nil || len(arguments.Scope) == 0 || string(arguments.Scope) == "null" {
 		return fmt.Errorf("review gate requires a bound scope object")
+	}
+	if arguments.MaxBatchSize != nil {
+		if *arguments.MaxBatchSize < 1 || *arguments.MaxBatchSize > reviewHandoffBatchSize {
+			return fmt.Errorf("review gate max_batch_size must be between 1 and %d", reviewHandoffBatchSize)
+		}
 	}
 	var extra any
 	if err := payloadDecoder.Decode(&extra); err != io.EOF {
@@ -202,6 +216,9 @@ func Run(ctx context.Context, in io.Reader, out io.Writer) error {
 	}
 	if current.Version != 1 {
 		return fmt.Errorf("unsupported source view version")
+	}
+	if arguments.MaxBatchSize != nil {
+		current.batchSize = *arguments.MaxBatchSize
 	}
 	matched := false
 	for _, item := range current.Tasks {

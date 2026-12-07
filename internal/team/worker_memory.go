@@ -184,10 +184,18 @@ type WorkerMemoryRejectionRequest struct {
 // defaultWorkerMemoryService implements WorkerMemoryService using the
 // canonical context repository and an optional vector searcher.
 type defaultWorkerMemoryService struct {
-	repo         contextstore.Repository
-	options      WorkerMemoryOptions
-	mu           sync.RWMutex
-	rejectedRuns map[string]bool
+	repo               contextstore.Repository
+	options            WorkerMemoryOptions
+	sessionSearchLimit int
+	mu                 sync.RWMutex
+	rejectedRuns       map[string]bool
+}
+
+func (s *defaultWorkerMemoryService) effectiveSessionSearchLimit() int {
+	if s.sessionSearchLimit <= 0 {
+		return defaultWorkerMemorySessionSearchLimit
+	}
+	return s.sessionSearchLimit
 }
 
 type WorkerMemoryOptions struct {
@@ -287,7 +295,7 @@ func (s *defaultWorkerMemoryService) Recall(ctx context.Context, req WorkerMemor
 		if branch.BranchID == "" {
 			continue
 		}
-		search := workerMemorySessionSearch(req, branch, query)
+		search := workerMemorySessionSearchWithLimit(req, branch, query, s.effectiveSessionSearchLimit())
 		sessionScope := search.Scope
 		sessionResults, _, retrievedSemantic, err := s.retrieve(ctx, options, search)
 		if err != nil {
