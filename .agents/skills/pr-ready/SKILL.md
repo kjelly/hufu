@@ -22,7 +22,7 @@ description: 修正 kjelly/hufu 的單一既有 Draft PR，處理已證實的 re
 - 派工訊息含 `tmux-ai CI handoff` 和本輪的 `handoff.json` 路徑時，可把 Draft 的 CI 等待交給 runner。只接受這次派工提供的路徑。一般 `/pr-ready` 呼叫按下方的 CI 跟進步驟自行監看。
 - 先處理喚回訊息，再看這輪的新交接路徑。收到 CI 通過時，核對 PR 仍是同一個 open Draft、head 與 live base 對應原有證據，接續 Ready gate。收到失敗時，按下方步驟診斷和恢復。若 runner 回報版本變動，重做受影響的驗證與審查。已通過的同一組 checks 直接進入 Ready gate；若重跑同一 SHA，先確認新 attempt 已出現在目前 PR 的 checks，才再次交接。
 - push 並讀回 head、更新 PR 說明、完成本機驗證和獨立審查後，若唯一剩下的工作是等 Draft 上會執行的 CI，先把同一 PR 的 `headRefOid`、`baseRefOid` 與已核實的 head、base repo 分支 tip 比對。兩者一致時才交接。head 或 live base 變動時，重新核對受影響的證據。若 `baseRefOid` 與 base repo 分支 tip 不一致，依下方流程自行監看。
-- 交接檔格式為 `{"head_sha":"<已核實的 PR head SHA>","base_sha":"<已核實的 live base SHA>","checks":["CI / ci-success"]}`。`checks` 只列在同一 head／base 上只會有一筆結果的必要 checks，名稱按 GitHub `statusCheckRollup` 使用 `workflowName / name`、無 workflow 的 `name` 或 `context`。runner 會把同名項目一律視為 pending，不會喚回。`CI` 只在 `pull_request` 預設事件執行，`CI / ci-success` 也會執行 `check-fix-evidence.py --refresh-pr`，可以交接。`Fix evidence / fix-evidence-current` 在編輯 PR 說明和轉 Ready 時會於同一 head 新增 run，不列入交接，改在 Ready gate 核對最新 run。若列入的 check 已有同名項目，或交接後仍會新增同名 run（例如同一 head 被 close 後 reopen），依下方流程自行監看。若等的是只有轉 Ready 後才會啟動的 check，依下方步驟回報依賴。
+- 交接檔格式為 `{"head_sha":"<已核實的 PR head SHA>","base_sha":"<已核實的 live base SHA>","checks":["CI / ci-success"]}`。`checks` 列出同一 head／base 上的必要 checks，名稱按 GitHub `statusCheckRollup` 使用 `workflowName / name`、無 workflow 的 `name` 或 `context`。`CI` 只在 `pull_request` 預設事件執行，編輯 PR 說明或轉 Ready 不會在同一 head 新增同名 run，且 `CI / ci-success` 也會執行 `check-fix-evidence.py --refresh-pr`，可直接交接。若列入的 check 因特殊事件（例如同一 head 被 close 後 reopen）已有或會新增同名項目，依下方流程自行監看。若等的是只有轉 Ready 後才會啟動的 check，依下方步驟回報依賴。
 - 寫到交接檔同目錄的暫存檔，再以 rename 原子發佈。保留候選版本和證據供喚回時核對，隨即回到輸入提示，讓 runner 接手輪詢。操作 Ready 仍須完整通過下方 gate。
 
 ### CI 監看、診斷與恢復
@@ -34,5 +34,5 @@ description: 修正 kjelly/hufu 的單一既有 Draft PR，處理已證實的 re
 ## Ready gate
 
 - 仍是同一個 open Draft。獨立 review 與必要本機驗證對應當前 head／live base，完整涵蓋驗收，沒有已確認的阻擋缺陷或未解決實質 thread。單純等待 Ready 後才適用的人工核准可進入 review，已要求的實質修正需先處理。若規則另有明確的 Ready 前置條件則依規則。
-- 當前候選的 `ci-success`、適用的必要 jobs 與 branches 規則要求的 checks 結果通過，無未處理 conflict。非文件豁免時 `fix-evidence-current` 也須通過：不論 rollup 有幾筆，以同一 head 最新建立的 run 判定，且其 workflow run `created_at` 不早於 GraphQL `pullRequest.lastEditedAt`（不要用 `updatedAt`）。其他同名 checks 以同一 head 最新建立的 run 判定。CI 缺失、未知、失敗或尚未結束時保留 Draft。若必要 CI 只能在 Ready 後執行，回報具體依賴。
+- 當前候選的 `ci-success`、適用的必要 jobs 與 branches 規則要求的 checks 結果通過，無未處理 conflict。CI 缺失、未知、失敗或尚未結束時保留 Draft。若必要 CI 只能在 Ready 後執行，回報具體依賴。
 - 回報 `READY`、`DRAFT-BLOCKED` 或實際遠端狀態、候選 SHA、checks 與阻礙。此步驟結束於 Ready，人工核准與合併由下一階段判定。

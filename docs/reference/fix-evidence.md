@@ -67,9 +67,37 @@ block, as in [.github/pull_request_template.md](../../.github/pull_request_templ
 Use actual observations, commands and artifact/test references; do not invent
 successful checks. Do not include credentials or raw private model responses.
 
+Keep **author declarations (claims)** and **CI receipts** distinct:
+
+- **Author declarations (claims)**: Everything inside the PR description's
+  `hufu-fix-evidence` block — `cause`, `cause_status`, `acceptance`,
+  `regressions`, self-reported local `checks`, and `workflow` scope/limitations.
+  Self-reported `checks[].result: "passed"` entries are author claims, not
+  independently verified execution receipts.
+- **CI receipts**: The actual GitHub Actions run/job outcomes, run URL, head
+  SHA, and exit statuses produced by the `CI` workflow (`lint`, `vet`, `test`,
+  `integration`, `build`, `cgo-free`, `docs`, `eval-core`, `contracts`,
+  aggregated by `CI / ci-success` and summarized in the `ci-success` job
+  summary).
+
 For changes under `cmd/` or `internal/`, explain in the PR how another
 agent team can use the changed behavior. Keep policies specific to code
 review or another domain in the owning team.
+
+### Declaration tiers
+
+1. **Documentation-only exemption**: Diffs touching only root `AGENTS.md`,
+   `README.md`, `CONTRIBUTING.md`, or Markdown/reStructuredText under `docs/`
+   require no `hufu-fix-evidence` block.
+2. **Skill-only compact maintenance**: Diffs touching only Markdown files under
+   `.agents/skills/` (optionally alongside documentation-only files) may use
+   either the full format below or a compact `maintenance` block with `kind`
+   (`"maintenance"`), `acceptance`, and `limitations` (plus optional `checks`).
+   Renaming source code into `.agents/skills/` or `docs/` does not qualify
+   because diff detection runs with `--no-renames`.
+3. **Full declaration**: All other changes — including Go/Python source,
+   `.agent-teams/` prompts/schemas/tests, scripts, and `.github/workflows/` —
+   require the full fields below.
 
 | Field | Contract |
 | --- | --- |
@@ -78,7 +106,8 @@ review or another domain in the owning team.
 | `cause_status` | `confirmed`, `hypothesis`, `unresolved`, or `not_applicable`; bug fixes cannot use `not_applicable` |
 | `cause`, `cause_evidence` | Explanation and references; confirmed causes require evidence |
 | `regressions` | For bug fixes/behavior changes, at least one repository test with `path`, `scenario`, `before`, and `after`; existing tests are allowed |
-| `checks` | Required source-validation commands, each with `command`, `result` (`passed`, `failed`, `not_run`), and `evidence` |
+| `checks` | Author-declared source-validation claims, each with `command`, `result` (`passed`, `failed`, `not_run`), and `evidence` (optional in the skill-only compact format) |
+| `limitations` | Required top-level field for the skill-only compact `maintenance` format (otherwise recorded under `workflow.limitations`) |
 | `workflow.level` | `offline`, `bounded_probe`, `full_target`, or `not_applicable` |
 | `workflow.claim` | `partial`, `source_fix`, or `workflow_complete` |
 | `workflow.scope` | Version/environment, workload and boundary actually tested |
@@ -91,28 +120,47 @@ also needs a confirmed cause. `workflow_complete` additionally requires
 check uses `partial`. Deferred live validation belongs in workflow limitations;
 it must not be described as executed or expand authorization.
 
-Documentation-only exemption is deliberately narrow: root AGENTS/README/
-CONTRIBUTING and Markdown/reStructuredText under `docs/`. Agent-team prompts,
-schemas, scripts, workflows and skill changes are not automatically exempt.
-
 ## CI enforcement and limits
 
-The existing `ci-success` gate validates evidence on PR code runs. A separate
-`fix-evidence-current` check revalidates PR-description edits without rerunning
-heavy Go checks. Both read the current description using a read-only PR token,
-while keeping source selection bound to the event's base/head SHAs. A description
-edited during a long CI run does not leave the aggregate checking stale prose;
-changed source revisions require validation for that revision. Read failures
-fail closed, without printing PR content or tokens.
+`CI / ci-success` in `.github/workflows/ci.yml` is the **single required PR
+gate**. The `CI` workflow triggers on `pull_request` default events (`opened`,
+`synchronize`, `reopened`) — never on `edited` or `ready_for_review` — so
+editing a PR description or converting between Draft and Ready never adds
+duplicate check runs for the same head SHA in `statusCheckRollup`. Consumers
+matching `CI / ci-success` by name receive one determinable result per head
+without deduplication workarounds.
 
-Repository administrators should require **both** statuses in
-branch protection/rulesets to block merges after a description edit invalidates
-the evidence. Workflow files do not configure server-side branch protection.
+A green `CI / ci-success` establishes two distinct things:
 
-The checker validates declared scope, test-file references and consistency. It
-does not execute commands from the PR body, verify external artifacts, establish
-root-cause truth or certify model reliability. Keep the required CI tests and
-lint, and review the fix evidence before merge. A coding agent can complete
-that review by checking the declared cause, acceptance, checks, and limitations
-against the diff and available validation for the reviewed head and base.
-GitHub branch protection and rulesets still govern required approvals.
+1. **CI receipts**: All nine required CI jobs (`lint`, `vet`, `test`,
+   `integration`, `build`, `cgo-free`, `docs`, `eval-core`, `contracts`)
+   executed and succeeded on this head SHA, as recorded in the `ci-success` job
+   summary.
+2. **Declaration format lint**: `scripts/check-fix-evidence.py --refresh-pr`
+   read the current PR description via a read-only token (keeping source diff
+   selection bound to the event's base/head SHAs; read failures fail closed
+   without printing PR content or tokens) and confirmed that the
+   `hufu-fix-evidence` JSON block is syntactically and internally consistent at
+   the time `ci-success` ran.
+
+A green `CI / ci-success` does **not** mean CI executed commands listed in the
+PR body's `checks`, verified external artifacts, established root-cause truth,
+or certified model reliability. Those fields remain author claims that must be
+reviewed against the diff and CI job receipts before merge. If the PR
+description is edited after `ci-success` completes, human or coding-agent
+reviewers inspect the current description directly before merge (and can rerun
+`ci-success` if needed). Because `CI / ci-success` is the sole required gate,
+`.github/workflows/draft-on-ci-failure.yml` covers failures of that gate after
+a PR becomes Ready.
+
+### Branch rules status
+
+Workflow files cannot configure server-side branch protection or rulesets.
+As of this revision, `main` has **no** server-side branch protection or ruleset
+configured (`gh api repos/kjelly/hufu/rules/branches/main` returns `[]`),
+because repository-level rulesets are owned and enabled by the repository
+administrator outside Git. Until the maintainer enables a branch ruleset on
+`main` requiring the single status check `ci-success`, the `pr-ready` and
+`pr-review-merge` workflows enforce `CI / ci-success` before Ready transition
+and merge. GitHub branch protection and rulesets, when enabled, remain
+authoritative for required checks and approvals.
