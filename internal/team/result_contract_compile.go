@@ -158,6 +158,14 @@ func compileResultContractDocument(id string, raw []byte) (*CompiledResultContra
 	if err := validateResultProjectionTargets(projections, evidence, inputs, runtimeInputs, collections); err != nil {
 		return nil, err
 	}
+	var pinnedCandidateRepair bool
+	if raw, present := root["x-hufu-pinned-candidate-repair"]; present {
+		var ok bool
+		pinnedCandidateRepair, ok = raw.(bool)
+		if !ok {
+			return nil, fmt.Errorf("schema %q: x-hufu-pinned-candidate-repair must be a boolean", id)
+		}
+	}
 	canonical, err := json.Marshal(doc)
 	if err != nil {
 		return nil, fmt.Errorf("canonicalize schema %q: %w", id, err)
@@ -220,6 +228,7 @@ func compileResultContractDocument(id string, raw []byte) (*CompiledResultContra
 		envelopeSchema: envelopeSchema, envelopeDocument: envelopeDocument,
 		toolEvidence: evidence, finalReport: report, finalReportWorkset: reportWorkset, evidenceInputs: inputs, evidenceReferences: references, worksetInputs: worksetInputs,
 		claimsProjection: projections, fixedCollections: collections, distributions: distributions, evidenceKeys: evidenceKeys, runtimeInputs: runtimeInputs, runtimeCompletion: completion, submissionFields: fields, worksetPaths: worksetPaths,
+		pinnedCandidateRepair: pinnedCandidateRepair,
 	}, nil
 }
 

@@ -147,8 +147,8 @@ func (c *Coordinator) integrateIsolatedAttempt(ctx context.Context, a *isolatedA
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	normalized := evidence.Receipt != nil && evidence.Receipt.ResultWorkDispatchID != "" && evidence.Receipt.ResultCollection == nil && isCompletedLocalResult(evidence.TypedResult)
 	item := c.todoItemByID(a.taskID)
+	normalized := normalizationContract(item) && evidence.Receipt != nil && evidence.Receipt.ResultWorkDispatchID != "" && evidence.Receipt.ResultCollection == nil && isCompletedLocalResult(evidence.TypedResult)
 	var collection *ResultCollectionCheckpoint
 	if item != nil && item.ResultContract != nil && item.ResultContract.Normalizer != "" {
 		collection = currentResultCollection(item)

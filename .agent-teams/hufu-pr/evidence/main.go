@@ -419,11 +419,16 @@ func renderDiff(scope *prScope, pages [][]changedFile, budget int, redact func(s
 	remaining := budget - len(reviewDiffHeading)
 	for _, page := range pages {
 		for _, file := range page {
-			if file.Path == "" || seen[file.Path] || len(seen) == maxFiles {
-				return nil, fmt.Errorf("GitHub returned a missing, duplicate, or out-of-budget PR file")
+			path := redact(file.Path)
+			switch {
+			case file.Path == "":
+				return nil, fmt.Errorf("GitHub returned a PR file without a path")
+			case seen[file.Path]:
+				return nil, fmt.Errorf("GitHub returned a duplicate PR file path %q", path)
+			case len(seen) == maxFiles:
+				return nil, fmt.Errorf("GitHub returned more than the %d allowed PR files", maxFiles)
 			}
 			seen[file.Path] = true
-			path := redact(file.Path)
 			header := fmt.Sprintf("\nFile %q (%s, +%d/-%d)\n", path, redact(file.Status), file.Additions, file.Deletions)
 			if file.PreviousPath != "" {
 				header += fmt.Sprintf("Previous path %q\n", redact(file.PreviousPath))

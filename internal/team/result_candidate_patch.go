@@ -4,15 +4,19 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"charm.land/fantasy"
 )
 
 type resultPatchBaseKey struct{}
+type originalSubmitResultSizeKey struct{}
 
 type resultCandidateEdit struct {
 	Operation string         `json:"operation"`
@@ -50,14 +54,25 @@ func (t *submitResultTool) Run(ctx context.Context, call fantasy.ToolCall) (fant
 		return response, nil
 	}
 	item := t.coordinator.todoItemByID(t.todoID)
-	if item == nil || item.ResultContract == nil || item.ResultContract.Normalizer != "" || t.coordinator.artifactStoreRootPath() == "" || len(call.Input) > resultCandidateMaxBytes {
+	if item == nil || item.ResultContract == nil {
 		return response, nil
+	}
+	pinnedRepair := t.coordinator.usesPinnedCandidateRepair(item.ResultContract)
+	if item.ResultContract.Normalizer != "" || t.coordinator.artifactStoreRootPath() == "" {
+		return unpinnableResultSubmission(response, pinnedRepair), nil
+	}
+	originalSize, _ := ctx.Value(originalSubmitResultSizeKey{}).(int)
+	if !pinnedRepair && len(call.Input) > resultCandidateMaxBytes {
+		return response, nil
+	}
+	if pinnedRepair && max(len(call.Input), originalSize) > resultCandidateMaxBytes {
+		return submissionFailureResponse(RepairFailureContract, "candidate_requires_review: rejected submission exceeds the candidate preservation limit; full resubmission is not allowed"), nil
 	}
 	// Capture only a structurally rejected object. Evidence/policy/verification
 	// failures are never converted into an automatic formatting repair.
-	issues, truncated, diagnosticErr := resultSubmissionIssues(call.Input, t.candidateValidationInfo())
-	if diagnosticErr != nil || len(issues) == 0 {
-		return response, nil
+	issues, truncated, diagnosticErr := t.candidateIssues(call.Input)
+	if diagnosticErr != nil || len(issues) == 0 || !pinnedRepair && len(issues) == 1 && issues[0].Code == "projected_status" {
+		return unpinnableResultSubmission(response, pinnedRepair), nil
 	}
 	diagnostic, _ := json.Marshal(struct {
 		Issues    []ResultSubmissionIssue `json:"issues"`
@@ -67,16 +82,34 @@ func (t *submitResultTool) Run(ctx context.Context, call fantasy.ToolCall) (fant
 	value, decodeErr := decodeResultContractJSON([]byte(call.Input))
 	_, isObject := value.(map[string]any)
 	if issues[0].Code == "invalid_json" || decodeErr != nil || !isObject {
-		return response, nil
+		return unpinnableResultSubmission(response, pinnedRepair), nil
 	}
 	if _, identityErr := submitResultRuntimeIdentityFromContext(ctx, t.coordinator, t.todoID); identityErr != nil {
-		return response, nil
+		return unpinnableResultSubmission(response, pinnedRepair), nil
 	}
 	if _, saveErr := t.coordinator.saveResultCandidate(ctx, t.todoID, call.Input, issues, truncated, nil); saveErr != nil {
+		if errors.Is(saveErr, errResultCandidatePinned) {
+			return submissionFailureResponse(RepairFailureContract, saveErr.Error()), nil
+		}
 		return resultPersistenceFailure(fmt.Errorf("result_candidate_persistence_failed: %w", saveErr)), nil
 	}
+	// Strict mode ends every turn that saved a candidate. Existing schemas
+	// still end the turn on length rejection so the next call uses edits.
+	response.StopTurn = response.StopTurn || pinnedRepair || slices.ContainsFunc(issues, isCandidateLengthIssue)
 	return response, nil
 }
+
+// A canonical rejection is authoritative even when the portable schema
+// cannot explain it. Strict mode must never offer a replacement report just
+// because it could not capture an edits-only candidate.
+func unpinnableResultSubmission(response fantasy.ToolResponse, pinnedRepair bool) fantasy.ToolResponse {
+	if !pinnedRepair {
+		return response
+	}
+	return submissionFailureResponse(RepairFailureContract, "candidate_requires_review: rejected submission could not be pinned for edits-only repair; full resubmission is not allowed\n"+response.Content)
+}
+
+func isCandidateLengthIssue(issue ResultSubmissionIssue) bool { return issue.Code == "max_length" }
 
 func (t *submitResultTool) runPatch(ctx context.Context, call fantasy.ToolCall) (response fantasy.ToolResponse, runErr error) {
 	defer func() {
@@ -119,8 +152,10 @@ func (t *submitResultTool) runPatch(ctx context.Context, call fantasy.ToolCall) 
 	if err := validateCandidateEditSet(patch.Edits); err != nil {
 		return fantasy.NewTextErrorResponse("invalid_patch: " + err.Error()), nil
 	}
+	pinnedRepair := c.usesPinnedCandidateRepair(item.ResultContract)
+	schema := submissionSchema(t.candidateValidationInfo())
 	for _, edit := range patch.Edits {
-		if err := applyResultCandidateEdit(value, edit, t.candidate.Issues, submissionSchema(t.candidateValidationInfo())); err != nil {
+		if err := applyResultCandidateEdit(value, edit, t.candidate.Issues, schema, pinnedRepair); err != nil {
 			return fantasy.NewTextErrorResponse("invalid_patch: " + err.Error()), nil
 		}
 	}
@@ -128,25 +163,32 @@ func (t *submitResultTool) runPatch(ctx context.Context, call fantasy.ToolCall) 
 	if err != nil {
 		return fantasy.ToolResponse{}, err
 	}
-	issues, truncated, err := resultSubmissionIssues(string(data), t.candidateValidationInfo())
+	issues, truncated, err := t.candidateIssues(string(data))
 	if err != nil {
 		return fantasy.ToolResponse{}, err
 	}
 	prepared, err := c.saveResultCandidate(ctx, t.todoID, string(data), issues, truncated, t.candidate)
 	if err != nil {
+		if errors.Is(err, errResultCandidateRedaction) {
+			return fantasy.NewTextErrorResponse(err.Error()), nil
+		}
 		return resultPersistenceFailure(fmt.Errorf("persist candidate: %w", err)), nil
 	}
 	if len(issues) > 0 {
 		encoded, _ := json.Marshal(issues)
 		return fantasy.NewTextErrorResponse("invalid_schema: candidate preserved; remaining issues: " + string(encoded)), nil
 	}
-	call.Input = string(data)
-	// This is the same complete validation/receipt/evidence/transaction path
-	// used by ordinary submissions. A patch is never a success shortcut.
+	wire, err := c.preparedResultCandidateArguments(ctx, c.todoItemByID(t.todoID), prepared)
+	if err != nil {
+		return submissionFailureResponse(RepairFailureSource, err.Error()), nil
+	}
+	call.Input = wire
+	ctx = context.WithValue(ctx, originalSubmitResultInputKey{}, wire)
+	// Use the same stored arguments as replay and the ordinary admission path.
 	return t.runFull(context.WithValue(ctx, resultPatchBaseKey{}, prepared.SHA256), call)
 }
 
-func applyResultCandidateEdit(document map[string]any, edit resultCandidateEdit, issues []ResultSubmissionIssue, schema map[string]any) error {
+func applyResultCandidateEdit(document map[string]any, edit resultCandidateEdit, issues []ResultSubmissionIssue, schema map[string]any, pinnedRepair bool) error {
 	if edit.Path == "" || validateJSONPointer(edit.Path) != nil {
 		return fmt.Errorf("invalid destination pointer")
 	}
@@ -156,7 +198,7 @@ func applyResultCandidateEdit(document map[string]any, edit resultCandidateEdit,
 	if edit.Operation != "add" && edit.Operation != "replace" {
 		return fmt.Errorf("unknown edit operation")
 	}
-	return correctResultCandidateValue(document, edit, issues, schema)
+	return correctResultCandidateValue(document, edit, issues, schema, pinnedRepair)
 }
 
 func moveResultCandidateValue(document map[string]any, edit resultCandidateEdit, issues []ResultSubmissionIssue, schema map[string]any) error {
@@ -189,7 +231,27 @@ func moveResultCandidateValue(document map[string]any, edit resultCandidateEdit,
 	return nil
 }
 
-func correctResultCandidateValue(document map[string]any, edit resultCandidateEdit, issues []ResultSubmissionIssue, schema map[string]any) error {
+func correctResultCandidateValue(document map[string]any, edit resultCandidateEdit, issues []ResultSubmissionIssue, schema map[string]any, pinnedRepair bool) error {
+	if edit.Operation == "replace" && edit.From == "" {
+		for _, issue := range issues {
+			if issue.Pointer == edit.Path && issue.Code == "projected_status" {
+				var status string
+				if len(issue.Expected) != 1 || json.Unmarshal(edit.Value, &status) != nil || status != issue.Expected[0] {
+					return fmt.Errorf("status must match the declared items projection")
+				}
+				document["status"] = status
+				return nil
+			}
+			if issue.Pointer == edit.Path && issue.Code == "max_length" {
+				return trimResultCandidateString(document, edit, issue, candidateSchemaAt(schema, edit.Path))
+			}
+		}
+	}
+	// A type or enum error diagnoses a representation mismatch; it does
+	// not tell us which value preserves the model's original judgment.
+	if pinnedRepair && edit.Operation == "replace" {
+		return fmt.Errorf("pinned replacement requires an exact length trim or runtime-projected status")
+	}
 	parent, key, err := candidateObjectParent(document, edit.Path)
 	if err != nil {
 		return err
@@ -225,12 +287,32 @@ func correctResultCandidateValue(document map[string]any, edit resultCandidateEd
 	return nil
 }
 
+// A schema limit says nothing about meaning. Accept only a mechanically
+// verifiable trim of the pinned string, never a paraphrase or truncation.
+func trimResultCandidateString(document map[string]any, edit resultCandidateEdit, issue ResultSubmissionIssue, schema map[string]any) error {
+	original, err := resolveJSONPointer(document, edit.Path)
+	text, ok := original.(string)
+	if err != nil || !ok || schema["maxLength"] == nil || len(issue.Expected) != 1 {
+		return fmt.Errorf("length repair requires a bounded string at the rejected field")
+	}
+	trimmed := strings.TrimSpace(text)
+	limit, err := strconv.Atoi(issue.Expected[0])
+	if err != nil || trimmed == text || utf8.RuneCountInString(trimmed) > limit {
+		return fmt.Errorf("length repair cannot fit the original content by trimming surrounding whitespace")
+	}
+	value, err := decodeResultContractJSON(edit.Value)
+	if replacement, ok := value.(string); err != nil || !ok || replacement != trimmed {
+		return fmt.Errorf("length repair must preserve the original text except for surrounding whitespace")
+	}
+	return replaceJSONPointer(document, fixedCollectionPointerTokens(edit.Path), trimmed)
+}
+
 func candidateMoveSourceAllowed(pointer string, issues []ResultSubmissionIssue) bool {
 	if pointer == "" || validateJSONPointer(pointer) != nil {
 		return false
 	}
 	for _, issue := range issues {
-		if issue.Code != "missing_property" && (issue.Pointer == pointer || strings.HasPrefix(issue.Pointer, pointer+"/")) {
+		if issue.Code != "missing_property" && issue.Code != "max_length" && issue.Code != "projected_status" && (issue.Pointer == pointer || strings.HasPrefix(issue.Pointer, pointer+"/")) {
 			return true
 		}
 	}

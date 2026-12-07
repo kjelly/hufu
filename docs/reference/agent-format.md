@@ -263,6 +263,8 @@ max-retries: 3
 | `name` | ✗ | 檔名（不含副檔名） | Agent 名稱（唯一） |
 | `description` | ✗ | 空字串 | Agent 描述 |
 | `model` | ✗ | 團隊設定 | LLM 模型（執行期覆寫見下方） |
+| `reasoning-effort` | ✗ | 團隊設定 | 這個 agent 的預設思考強度。 |
+| `reasoning-effort-by-model` | ✗ | 空 | 以 `backend/model` 為 key 的 agent 專屬對照表。 |
 | `max-tokens` | ✗ | 團隊設定 | 最大生成 token 數 |
 | `temperature` | ✗ | 團隊設定 | 生成溫度（0-1） |
 | `role` | ✗ | 檔名慣例 | `coordinator.md` 為 coordinator，其餘為 worker |
@@ -287,6 +289,18 @@ coordinator/orchestrator（改用 `--coordinator-model`），也不會改變 pro
 `ExecutionTarget`；每個 worker 的 target 也屬於 run 的 execution-policy
 snapshot，因此 resume 必須沿用原 run 的相同覆寫（或相同 profile），改變 target
 會因 snapshot drift 被拒絕；要換 target 請用 `--new` 開新 session。
+
+不同 worker 可各自設定 `reasoning-effort`。同一 worker 使用多個模型時，可在
+Markdown frontmatter 依實際執行的目標設定強度。未列出的模型沿用該 worker 的
+`reasoning-effort`，再沿用團隊設定。可用值為 `none`、`low`、`medium`、`high`，
+由 provider 決定支援範圍。明示 `--reasoning-effort` 時，該值覆寫這些 worker 設定。
+
+```yaml
+reasoning-effort: low
+reasoning-effort-by-model:
+  "ollama/deepseek-v4.1-flash:cloud": none
+```
+
 `--plan`（plan-first）的 task 不能在 external agent backend（例如 Codex）上
 規劃：這類 backend 無法呼叫 `submit_plan`，規劃的那一輪會在 plan 審查前就做完
 工作，因此 admission 會以 `plan_first_external_backend` 拒絕，extra-model 的
@@ -463,6 +477,8 @@ identity 與半開 byte ranges `[start,end)` 定義必須交付給 worker 的內
 有效且有界的 ranges。空 artifact 使用 `byte_size: 0`、`ranges: []`，仍須一次
 成功讀取。Runtime 將宣告複製至 durable `WorksetBinding`，納入原 workset 收據與
 occurrence 的完整性驗證。未宣告的既有任務維持原契約。
+
+使用工具交件的 worker 可以在靜態任務設定 `execution.submit-after-required-reads: true`。當本次任務的收據涵蓋所有指定範圍，下一輪只開放 `submit_result`，格式修正也沿用已交付的證據。適用於讀完指定材料就能交件的任務。
 
 只有授權的 built-in `view` 成功回傳內容才計入覆蓋；連續讀取與重疊區間取聯集，
 搜尋只計實際回傳片段，不計內部掃描範圍。失敗、未交付、內容或 artifact identity
@@ -1559,7 +1575,8 @@ SHA-256 為值的物件。每個群組沿用 `max-sources` 上限，同一來源
 
 - `move` 只搬移診斷指出的錯置欄位，保留欄名與完整值；不得覆寫不同值。
   缺少的目的 object 容器只可依 schema 與缺欄位診斷建立，不生成任何語意值。
-- `add` 只補診斷指出的缺少欄位；`replace` 只修正型別或 enum 錯誤的 scalar。
+- `add` 只補診斷指出的缺少欄位。未啟用 pinned repair 的 schema 保留原有的純量型別與 enum 修正。對超過 `maxLength` 的字串，只接受移除原值前後空白後的精確內容，且結果必須符合長度上限。若仍超長，保留原候選並拒絕修改，不自動摘要或刪節。若同一份候選的成功狀態與項目數不符，只接受契約依原陣列推導的狀態值。
+- 使用 `x-hufu-pinned-candidate-repair: true` 的結果 schema：候選一經保存即結束完整交件回合；後續只能提交局部修正，不得以整份報告覆蓋候選。`replace` 僅允許精確移除首尾空白或使用 runtime 推導的狀態，不得依型別或 enum 錯誤猜測其他值。若被拒絕的交件無法保存為候選（例如超過保存上限，或 canonical schema 拒絕但 portable schema 沒有對應診斷），停止修復並保留原始拒絕原因，不重新開放完整交件。未啟用此選項的 schema 保留原有的完整交件修正流程。
 - 每回合最多 16 個互不重疊的修改。禁止刪除、重排陣列、重命名集合 key、
   修改有效判定、寫入 runtime-owned 欄位或重交整份報告。
 

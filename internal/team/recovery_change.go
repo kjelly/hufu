@@ -75,6 +75,9 @@ func (l *recoveryChangeLog) record(key string, observation RecoveryChangeObserva
 // attempt receipt. Once the attempt has finished, it records how the attempt
 // differs from the occurrence's previous one.
 func (c *Coordinator) setAttemptReceipt(todoID string, receipt *ExecutionReceipt) error {
+	if id, _ := stoppingSubmissionEvidence(receipt); id != "" && receipt.RepairProvenance.StoppingSubmission.ReceiptID != id {
+		receipt.RepairProvenance.StoppingSubmission = c.captureStoppingSubmission(todoID, id)
+	}
 	if err := c.taskTracker.TodoList().SetExecutionReceipt(todoID, receipt); err != nil {
 		return err
 	}

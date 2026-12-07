@@ -52,7 +52,7 @@ func (c *Coordinator) validateRecoveryCanonicalClaims(ctx context.Context, cp *R
 		if err == nil {
 			contract := localResultSubmissionContract(c, cp.TaskID)
 			err = contract.validateFinalizableResult(res)
-			if err != nil && collectionProjectionFormatFailure(contract, res) {
+			if err != nil && submissionProjectionFormatFailure(contract, res) {
 				err = rejectLocalResult(RepairFailureInvalidSchema, err)
 			}
 		}

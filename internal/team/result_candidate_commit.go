@@ -15,16 +15,24 @@ func (c *Coordinator) commitPreparedResultCandidate(ctx context.Context, item *T
 	if item == nil || item.ExecutionReceipt == nil || item.ResultCandidate == nil || !item.ResultCandidate.Prepared {
 		return submissionFailureResponse(RepairFailureSource, "prepared candidate requires its original receipt"), nil
 	}
-	value, err := c.loadResultCandidate(ctx, item, item.ResultCandidate)
+	wire, err := c.preparedResultCandidateArguments(ctx, item, item.ResultCandidate)
 	if err != nil {
 		return submissionFailureResponse(RepairFailureSource, err.Error()), nil
 	}
-	data, err := json.Marshal(value, json.Deterministic(true))
-	if err != nil {
-		return fantasy.ToolResponse{}, err
-	}
 	ctx = context.WithValue(ctx, resultPatchBaseKey{}, item.ResultCandidate.SHA256)
-	return c.runLocalResultContinuation(ctx, item, item.ResultCandidate.Attempt, "candidate-"+item.ResultCandidate.SHA256, string(data))
+	return c.runLocalResultContinuation(ctx, item, item.ResultCandidate.Attempt, "candidate-"+item.ResultCandidate.SHA256, wire)
+}
+
+func (c *Coordinator) preparedResultCandidateArguments(ctx context.Context, item *TodoItem, candidate *ResultCandidate) (string, error) {
+	if candidate == nil || !candidate.Prepared {
+		return "", errTaskResultStale
+	}
+	value, err := c.loadResultCandidate(ctx, item, candidate)
+	if err != nil {
+		return "", err
+	}
+	data, err := json.Marshal(value, json.Deterministic(true))
+	return string(data), err
 }
 
 func (c *Coordinator) runLocalResultContinuation(ctx context.Context, item *TodoItem, attempt int, callID, wire string) (fantasy.ToolResponse, error) {

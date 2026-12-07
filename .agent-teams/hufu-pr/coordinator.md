@@ -14,6 +14,7 @@ After all review passes succeed, in EXECUTE dispatch `reviewer` with
 `contract_id="publish-pr-review"`. The action reads the frozen
 `pr.publish-review` input and skips all GitHub writes when it is false.
 In VERIFY dispatch `reviewer` with `contract_id="verify-pr-publication"`.
+The execution report records the verified publication URL after a successful write.
 If publication fails, report the error together with the review findings
 already delivered. An ambiguous number needs a GitHub PR URL or owner/repo.
 

@@ -226,24 +226,12 @@ type SubagentProvider interface {
 	Capabilities() SubagentCapabilities
 }
 
-// effectiveReasoningEffort mirrors CreateAgent's agent-first/team-fallback
-// precedence without coupling external providers to Fantasy's option types.
-// The returned value is normalized for provider-specific validation; an empty
-// value means that the provider should use its own default.
-func effectiveReasoningEffort(def *agent.AgentDef, cfg *agent.TeamConfig) string {
-	raw := ""
-	if def != nil {
-		raw = def.Generation.ReasoningEffort
+// External backends apply their own validation to the selected effort.
+func (c *Coordinator) effectiveReasoningEffort(def *agent.AgentDef, target execution.ExecutionTarget) string {
+	fallback := strings.TrimSpace(c.session.Config.Generation.ReasoningEffort)
+	raw := strings.TrimSpace(def.ReasoningEffortForModel(target.Backend, target.Model, fallback))
+	if raw == "" {
+		raw = fallback
 	}
-	if strings.TrimSpace(raw) == "" && cfg != nil {
-		raw = cfg.Generation.ReasoningEffort
-	}
-	return strings.ToLower(strings.TrimSpace(raw))
-}
-
-func (c *Coordinator) effectiveReasoningEffort(def *agent.AgentDef) string {
-	if c == nil || c.session == nil {
-		return effectiveReasoningEffort(def, nil)
-	}
-	return effectiveReasoningEffort(def, &c.session.Config)
+	return strings.ToLower(raw)
 }

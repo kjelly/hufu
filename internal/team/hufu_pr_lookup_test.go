@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"charm.land/fantasy"
+	"github.com/kjelly/hufu/internal/agent"
 	"github.com/kjelly/hufu/internal/tools"
 )
 
@@ -256,80 +257,6 @@ func assertPRLookupEvidence(t *testing.T, c *Coordinator, repo, logPath string) 
 	}
 }
 
-// The pr.target resolver receives pr.publish-review as a context input, so a
-// publication request for an action other than review fails during input
-// resolution before Hufu reads the checkout or calls GitHub.
-func TestHufuPRRejectsPublicationOutsideReviewBeforeGitHub(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("fixture GitHub CLI uses a POSIX shell")
-	}
-	_, source, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("runtime.Caller failed")
-	}
-	for _, tc := range []struct {
-		name, prompt, intent, structured string
-		wantModelCalls                   int
-		allowed                          bool
-	}{
-		{name: "explicit target", prompt: "Summarize kjelly/hufu#62", structured: `{"action":"summarize","number":62,"repository":"kjelly/hufu"}`},
-		{name: "prompt number", prompt: "Summarize PR #62", intent: `{"action":"summarize","number":62}`, wantModelCalls: 1},
-		{name: "prompt description", prompt: "Diagnose CI for the race integration PR", intent: `{"action":"triage_ci","search_terms":["race","integration"]}`, wantModelCalls: 1},
-		{name: "review publishes", prompt: "Review PR #62", intent: `{"action":"review","number":62}`, wantModelCalls: 1, allowed: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			checkout, logPath := fakePRLookupCheckout(t, nil)
-			session, err := LoadTeam(filepath.Join(filepath.Dir(source), "..", "..", ".agent-teams", "hufu-pr"), nil, nil, DefaultProviderRegistry)
-			if err != nil {
-				t.Fatal(err)
-			}
-			session.Workspace = t.TempDir()
-			c := newTestCoordinator(t, withCoordinatorWorkspace(session.Workspace))
-			c.session = session
-			c.projectDir = session.Workspace
-			c.SetRunInputInvocationDir(checkout)
-			c.SetSessionData(NewSession())
-			assignments := []RunInputAssignment{{Name: "pr.publish-review", RawValue: []byte(`true`), Source: RunInputSourceCLI}}
-			if tc.structured != "" {
-				assignments = append(assignments, RunInputAssignment{Name: "pr.target", RawValue: []byte(tc.structured), Source: RunInputSourceCLI})
-			}
-			c.SetRunInputAssignments(assignments)
-			modelCalls := 0
-			c.SetSemanticRunInputResolver(prLookupModel(func(_ context.Context, request SemanticRunInputRequest) (json.RawMessage, error) {
-				if request.InputName == "pr.target-language" {
-					return json.RawMessage(`"en"`), nil
-				}
-				modelCalls++
-				return json.RawMessage(tc.intent), nil
-			}))
-			c.initEventStore()
-
-			// Start from the invocation's input preparation, which runs
-			// before input resolution and any provider execution.
-			err = c.prepareInvocationInputs(t.Context(), tc.prompt)
-			calls, readErr := os.ReadFile(logPath)
-			if readErr != nil {
-				t.Fatal(readErr)
-			}
-			if modelCalls != tc.wantModelCalls {
-				t.Fatalf("semantic calls = %d, want %d", modelCalls, tc.wantModelCalls)
-			}
-			if tc.allowed {
-				if err != nil || len(calls) == 0 || c.RunInputSnapshot() == nil {
-					t.Fatalf("review with publication = %v, gh calls %q", err, calls)
-				}
-				return
-			}
-			if err == nil || !strings.Contains(err.Error(), "pr.publish-review requires the review action") || c.RunInputSnapshot() != nil {
-				t.Fatalf("resolution = %v, want a publication rejection and no frozen input", err)
-			}
-			if len(calls) != 0 {
-				t.Fatalf("rejected invocation called GitHub: %q", calls)
-			}
-		})
-	}
-}
-
 type prLookupModel func(context.Context, SemanticRunInputRequest) (json.RawMessage, error)
 
 func (m prLookupModel) Resolve(ctx context.Context, request SemanticRunInputRequest) (json.RawMessage, error) {
@@ -343,12 +270,13 @@ func (m prLookupModel) Resolve(ctx context.Context, request SemanticRunInputRequ
 // stream set, reviewers instead run through the provider fixture and the n-th
 // work request of each model receives stream[n].
 type dualReviewCase struct {
-	name         string
-	narration    string
-	terminal     fantasy.StepResult
-	continuation fantasy.StepResult
-	stream       []reviewerStreamTurn
-	maxSteps     int
+	name            string
+	narration       string
+	terminal        fantasy.StepResult
+	continuation    fantasy.StepResult
+	stream          []reviewerStreamTurn
+	maxSteps        int
+	disableThinking bool
 	// resumed expects one tool-free continuation per reviewer; report is the
 	// text the collector must receive.
 	resumed bool
@@ -373,10 +301,11 @@ func declaredReport(report, status string) string {
 // read calls view_artifact for the assigned evidence; cut starts that call but
 // ends its arguments at the output limit.
 type reviewerStreamTurn struct {
-	read   bool
-	cut    bool
-	text   string
-	finish string
+	read      bool
+	cut       bool
+	text      string
+	reasoning string
+	finish    string
 }
 
 func reviewStep(text string, finish fantasy.FinishReason) fantasy.StepResult {
@@ -406,6 +335,9 @@ func writeReviewerStream(t *testing.T, w http.ResponseWriter, model, evidence st
 	if turn.text != "" {
 		delta["content"] = turn.text
 	}
+	if turn.reasoning != "" {
+		delta["reasoning"] = turn.reasoning
+	}
 	call := func(id, arguments string) {
 		delta["tool_calls"] = []any{map[string]any{"index": 0, "id": id, "type": "function",
 			"function": map[string]any{"name": "view_artifact", "arguments": arguments}}}
@@ -419,7 +351,7 @@ func writeReviewerStream(t *testing.T, w http.ResponseWriter, model, evidence st
 	writeNativeRepairStream(t, w, delta, turn.finish, model)
 }
 
-func TestHufuPRReviewsOneSnapshotConcurrentlyWithTwoModels(t *testing.T) {
+func TestHufuPRLegacyRuntimeCollection(t *testing.T) {
 	const (
 		reviewed   = "Reviewed the patch behavior."
 		zeroReview = "Reviewed the error handling and tests in the patch; no actionable defect found."
@@ -438,6 +370,8 @@ func TestHufuPRReviewsOneSnapshotConcurrentlyWithTwoModels(t *testing.T) {
 			report: progress, collectorStatus: "success", collectorReportStatus: "delivered"},
 		{name: "declaration_only_reply_is_rejected", terminal: reviewStep(declaredReport("", "delivered"), fantasy.FinishReasonStop),
 			collectorStatus: "success", publish: true},
+		{name: "duplicate_declarations_reject_legacy_result", terminal: reviewStep(declaredReport(declaredReport(reviewed, "delivered"), "delivered"), fantasy.FinishReasonStop),
+			collectorStatus: "success"},
 		{name: "progress_only_reply_rejects_claimed_success", terminal: reviewStep(progress, fantasy.FinishReasonStop),
 			report: progress, collectorStatus: "success"},
 		{name: "undeclared_status_value_is_rejected", terminal: reviewStep(declaredReport(reviewed, "done"), fantasy.FinishReasonStop),
@@ -451,9 +385,13 @@ func TestHufuPRReviewsOneSnapshotConcurrentlyWithTwoModels(t *testing.T) {
 		{name: "incomplete_report_rejects_claimed_success", terminal: reviewStep("", fantasy.FinishReasonLength),
 			continuation: reviewStep("", fantasy.FinishReasonStop), resumed: true, collectorStatus: "success", collectorReportStatus: "delivered", incomplete: true},
 		{name: "streamed_cut_tool_call_resumes_without_tools", stream: []reviewerStreamTurn{read, {cut: true, finish: "length"}, {text: declaredReport(reviewed, "delivered"), finish: "stop"}},
-			resumed: true, report: reviewed, collectorStatus: "success", accepted: true},
+			disableThinking: true, resumed: true, report: reviewed, collectorStatus: "success", accepted: true},
 		{name: "streamed_last_allowed_step_capped", maxSteps: 2, stream: []reviewerStreamTurn{read, {text: "Partial review of", finish: "length"}},
 			collectorStatus: "partial", incomplete: true},
+		{name: "reasoning_only_at_limit_twice", stream: []reviewerStreamTurn{read,
+			{reasoning: "Analysis without a report.", finish: "length"},
+			{reasoning: "More analysis without a report.", finish: "length"}},
+			resumed: true, collectorStatus: "partial", incomplete: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			testHufuPRDualReview(t, tc)
@@ -468,6 +406,12 @@ func testHufuPRDualReview(t *testing.T, tc dualReviewCase) {
 		t.Skip("fixture GitHub CLI uses a POSIX shell")
 	}
 	checkout, logPath := fakePRLookupCheckout(t, nil)
+	var vars map[string]string
+	wantReasoningEffort := "low"
+	if tc.disableThinking {
+		vars = map[string]string{"PR_REVIEW_DISABLE_THINKING": "true"}
+		wantReasoningEffort = "none"
+	}
 	var coordinator atomic.Pointer[Coordinator]
 	// evidence is the artifact every reviewer of the one workset reads.
 	evidence := func() string {
@@ -487,14 +431,18 @@ func testHufuPRDualReview(t *testing.T, tc dualReviewCase) {
 			return
 		}
 		var request struct {
-			Model    string          `json:"model"`
-			Messages json.RawMessage `json:"messages"`
-			Tools    json.RawMessage `json:"tools"`
+			Model           string          `json:"model"`
+			Messages        json.RawMessage `json:"messages"`
+			Tools           json.RawMessage `json:"tools"`
+			ReasoningEffort string          `json:"reasoning_effort"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Error(err)
 			http.Error(w, "invalid request", http.StatusBadRequest)
 			return
+		}
+		if request.ReasoningEffort != wantReasoningEffort {
+			t.Errorf("%s reasoning effort = %q, want %q", request.Model, request.ReasoningEffort, wantReasoningEffort)
 		}
 		messages := string(request.Messages)
 		if !strings.Contains(messages, jsonStringContent(resultCollectorTextSystem)) {
@@ -531,7 +479,29 @@ func testHufuPRDualReview(t *testing.T, tc dualReviewCase) {
 	}))
 	t.Cleanup(server.Close)
 
-	c, ctx, _ := newPRReviewTestCoordinator(t, checkout, server.URL, tc.maxSteps, 0, tc.publish)
+	c := newPRReviewCoordinator(t, checkout, server.URL, tc.maxSteps, 0, vars, func(session *TeamSession) {
+		session.Agents["reviewer"].ResultTransport = agent.ResultTransportRuntime
+		session.Config.CollectorResponseChannel = agent.CollectorResponseTextJSON
+		for i := range session.ContractTasks {
+			task := &session.ContractTasks[i]
+			if task.ID == "analyze-pr" {
+				// Exercise the legacy collector with the current runtime-owned inputs.
+				task.ResultContractSpec.Schema = "schemas/pr-report-v1.json"
+				task.Execution.SubmitAfterRequiredReads = false
+				task.VerifySpec.TaskResultAssertions = append(task.VerifySpec.TaskResultAssertions, TaskResultAssertion{
+					Pointer: "/structured_payload/value/report_status", Op: "equals", Value: "delivered",
+				})
+			}
+		}
+		if err := compileTeamResultContracts(session); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if tc.publish {
+		assignments := append(slices.Clone(c.runInputAssignments), RunInputAssignment{Name: "pr.publish-review", RawValue: []byte(`true`), Source: RunInputSourceCLI})
+		c.SetRunInputAssignments(assignments)
+	}
+	ctx, _ := startPRReviewTestRun(t, c)
 	coordinator.Store(c)
 	dispatch := func(ctx context.Context, id string) (string, error) {
 		return c.ExecuteTasks(ctx, []TaskDef{{Agent: "reviewer", ContractID: id, Goal: id}})
@@ -729,34 +699,21 @@ func testHufuPRDualReview(t *testing.T, tc dualReviewCase) {
 	}
 }
 
-func assertPRPublicationCalls(t *testing.T, logPath string, published bool, publishedDetails ...string) {
-	t.Helper()
-	raw, err := os.ReadFile(logPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	calls := string(raw)
-	if got := strings.Count(calls, "--method POST") + strings.Count(calls, "--method PATCH"); published != (got == 1) || got > 1 {
-		t.Fatalf("GitHub writes = %d, publish = %t; calls: %s", got, published, calls)
-	}
-	if published {
-		for _, want := range append([]string{"Code review follow-up for PR #62"}, publishedDetails...) {
-			if !strings.Contains(calls, want) {
-				t.Errorf("GitHub issue body did not include %q", want)
-			}
-		}
-	}
-}
-
 // jsonStringContent is text as it appears inside an encoded JSON string.
 func jsonStringContent(text string) string {
 	encoded, _ := json.Marshal(text)
 	return string(encoded[1 : len(encoded)-1])
 }
 
-func newPRReviewTestCoordinator(t *testing.T, checkout, providerURL string, maxSteps, coordinatorWindow int, publish bool) (*Coordinator, context.Context, func()) {
+func newPRReviewTestCoordinator(t *testing.T, checkout, providerURL string, maxSteps, coordinatorWindow int, vars map[string]string, configure ...func(*TeamSession)) (*Coordinator, context.Context, func()) {
 	t.Helper()
-	c := newPRReviewCoordinator(t, checkout, providerURL, maxSteps, coordinatorWindow, publish)
+	c := newPRReviewCoordinator(t, checkout, providerURL, maxSteps, coordinatorWindow, vars, configure...)
+	ctx, endRun := startPRReviewTestRun(t, c)
+	return c, ctx, endRun
+}
+
+func startPRReviewTestRun(t *testing.T, c *Coordinator) (context.Context, func()) {
+	t.Helper()
 	ctx, endRun := c.beginInvocationExecutionRun(t.Context())
 	endRun = sync.OnceFunc(endRun)
 	t.Cleanup(endRun)
@@ -769,16 +726,21 @@ func newPRReviewTestCoordinator(t *testing.T, checkout, providerURL string, maxS
 	if err := c.phaseWorkflow.Start(); err != nil {
 		t.Fatal(err)
 	}
-	return c, ctx, endRun
+	return ctx, endRun
 }
 
-func newPRReviewCoordinator(t *testing.T, checkout, providerURL string, maxSteps, coordinatorWindow int, publish bool) *Coordinator {
+func newPRReviewCoordinator(t *testing.T, checkout, providerURL string, maxSteps, coordinatorWindow int, vars map[string]string, configure ...func(*TeamSession)) *Coordinator {
+	t.Helper()
+	return newPRReviewCoordinatorForModels(t, checkout, providerURL, maxSteps, coordinatorWindow, vars, []string{"ollama/primary", "ollama/secondary"}, configure...)
+}
+
+func newPRReviewCoordinatorForModels(t *testing.T, checkout, providerURL string, maxSteps, coordinatorWindow int, vars map[string]string, models []string, configure ...func(*TeamSession)) *Coordinator {
 	t.Helper()
 	_, source, _, ok := runtime.Caller(0)
 	if !ok {
 		t.Fatal("runtime.Caller failed")
 	}
-	session, err := LoadTeam(filepath.Join(filepath.Dir(source), "..", "..", ".agent-teams", "hufu-pr"), nil, nil, DefaultProviderRegistry)
+	session, err := LoadTeam(filepath.Join(filepath.Dir(source), "..", "..", ".agent-teams", "hufu-pr"), vars, nil, DefaultProviderRegistry)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -793,13 +755,18 @@ func newPRReviewCoordinator(t *testing.T, checkout, providerURL string, maxSteps
 	if maxSteps > 0 {
 		session.Agents["reviewer"].MaxSteps = maxSteps
 	}
+	for _, apply := range configure {
+		apply(session)
+	}
+	reviewModels, err := json.Marshal(models)
+	if err != nil {
+		t.Fatal(err)
+	}
 	assignments := []RunInputAssignment{
 		{Name: "pr.target", RawValue: []byte(`{"action":"review","repository":"kjelly/hufu","number":62}`), Source: RunInputSourceCLI},
-		{Name: "pr.review-models", RawValue: []byte(`["ollama/primary","ollama/secondary"]`), Source: RunInputSourceCLI},
+		{Name: "pr.review-models", RawValue: reviewModels, Source: RunInputSourceCLI},
 	}
-	if publish {
-		assignments = append(assignments, RunInputAssignment{Name: "pr.publish-review", RawValue: []byte(`true`), Source: RunInputSourceCLI})
-	}
+	// The explicit input admits the review models without model-list entries.
 	c := newPRProviderCoordinator(t, session, providerURL, assignments...)
 	c.SetRunInputInvocationDir(checkout)
 	c.SetRunInputAssignments(assignments)

@@ -26,6 +26,18 @@ func TestTraceShowsHumanVerificationStagesAndRequestIdentity(t *testing.T) {
 	}
 }
 
+func TestTraceShowsProviderTerminationAndUsage(t *testing.T) {
+	payload := json.RawMessage(`{"invocation_id":"provider-call","outcome":"success","finish_reason":"length","usage":{"input_tokens":30,"output_tokens":20,"total_tokens":50,"reasoning_tokens":20}}`)
+	entry := eventTraceEntry(IndexedEvent{Ordinal: 7, Event: team.RunEvent{
+		Type: string(team.EventProviderInvocationSettled), TaskID: "task-1", Attempt: 3, Payload: payload,
+	}})
+	if entry.Ref.TaskID != "task-1" || entry.Ref.Attempt != 3 || entry.ReasonCode != "length" || entry.Status != "success" ||
+		entry.ProviderInvocation == nil || entry.ProviderInvocation.InvocationID != "provider-call" ||
+		entry.ProviderInvocation.Usage == nil || entry.ProviderInvocation.Usage.ReasoningTokens != 20 {
+		t.Fatalf("entry = %+v", entry)
+	}
+}
+
 func TestInspectTraceOrdersAnchoredEntriesAndPlacesUnanchoredLast(t *testing.T) {
 	fixture := buildRunFixture(t)
 	index, err := team.OpenDecisionIndex(fixture.workspace)

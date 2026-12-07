@@ -23,52 +23,80 @@ func protocolRepairObservationEvidence(steps []fantasy.StepResult, readOnly read
 }
 
 func protocolRepairObservationEvidenceWithinBudget(steps []fantasy.StepResult, readOnly readOnlyToolCallFunc, budget int) (string, bool) {
-	readOnlyCalls := make(map[string]string)
+	type callKey struct {
+		name, id string
+	}
+	type callGroup struct {
+		pending  int
+		readOnly bool
+	}
+	calls := make(map[callKey]callGroup)
+	var results []fantasy.ToolResultContent
+	for _, step := range steps {
+		for _, part := range step.Content {
+			if call, ok := fantasy.AsContentType[fantasy.ToolCallContent](part); ok {
+				key := callKey{call.ToolName, call.ToolCallID}
+				group := calls[key]
+				group.readOnly = (group.pending == 0 || group.readOnly) && readOnly(call.ToolName, call.Input)
+				group.pending++
+				calls[key] = group
+				continue
+			}
+			if result, ok := fantasy.AsContentType[fantasy.ToolResultContent](part); ok {
+				key := callKey{result.ToolName, result.ToolCallID}
+				group := calls[key]
+				if group.pending == 0 {
+					continue
+				}
+				// Parallel results sharing an ID and name may arrive out
+				// of order. Use only groups whose calls are all read-only.
+				if group.readOnly {
+					results = append(results, result)
+				}
+				group.pending--
+				if group.pending == 0 {
+					delete(calls, key)
+				} else {
+					calls[key] = group
+				}
+			}
+		}
+	}
+	return renderProtocolRepairObservations(results, budget)
+}
+
+func renderProtocolRepairObservations(results []fantasy.ToolResultContent, budget int) (string, bool) {
 	seen := make(map[string]bool)
 	var observations []string
 	hasSuccessfulObservation := false
 	remaining := budget
-	for _, step := range steps {
-		for _, part := range step.Content {
-			if call, ok := fantasy.AsContentType[fantasy.ToolCallContent](part); ok {
-				if readOnly(call.ToolName, call.Input) {
-					readOnlyCalls[call.ToolCallID] = call.ToolName
-				} else {
-					delete(readOnlyCalls, call.ToolCallID)
-				}
-				continue
-			}
-			result, ok := fantasy.AsContentType[fantasy.ToolResultContent](part)
-			if !ok {
-				continue
-			}
-			name, allowed := readOnlyCalls[result.ToolCallID]
-			if !allowed || remaining <= 0 {
-				continue
-			}
-			body, isError := toolResultOutputText(result.Result)
-			body = strings.TrimSpace(utils.RedactSecrets(body))
-			if body == "" {
-				continue
-			}
-			limit := remaining
-			if isError {
-				limit = min(limit, maxRejectionReasonRunes)
-			}
-			body = utils.TruncateRunes(body, limit)
-			if seen[name+"\x00"+body] {
-				continue
-			}
-			seen[name+"\x00"+body] = true
-			remaining -= len([]rune(body))
-			label := "observation"
-			if isError {
-				label = "tool error"
-			} else {
-				hasSuccessfulObservation = true
-			}
-			observations = append(observations, fmt.Sprintf("### %s (%s)\n%s", name, label, fenceUntrusted("text", body)))
+	for _, result := range results {
+		if remaining <= 0 {
+			break
 		}
+		body, isError := toolResultOutputText(result.Result)
+		body = strings.TrimSpace(utils.RedactSecrets(body))
+		if body == "" {
+			continue
+		}
+		limit := remaining
+		if isError {
+			limit = min(limit, maxRejectionReasonRunes)
+		}
+		body = utils.TruncateRunes(body, limit)
+		key := result.ToolName + "\x00" + body
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		remaining -= len([]rune(body))
+		label := "observation"
+		if isError {
+			label = "tool error"
+		} else {
+			hasSuccessfulObservation = true
+		}
+		observations = append(observations, fmt.Sprintf("### %s (%s)\n%s", result.ToolName, label, fenceUntrusted("text", body)))
 	}
 	if len(observations) == 0 {
 		return "", false
@@ -146,21 +174,27 @@ func schemaRepairRejectionNote(rejectedSubmission string) string {
 }
 
 func lastRejectedSubmitResult(steps []fantasy.StepResult) (input, rejection string) {
-	inputs := make(map[string]string)
+	inputs := make(map[string][]string)
 	for _, step := range steps {
 		for _, part := range step.Content {
 			if call, ok := fantasy.AsContentType[fantasy.ToolCallContent](part); ok {
-				if call.ToolName == submitResultToolName {
-					inputs[call.ToolCallID] = call.Input
+				if call.ToolName == submitResultToolName && !call.ProviderExecuted {
+					inputs[call.ToolCallID] = append(inputs[call.ToolCallID], call.Input)
 				}
 				continue
 			}
 			result, ok := fantasy.AsContentType[fantasy.ToolResultContent](part)
-			if !ok {
+			if !ok || result.ToolName != submitResultToolName || result.ProviderExecuted {
 				continue
 			}
-			submitted, tracked := inputs[result.ToolCallID]
-			if !tracked || submissionFailureMetadata(result.ClientMetadata) == ignoredSiblingSubmission {
+			pending := inputs[result.ToolCallID]
+			if len(pending) == 0 {
+				continue
+			}
+			submitted := pending[0]
+			inputs[result.ToolCallID] = pending[1:]
+			reason := submissionFailureMetadata(result.ClientMetadata)
+			if reason == ignoredSiblingSubmission || reason == submissionNeedsArtifactRead {
 				continue
 			}
 			text, isError := toolResultOutputText(result.Result)

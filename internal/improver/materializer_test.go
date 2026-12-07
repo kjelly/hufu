@@ -100,7 +100,7 @@ agents:
 
 func TestMarkdownFrontmatterAndInventoryAreProtected(t *testing.T) {
 	surface := []paired.Surface{{Kind: "markdown_body", Agent: "worker"}}
-	const agent = "---\nname: worker\ntools: submit_result\n---\nInspect.\n"
+	const agent = "---\nname: worker\ntools: submit_result\nreasoning-effort-by-model: {'ollama/reviewer': low}\n---\nInspect.\n"
 	dir := t.TempDir()
 	putFile(t, dir, "worker.md", agent)
 	base, surfaces, err := Materialize(dir, nil, "worker", testBuild.BinaryDigest, surface)
@@ -112,6 +112,12 @@ func TestMarkdownFrontmatterAndInventoryAreProtected(t *testing.T) {
 	if err != nil || CompareCandidate(base, candidate, surfaces) != nil {
 		t.Fatalf("valid Markdown change rejected: %v", err)
 	}
+	putFile(t, dir, "worker.md", strings.Replace(agent, "ollama/reviewer': low", "ollama/reviewer': none", 1))
+	candidate, _, err = Materialize(dir, nil, "worker", testBuild.BinaryDigest, surface)
+	if err != nil || CompareCandidate(base, candidate, surfaces) == nil {
+		t.Fatalf("reasoning effort change must materialize and be rejected as fixed: %v", err)
+	}
+	putFile(t, dir, "worker.md", agent)
 	putFile(t, dir, "script.sh", "echo modified\n")
 	candidate, _, err = Materialize(dir, nil, "worker", testBuild.BinaryDigest, surface)
 	if err == nil && CompareCandidate(base, candidate, surfaces) == nil {

@@ -72,6 +72,21 @@ func arrayRestorationFixtureSchema(t *testing.T, payload string) map[string]any 
 	return schema
 }
 
+func TestArrayRestorationVerifiesHistoricalLengthFeedback(t *testing.T) {
+	t.Parallel()
+	schema := map[string]any{"type": "string", "maxLength": 1}
+	prior := `"two"`
+	encoded, err := json.Marshal(map[string]any{"claims_schema": schema, "previous_response": prior,
+		"format_feedback": collectionFormatFeedback{Issues: []ResultSubmissionIssue{{Code: "invalid_schema", Pointer: "", Expected: []string{"[maxLength]"}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := frozenCollectionRequest{Prompt: fenceUntrusted("json", string(encoded)), ClaimsSchema: schema}
+	if !verifiedArrayRestorationFeedback(request, []byte(prior)) {
+		t.Fatal("historical maxLength feedback lost replay eligibility")
+	}
+}
+
 func TestResultCollectionRestoresRequiredEmptyArrayFromPredecessor(t *testing.T) {
 	t.Parallel()
 	schema := arrayRestorationFixtureSchema(t, arrayRestorationPayloadSchema)

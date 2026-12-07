@@ -24,7 +24,7 @@ var profileTeamFields = strings.Fields(`name description preset agents vars skil
 	no-net worker-memory memory-learning semantic-retrieval project-context`)
 
 var profileAgentFields = strings.Fields(`name description preset role tools skills model context-window
-	temperature max-tokens top-p top-k reasoning-effort timeout max-retries max-steps no-net
+	temperature max-tokens top-p top-k reasoning-effort reasoning-effort-by-model timeout max-retries max-steps no-net
 	instructions memory side-effect side_effect result-contract`)
 
 func yamlObject(raw []byte) (map[string]any, error) {
