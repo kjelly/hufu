@@ -4,6 +4,7 @@ package team
 // think-mode event emission.
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -1489,7 +1490,7 @@ func (c *Coordinator) ensureFinished(ctx context.Context, orchDef *agent.AgentDe
 		// coordinator whose available tools were intentionally restricted an
 		// opportunity to call a denied finish, team_info, or agent tool while
 		// trying to summarize the already-terminal run.
-		return c.finalizeTerminalUnresolvedRun(), steps, nil
+		return c.finalizeTerminalUnresolvedRun(ctx), steps, nil
 	}
 	if c.noProgressStopPending() {
 		// A task-boundary hard stop may arrive here through the coordinator's
@@ -1630,11 +1631,12 @@ func (c *Coordinator) continueCoordinatorUntilFinished(ctx context.Context, orch
 	}
 
 	if c.LastRunResult() == nil {
+		items := c.taskTracker.TodoList().Items()
+		result = cmp.Or(c.verifiedWorksetFailureResponse(ctx, continuationReason, items), result)
 		accRes, accErr := c.runAcceptance(ctx, strings.TrimPrefix(result, "FINISHED:"))
 		if manifestErr := c.finalizeEvidenceManifest(ctx, accRes); manifestErr != nil {
 			c.report(c.newEvent("error").withMessage("evidence manifest finalization failed: " + manifestErr.Error()))
 		}
-		items := c.taskTracker.TodoList().Items()
 		failedTasks := failedTodoItems(items)
 		unresolvedPending := pendingTodoItems(items)
 		allUnresolved := append(failedTasks, unresolvedPending...)
@@ -1806,7 +1808,7 @@ func (c *Coordinator) attemptWrapUpRecovery(ctx context.Context, orchDef *agent.
 		// boundary it produces) into a summary-model turn. The deterministic
 		// result below preserves the failed task IDs and produces a nonzero run
 		// outcome without exposing any more coordinator tools.
-		return c.finalizeTerminalUnresolvedRun(), nil, true
+		return c.finalizeTerminalUnresolvedRun(ctx), nil, true
 	}
 	if errors.Is(runErr, errCoordinatorPolicyRepairExhausted) {
 		return c.finalizeCoordinatorPolicyRepairRun(), nil, true
@@ -1873,7 +1875,7 @@ func (c *Coordinator) terminalUnresolvedRun() bool {
 // agent-tool path and finalization paths; each call derives the same result
 // from durable todo state and never runs acceptance or another coordinator
 // turn.
-func (c *Coordinator) finalizeTerminalUnresolvedRun() string {
+func (c *Coordinator) finalizeTerminalUnresolvedRun(ctx context.Context) string {
 	const reason = "terminal unresolved worker task; coordinator continuation disabled"
 	if c == nil {
 		return reason
@@ -1882,7 +1884,7 @@ func (c *Coordinator) finalizeTerminalUnresolvedRun() string {
 	if c.taskTracker != nil && c.taskTracker.TodoList() != nil {
 		items = c.taskTracker.TodoList().Items()
 	}
-	summary := c.summaryFromTodos(errors.New(reason))
+	summary := c.failedWorkflowResponse(ctx, reason, items)
 	if summary == "" {
 		summary = reason
 	}

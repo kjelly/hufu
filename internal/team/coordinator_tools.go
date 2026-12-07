@@ -197,7 +197,7 @@ func (t *runAgentsTool) Run(ctx context.Context, call fantasy.ToolCall) (fantasy
 			return t.policyViolationResponse(violation)
 		}
 		if t.coordinator.terminalUnresolvedRun() {
-			return terminalUnresolvedWorkerResponse(t.coordinator), markCoordinatorFatal(errors.New("terminal unresolved worker outcome"))
+			return terminalUnresolvedWorkerResponse(ctx, t.coordinator), markCoordinatorFatal(errors.New("terminal unresolved worker outcome"))
 		}
 		if errors.Is(err, errCoordinatorFatal) {
 			return renderRunAgentsToolResponse(result, err), err
@@ -336,11 +336,15 @@ func renderRunAgentsToolResponse(result string, err error) fantasy.ToolResponse 
 // evidence-only nonzero outcome and deliberately returns a tool error: the
 // policy gate converts it into the stream boundary so no finish, team_info, or
 // agent continuation can follow.
-func terminalUnresolvedWorkerResponse(c *Coordinator) fantasy.ToolResponse {
+func terminalUnresolvedWorkerResponse(ctx context.Context, c *Coordinator) fantasy.ToolResponse {
 	if c == nil {
 		return fantasy.NewTextErrorResponse("terminal unresolved worker task; coordinator continuation disabled")
 	}
-	return fantasy.NewTextErrorResponse(c.finalizeTerminalUnresolvedRun())
+	response := c.finalizeTerminalUnresolvedRun(ctx)
+	if contract, _ := c.configuredFinalReportWorkset(); contract != nil {
+		response = "terminal unresolved worker task; coordinator continuation disabled"
+	}
+	return fantasy.NewTextErrorResponse(response)
 }
 
 type finishTool struct {

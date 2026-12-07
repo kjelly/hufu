@@ -91,7 +91,7 @@ func (c *Coordinator) finalizeOperatorBlockedResume(ctx context.Context, prompt 
 	if !newWorkflowCycle {
 		c.addSessionUserMessage(prompt)
 	}
-	response := c.finalizeTerminalUnresolvedRun()
+	response := c.finalizeTerminalUnresolvedRun(ctx)
 	c.addSessionAssistantMessage(response)
 	c.persistSessionRounds()
 	c.finalizeNormalCompletion()

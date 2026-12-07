@@ -57,7 +57,7 @@ func TestHufuPRReviewsBoundedPartsForEveryModel(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fixture GitHub CLI uses a POSIX shell")
 	}
-	for _, scenario := range []string{"finish", "publish", "coordinator output exhaustion", "provider outage and resume", "worker output exhaustion", "large unavailable inventory", "localized readiness", "explicit language readiness"} {
+	for _, scenario := range []string{"finish", "publish", "oversized publication", "coordinator output exhaustion", "provider outage and resume", "worker output exhaustion", "large unavailable inventory", "localized readiness", "explicit language readiness"} {
 		t.Run(scenario, func(t *testing.T) {
 			testHufuPRReviewParts(t, scenario)
 		})
@@ -68,13 +68,17 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 	t.Helper()
 	exhaustOnePart := scenario == "worker output exhaustion"
 	providerOutage := scenario == "provider outage and resume"
-	publish := scenario == "publish"
+	oversizedPublication := scenario == "oversized publication"
+	publish := scenario == "publish" || oversizedPublication
+	wantFailure := exhaustOnePart || providerOutage || oversizedPublication
 	largeInventory := scenario == "large unavailable inventory"
 	explicitLanguage := scenario == "explicit language readiness"
 	readiness := scenario == "localized readiness" || explicitLanguage
 	const unavailablePathPrefix = "unavailable-marker-"
 	const readinessReport = "已核對 GitHub 的合併訊號。"
 	const inventoryReport = "已檢視分派的檔案清單。"
+	const oversizedSource = " oversized report source "
+	const oversizedFinding = "GitHub publication must preserve this finding locally"
 	checkout, logPath := fakePRLookupCheckout(t, nil)
 	// Three one-file parts keep every selected model reviewing every part while
 	// bounding the durable session this offline lifecycle replays per scenario.
@@ -160,7 +164,11 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 			case 4:
 				writePRCoordinatorTool(t, w, request.Model, "agent", `{"tasks":[{"agent":"reviewer","goal":"Handle optional publication","contract_id":"publish-pr-review"}]}`, call)
 			case 5:
-				writePRCoordinatorTool(t, w, request.Model, "agent", `{"tasks":[{"agent":"reviewer","goal":"Verify publication status","contract_id":"verify-pr-publication"}]}`, call)
+				if oversizedPublication {
+					writePRCoordinatorTool(t, w, request.Model, "finish", `{"response":"Publication failed","acknowledge_failed_tasks":true}`, call)
+				} else {
+					writePRCoordinatorTool(t, w, request.Model, "agent", `{"tasks":[{"agent":"reviewer","goal":"Verify publication status","contract_id":"verify-pr-publication"}]}`, call)
+				}
 			default:
 				if providerOutage {
 					http.Error(w, "fixture coordinator provider failed after verification", http.StatusBadRequest)
@@ -194,6 +202,13 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 		if _, rest, ok := strings.Cut(messages, prSharedEvidence); ok {
 			key, _, _ := strings.Cut(rest, ".")
 			report = prReviewResult(t, key, "source-0.go", 5, 2, prDistinctFinding, prPrimaryLimit)
+		}
+		if _, rest, ok := strings.Cut(messages, oversizedSource); ok {
+			source, _, _ := strings.Cut(rest, ". ")
+			path, key, _ := strings.Cut(source, " ")
+			report = prReviewResult(t, key, path, 10, 17, oversizedFinding, "Publication request used the complete review.")
+			report = strings.ReplaceAll(report, strings.Repeat("Added code has the same trigger and impact. ", 8),
+				strings.Repeat("Added code has the same trigger and impact. ", 26))
 		}
 		writeNativeRepairStream(t, w, map[string]any{"content": report}, "stop", request.Model)
 	}))
@@ -284,14 +299,21 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 			}
 			report = "Reviewed the assigned source part and found actionable defects using" + sourceTag + key + "."
 		}
+		if oversizedPublication {
+			path := "source-0.go"
+			if strings.Contains(artifactContents.String(), "source-1.go") {
+				path = "source-1.go"
+			}
+			report = "Reviewed the assigned source part and found defects using" + oversizedSource + path + " " + key + ". "
+		}
 		draft := declaredReport(report, "delivered")
 		return reviewTurn("", reviewStep(draft, fantasy.FinishReasonStop)), nil
 	}})
 	report, runErr := c.Run(t.Context(), prompt)
-	if (runErr != nil) != (exhaustOnePart || providerOutage) {
+	if (runErr != nil) != wantFailure {
 		t.Fatalf("unexpected review outcome after %d coordinator calls: %v (%.500q)", coordinatorCalls.Load(), runErr, report)
 	}
-	if (exhaustOnePart || providerOutage) && (c.LastRunResult() == nil || c.LastRunResult().GoalSatisfied) {
+	if wantFailure && (c.LastRunResult() == nil || c.LastRunResult().GoalSatisfied) {
 		t.Fatalf("review unexpectedly reported success after interruption: %+v", c.LastRunResult())
 	}
 	parts := map[string][]string{}
@@ -416,7 +438,9 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 			t.Fatalf("resume did not deliver the report from verified results: %v (%.500q)", resumeErr, report)
 		}
 	}
-	if publish {
+	if oversizedPublication {
+		assertPRPublicationCalls(t, logPath, false)
+	} else if publish {
 		assertPRPublicationCalls(t, logPath, true, "Evidence part 1 of 2 (ollama/primary)", "Evidence part 1 of 2 (ollama/secondary)",
 			"Evidence part 2 of 2 (ollama/primary)", "Evidence part 2 of 2 (ollama/secondary)")
 		if !strings.Contains(report, "Published review: https://github.com/kjelly/hufu/issues/99") {
@@ -449,7 +473,7 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 	if final == nil || final.RunID != runID {
 		t.Fatalf("the original terminal report was not replayed; recovery reason: %q", source.Session.RecoveryReason)
 	}
-	if final.GoalSatisfied == exhaustOnePart {
+	if final.GoalSatisfied == (exhaustOnePart || oversizedPublication) {
 		t.Fatalf("the stored terminal report lost its original outcome or attributed finding: %s, goal_satisfied=%t", final.Outcome, final.GoalSatisfied)
 	}
 	if !exhaustOnePart {
@@ -461,7 +485,7 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 		t.Fatal(err)
 	}
 	c.SetSessionData(source.Session)
-	if !exhaustOnePart {
+	if !exhaustOnePart && !oversizedPublication {
 		assertCompletedWorksetResumeRefused(t, workspace, runID, c.Run, &wireCalls)
 	}
 	c.initEventStore()
@@ -497,7 +521,8 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 		}
 	}
 	acceptance, err := c.runTeamAcceptance(ctx)
-	if acceptance == nil || acceptance.Passed == exhaustOnePart || (err != nil) != exhaustOnePart || worker.Calls() != 0 {
+	wantAcceptanceFailure := exhaustOnePart || oversizedPublication
+	if acceptance == nil || acceptance.Passed == wantAcceptanceFailure || (err != nil) != wantAcceptanceFailure || worker.Calls() != 0 {
 		t.Errorf("replayed acceptance = %+v (%v), worker calls = %d", acceptance, err, worker.Calls())
 	}
 	calls, err := os.ReadFile(logPath)
@@ -577,6 +602,12 @@ func assertFailedWorksetReportDelivery(t *testing.T, ctx context.Context, c *Coo
 func verifyPRReviewDelivery(t *testing.T, scenario, report string, evidence map[string]string, inventoryReport, unavailablePathPrefix, readinessReport string) {
 	t.Helper()
 	switch scenario {
+	case "oversized publication":
+		for _, detail := range []string{"65536-character body limit", "Location: source-0.go:26 (new)", "Location: source-1.go:26 (new)", "GitHub publication must preserve this finding locally"} {
+			if !strings.Contains(report, detail) {
+				t.Errorf("failure report omitted %q", detail)
+			}
+		}
 	case "publish":
 		if strings.Count(report, "Reviewed the assigned source part and found no actionable defect.") != 4 {
 			t.Fatal("the final review omitted one or more published reports")
