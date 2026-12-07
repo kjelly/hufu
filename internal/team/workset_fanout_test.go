@@ -28,7 +28,8 @@ func writeWorksetManifest(t *testing.T, workspace string, content string) string
 }
 
 func TestWorksetBudgetStopResumesPendingOccurrences(t *testing.T) {
-	t.Parallel()
+	// Serial on purpose: each case runs a full coordinator under a fixed
+	// 20s fixture deadline, which parallel cases under -race overran on CI.
 	for _, tc := range []struct {
 		name        string
 		pauseError  error
@@ -42,7 +43,6 @@ func TestWorksetBudgetStopResumesPendingOccurrences(t *testing.T) {
 		{"repeated failure fingerprint", errors.New("read-only work failed transiently"), errors.New("read-only work failed transiently"), 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
 			testWorksetBudgetStopResumesPendingOccurrences(t, tc.pauseError, tc.resumeError, tc.maxRetries)
 		})
 	}

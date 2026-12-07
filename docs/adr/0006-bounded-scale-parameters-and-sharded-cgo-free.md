@@ -26,10 +26,15 @@ Under PR #110 (`d1c66c04`, [run 47807289036](https://github.com/kjelly/hufu/acti
 2. **Shard `cgo-free` across two full non-`-short` runners**:
    - Retain ADR 0003's invariant that CI executes the complete test suite (no `-short`) under `CGO_ENABLED=0`.
    - Split `cgo-free` into two deterministic shards (`shard-index: [0, 1]`) using `scripts/testlayers -layer full -shard-index ${{ matrix.shard-index }} -shard-count 2` with `GOMAXPROCS=4` and per-shard `GOCACHE`, running `CGO_ENABLED=0 go build -v ./cmd/hufu` on shard `0`.
+   - Keep every `-run` filter below Linux `MAX_ARG_STRLEN` (128 KiB per argument). Half of `internal/team`'s full-layer tests produce a ~133 KB filter, which failed with `argument list too long` on the first PR run, so `scripts/testlayers` caps each filter at 96 KiB and splits a larger package filter into consecutive `go test` invocations. A split package therefore runs `TestMain` once per invocation, and package-level state does not carry across invocations.
+   - Run every shard invocation even after one fails and report all failures together, so one failing package does not hide the rest of the shard's results.
+3. **Keep newly parallel tests within their fixture deadlines**: `t.Parallel()` is added only to tests whose fixtures do not mutate environment variables, the working directory, or package-level state and stay within their fixed deadlines under `-race`. `TestWorksetBudgetStopResumesPendingOccurrences` stays serial because its parallel cases overran their fixed 20-second coordinator deadline on the `team-2` race shard.
 
 ## Confirmation
 
 - `reviewgate` unit tests (`TestReviewGateBatchSizeOverrideAndValidation`, `TestInventoryBatchesKeepMatchingSupplementAndCritique`, `TestGroupedInventoryFitsTheNativeOutputLimit`) verify the default 32-source batch limit, bounded overrides (`1..32`), and fail-closed rejection (`0`, `-1`, `33`).
 - `TestHufuCodeReviewCompletesReportFromAcceptedInventory` verifies production `team.yaml` declares `max-sources: 32` on all four inventory contracts before executing grouped batching.
 - `scripts/testlayers` unit tests (`TestShardInventoryIsCompleteDisjointAndStable`, `TestShardedCommandsKeepLayersAndPackageFilters`, `TestShardsExecuteExamplesAndFuzzSeedsExactlyOnce`) verify that 2-shard `-layer full` execution covers every test, example, and fuzz seed across all packages without gaps or duplicates.
+- `TestOversizedShardFiltersSplitWithinArgumentLimit` and `TestRunPatternChunksStayWithinLimitAndKeepOrder` verify that oversized filters are split within 96 KiB while each test, example, and fuzz seed is still selected exactly once; `TestRunAllExecutesEveryCommandAndJoinsFailures` verifies that every invocation runs after a failure.
+- Sharding moves tests away from neighbors that used to reset shared CLI state: `TestContextLearningEmptyAndQueryFailureStayDistinct` now resets the `context learning` flag globals it reads, after inheriting `--json` from a consolidation doctor test on the first PR run.
 - CI requires `lint`, `checks`, all `test` shards, all three `integration` shards, both `cgo-free` shards, and `ci-success` on the same PR head.

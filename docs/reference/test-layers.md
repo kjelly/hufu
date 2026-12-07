@@ -89,6 +89,14 @@ subtests run in their ordinary integration shard with the 30-minute package and
 shards via `scripts/testlayers -layer full`, preserving complete `CGO_ENABLED=0`
 coverage across all tests, examples, and fuzz seeds.
 
+`scripts/testlayers` keeps each `-run` filter at or below 96 KiB, under the
+Linux 128 KiB per-argument limit. When a combined filter would exceed it, the
+runner executes each package separately and splits an oversized package filter
+into consecutive `go test` invocations. Each invocation runs `TestMain`
+separately and starts with fresh package-level state, so tests must not depend
+on another test resetting shared state. The runner continues after a failed
+invocation and reports every failure at the end.
+
 The bounded review lifecycle, `TestHufuPRReviewsBoundedPartsForEveryModel`,
 runs eight offline coordinator lifecycles and exhausted the team-0 short race
 shard in [run 47650438058](https://github.com/kjelly/hufu/actions/runs/47650438058).
