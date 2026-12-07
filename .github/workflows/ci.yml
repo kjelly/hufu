@@ -372,14 +372,15 @@ jobs:
           path: work/ci-tests/
           retention-days: 14
 
-  # Native CGO_ENABLED=0 build + short test run. The release pipeline ships
+  # Native CGO_ENABLED=0 build + full test run. The release pipeline ships
   # with CGO_ENABLED=0 (modernc.org/sqlite is pure Go), and the `checks` job
   # above only cross-compiles/compiles a Darwin *test binary* without
-  # executing it, so this job verifies the suite builds and runs unit tests
-  # under the real release build constraint. -short avoids duplicating heavy
-  # integration/scale tests already gated in `integration-*`. -race is
-  # deliberately not used here: it requires cgo on Linux and would silently
-  # reintroduce a C toolchain dependency into this gate.
+  # executing it, so this is the only job that actually runs the complete suite
+  # under the real release build constraint (no -short per ADR-0003 and
+  # docs/reference/test-layers.md). -race is deliberately not used here: it
+  # requires cgo on Linux and would silently reintroduce a C toolchain
+  # dependency into this gate; "CGO_ENABLED=0 go test ./..." is a hard release
+  # acceptance criterion.
   cgo-free:
     name: cgo-free (CGO_ENABLED=0 go build/test ./...)
     runs-on: ubuntu-latest
@@ -397,7 +398,8 @@ jobs:
         run: CGO_ENABLED=0 go build -v ./cmd/hufu
 
       - name: CGO_ENABLED=0 test
-        run: CGO_ENABLED=0 go test -short -timeout 20m ./... ./.agent-teams/hufu-code-review/reviewgate ./.agent-teams/hufu-code-review/reviewprep ./.agent-teams/hufu-code-review/reports/review-scope ./.agent-teams/hufu-dev/diagnostic-pilot/... ./.agent-teams/hufu-dev/review-repair ./.agent-teams/hufu-pr/evidence ./.agent-teams/web-research/tests ./.agent-teams/taiex-forecast/tests
+        # Match the full-suite package budget in mise run test (no -short).
+        run: CGO_ENABLED=0 go test -timeout 30m ./... ./.agent-teams/hufu-code-review/reviewgate ./.agent-teams/hufu-code-review/reviewprep ./.agent-teams/hufu-code-review/reports/review-scope ./.agent-teams/hufu-dev/diagnostic-pilot/... ./.agent-teams/hufu-dev/review-repair ./.agent-teams/hufu-pr/evidence ./.agent-teams/web-research/tests ./.agent-teams/taiex-forecast/tests
 
   # Aggregate gate. Required by branch protection so PRs cannot merge with
   # any of the five parallel job groups red.
