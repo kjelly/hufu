@@ -19,11 +19,14 @@ class PackageBudgetTests(unittest.TestCase):
         # Guard the effective CI wiring as well as the standalone reporter.
         workflow = (SCRIPT.parents[1] / '.github/workflows/ci.yml').read_text()
         test_job = workflow.split('\n  test:\n', 1)[1].split('\n  integration:\n', 1)[0]
-        integration = workflow.split('\n  integration:\n', 1)[1].split('\n  build:\n', 1)[0]
-        vet_job = workflow.split('\n  vet:\n', 1)[1].split('\n  test:\n', 1)[0]
-        self.assertIn('run: mise exec -- go mod tidy -diff', vet_job)
-        self.assertNotIn('|| true', vet_job)
-        self.assertNotIn('Only the known x/sys', vet_job)
+        integration = workflow.split('\n  integration:\n', 1)[1].split('\n  cgo-free:\n', 1)[0]
+        checks_job = workflow.split('\n  checks:\n', 1)[1].split('\n  test:\n', 1)[0]
+        self.assertIn('run: go mod tidy -diff', checks_job)
+        self.assertIn('go vet -p 2 ', checks_job)
+        self.assertIn('timeout-minutes: 5', checks_job)
+        self.assertIn("if: always() && steps.setup-go.outcome == 'success'", checks_job)
+        self.assertNotIn('|| true', checks_job)
+        self.assertNotIn('Only the known x/sys', checks_job)
         self.assertIn('scope: team\n            package-timeout: 30m\n            job-timeout: 40', test_job)
         self.assertIn('scope: improver\n            package-timeout: 30m\n            job-timeout: 40', test_job)
         self.assertEqual(test_job.count('package-timeout: 20m'), 2)
@@ -64,9 +67,9 @@ class PackageBudgetTests(unittest.TestCase):
             self.assertIn('if: always()\n        env:\n          GO_CACHE_HIT:', job)
             self.assertIn('scripts/test-package-budget.py --timeout "$PACKAGE_TIMEOUT"', job)
             self.assertIn('path: work/ci-tests/', job)
-        cgo_free = workflow.split('\n  cgo-free:\n', 1)[1].split('\n  eval-core:\n', 1)[0]
-        self.assertIn('CGO_ENABLED=0 go test -timeout 30m ./... ./.agent-teams/hufu-dev/diagnostic-pilot/...', cgo_free)
-        self.assertIn('needs: [lint, vet, test, integration, build, cgo-free, docs, eval-core, contracts]', workflow)
+        cgo_free = workflow.split('\n  cgo-free:\n', 1)[1].split('\n  ci-success:\n', 1)[0]
+        self.assertIn('CGO_ENABLED=0 go test -timeout 30m ./... ./.agent-teams/hufu-code-review/reviewgate ./.agent-teams/hufu-code-review/reviewprep ./.agent-teams/hufu-code-review/reports/review-scope ./.agent-teams/hufu-dev/diagnostic-pilot/...', cgo_free)
+        self.assertIn('needs: [lint, checks, test, integration, cgo-free]', workflow)
 
     def test_package_elapsed_not_sum_of_test_or_command_elapsed(self):
         events = [

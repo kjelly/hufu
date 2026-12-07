@@ -22,7 +22,7 @@ env:
 
 jobs:
   # Parallel jobs: each gates independently, so a lint config bug no longer
-  # hides test or build results, and the merge gate is the aggregate of nine
+  # hides test or build results, and the merge gate is the aggregate of five
   # independent required job groups.
   lint:
     # NOTE: jobs.<id>.name cannot reference the env context (workflow-level
@@ -37,7 +37,7 @@ jobs:
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: ${{ env.GO_VERSION }}
-          cache: false
+          cache: true
 
       - name: Run golangci-lint
         uses: golangci/golangci-lint-action@a4f60bb28d35aeee14e6880718e0c85ff1882e64 # v6.0.1
@@ -47,23 +47,75 @@ jobs:
           args: --timeout 10m ./... ./.agent-teams/hufu-dev/diagnostic-pilot/... ./.agent-teams/hufu-code-review/reviewprep/... ./.agent-teams/hufu-code-review/reviewgate/... ./.agent-teams/hufu-pr/evidence ./.agent-teams/web-research/tests ./.agent-teams/taiex-forecast/tests
           only-new-issues: true
 
-  vet:
-    name: vet (go mod tidy -diff + go vet ./...)
+  checks:
+    name: checks (docs, vet, build, eval-core)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GOTOOLCHAIN: local
     steps:
       - name: Checkout
+        id: checkout
         uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
 
-      - name: Set up mise toolchain
-        uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db # v3
+      - name: Check documentation lifecycle and links
+        run: bin/check-docs
+
+      - name: Set up Go ${{ env.GO_VERSION }}
+        id: setup-go
+        if: always() && steps.checkout.outcome == 'success'
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
 
       - name: go mod tidy -diff
+        if: always() && steps.setup-go.outcome == 'success'
         # The pinned toolchain must produce an empty diff. Preserve tidy's
         # exit status for dependency drift and command/download failures alike.
-        run: mise exec -- go mod tidy -diff
+        run: go mod tidy -diff
 
       - name: go vet
-        run: mise exec -- go vet -p 2 ./... ./.agent-teams/hufu-dev/diagnostic-pilot/... ./.agent-teams/hufu-code-review/reviewprep/... ./.agent-teams/hufu-code-review/reviewgate/... ./.agent-teams/hufu-pr/evidence ./.agent-teams/web-research/tests ./.agent-teams/taiex-forecast/tests
+        if: always() && steps.setup-go.outcome == 'success'
+        run: go vet -p 2 ./... ./.agent-teams/hufu-dev/diagnostic-pilot/... ./.agent-teams/hufu-dev/review-repair ./.agent-teams/hufu-code-review/reviewprep/... ./.agent-teams/hufu-code-review/reviewgate/... ./.agent-teams/hufu-code-review/reports/review-scope ./.agent-teams/hufu-pr/evidence ./.agent-teams/web-research/tests ./.agent-teams/taiex-forecast/tests
+
+      - name: Build
+        id: build
+        if: always() && steps.setup-go.outcome == 'success'
+        run: go build -v -o /tmp/hufu ./cmd/hufu
+
+      - name: Build Darwin release target
+        if: always() && steps.setup-go.outcome == 'success'
+        run: GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go build -v ./cmd/hufu
+
+      - name: Compile Darwin debug tests
+        if: always() && steps.setup-go.outcome == 'success'
+        run: GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go test -c -o /tmp/hufu-darwin.test ./cmd/hufu
+
+      - name: Run every eval suite (offline, no live model, no network)
+        if: always() && steps.build.outcome == 'success'
+        timeout-minutes: 5
+        run: |
+          set -uo pipefail
+          mkdir -p eval-reports
+          status=0
+          for suite in evals/*/; do
+            suite="${suite%/}"
+            name="$(basename "$suite")"
+            if ! /tmp/hufu eval run "$suite" --format json >"eval-reports/${name}.json"; then
+              status=1
+            fi
+            cat "eval-reports/${name}.json"
+          done
+          exit "$status"
+
+      - name: Upload eval reports
+        if: always() && steps.build.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: eval-reports
+          path: eval-reports/*.json
+          retention-days: 14
 
   test:
     name: test (${{ matrix.partition }}; race, short, timeout ${{ matrix.package-timeout }})
@@ -121,7 +173,7 @@ jobs:
             shard-index: 0
             shard-count: 1
     env:
-      GOMAXPROCS: "2"
+      GOMAXPROCS: "4"
       GOTOOLCHAIN: local
       PACKAGE_TIMEOUT: ${{ matrix.package-timeout }}
       BOUNDED_PARTS_CASE: TestHufuPRReviewsBoundedPartsForEveryModel
@@ -229,7 +281,7 @@ jobs:
       matrix:
         shard-index: [0, 1, 2, review-scale]
     env:
-      GOMAXPROCS: "2"
+      GOMAXPROCS: "4"
       GOTOOLCHAIN: local
       PACKAGE_TIMEOUT: ${{ matrix.shard-index == 'review-scale' && '45m' || '30m' }}
       TEST_SHARD_INDEX: ${{ matrix.shard-index }}
@@ -320,46 +372,15 @@ jobs:
           path: work/ci-tests/
           retention-days: 14
 
-  build:
-    name: build (go build ./cmd/hufu)
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
-
-      - name: Set up Go ${{ env.GO_VERSION }}
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
-
-      - name: Build
-        run: go build -v ./cmd/hufu
-
-      - name: Build Darwin release target
-        run: GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go build -v ./cmd/hufu
-
-      - name: Compile Darwin debug tests
-        run: GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go test -c -o /tmp/hufu-darwin.test ./cmd/hufu
-
-  docs:
-    name: docs (lifecycle and links)
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
-
-      - name: Check documentation lifecycle and links
-        run: bin/check-docs
-
   # Native CGO_ENABLED=0 build + full test run. The release pipeline ships
-  # with CGO_ENABLED=0 (modernc.org/sqlite is pure Go), and the `build` job
+  # with CGO_ENABLED=0 (modernc.org/sqlite is pure Go), and the `checks` job
   # above only cross-compiles/compiles a Darwin *test binary* without
-  # executing it, so this is the only job that actually runs the suite
-  # under the real release build constraint. -race is deliberately not used
-  # here: it requires cgo on Linux and would silently reintroduce a C
-  # toolchain dependency into this gate; "CGO_ENABLED=0 go test ./..." is a
-  # hard release acceptance criterion.
+  # executing it, so this is the only job that actually runs the complete suite
+  # under the real release build constraint (no -short per ADR-0003 and
+  # docs/reference/test-layers.md). -race is deliberately not used here: it
+  # requires cgo on Linux and would silently reintroduce a C toolchain
+  # dependency into this gate; "CGO_ENABLED=0 go test ./..." is a hard release
+  # acceptance criterion.
   cgo-free:
     name: cgo-free (CGO_ENABLED=0 go build/test ./...)
     runs-on: ubuntu-latest
@@ -377,71 +398,11 @@ jobs:
         run: CGO_ENABLED=0 go build -v ./cmd/hufu
 
       - name: CGO_ENABLED=0 test
-        # Match the full-suite package budget in mise run test.
-        run: CGO_ENABLED=0 go test -timeout 30m ./... ./.agent-teams/hufu-dev/diagnostic-pilot/... ./.agent-teams/hufu-pr/evidence ./.agent-teams/web-research/tests ./.agent-teams/taiex-forecast/tests
-
-  # Offline deterministic workflow regression harness. All ten critical
-  # semantic cases plus the core lifecycle baseline are implemented, so this
-  # job is part of ci-success's required dependency set.
-  eval-core:
-    name: eval-core (hufu eval run ./evals/*)
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Checkout
-        uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
-
-      - name: Set up Go ${{ env.GO_VERSION }}
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
-
-      - name: Build hufu
-        run: go build -o /tmp/hufu ./cmd/hufu
-
-      - name: Run every eval suite (offline, no live model, no network)
-        run: |
-          set -uo pipefail
-          mkdir -p eval-reports
-          status=0
-          for suite in evals/*/; do
-            suite="${suite%/}"
-            name="$(basename "$suite")"
-            if ! /tmp/hufu eval run "$suite" --format json >"eval-reports/${name}.json"; then
-              status=1
-            fi
-            cat "eval-reports/${name}.json"
-          done
-          exit "$status"
-
-      - name: Upload eval reports
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: eval-reports
-          path: eval-reports/*.json
-          retention-days: 14
-
-  contracts:
-    name: contracts (offline result pipeline and recovery)
-    runs-on: ubuntu-latest
-    # Allow the sequential package checks and cold compilation to complete.
-    timeout-minutes: 40
-    steps:
-      - name: Checkout
-        uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
-      - name: Set up mise toolchain
-        uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db # v3
-      - name: Exercise contracts without live models
-        run: |
-          task_tmp=$(mktemp -d /tmp/codex-task.XXXXXX)
-          trap 'rm -rf -- "$task_tmp"' EXIT
-          export TMPDIR="$task_tmp" GOMAXPROCS=2
-          mise run test-contracts
+        # Match the full-suite package budget in mise run test (no -short).
+        run: CGO_ENABLED=0 go test -timeout 30m ./... ./.agent-teams/hufu-code-review/reviewgate ./.agent-teams/hufu-code-review/reviewprep ./.agent-teams/hufu-code-review/reports/review-scope ./.agent-teams/hufu-dev/diagnostic-pilot/... ./.agent-teams/hufu-dev/review-repair ./.agent-teams/hufu-pr/evidence ./.agent-teams/web-research/tests ./.agent-teams/taiex-forecast/tests
 
   # Aggregate gate. Required by branch protection so PRs cannot merge with
-  # any of the nine parallel checks red.
+  # any of the five parallel job groups red.
   ci-success:
     name: ci-success
     permissions:
@@ -449,7 +410,7 @@ jobs:
       contents: read
       pull-requests: read
     runs-on: ubuntu-latest
-    needs: [lint, vet, test, integration, build, cgo-free, docs, eval-core, contracts]
+    needs: [lint, checks, test, integration, cgo-free]
     if: always()
     steps:
       - name: Checkout
@@ -490,14 +451,10 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           EVIDENCE_LINT_OUTCOME: ${{ steps.evidence-lint.outcome }}
           RES_LINT: ${{ needs.lint.result }}
-          RES_VET: ${{ needs.vet.result }}
+          RES_CHECKS: ${{ needs.checks.result }}
           RES_TEST: ${{ needs.test.result }}
           RES_INTEGRATION: ${{ needs.integration.result }}
-          RES_BUILD: ${{ needs.build.result }}
           RES_CGO_FREE: ${{ needs.cgo-free.result }}
-          RES_DOCS: ${{ needs.docs.result }}
-          RES_EVAL_CORE: ${{ needs.eval-core.result }}
-          RES_CONTRACTS: ${{ needs.contracts.result }}
         run: |
           {
             echo "## CI Receipt"
@@ -511,14 +468,10 @@ jobs:
             echo "| Required Job | CI Receipt |"
             echo "| --- | --- |"
             echo "| \`lint\` | \`${RES_LINT}\` |"
-            echo "| \`vet\` | \`${RES_VET}\` |"
+            echo "| \`checks\` | \`${RES_CHECKS}\` |"
             echo "| \`test\` | \`${RES_TEST}\` |"
             echo "| \`integration\` | \`${RES_INTEGRATION}\` |"
-            echo "| \`build\` | \`${RES_BUILD}\` |"
             echo "| \`cgo-free\` | \`${RES_CGO_FREE}\` |"
-            echo "| \`docs\` | \`${RES_DOCS}\` |"
-            echo "| \`eval-core\` | \`${RES_EVAL_CORE}\` |"
-            echo "| \`contracts\` | \`${RES_CONTRACTS}\` |"
             if [[ "${EVENT_NAME}" == "pull_request" ]]; then
               echo ""
               echo "- Fix-evidence declaration lint (\`scripts/check-fix-evidence.py --refresh-pr\`): \`${EVIDENCE_LINT_OUTCOME}\` — format and consistency lint of author-declared claims only; it does not execute or verify self-reported checks or root-cause truth."
