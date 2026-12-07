@@ -348,7 +348,7 @@ jobs:
   # ships with CGO_ENABLED=0 (modernc.org/sqlite is pure Go), and the `checks`
   # job above only cross-compiles/compiles a Darwin *test binary* without
   # executing it, so this matrix runs the complete package suite under the real
-  # release build constraint (no -short per ADR-0006), sharded in two via
+  # release build constraint (no -short per ADR-0007), sharded in two via
   # scripts/testlayers -layer full. -race is deliberately not used here: it
   # requires cgo on Linux and would silently reintroduce a C toolchain
   # dependency into this gate.

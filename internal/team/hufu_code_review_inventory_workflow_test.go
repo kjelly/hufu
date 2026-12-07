@@ -30,7 +30,10 @@ func TestHufuCodeReviewCompletesReportFromAcceptedInventory(t *testing.T) {
 	t.Parallel()
 	// Two critiques distinguish charging once per batch from charging per task.
 	t.Run("accepted report under the default task budget", func(t *testing.T) { t.Parallel(); runOfflineReviewReport(t, "", 2, 32) })
-	t.Run("blocked report", func(t *testing.T) { t.Parallel(); runOfflineReviewReport(t, "The assigned snapshot evidence is incomplete.", 1, 32) })
+	t.Run("blocked report", func(t *testing.T) {
+		t.Parallel()
+		runOfflineReviewReport(t, "The assigned snapshot evidence is incomplete.", 1, 32)
+	})
 	t.Run("accepted report over a single evidence inventory", func(t *testing.T) {
 		t.Parallel()
 		primaryCount, batchLimit := 2, 3
@@ -50,9 +53,9 @@ func runOfflineReviewReport(t *testing.T, blocker string, primaryCount, batchLim
 	groupCount := (primaryCount + 2 + batchLimit - 1) / batchLimit
 	session := loadHufuCodeReviewTeam(t)
 	maxSourcesContracts := map[string]bool{
-		"critic-review":            false,
-		"synthesize-review":        false,
-		"critic-review-batched":    false,
+		"critic-review":             false,
+		"synthesize-review":         false,
+		"critic-review-batched":     false,
 		"synthesize-review-batched": false,
 	}
 	for i := range session.ContractTasks {

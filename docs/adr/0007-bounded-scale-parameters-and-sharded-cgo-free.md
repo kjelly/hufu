@@ -1,4 +1,4 @@
-# 0006. Bounded scale parameters and sharded CGO-free execution
+# 0007. Bounded scale parameters and sharded CGO-free execution
 
 > Status: active
 > Authority: reference
@@ -22,7 +22,7 @@ Under PR #110 (`d1c66c04`, [run 47807289036](https://github.com/kjelly/hufu/acti
    - Add a bounded, fail-closed `max_batch_size` (`1..32`) action payload field to `.agent-teams/hufu-code-review/reviewgate` (while keeping production `team.yaml` `max-sources: 32` and unit-testing 32-source/2000-source batching in `reviewgate`).
    - Run `TestHufuCodeReviewCompletesReportFromAcceptedInventory/accepted_report_over_a_single_evidence_inventory` with `primaryCount=2, batchLimit=3` (4 sources > 3 → 2 batches, covering grouped critique, synthesis, verification, and acceptance) and `t.Parallel()`, retaining opt-in full 33-source execution via `HUFU_FULL_SCALE_REVIEW=1`.
    - Remove the dedicated `integration-review-scale` job; all three `TestHufuCodeReviewCompletesReportFromAcceptedInventory` subtests run in their normal `integration-*` hash shard with a 30-minute package and 40-minute job limit.
-   - Parameterize `defaultWorkerMemoryService`'s session search limit so `TestWorkerMemoryRecallsAncestorBeyondPostForkCandidateCeiling` verifies the default `100000` constant and exercises ceiling-crossing retrieval with 210 rows (`ceiling=200`).
+   - Split the worker-memory scale test instead of seeding 100,010 rows: `TestWorkerMemoryUnrestrictedSessionSearchUsesProductionCeiling` asserts that a production `Recall` on an unrestricted lineage branch sends the literal `100000` limit to the repository, and `TestWorkerMemoryRecallsAuthorizedAncestorsAmongNewerBranchRecords` keeps the restricted case with 210 rows: authorized ancestor IDs are pushed into every search, the oldest ancestors are recalled in oracle order, and only their rows are hydrated. The production session search limit is unchanged and has no test override.
 2. **Shard `cgo-free` across two full non-`-short` runners**:
    - Retain ADR 0003's invariant that CI executes the complete test suite (no `-short`) under `CGO_ENABLED=0`.
    - Split `cgo-free` into two deterministic shards (`shard-index: [0, 1]`) using `scripts/testlayers -layer full -shard-index ${{ matrix.shard-index }} -shard-count 2` with `GOMAXPROCS=4` and per-shard `GOCACHE`, running `CGO_ENABLED=0 go build -v ./cmd/hufu` on shard `0`.

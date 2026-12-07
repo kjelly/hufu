@@ -81,7 +81,7 @@ publishes its own inventory and timing evidence.
 
 The full-scale review child previously ran in its own dedicated race job
 ([ADR 0003](../adr/0003-full-scale-race-integration.md)). Under
-[ADR 0006](../adr/0006-bounded-scale-parameters-and-sharded-cgo-free.md), the
+[ADR 0007](../adr/0007-bounded-scale-parameters-and-sharded-cgo-free.md), the
 grouped review fixture uses a bounded batch limit (`primaryCount=2`, `batchLimit=3`)
 with opt-in full-scale execution via `HUFU_FULL_SCALE_REVIEW=1`, so all three
 subtests run in their ordinary integration shard with the 30-minute package and
