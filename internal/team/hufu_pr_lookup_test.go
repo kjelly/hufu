@@ -486,7 +486,7 @@ func testHufuPRDualReview(t *testing.T, tc dualReviewCase) {
 			task := &session.ContractTasks[i]
 			if task.ID == "analyze-pr" {
 				// Exercise the legacy collector with the current runtime-owned inputs.
-				task.ResultContractSpec.Schema = "testdata/pr-report-legacy-collector.json"
+				task.ResultContractSpec.Schema = "schemas/pr-report-v1.json"
 				task.Execution.SubmitAfterRequiredReads = false
 				task.VerifySpec.TaskResultAssertions = append(task.VerifySpec.TaskResultAssertions, TaskResultAssertion{
 					Pointer: "/structured_payload/value/report_status", Op: "equals", Value: "delivered",
@@ -776,6 +776,11 @@ func newPRReviewCoordinatorForModels(t *testing.T, checkout, providerURL string,
 
 func newPRProviderCoordinator(t *testing.T, session *TeamSession, providerURL string, assignments ...RunInputAssignment) *Coordinator {
 	t.Helper()
+	if len(assignments) == 0 {
+		assignments = []RunInputAssignment{
+			{Name: "pr.review-models", RawValue: []byte(`["ollama/primary","ollama/secondary"]`), Source: RunInputSourceCLI},
+		}
+	}
 	c, err := NewCoordinator(session, providerURL+"/v1", "", nil, nil, RoleModels{}, session.Config.MaxConcurrent, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false, WithRunInputModelAssignments(assignments))
 	if err != nil {
 		t.Fatal(err)

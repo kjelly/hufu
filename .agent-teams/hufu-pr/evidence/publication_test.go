@@ -135,7 +135,8 @@ func TestRenderPublishedReviewPreservesFindings(t *testing.T) {
 	}
 	scope := prScope{URL: "https://github.com/octo/project/pull/42", BaseSHA: strings.Repeat("b", 40), HeadSHA: strings.Repeat("a", 40)}
 	models := []string{"ollama/first", "ollama/second"}
-	got := renderReview(scope, models, map[string][]reviewReport{models[0]: {first}, models[1]: {{Report: "Reviewed another path."}}})
+	passes := []reviewPass{{model: models[0]}, {model: models[1]}}
+	got := renderReview(scope, passes, map[reviewPass]reviewReport{passes[0]: first, passes[1]: {Report: "Reviewed another path."}})
 	for _, text := range []string{scope.URL, scope.HeadSHA, scope.BaseSHA, "### ollama/first", "### ollama/second", "old.go:12 (old)", "Empty input skips the fallback.", "patch:old.go", "No logs", "Reviewed another path."} {
 		if !strings.Contains(got, text) {
 			t.Errorf("published review missing %q", text)
@@ -145,9 +146,9 @@ func TestRenderPublishedReviewPreservesFindings(t *testing.T) {
 
 // reviewSources builds a verified fetch-pr source and one verified analyze-pr
 // source per review model for the same PR snapshot.
-func reviewSources(t *testing.T, pr target, models []string) []publicationSource {
+func reviewSources(t *testing.T, pr target, models []string, parts int) []publicationSource {
 	t.Helper()
-	scope := prScope{Requested: pr, RequestedHash: "request-hash", ReviewModels: models, ReviewModelsHash: "models-hash", PublishReview: true, PublishHash: canonicalBoolHash(true), Satisfied: true,
+	scope := prScope{EvidenceParts: parts, Requested: pr, RequestedHash: "request-hash", ReviewModels: models, ReviewModelsHash: "models-hash", PublishReview: true, PublishHash: canonicalBoolHash(true), Satisfied: true,
 		URL: "https://github.com/octo/project/pull/42", BaseSHA: strings.Repeat("b", 40), HeadSHA: strings.Repeat("a", 40)}
 	fetch := publicationSource{ContractID: "fetch-pr", VerifiedOutputs: true}
 	fetch.Result.Outputs.Scope = scope
@@ -156,14 +157,16 @@ func reviewSources(t *testing.T, pr target, models []string) []publicationSource
 	if len(bindings) == 0 {
 		bindings = []string{""}
 	}
-	for _, model := range bindings {
-		source := publicationSource{ContractID: "analyze-pr", VerifiedOutputs: true, VerifiedResult: true}
-		source.Workset = &struct {
-			ID       string            `json:"workset_id"`
-			Bindings map[string]string `json:"bindings"`
-		}{ID: "workset", Bindings: map[string]string{"review_model": model}}
-		source.Result.Payload.Value = reviewReport{Scope: scope, Status: "delivered", Report: "Report from " + model}
-		sources = append(sources, source)
+	for part := range parts {
+		for _, model := range bindings {
+			source := publicationSource{ContractID: "analyze-pr", VerifiedOutputs: true, VerifiedResult: true}
+			source.Workset = &struct {
+				ID       string            `json:"workset_id"`
+				Bindings map[string]string `json:"bindings"`
+			}{ID: "workset", Bindings: map[string]string{"review_model": model, "evidence_part": evidencePartBinding(part+1, parts)}}
+			source.Result.Payload.Value = reviewReport{Scope: scope, Status: "delivered", Report: "Report from " + model}
+			sources = append(sources, source)
+		}
 	}
 	return sources
 }
@@ -178,9 +181,28 @@ func TestVerifiedReviewReportsRequiresEveryDeliveredPass(t *testing.T) {
 		mutate      func([]publicationSource) []publicationSource
 		want        string
 		wantReports int
+		parts       int
 	}{
 		{name: "single model pass", wantReports: 1},
 		{name: "dual model passes", models: dual, wantReports: 2},
+		{name: "all parts and models", models: dual, parts: 2, wantReports: 4},
+		{name: "structured reports for all parts and models", models: dual, parts: 2, wantReports: 4, mutate: func(s []publicationSource) []publicationSource {
+			for i := 1; i < len(s); i++ {
+				s[i].Result.Payload.Contract.ID = "schemas/pr-report-v2.json"
+				s[i].Result.Payload.Value.Status = ""
+			}
+			slices.Reverse(s)
+			return s
+		}},
+		{name: "legacy report missing its declaration", mutate: func(s []publicationSource) []publicationSource {
+			s[1].Result.Payload.Value.Status = ""
+			return s
+		}, want: "same PR snapshot"},
+		{name: "report for another language", mutate: func(s []publicationSource) []publicationSource {
+			s[1].Result.Payload.Value.Scope.ResponseLanguage = "fr"
+			return s
+		}, want: "same PR snapshot"},
+		{name: "missing one part and model", models: dual, parts: 2, mutate: func(s []publicationSource) []publicationSource { return s[:4] }, want: "all verified PR review passes"},
 		{name: "missing pass", models: dual, mutate: func(s []publicationSource) []publicationSource { return s[:2] }, want: "all verified PR review passes"},
 		{name: "undelivered report", mutate: func(s []publicationSource) []publicationSource {
 			s[1].Result.Payload.Value.Status = "incomplete"
@@ -213,7 +235,7 @@ func TestVerifiedReviewReportsRequiresEveryDeliveredPass(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			sources := reviewSources(t, pr, tc.models)
+			sources := reviewSources(t, pr, tc.models, max(1, tc.parts))
 			if tc.mutate != nil {
 				sources = tc.mutate(sources)
 			}
@@ -226,64 +248,6 @@ func TestVerifiedReviewReportsRequiresEveryDeliveredPass(t *testing.T) {
 			}
 			if err != nil || len(reports) != tc.wantReports {
 				t.Fatalf("reports = %d, %v, want %d", len(reports), err, tc.wantReports)
-			}
-		})
-	}
-}
-
-func TestVerifiedReviewReportsRequiresEveryEvidencePart(t *testing.T) {
-	t.Parallel()
-	pr := target{Action: operationReview, Repository: "octo/project", Number: 42}
-	models := []string{"ollama/first", "ollama/second"}
-	for _, tc := range []struct {
-		name, secondPart string
-		drop             bool
-		wantError        bool
-	}{
-		{name: "complete matrix", secondPart: "2 of 2"},
-		{name: "duplicate part", secondPart: "1 of 2", wantError: true},
-		{name: "wrong part", secondPart: "3 of 2", wantError: true},
-		{name: "missing part", secondPart: "2 of 2", drop: true, wantError: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			sources := reviewSources(t, pr, models)
-			sources[0].Result.Outputs.ReviewParts = new(2)
-			late := reviewSources(t, pr, models)[1:]
-			for i, source := range late {
-				first := &sources[i+1]
-				first.Workset.Bindings["evidence_part"] = "1 of 2"
-				first.Result.Payload.Value.Status = ""
-				source.Workset.Bindings["evidence_part"] = tc.secondPart
-				source.Result.Payload.Value.Status = ""
-				source.Result.Payload.Value.Report = "Later " + source.Result.Payload.Value.Report
-				source.Result.Payload.Value.Limitations = []string{"Missing upstream tests"}
-				if !tc.drop || i == 0 {
-					sources = append(sources, source)
-				}
-			}
-			// The order of action sources need not match the workset.
-			slices.Reverse(sources)
-			scope, modelOrder, reports, err := verifiedReviewReports(pr, sources)
-			if tc.wantError {
-				if err == nil {
-					t.Fatal("incomplete workset was eligible for publication")
-				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			body := renderReview(scope, modelOrder, reports)
-			for _, model := range models {
-				first := strings.Index(body, "    Report from "+model)
-				second := strings.Index(body, "    Later Report from "+model)
-				if first < 0 || second <= first {
-					t.Errorf("parts for %s are absent or out of order", model)
-				}
-			}
-			if strings.Count(body, "Missing upstream tests") != len(models) {
-				t.Error("publication dropped a report limitation")
 			}
 		})
 	}
@@ -339,7 +303,7 @@ func TestPublicationActionsHonorTheRunInput(t *testing.T) {
 
 	t.Run("undelivered review writes nothing", func(t *testing.T) {
 		t.Parallel()
-		sources := reviewSources(t, pr, nil)
+		sources := reviewSources(t, pr, nil, 1)
 		sources[1].Result.Payload.Value.Status = "incomplete"
 		read := func(context.Context) ([]publicationSource, error) { return sources, nil }
 		run := func(_ context.Context, _ string, args []string, _ io.Reader) ([]byte, error) {

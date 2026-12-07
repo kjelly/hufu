@@ -722,7 +722,7 @@ func TestCoordinatorRun_AbortedPathsRejectCandidatesAcrossRestart(t *testing.T) 
 			t.Fatal(err)
 		}
 
-		summary := c.finalizeTerminalUnresolvedRun()
+		summary := c.finalizeTerminalUnresolvedRun(t.Context())
 		if summary == "" {
 			t.Fatal("finalizeTerminalUnresolvedRun returned empty summary")
 		}

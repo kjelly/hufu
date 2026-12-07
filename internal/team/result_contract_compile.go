@@ -105,13 +105,9 @@ func compileResultContractDocument(id string, raw []byte) (*CompiledResultContra
 	if err != nil {
 		return nil, fmt.Errorf("schema %q: %w", id, err)
 	}
-	var reportWorkset string
-	if rawWorkset, present := root["x-hufu-final-report-workset"]; present {
-		var ok bool
-		reportWorkset, ok = rawWorkset.(string)
-		if !ok || report == nil || strings.TrimSpace(reportWorkset) == "" || len(reportWorkset) > maxWorksetKeyBytes {
-			return nil, fmt.Errorf("schema %q: x-hufu-final-report-workset requires a source task ID and x-hufu-final-report", id)
-		}
+	reportWorkset, err := compileFinalReportWorkset(root, report != nil)
+	if err != nil {
+		return nil, fmt.Errorf("schema %q: %w", id, err)
 	}
 	inputs, err := compileResultEvidenceInputs(root)
 	if err != nil {
@@ -205,6 +201,10 @@ func compileResultContractDocument(id string, raw []byte) (*CompiledResultContra
 	if err != nil {
 		return nil, fmt.Errorf("schema %q: %w", id, err)
 	}
+	distributions, err := compileResultDistributions(root, schema)
+	if err != nil {
+		return nil, fmt.Errorf("schema %q: %w", id, err)
+	}
 	bindFixedCollectionSchemas(collections, schema)
 	bindRuntimeInputSchemas(runtimeInputs, schema)
 	references.bindConditionSchema(schema)
@@ -219,7 +219,7 @@ func compileResultContractDocument(id string, raw []byte) (*CompiledResultContra
 		ID: id, SchemaSHA256: hex.EncodeToString(sum[:]), CanonicalSchema: canonical, schema: schema,
 		envelopeSchema: envelopeSchema, envelopeDocument: envelopeDocument,
 		toolEvidence: evidence, finalReport: report, finalReportWorkset: reportWorkset, evidenceInputs: inputs, evidenceReferences: references, worksetInputs: worksetInputs,
-		claimsProjection: projections, fixedCollections: collections, evidenceKeys: evidenceKeys, runtimeInputs: runtimeInputs, runtimeCompletion: completion, submissionFields: fields, worksetPaths: worksetPaths,
+		claimsProjection: projections, fixedCollections: collections, distributions: distributions, evidenceKeys: evidenceKeys, runtimeInputs: runtimeInputs, runtimeCompletion: completion, submissionFields: fields, worksetPaths: worksetPaths,
 	}, nil
 }
 

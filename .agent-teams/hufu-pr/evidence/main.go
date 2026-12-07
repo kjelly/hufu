@@ -137,6 +137,7 @@ type changedFile struct {
 }
 
 type prScope struct {
+	EvidenceParts         int         `json:"evidence_parts"`
 	Requested             target      `json:"requested"`
 	RequestedHash         string      `json:"requested_input_hash"`
 	ReviewModels          []string    `json:"review_models"`
@@ -601,6 +602,7 @@ func writeEvidence(workspace string, scope prScope, parts []string, models []str
 	if len(models) == 0 {
 		models = []string{""}
 	}
+	scope.EvidenceParts = len(parts)
 	limit := maxEvidenceBytes
 	if scope.Requested.Action == operationReview {
 		limit = maxReviewPartBytes
@@ -650,7 +652,7 @@ func writeEvidence(workspace string, scope prScope, parts []string, models []str
 				"key": modelKey,
 				"bindings": map[string]string{
 					"pr_url": scope.URL, "pr_action": scope.Requested.Action, "review_model": model,
-					"evidence_part": fmt.Sprintf("%d of %d", index+1, len(parts)),
+					"evidence_part": evidencePartBinding(index+1, len(parts)),
 				},
 				"inputs":         []artifact{evidence},
 				"required_reads": []tools.ArtifactReadCoverage{coverage},
@@ -665,7 +667,7 @@ func writeEvidence(workspace string, scope prScope, parts []string, models []str
 	if err != nil {
 		return result{}, fmt.Errorf("write PR review workset: %w", err)
 	}
-	return result{Outputs: map[string]any{"scope": scope, "review_parts": len(parts)}, Artifacts: append(artifacts, workset)}, nil
+	return result{Outputs: map[string]any{"scope": scope}, Artifacts: append(artifacts, workset)}, nil
 }
 
 func writeArtifact(workspace, path, kind, description string, data []byte) (artifact, error) {

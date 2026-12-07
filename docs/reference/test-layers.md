@@ -16,7 +16,7 @@ promise that every short test is a pure unit test.
 
 | Entry | Local command | Required CI coverage |
 | --- | --- | --- |
-| Short, including pure unit tests | `mise run test-short` | Four race package groups: cli, team (three shards), improver, other |
+| Short, including pure unit tests | `mise run test-short` | Four race package groups: cli, team (three shards plus a dedicated bounded-parts lifecycle job), improver, other |
 | Reviewed process/PTY, persistence, architecture/generator cases | `mise run test-integration` | Three ordinary shards and one dedicated full-scale review job with race and no short flag |
 | Complete offline regression | `mise exec -- go run ./scripts/testlayers -layer full` | `cgo-free` executes all tests with `CGO_ENABLED=0`, a 30-minute package deadline, and no short flag |
 | Active test inventory | `mise run test-inventory` | Every short/integration invocation validates the same discovered sources |
@@ -73,14 +73,6 @@ the 30-minute package and 40-minute job limits. Other package groups use one
 partition. Every matrix partition must pass for the existing `ci-success` gate.
 No test or integration guard was removed, and no timeout was increased.
 
-The short team shard that included `TestHufuPRReviewsBoundedPartsForEveryModel`
-repeatedly hit its package timeout in
-[run 47634498347](https://github.com/kjelly/hufu/actions/runs/47634498347).
-The `team-review-parts` job runs that entire test with the same short/race
-flags and timeouts. The three ordinary team shards exclude its exact name
-from execution and their shard inventories. Full discovery still includes it,
-and CI verifies that the dedicated job runs and passes it exactly once.
-
 The full race integration job reached its package deadline after the cross-batch
 review case had passed in [run 46377871173](https://github.com/kjelly/hufu/actions/runs/46377871173).
 Integration now uses the same three-index partitioning across its declared
@@ -92,6 +84,17 @@ package and 60-minute job limit. The ordinary shards exclude that exact child
 and retain its two siblings. CI checks the JSON events for ownership and
 completion. The local integration command and full CGO-free suite continue
 to run all cases. [Dedicated race integration ADR](../adr/0003-full-scale-race-integration.md)
+
+The bounded review lifecycle, `TestHufuPRReviewsBoundedPartsForEveryModel`,
+runs eight offline coordinator lifecycles and exhausted the team-0 short race
+shard in [run 47650438058](https://github.com/kjelly/hufu/actions/runs/47650438058).
+Its fixture was reduced and it now runs alone in the required
+`team-bounded-parts` short partition with the same 30-minute package and
+40-minute job limits and the same `-race -short` flags. The other short
+partitions skip exactly that test and keep their limits. CI
+checks the JSON events for one successful execution in the owning partition and
+none elsewhere. `mise run test-short` and the full CGO-free suite still run the
+test inline. [Dedicated bounded-parts race job ADR](../adr/0005-dedicated-race-job-for-bounded-review-lifecycle.md)
 
 `-shard-index` and `-shard-count` also work locally. The runner assigns each
 package/test-name pair using FNV-1a 64-bit modulo the shard count. Assignment is
@@ -116,7 +119,7 @@ Each CI partition uploads the complete `inventory.json` plus its selected
 `shard-inventory.json` and actual JSONL results. Artifact and build-cache names
 include the partition, preventing upload collisions and shared immutable cache
 saves between shards. Package elapsed/deadline ratios describe the selected
-partition. Additional team runners can increase compilation, cache
+partition. The two additional team runners can increase compilation, cache
 transfers and total runner seconds; the workflow cost report remains the source
 for observed cost, rather than assuming CPU savings from a shorter job.
 

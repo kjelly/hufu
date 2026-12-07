@@ -44,6 +44,9 @@ func (c *Coordinator) deliverVerifiedWorksetOnResume(ctx context.Context) (strin
 	if finished || err != nil {
 		return report, err
 	}
+	if cause := context.Cause(ctx); cause != nil {
+		return "", c.finalizePublicInvocationFailureError(cause)
+	}
 	return "", c.finalizePublicInvocationFailureError(fmt.Errorf("%w: no completed report", errWorksetReportDelivery))
 }
 
@@ -88,7 +91,7 @@ func (c *Coordinator) finalizeOperatorBlockedResume(ctx context.Context, prompt 
 	if !newWorkflowCycle {
 		c.addSessionUserMessage(prompt)
 	}
-	response := c.finalizeTerminalUnresolvedRun()
+	response := c.finalizeTerminalUnresolvedRun(ctx)
 	c.addSessionAssistantMessage(response)
 	c.persistSessionRounds()
 	c.finalizeNormalCompletion()

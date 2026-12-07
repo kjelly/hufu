@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -200,5 +201,58 @@ func TestReviewPartsSizePatchesAfterDiscoveryAcrossFiles(t *testing.T) {
 	}
 	if next != start+lines || len(got.Artifacts) < 3 {
 		t.Fatalf("expected split masked patch with all %d lines, got %d lines", lines, next-start)
+	}
+}
+
+func TestReviewInventoryWithoutPatchesSpansBoundedParts(t *testing.T) {
+	// An inventory whose every patch is unavailable still splits into bounded
+	// parts that each carry complete file entries and omission markers.
+	const files = 96
+	metadata := pullRequest{URL: "https://github.com/example/project/pull/53", ChangedFiles: files}
+	scope := newScope(target{Action: operationReview, Repository: "example/project", Number: 53}, metadata)
+	pages := make([][]changedFile, 1)
+	for i := range files {
+		pages[0] = append(pages[0], changedFile{
+			Path: fmt.Sprintf("unavailable-%03d-%s.bin", i, strings.Repeat("long-subdirectory/", 52)), Status: "modified",
+		})
+	}
+	header, review, err := prepareReviewEvidence(&scope, metadata, pages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	got, err := writeReviewEvidence(dir, scope, string(header), review, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts := got.Artifacts[:len(got.Artifacts)-1]
+	if len(parts) < 2 || len(parts) > maxReviewParts {
+		t.Fatalf("inventory of %d unavailable files used %d parts", files, len(parts))
+	}
+	var combined strings.Builder
+	for _, ref := range parts {
+		data, err := os.ReadFile(filepath.Join(dir, ref.Path))
+		if err != nil || len(data) != ref.Bytes || ref.Bytes > maxReviewPartBytes || !utf8.Valid(data) ||
+			!strings.HasPrefix(string(data), evidenceIdentity(scope)) {
+			t.Fatalf("invalid review evidence part %s (%d bytes): %v", ref.Path, len(data), err)
+		}
+		if !strings.Contains(string(data), reviewDiffHeading) || !strings.Contains(string(data), "GitHub omitted or truncated") {
+			t.Errorf("part %s lost its diff heading or gap notes", ref.Path)
+		}
+		combined.Write(data)
+	}
+	body := combined.String()
+	if strings.Count(body, reviewDiffHeading) != len(parts) || strings.Count(body, missingPatch) != files {
+		t.Fatalf("parts carry %d headings and %d omission markers for %d files in %d parts",
+			strings.Count(body, reviewDiffHeading), strings.Count(body, missingPatch), files, len(parts))
+	}
+	gap := fmt.Sprintf("omitted or truncated %d file patches", files)
+	if len(scope.UnavailableFiles) != files || !slices.ContainsFunc(scope.Gaps, func(note string) bool { return strings.Contains(note, gap) }) {
+		t.Fatalf("scope lost its unavailable inventory or gap note: %d paths, gaps %v", len(scope.UnavailableFiles), scope.Gaps)
+	}
+	for i, path := range scope.UnavailableFiles {
+		if path != pages[0][i].Path || strings.Count(body, fmt.Sprintf("File %q", path)) != 1 {
+			t.Fatalf("inventory entry %d (%q) was lost, reordered or duplicated", i, path)
+		}
 	}
 }

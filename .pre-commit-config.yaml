@@ -19,7 +19,7 @@ repos:
         pass_filenames: false
       - id: golangci-lint
         name: golangci-lint (via mise)
-        entry: mise exec -- golangci-lint run
+        entry: mise run lint-core --
         language: system
         types: [go]
         args: [--timeout, 10m]

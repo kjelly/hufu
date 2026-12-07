@@ -130,7 +130,11 @@ func writeReviewEvidence(workspace string, scope prScope, header string, files [
 }
 
 func reviewPartLabel(index, total int) string {
-	return fmt.Sprintf("Evidence part %d of %d\n", index, total)
+	return "Evidence part " + evidencePartBinding(index, total) + "\n"
+}
+
+func evidencePartBinding(index, total int) string {
+	return fmt.Sprintf("%d of %d", index, total)
 }
 
 // Keep even heavily escaped metadata as complete, independently readable records.

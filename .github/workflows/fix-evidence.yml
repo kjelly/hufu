@@ -2,10 +2,7 @@ name: Fix evidence
 
 on:
   pull_request:
-    branches:
-      - main
-      - master
-      - fix/hufu-pr-bounded-review
+    branches: [main, master]
     types: [opened, synchronize, reopened, edited, ready_for_review]
 
 permissions:

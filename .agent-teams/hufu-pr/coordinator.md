@@ -19,8 +19,8 @@ If publication fails, report the error together with the review findings
 already delivered. An ambiguous number needs a GitHub PR URL or owner/repo.
 
 The analyze-pr workset runs every evidence part once per selected model. Call
-`finish` after VERIFY is complete. The runtime renders all accepted reports
-from their validated payloads, including the frozen PR URL, base SHA, head SHA
-and evidence gaps. Findings with identical content and location appear once
+`finish` after the publication status is verified. The runtime renders the
+accepted reports with the frozen PR URL, base SHA, head SHA, evidence gaps,
+and the verified publication URL when available. Findings with identical content and location appear once
 with attribution and evidence for each contributing model and part. A brief
 `finish` response is sufficient. If a task fails, report the blocking reason.

@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"text/template"
 
 	"charm.land/fantasy"
 )
@@ -17,6 +18,18 @@ import (
 const worksetFinalReportMaxBytes = 16 << 20
 
 var errWorksetReportDelivery = errors.New("verified workset report delivery failed")
+
+func compileFinalReportWorkset(root map[string]any, hasReport bool) (string, error) {
+	raw, present := root["x-hufu-final-report-workset"]
+	if !present {
+		return "", nil
+	}
+	source, ok := raw.(string)
+	if !ok || !hasReport || strings.TrimSpace(source) == "" || len(source) > maxWorksetKeyBytes {
+		return "", errors.New("x-hufu-final-report-workset requires a source task ID and x-hufu-final-report")
+	}
+	return source, nil
+}
 
 type finalReportWorksetItem struct {
 	Key   string
@@ -155,7 +168,22 @@ func (c *Coordinator) renderFinalReportWorkset(ctx context.Context, contract *Co
 		}
 		views = append(views, finalReportWorksetItem{Key: key, Model: item.ExecutionTarget.String(), Value: value})
 	}
-	return contract.executeFinalReport(views, worksetFinalReportMaxBytes)
+	report, err := contract.finalReport.Clone()
+	if err != nil {
+		return "", err
+	}
+	report.Funcs(template.FuncMap{
+		"verifiedOutput": func(task, output string) any {
+			value, err := c.resolveRuntimeOutputValue(ctx, FactRef{Name: "final report", TaskID: task}, output)
+			if err != nil {
+				return nil
+			}
+			return finalReportTemplateValue(value)
+		},
+	})
+	renderer := *contract
+	renderer.finalReport = report
+	return renderer.executeFinalReport(views, worksetFinalReportMaxBytes)
 }
 
 func (c *Coordinator) checkWorksetReportCommit() error {
@@ -188,6 +216,11 @@ func (c *Coordinator) finalizeCompletedWorksetReport(ctx context.Context) (strin
 		return "", true, fmt.Errorf("%w: %w", errWorksetReportDelivery, err)
 	}
 	if response.IsError {
+		// The finish tool can return a verification error as text. Retain
+		// the cancellation cause for the terminal outcome evaluator.
+		if cause := context.Cause(ctx); cause != nil {
+			return "", true, cause
+		}
 		return "", true, fmt.Errorf("%w: %s", errWorksetReportDelivery, response.Content)
 	}
 	return c.canonicalFinishedResponse(response.Content), true, nil

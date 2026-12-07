@@ -85,11 +85,10 @@ submit a valid evidence-backed report. Hufu builds the final report directly
 from accepted results, including the evidence gaps and unavailable patches
 from the evidence collection. Findings with identical locations, severity,
 summary, and detail appear once with every model and source listed. Each part
-keeps its analysis and limitations. If the coordinator is interrupted after all
-parts were verified, resume delivers those results without contacting a model
-provider. A failed report blocks completion. Omit this input to use the
-regular single-model review. Summaries, CI diagnosis and merge-readiness
-assessments use the regular model selection.
+keeps its analysis and limitations. If the coordinator is interrupted after the workflow has verified the parts
+and publication status, resume delivers those results without contacting a model
+provider. A failed report blocks completion. Omit this input to use the regular single-model review. Summaries,
+CI diagnosis and merge-readiness assessments use the regular model selection.
 Use `hufu results final --team hufu-pr --all-branches` to read saved final reports.
 
 ### Publish a code review

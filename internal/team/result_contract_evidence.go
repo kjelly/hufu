@@ -183,7 +183,12 @@ func compileResultContractExtensions(root map[string]any) (*resultToolEvidenceSp
 		var err error
 		report = template.New("final-report").Option("missingkey=error")
 		if _, workset := root["x-hufu-final-report-workset"]; workset {
-			report.Funcs(template.FuncMap{"groupItems": groupFinalReportWorksetItems})
+			report.Funcs(template.FuncMap{
+				"groupItems": groupFinalReportWorksetItems,
+				"verifiedOutput": func(string, string) any {
+					return nil
+				},
+			})
 		}
 		report, err = report.Parse(text)
 		if err != nil {

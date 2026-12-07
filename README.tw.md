@@ -88,6 +88,11 @@ mise run vet
 mise run lint
 ```
 
+本機 lint 透過 Python 3 讓同一個 Git 儲存庫的 worktree 共用鎖定，即使各自使用不同的
+`TMPDIR` 也會排隊。`mise run lint` 依序檢查主程式與各 team。只想檢查主程式時，執行
+`mise run lint-core`。只想檢查單一 team 時，可執行 `mise run lint-hufu-dev` 等對應任務，
+完整清單可用 `mise tasks` 查看。
+
 ---
 
 ## 快速開始

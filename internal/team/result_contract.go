@@ -55,6 +55,7 @@ type CompiledResultContract struct {
 	worksetPaths       *resultWorksetPathsSpec
 	claimsProjection   *resultClaimsProjection
 	fixedCollections   []resultFixedCollectionSpec
+	distributions      []resultDistributionSpec
 	runtimeInputs      []resultRuntimeInputSpec
 	runtimeCompletion  string
 	submissionFields   []string

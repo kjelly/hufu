@@ -7,6 +7,10 @@ golangci-lint = "2.14.0"
 GOTOOLCHAIN = "local"
 GOMAXPROCS = "4"
 
+[vars]
+# GOMEMLIMIT is a soft Go runtime target. Keep these settings scoped to lint.
+lint_command = "env GOMEMLIMIT=2GiB GOGC=50 python3 scripts/run-golangci-lint.py --concurrency=2 --allow-serial-runners"
+
 [tasks.build]
 description = "Build hufu with the pinned Go toolchain"
 run = "go build -p 2 ./cmd/hufu"
@@ -26,8 +30,39 @@ description = "Run Go static analysis"
 run = "go vet -p 2 ./... ./.agent-teams/hufu-code-review/reviewprep/... ./.agent-teams/hufu-code-review/reviewgate/... ./.agent-teams/hufu-code-review/reports/review-scope ./.agent-teams/hufu-pr/evidence ./.agent-teams/hufu-dev/review-repair ./.agent-teams/web-research/tests ./.agent-teams/taiex-forecast/tests"
 
 [tasks.lint]
-description = "Run the pinned golangci-lint"
-run = "golangci-lint run ./... ./.agent-teams/hufu-code-review/reviewprep/... ./.agent-teams/hufu-code-review/reviewgate/... ./.agent-teams/hufu-code-review/reports/review-scope ./.agent-teams/hufu-pr/evidence ./.agent-teams/hufu-dev/review-repair ./.agent-teams/web-research/tests ./.agent-teams/taiex-forecast/tests"
+description = "Lint the core and each agent team sequentially"
+run = '''
+lint_scopes() {
+  for scope in lint-core lint-hufu-code-review lint-hufu-pr lint-hufu-dev lint-web-research lint-taiex-forecast; do
+    mise run "$scope" -- "$@" || return $?
+  done
+}
+lint_scopes
+'''
+
+[tasks.lint-core]
+description = "Lint the Hufu core"
+run = "{{vars.lint_command}} ./..."
+
+[tasks.lint-hufu-code-review]
+description = "Lint hufu-code-review"
+run = "{{vars.lint_command}} ./.agent-teams/hufu-code-review/reviewprep/... ./.agent-teams/hufu-code-review/reviewgate/... ./.agent-teams/hufu-code-review/reports/review-scope"
+
+[tasks.lint-hufu-pr]
+description = "Lint hufu-pr"
+run = "{{vars.lint_command}} ./.agent-teams/hufu-pr/evidence"
+
+[tasks.lint-hufu-dev]
+description = "Lint hufu-dev"
+run = "{{vars.lint_command}} ./.agent-teams/hufu-dev/review-repair ./.agent-teams/hufu-dev/diagnostic-pilot/..."
+
+[tasks.lint-web-research]
+description = "Lint web-research"
+run = "{{vars.lint_command}} ./.agent-teams/web-research/tests"
+
+[tasks.lint-taiex-forecast]
+description = "Lint taiex-forecast"
+run = "{{vars.lint_command}} ./.agent-teams/taiex-forecast/tests"
 
 [tasks.test-short]
 description = "Run short tests; heavier tests have a separate required integration gate"

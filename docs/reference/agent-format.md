@@ -354,8 +354,9 @@ policy drift。此設定不影響 external proposal、tool transport、sidecar �
 收集失敗的分類以完整 canonical schema 為準，不以 provider 的可攜式 schema
 投影代替。來源、收據、workset 與 runtime 綁定驗證成功後，模型欄位的條件式
 `allOf`／`anyOf`／`oneOf`／`if`／`then`／`else`／`not`、長度或 pattern
-限制不合屬於 `invalid_schema`，可使用剩餘的結果修復回合；runtime-owned
-欄位及涉及它們的父層限制、無效來源或 policy 漂移仍拒絕修復。
+限制不合，以及 `x-hufu-distributions` 的加總或選擇錯誤，屬於 `invalid_schema`，
+可使用剩餘的結果修復回合；runtime-owned 欄位及涉及它們的父層限制或分布宣告、
+無效來源或 policy 漂移仍拒絕修復。
 唯讀恢復評估使用相同分類，因此歷史上被記成 `source_invalid` 的表示方式錯誤，
 在重新驗證原始來源與授權後也可提出有界的結果修復，不重跑工作工具、不重置額度。
 
@@ -658,6 +659,8 @@ Schema 可選用下列通用 runtime 擴充（都包含在 schema hash 中）：
   view 中轉成整數，供 `index` 使用；小數與更大的數值保留原始精度。
   此轉換不改寫已接受的 payload、證據、收據或雜湊，無效索引仍拒絕渲染。
 - 搭配 `x-hufu-final-report-workset` 可指定一個 fan-out 合約的 task ID。
+  工作集模板可用 `verifiedOutput "task-id" "output-name"` 讀取通過收據驗證的 native 輸出。
+  輸出缺少或驗證失敗時回傳空值，供 `with` 略過該段。
   該 schema 只能由指定的工作流程 task 使用，並要求 artifact 來源、結構化結果和客觀驗證。
   Hufu 核對該 workset 的 expansion receipt、每個 child 的驗證結果與 payload，
   再依 item key 排序，將 `.Key`、`.Model`（實際執行模型）和 `.Value`
@@ -825,6 +828,42 @@ string 欄位、自由文字與來源識別碼保持原值；`const: true/false`
 轉換後仍完整檢查 enum、const、範圍、required、證據與授權；持久化及 hash
 都使用驗證後的 canonical 值。此規則不改變 verifier 的嚴格 JSON 比對，
 也不將 `{"item": ...}` 猜成 array。
+
+### 數值分布與最大值選擇
+
+JSON Schema 無法比較同一物件內多個欄位的數值。結果需要機率分布或配額時，
+可在結果 schema 根節點宣告 `x-hufu-distributions`：
+
+```json
+{
+  "x-hufu-distributions": [
+    {"values_pointer": "/probabilities", "total": 100, "selection_pointer": "/category"}
+  ]
+}
+```
+
+`values_pointer` 必須指向直接宣告至少兩個 properties 的 object schema；
+`total` 是非負數。選填的 `selection_pointer` 必須指向 string enum，且每個
+選項都是該 object 的 property。指標路徑上每一層都會一併讀取 `$ref` 旁與
+`$ref` 鏈上各層的宣告，以及父層套用到該欄位的 `patternProperties` 與
+`additionalProperties`；這些 schema 明確宣告 `type` 時，values 只能是
+`object`，各 property 與 `additionalProperties`、`patternProperties` 只能是
+`number` 或 `integer`，同一 property 在多層宣告時取各層 `type` 的交集；
+selection 必須允許 `string`。不相容的宣告在載入 team 時就被拒絕，不會等到
+接受結果時才發現。檢查會走完所有適用的 schema 層，同一 schema 只算一次，因此
+遞迴或匯流的 `$ref` 也會結束。同一份結果契約的所有分布宣告共用 65536 步的
+檢查預算（每走訪一個 schema 層或比對一個 pattern 算一步）；超過預算時整份契約
+被拒絕，不會只做部分檢查。`values_pointer` 與 `selection_pointer` 最長 512 bytes。鍵名、數值範圍，以及何時必須提供分布，
+仍由 team 的 schema 決定（例如以 `if`/`then` 只在特定狀態要求）。
+
+runtime 在 canonical schema 驗證後、接受結果前檢查：payload 有該 object 時，
+所有成員值須精確加總為 `total`；有選擇欄位時，所選成員的值須等於最大值，
+並列最大時任一成員皆可。分布不存在時不檢查。違規會以
+`/probabilities: values sum to 160, want exactly 100; ...` 這類欄位錯誤退回
+`submit_result`，結果不會被接受，也不會進入最終報告。runtime result transport
+的 collector 與 external proposal 使用同一分類：分布與選擇欄位都由模型提供時，
+欄位錯誤會在 result-only 修復回合交給 worker 修正；宣告讀取任何 runtime-owned
+欄位時則維持 fail-closed。
 
 ### 固定集合與有限選項決策
 
