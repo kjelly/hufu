@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	prDenseKey        = "kjelly/hufu#62/part-7/model-2"
+	prDenseKey        = "kjelly/hufu#62/part-3/model-2"
 	prPrimaryKey      = "kjelly/hufu#62/part-1/model-1"
 	prSharedKey       = "kjelly/hufu#62/part-1/model-2"
 	prDenseEvidence   = " dense source key "
@@ -76,7 +76,11 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 	const readinessReport = "已核對 GitHub 的合併訊號。"
 	const inventoryReport = "已檢視分派的檔案清單。"
 	checkout, logPath := fakePRLookupCheckout(t, nil)
-	fileCount := 7
+	// Three one-file parts keep every selected model reviewing every part while
+	// bounding the durable session this offline lifecycle replays per scenario.
+	// Each checkpoint re-marshals, redacts and reloads the whole task list, so a
+	// larger fixture exceeded the CI race-shard package timeout.
+	fileCount := 3
 	if publish {
 		fileCount = 2
 	}
@@ -89,10 +93,13 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 		})
 	}
 	if largeInventory {
+		// The complete inventory is receipt-owned. Keep every path out of the
+		// model-facing prompts while the scope and report stay small enough to
+		// be redacted at each checkpoint of this offline lifecycle.
 		files = nil
 		for i := range 96 {
 			files = append(files, map[string]any{
-				"filename": fmt.Sprintf("%s%03d-%s.bin", unavailablePathPrefix, i, strings.Repeat("long-subdirectory/", 52)),
+				"filename": fmt.Sprintf("%s%03d-%s.bin", unavailablePathPrefix, i, strings.Repeat("long-subdirectory/", 4)),
 				"status":   "modified",
 			})
 		}
@@ -178,11 +185,11 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 		}
 		if _, rest, ok := strings.Cut(messages, prDenseEvidence); ok {
 			key, _, _ := strings.Cut(rest, ".")
-			report = prReviewResult(t, key, "source-6.go", 11, 28, prLateFinding, prLateLimit)
+			report = prReviewResult(t, key, "source-2.go", 11, 8, prLateFinding, prLateLimit)
 		}
 		if _, rest, ok := strings.Cut(messages, prPrimaryEvidence); ok {
 			key, _, _ := strings.Cut(rest, ".")
-			report = prReviewResult(t, key, "source-0.go", 5, 28, prPrimaryFinding, prPrimaryLimit)
+			report = prReviewResult(t, key, "source-0.go", 5, 8, prPrimaryFinding, prPrimaryLimit)
 		}
 		if _, rest, ok := strings.Cut(messages, prSharedEvidence); ok {
 			key, _, _ := strings.Cut(rest, ".")
@@ -322,8 +329,13 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 			verifiedParts = append(verifiedParts, item)
 		}
 	}
-	if readiness && len(parts) != 1 || largeInventory && len(parts) < 3 || !readiness && !largeInventory && len(parts) != fileCount {
-		t.Fatalf("workset covered %d parts; want %d, run error %v", len(parts), fileCount, runErr)
+	// A readiness assessment and an inventory without patches each fit one part.
+	wantParts := fileCount
+	if readiness || largeInventory {
+		wantParts = 1
+	}
+	if len(parts) != wantParts {
+		t.Fatalf("workset covered %d parts; want %d, run error %v", len(parts), wantParts, runErr)
 	}
 	modelTargets := []string{"ollama/primary", "ollama/secondary"}
 	if readiness {
@@ -597,7 +609,7 @@ func prReviewResult(t *testing.T, key, path string, firstLine, count int, lastFi
 		}
 		findings = append(findings, map[string]any{
 			"path": path, "line": line, "side": "new", "severity": "warning",
-			"summary": summary, "detail": strings.Repeat("Added code has the same trigger and impact. ", 24), "evidence": []string{key},
+			"summary": summary, "detail": strings.Repeat("Added code has the same trigger and impact. ", 8), "evidence": []string{key},
 		})
 	}
 	encoded, err := json.Marshal(map[string]any{
@@ -623,8 +635,8 @@ func writePRCoordinatorTool(t *testing.T, w http.ResponseWriter, model, name, ar
 func verifyPRReviewFindings(t *testing.T, response string, evidence map[string]string) {
 	t.Helper()
 	for _, finding := range []struct{ item, model, summary, location, limit string }{
-		{prPrimaryKey, "ollama/primary", prPrimaryFinding, "source-0.go:32 (new)", prPrimaryLimit},
-		{prDenseKey, "ollama/secondary", prLateFinding, "source-6.go:38 (new)", prLateLimit},
+		{prPrimaryKey, "ollama/primary", prPrimaryFinding, "source-0.go:12 (new)", prPrimaryLimit},
+		{prDenseKey, "ollama/secondary", prLateFinding, "source-2.go:18 (new)", prLateLimit},
 	} {
 		heading := "## " + finding.item + " (" + finding.model + ")"
 		_, section, ok := strings.Cut(response, heading)
