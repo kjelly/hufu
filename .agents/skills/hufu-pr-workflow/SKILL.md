@@ -18,7 +18,7 @@ description: Hufu Issue 和 PR skills 的共用規範。隨所選流程載入，
 ## Hufu 的驗證
 
 - 修改行為前定義失敗觸發、預期結果、影響邊界與完成證據；區分根因、假設、source validation、bounded probe 與 full-target acceptance。驗證 invocation 或 runtime 變更時沿用適用的 Hufu 診斷、hardening 與 runtime review 規範。外部 target 缺少權限時記錄尚未驗收的範圍。
-- 依目標分支的 `docs/reference/fix-evidence.md` 與 `scripts/check-fix-evidence.py` 檢查 PR 說明。適用這份 evidence 規範時，除明列的文件路徑豁免外，建立或更新 PR 都須保留恰好一個 `hufu-fix-evidence` JSON 區塊。`.agents/skills/` 的 Markdown 變更也需要這個區塊。按實際範圍選擇 `kind`，只記錄已取得的證據，並明列尚待驗證的項目。
+- 依目標分支的 `docs/reference/fix-evidence.md` 與 `scripts/check-fix-evidence.py` 檢查 PR 說明。適用這份 evidence 規範時，除明列的文件路徑豁免外，建立或更新 PR 都須保留恰好一個 `hufu-fix-evidence` JSON 區塊。`.agents/skills/` 的 Markdown-only 變更可依 `docs/reference/fix-evidence.md` 使用精簡 `maintenance` 格式。按實際範圍選擇 `kind`，只記錄已取得的證據，區分作者宣稱與 CI 收據，並明列尚待驗證的項目。
 - 用 `git log -- <paths>` 與 `git show` 查證變更涉及的歷史回歸。按範圍檢查授權與 tool gating、canonical task 狀態與 projections、receipt／redaction、persistence／replay、retry／rollback 的副作用，以及 TUI／CLI、PTY／Unix socket fixtures。追到 caller、callee、tests 與覆蓋不到的路徑。歷史問題需要當前 diff 的證據才列為 finding。
 - Go／lint 從候選版本根目錄透過 mise 執行，工具版本、`GOMAXPROCS` 與 Go 套件平行度依該版本的 `.mise.toml` 和 `AGENTS.md`。程式碼變更須有 `mise run lint` 成功證據。依變更執行 focused tests、`mise run test`、`mise run vet` 及適用的 race／整合測試。合約變更（含 result、workflow、schema、receipt、repair、replay）依當前專案規範驗證，適用版本有 `test-contracts` 時執行 `mise run test-contracts`。序列執行重型驗證，避免與 live agent-team run 重疊。檢查磁碟與資源，保留設定的 `GOTMPDIR`、Go／lint caches。
 - 文件／skill-only 檢查 frontmatter、相對連結、適用規範及可用 validator。修改 `docs/` 時跑 `bin/check-docs`。依專案規範，文件／skill-only 可省略本機 Go lint，仍須等該 PR 的 CI。
@@ -28,8 +28,8 @@ description: Hufu Issue 和 PR skills 的共用規範。隨所選流程載入，
 ## 獨立審查與遠端狀態
 
 - 每輪用獨立於實作者的 reviewer 唯讀審查，提供固定的 head／live base SHA、完整 diff、驗收條件、既有 findings 與逐項反證、測試限制。reviewer 回報審查範圍、SHA、證據、可達失敗情境、檔案／行號、影響、阻擋性、修正方向及未涵蓋範圍。重大 finding 先找 guard、caller 前提及測試反證。Issue 建立 Draft 後可沿用同一候選版本及範圍的審查；新 PR 資訊造成的缺口須補審。無獨立 reviewer 或必要 coverage 時可完成其餘工作，最終結果保留為等待審查。
-- 讀 `.github/workflows/`、live rules 與 check run 詳情。核對此 PR／head 的 `ci-success`、它依賴的必要 jobs，以及 live rules 或專案規範要求的其他 checks（適用時含 `fix-evidence-current`）。GitHub 用測試合併 commit 觸發 workflow 時，核對該 run 對應的 PR、head 與 base。不要用其他分支、舊 run、空清單、取消或未被規則接受的 skipped 當通過。Check 尚未出現或仍 pending 時，用有界的等待間隔重讀遠端，按所選流程繼續追蹤。需要人工或無法取得必要證據時，記錄具體阻礙與續跑條件。
-- `Draft PR on CI failure` 會在目前 PR 版本的 `CI` 失敗後嘗試將 Ready PR 轉 Draft，且可晚於失敗結果出現；獨立的 `Fix evidence` workflow 不在此觸發範圍。看到 CI 失敗或 PR 狀態異動時，重讀 PR 與對應 CI run。需要判斷是否由自動化轉換時，核對 PR timeline 和後續 workflow 結果。Draft 上仍可執行 CI，修復且通過後依 `pr-ready` 重新送審。
+- 讀 `.github/workflows/`、live rules 與 check run 詳情。核對此 PR／head 的 `ci-success`、它依賴的必要 jobs，以及 live rules 或專案規範要求的其他 checks。GitHub 用測試合併 commit 觸發 workflow 時，核對該 run 對應的 PR、head 與 base。不要用其他分支、舊 run、空清單、取消或未被規則接受的 skipped 當通過。Check 尚未出現或仍 pending 時，用有界的等待間隔重讀遠端，按所選流程繼續追蹤。需要人工或無法取得必要證據時，記錄具體阻礙與續跑條件。
+- `Draft PR on CI failure` 會在目前 PR 版本的 `CI` 失敗後嘗試將 Ready PR 轉 Draft，且可晚於失敗結果出現。看到 CI 失敗或 PR 狀態異動時，重讀 PR 與對應 CI run。需要判斷是否由自動化轉換時，核對 PR timeline 和後續 workflow 結果。Draft 上仍可執行 CI，修復且通過後依 `pr-ready` 重新送審。
 - `gh pr view` 可取得 `headRefOid`，live base SHA 另讀指定 base repo 的分支 ref。收集 reviewDecision、所有未解決 review threads（GraphQL 分頁）、checks、是否已排隊或啟用 auto-merge、有效 classic protection 與 rulesets。PR 狀態、HEAD、live base 或判定所依據的 reviews／checks／rules 有異動時重跑相關 gate。
 - 操作前重讀遠端，核對本次判定的版本與狀態。Draft／Ready 的 GitHub 操作沒有相同的 HEAD 比對保證，操作後立刻核對 head、base 與新狀態；不一致即回到驗證並報告已實際發生的操作。合併必須使用伺服器端 expected-head guard。
 - 精確回報 Issue／PR URL、狀態、head／live base SHA（若已取得）、實際測試與 CI、主要 findings、已驗證的遠端操作及待辦條件。留言含證據與判定 SHA，重跑前查同 SHA、相同原因是否已張貼。唯讀要求只允許查詢與本機審查。建立或編輯 skill 本身不授權操作 GitHub。
