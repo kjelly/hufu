@@ -252,3 +252,55 @@ func TestEmbeddedInventoryActionUsesCurrentCheckpoint(t *testing.T) {
 		t.Fatalf("embedded inventory accepted substituted reference classification: %v", err)
 	}
 }
+
+func TestReviewGateBatchSizeOverrideAndValidation(t *testing.T) {
+	if got := (sourceSession{}).handoffBatchSize(); got != reviewHandoffBatchSize {
+		t.Fatalf("default handoffBatchSize = %d, want %d", got, reviewHandoffBatchSize)
+	}
+	teamDir, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := team.LoadTeam(teamDir, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider, ok := loaded.ProviderRegistry.Get("inventory-review-handoffs")
+	if !ok {
+		t.Fatal("inventory provider is not registered")
+	}
+	workspace, _ := actionFixture(t)
+	root, _, err := checkpointRoot(workspace, "run-1", "action-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var current session
+	if err := json.Unmarshal(readCheckpoint(t, root), &current); err != nil {
+		t.Fatal(err)
+	}
+	current.Tasks[len(current.Tasks)-1].ContractID = "inventory-review-handoffs"
+	writeCheckpoint(t, root, raw(t, current))
+	ctx := team.WithActionEnvironment(t.Context(), team.ActionEnvironment{Workspace: workspace, RunID: "run-1", ActionInvocationID: "action-1", TaskID: "8"})
+
+	result, err := provider.Execute(ctx, team.Action{Capability: "inventory-review-handoffs", Type: "inventory_review_handoffs", Payload: `{"scope":{"kind":"last_n","count":10,"history":"first_parent","head":"HEAD"},"max_batch_size":1}`})
+	if err != nil {
+		t.Fatalf("bounded max_batch_size=1 failed: %v", err)
+	}
+	var envelope struct {
+		Outputs map[string]json.RawMessage `json:"outputs"`
+	}
+	if err := json.Unmarshal(raw(t, result), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	var batchCount int
+	if err := json.Unmarshal(envelope.Outputs["review_handoff_batch_count"], &batchCount); err != nil || batchCount != 2 {
+		t.Fatalf("max_batch_size=1 produced %d batches, want 2 (%v)", batchCount, err)
+	}
+
+	for _, invalid := range []string{"0", "-1", "33"} {
+		payload := `{"scope":{"kind":"last_n","count":10,"history":"first_parent","head":"HEAD"},"max_batch_size":` + invalid + `}`
+		if _, err := provider.Execute(ctx, team.Action{Capability: "inventory-review-handoffs", Type: "inventory_review_handoffs", Payload: payload}); err == nil {
+			t.Fatalf("invalid max_batch_size=%s was accepted", invalid)
+		}
+	}
+}

@@ -27,7 +27,7 @@ func TestContextDoctorRequiresExactlyOneCheck(t *testing.T) {
 
 func TestSupersedingAConsolidationSourceRemovesItFromProjectionAndDoctorReportsIt(t *testing.T) {
 	workspace, _ := consolidationDraftFixture(t)
-	t.Cleanup(func() { contextLearningCheck, contextConsolidationCheck = false, false })
+	t.Cleanup(func() { contextLearningCheck, contextConsolidationCheck, contextQueryJSON = false, false, false })
 	if _, err := helperRunConsolidateCLI(manualConsolidationArgs(workspace)...); err != nil {
 		t.Fatal(err)
 	}

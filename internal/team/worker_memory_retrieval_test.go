@@ -80,12 +80,42 @@ func TestWorkerMemoryPassesAncestorConstraintToEverySource(t *testing.T) {
 	}
 }
 
-func TestWorkerMemoryRecallsAncestorBeyondPostForkCandidateCeiling(t *testing.T) {
+// The production session search for an unrestricted lineage branch requests
+// at most 100000 candidates. Assert the literal value on the request a real
+// Recall sends, so changing the production ceiling fails here.
+func TestWorkerMemoryUnrestrictedSessionSearchUsesProductionCeiling(t *testing.T) {
+	t.Parallel()
+	repo, scope, _ := workerAncestorRetrievalFixture(t, 3, true)
+	wrapped := &lineageRequestRepository{Repository: repo}
+	scope.BranchID = "child"
+	_, err := NewWorkerMemoryService(wrapped, nil).Recall(t.Context(), WorkerMemoryRecallRequest{
+		WorkerID: "worker", Scope: scope, Query: `"anchor" migration`,
+		Policy:         agent.WorkerMemoryPolicy{Mode: agent.WorkerMemorySession, MaxItems: 8, MaxTokens: 5000},
+		SessionLineage: []WorkerMemoryLineageBranch{{BranchID: "main"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(wrapped.requests) == 0 {
+		t.Fatal("recall sent no repository search")
+	}
+	for _, req := range wrapped.requests {
+		if req.Limit != 100000 || req.AllowedItemIDs != nil || req.Scope.BranchID != "main" {
+			t.Fatalf("unrestricted session search = limit %d, allowed %v, branch %q; want limit 100000 without an item restriction on main", req.Limit, req.AllowedItemIDs, req.Scope.BranchID)
+		}
+	}
+}
+
+// A restricted ancestor branch pushes its authorized item IDs into every
+// repository search instead of overfetching newer branch records, so it
+// recalls the oldest authorized ancestors while hydrating only their rows.
+func TestWorkerMemoryRecallsAuthorizedAncestorsAmongNewerBranchRecords(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration: mise run test-integration")
 	}
 	t.Parallel()
-	repo, scope, allowed := workerAncestorRetrievalFixture(t, 100_010, true)
+	const rows = 210
+	repo, scope, allowed := workerAncestorRetrievalFixture(t, rows, true)
 	scope.BranchID = "child"
 	var work contextstore.QueryWork
 	ctx := contextstore.WithQueryWorkObserver(t.Context(), func(_ context.Context, observed contextstore.QueryWork) { work = observed })
@@ -99,7 +129,7 @@ func TestWorkerMemoryRecallsAncestorBeyondPostForkCandidateCeiling(t *testing.T)
 		t.Fatal(err)
 	}
 	request.SessionLineage = []WorkerMemoryLineageBranch{{BranchID: "main"}}
-	oracle, err := NewWorkerMemoryService(completeWorkerLineageOracle{Repository: repo, allowed: allowed}, nil).Recall(t.Context(), request)
+	oracle, err := NewWorkerMemoryService(completeWorkerLineageOracle{Repository: repo, allowed: allowed, limit: rows + 1}, nil).Recall(t.Context(), request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,12 +148,13 @@ func TestWorkerMemoryRecallsAncestorBeyondPostForkCandidateCeiling(t *testing.T)
 type completeWorkerLineageOracle struct {
 	contextstore.Repository
 	allowed map[string]bool
+	limit   int
 }
 
 func (o completeWorkerLineageOracle) search(ctx context.Context, req contextstore.SearchRequest, lexical bool) ([]contextstore.SearchResult, error) {
-	// This fixture has 100,010 rows. Fetch all scoped matches without an
-	// allowed-ID SQL predicate, then authorize before hybrid ranking.
-	req.Limit, req.AllowedItemIDs = 100_011, nil
+	// Fetch every scoped match in the fixture without an allowed-ID SQL
+	// predicate, then authorize before hybrid ranking.
+	req.Limit, req.AllowedItemIDs = o.limit, nil
 	search := o.Repository.SearchExact
 	if lexical {
 		search = o.Repository.SearchLexical

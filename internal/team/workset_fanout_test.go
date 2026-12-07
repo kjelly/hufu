@@ -28,6 +28,8 @@ func writeWorksetManifest(t *testing.T, workspace string, content string) string
 }
 
 func TestWorksetBudgetStopResumesPendingOccurrences(t *testing.T) {
+	// Serial on purpose: each case runs a full coordinator under a fixed
+	// 20s fixture deadline, which parallel cases under -race overran on CI.
 	for _, tc := range []struct {
 		name        string
 		pauseError  error
@@ -322,12 +324,14 @@ func TestWorksetQueueResumeHonorsResolvedRecoveryPolicy(t *testing.T) {
 }
 
 func TestStructuredFanOutPublishesWorksetWithOneCheckpoint(t *testing.T) {
+	t.Parallel()
 	for _, fail := range []bool{true, false} {
 		name := "complete batch"
 		if fail {
 			name = "failed append leaves no prefix"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			c := newTestCoordinator(t)
 			manager, err := agent.NewProviderManager("http://127.0.0.1:1/v1", "", nil)
 			if err != nil {

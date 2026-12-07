@@ -347,8 +347,10 @@ func finishVerifiedFanoutSibling(t *testing.T, c *Coordinator, item *TodoItem, t
 }
 
 func TestResultCollectionFanoutChecksReturnedAttachmentsBeforeProvider(t *testing.T) {
+	t.Parallel()
 	for _, state := range []ResultCollectionState{ResultCollectionInFlight, ResultCollectionReceived, ResultCollectionPrepared} {
 		t.Run(string(state), func(t *testing.T) {
+			t.Parallel()
 			c, item, _, receipt := resultCollectionTaskFixture(t, "http://127.0.0.1:1/v1", true, func(spec *TodoSpec) {
 				spec.ExecutionTopology = append(spec.ExecutionTopology, spec.ExecutionTarget)
 			})
@@ -374,6 +376,7 @@ func TestResultCollectionFanoutChecksReturnedAttachmentsBeforeProvider(t *testin
 }
 
 func TestResultCollectionFanoutChecksIndependentSourcesBeforeProvider(t *testing.T) {
+	t.Parallel()
 	const schema = `{
 		"type":"object","additionalProperties":false,"required":["completion"],
 		"properties":{"completion":{"type":"object","required":["status","summary"],"properties":{"status":{"type":"string"},"summary":{"type":"string"}}}},
@@ -395,6 +398,7 @@ func TestResultCollectionFanoutChecksIndependentSourcesBeforeProvider(t *testing
 		{"unauthorized producer in repeated payload", `{"result":{"status":"success","summary":"returned result","structured_payload":{"references":[]},"structured_payload":{"references":[{"producer":"outside","paths":["source.go"]}]}},"extra":true}`, "must be a different accepted evidence_from task", ResultCollectionReceived, false, true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
+			t.Parallel()
 			compiled := compileFixtureJSONSchema(t, "fanout-completion", schema)
 			references := scenario.state == ResultCollectionPrepared || scenario.wrapped
 			if references {
@@ -473,8 +477,10 @@ func recordFanoutResponse(t *testing.T, c, leaf *Coordinator, ctx context.Contex
 }
 
 func TestResultCollectionFanoutRechecksRequiredReadOnCommittedLeaf(t *testing.T) {
+	t.Parallel()
 	for _, missing := range []bool{true, false} {
 		t.Run(map[bool]string{true: "missing", false: "corrupt"}[missing], func(t *testing.T) {
+			t.Parallel()
 			c, item, _, receipt, _ := requiredReadTaskFixture(t, "required source", true, func(spec *TodoSpec) {
 				spec.ExecutionTopology = append(spec.ExecutionTopology, spec.ExecutionTarget)
 			})
@@ -594,6 +600,7 @@ func checkFanoutVerifications(t *testing.T, c *Coordinator, want int) {
 }
 
 func TestExternalFanoutArtifactCaptureAndReplayEnforceSizeLimits(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []struct {
 		name string
 		refs []ArtifactRef
@@ -609,6 +616,7 @@ func TestExternalFanoutArtifactCaptureAndReplayEnforceSizeLimits(t *testing.T) {
 		{"count", make([]ArtifactRef, fanoutExternalArtifactsMaxCount+1)},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
+			t.Parallel()
 			missingWorld := filepath.Join(t.TempDir(), "unavailable")
 			captureErr := stageExternalResultArtifacts(t.Context(), AttemptRequest{}, missingWorld, scenario.refs)
 			replayErr := validateFanoutExternalArtifactSizes(scenario.refs)

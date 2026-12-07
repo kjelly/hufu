@@ -21,6 +21,7 @@ const approvedNormalizationDraft = `{"verdict":"approve","findings":[]}`
 type interruptedVerification struct{}
 
 func TestOptionalNormalizedHandoffPreservesFinalizerRejection(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []struct {
 		name string
 		want RepairFailureReason
@@ -30,6 +31,7 @@ func TestOptionalNormalizedHandoffPreservesFinalizerRejection(t *testing.T) {
 		{name: "failed_commit", want: RepairFailureCommit},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
+			t.Parallel()
 			var normalizations int
 			c, journal, item := newDirectNormalizationRun(t, func(_ context.Context, draft []byte) ([]byte, error) {
 				normalizations++
@@ -79,6 +81,7 @@ func TestOptionalNormalizedHandoffPreservesFinalizerRejection(t *testing.T) {
 }
 
 func TestOrdinaryNormalizedVerificationResumes(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, mode, resultContains string
 		want                       TaskStatus
@@ -88,6 +91,7 @@ func TestOrdinaryNormalizedVerificationResumes(t *testing.T) {
 		{"expected_failure_without_match", "expected_failure", "unexpected observation", TaskDone},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			c, journal, item := newDirectNormalizationRun(t, echoNormalization, func(spec *TodoSpec) {
 				spec.OutputMode = TaskOutputModeVerbatim
 				spec.VerifySpec = &VerificationSpec{Type: VerifyToolCallAssert, Mode: tc.mode, ToolCallAssertions: []ToolCallAssertion{
@@ -148,6 +152,7 @@ func echoNormalization(_ context.Context, draft []byte) ([]byte, error) {
 }
 
 func TestNormalizedCorrectionRetainsAllowanceOnTemporaryReadFault(t *testing.T) {
+	t.Parallel()
 	c, journal, item := newDirectNormalizationRun(t, echoNormalization, nil)
 	wire := normalizationWire(rejectedNormalizationDraft)
 	interruptBeforeNormalizationValidation(t, c, item, wire, rejectedNormalizationDraft, true, false)
@@ -223,6 +228,7 @@ func normalizationResumeProjection(t *testing.T, c *Coordinator) *SessionData {
 }
 
 func TestNormalizedVerificationResumesFromCommittedResult(t *testing.T) {
+	t.Parallel()
 	c, journal, item := newDirectNormalizationRun(t, func(_ context.Context, raw []byte) ([]byte, error) {
 		return raw, nil
 	}, func(spec *TodoSpec) {
@@ -275,6 +281,7 @@ func TestNormalizedVerificationResumesFromCommittedResult(t *testing.T) {
 }
 
 func TestNormalizedResultRecoveryAppliesInvariantGate(t *testing.T) {
+	t.Parallel()
 	c, _, item := newDirectNormalizationRun(t, nil, func(spec *TodoSpec) {
 		spec.InvariantVerification = InvariantVerificationGate
 	})

@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"go/ast"
@@ -80,12 +81,20 @@ func run(layer, scope string, list bool, extra []string, shard testShard) error 
 	if len(commands) == 0 {
 		fmt.Fprintf(os.Stderr, "no tests assigned to shard %d/%d\n", shard.Index, shard.Count)
 	}
-	for _, command := range commands {
-		if err := execute(command); err != nil {
-			return err
+	return runAll(commands, execute)
+}
+
+// runAll executes every command even after a failure, so one failing package
+// or filter chunk does not hide the results of the rest of the shard, then
+// reports every failure together.
+func runAll(commands [][]string, run func([]string) error) error {
+	var failures []error
+	for index, command := range commands {
+		if err := run(command); err != nil {
+			failures = append(failures, fmt.Errorf("go test invocation %d/%d: %w", index+1, len(commands), err))
 		}
 	}
-	return nil
+	return errors.Join(failures...)
 }
 
 // Go writes module downloads and other diagnostics to stderr, including on
