@@ -54,10 +54,13 @@ func (t *submitResultTool) Run(ctx context.Context, call fantasy.ToolCall) (fant
 		return response, nil
 	}
 	item := t.coordinator.todoItemByID(t.todoID)
-	if item == nil || item.ResultContract == nil || item.ResultContract.Normalizer != "" || t.coordinator.artifactStoreRootPath() == "" {
+	if item == nil || item.ResultContract == nil {
 		return response, nil
 	}
 	pinnedRepair := t.coordinator.usesPinnedCandidateRepair(item.ResultContract)
+	if item.ResultContract.Normalizer != "" || t.coordinator.artifactStoreRootPath() == "" {
+		return unpinnableResultSubmission(response, pinnedRepair), nil
+	}
 	originalSize, _ := ctx.Value(originalSubmitResultSizeKey{}).(int)
 	if !pinnedRepair && len(call.Input) > resultCandidateMaxBytes {
 		return response, nil
@@ -69,7 +72,7 @@ func (t *submitResultTool) Run(ctx context.Context, call fantasy.ToolCall) (fant
 	// failures are never converted into an automatic formatting repair.
 	issues, truncated, diagnosticErr := t.candidateIssues(call.Input)
 	if diagnosticErr != nil || len(issues) == 0 || !pinnedRepair && len(issues) == 1 && issues[0].Code == "projected_status" {
-		return response, nil
+		return unpinnableResultSubmission(response, pinnedRepair), nil
 	}
 	diagnostic, _ := json.Marshal(struct {
 		Issues    []ResultSubmissionIssue `json:"issues"`
@@ -79,10 +82,10 @@ func (t *submitResultTool) Run(ctx context.Context, call fantasy.ToolCall) (fant
 	value, decodeErr := decodeResultContractJSON([]byte(call.Input))
 	_, isObject := value.(map[string]any)
 	if issues[0].Code == "invalid_json" || decodeErr != nil || !isObject {
-		return response, nil
+		return unpinnableResultSubmission(response, pinnedRepair), nil
 	}
 	if _, identityErr := submitResultRuntimeIdentityFromContext(ctx, t.coordinator, t.todoID); identityErr != nil {
-		return response, nil
+		return unpinnableResultSubmission(response, pinnedRepair), nil
 	}
 	if _, saveErr := t.coordinator.saveResultCandidate(ctx, t.todoID, call.Input, issues, truncated, nil); saveErr != nil {
 		if errors.Is(saveErr, errResultCandidatePinned) {
@@ -94,6 +97,16 @@ func (t *submitResultTool) Run(ctx context.Context, call fantasy.ToolCall) (fant
 	// still end the turn on length rejection so the next call uses edits.
 	response.StopTurn = response.StopTurn || pinnedRepair || slices.ContainsFunc(issues, isCandidateLengthIssue)
 	return response, nil
+}
+
+// A canonical rejection is authoritative even when the portable schema
+// cannot explain it. Strict mode must never offer a replacement report just
+// because it could not capture an edits-only candidate.
+func unpinnableResultSubmission(response fantasy.ToolResponse, pinnedRepair bool) fantasy.ToolResponse {
+	if !pinnedRepair {
+		return response
+	}
+	return submissionFailureResponse(RepairFailureContract, "candidate_requires_review: rejected submission could not be pinned for edits-only repair; full resubmission is not allowed\n"+response.Content)
 }
 
 func isCandidateLengthIssue(issue ResultSubmissionIssue) bool { return issue.Code == "max_length" }

@@ -44,6 +44,9 @@ func TestHufuPRReviewerUsesBoundSubmissionContractWithIndependentEffort(t *testi
 			testHufuPRReviewerSubmissions(t, []string{deepseek, glm}, map[string]string{deepseek: "none", glm: "low"}, true, severity)
 		})
 	}
+	t.Run("canonical limit rejection cannot reopen full submission", func(t *testing.T) {
+		testHufuPRReviewerSubmissions(t, []string{deepseek, glm}, map[string]string{deepseek: "none", glm: "low"}, true, "max_items")
+	})
 	t.Run("namespaced model", func(t *testing.T) {
 		testHufuPRReviewerSubmissions(t, []string{namespaced, glm}, map[string]string{namespaced: "high", glm: "low"}, false, "",
 			func(session *TeamSession, providerURL string) {
@@ -59,7 +62,8 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 	t.Helper()
 	repairLength, rejectFullRepair := repairMode == "length", repairMode == "type" || repairMode == "status"
 	rejectSeverity := repairMode == `"critical"` || repairMode == `5`
-	rejectRepair := rejectFullRepair || rejectSeverity
+	rejectCanonicalLimit := repairMode == "max_items"
+	rejectRepair := rejectFullRepair || rejectSeverity || rejectCanonicalLimit
 	checkout, _ := fakePRLookupCheckout(t, nil)
 	var coordinator atomic.Pointer[Coordinator]
 	var requestsMu sync.Mutex
@@ -158,6 +162,14 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 			if !strings.Contains(string(request.Messages), "review-call-1") {
 				t.Error("the submission turn did not retain the artifact read")
 			}
+			if rejectCanonicalLimit && request.Model == models[0] {
+				tooMany := make([]string, 31)
+				for i := range tooMany {
+					tooMany[i] = fmt.Sprintf("Unverified caller %d", i+1)
+				}
+				writePRCoordinatorTool(t, w, request.Model, submitResultToolName, reviewerSubmission(t, TaskResultStatusCompletedWithGaps, tooMany), int64(turn))
+				return
+			}
 			if rejectFullRepair && request.Model == models[0] {
 				raw := reviewerSubmission(t, TaskResultStatusSuccess, limitations)
 				if repairMode == "type" {
@@ -195,6 +207,10 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 			writePRCoordinatorTool(t, w, request.Model, "view_artifact", `{"byte_offset":"invalid"}`, 2)
 			return
 		case 4, 5:
+			if rejectCanonicalLimit && request.Model == models[0] {
+				writePRCoordinatorTool(t, w, request.Model, submitResultToolName, reviewerSubmission(t, TaskResultStatusSuccess, []string{}), int64(turn))
+				return
+			}
 			if rejectRepair && request.Model == models[0] {
 				if len(request.Tools) != 1 || !slices.Equal(request.Tools[0].Function.Parameters.Required, []string{"edits"}) {
 					t.Error("a pinned candidate did not switch to edits-only repair")
@@ -300,6 +316,12 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 		needsRepair := item.WorksetBinding.Bindings["review_model"] == selectors[1]
 		if needsRepair || repairLength {
 			wantCalls, wantStatus = 4, TaskResultStatusCompletedWithGaps
+		}
+		if rejectCanonicalLimit && !needsRepair {
+			if item.Status != TaskBlocked || c.GetTaskResult(item.ID) != nil || observations[item.ID] != 2 || settlements[item.ID] != 3 {
+				t.Fatalf("canonical rejection reopened submission: status=%s candidate=%v reads=%d calls=%d", item.Status, item.ResultCandidate != nil, observations[item.ID], settlements[item.ID])
+			}
+			continue
 		}
 		if rejectRepair && !needsRepair {
 			if item.Status != TaskBlocked || item.TypedResult != nil && taskResultStatusIsSuccessful(item.TypedResult.Status) ||

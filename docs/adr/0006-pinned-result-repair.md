@@ -41,7 +41,11 @@ keep their existing submission transport unless they opt in. The hufu-pr
 v2 reviewer enables the new mode. In that mode a pinned candidate ends
 full-submission mode. Both ordinary
 admission and candidate persistence reject attempts to overwrite the pin.
-An over-cap rejected report stops instead of reopening full submission.
+A rejected report that cannot be pinned stops instead of reopening full
+submission. This applies not only above the storage cap, but also when the
+canonical schema rejects an argument for which the smaller portable schema
+produces no diagnostic. The terminal rejection retains the original failure
+for review; it does not admit a result or enable a broader repair.
 In this mode, replacement is allowed only for an exact surrounding-whitespace
 trim that fits the length limit or the status derived by the runtime from the
 pinned array. Type and enum diagnostics do not prove any replacement preserves
@@ -62,6 +66,8 @@ status-only repair, full replacement through a stale tool and through a
 scripted reviewer, retention cap and redaction failures, and append failure.
 The v2 reviewer fixture attempts to downgrade rejected enum and wrong-type
 severities; replay must authenticate the original unprepared candidate.
+A canonical-only `maxItems` rejection in the v2 reviewer must stop after the
+original submit call, before the model can drop its limitations and resubmit.
 They verify the original candidate and read receipts survive unsuccessful
 repair, and that valid edits reach the same canonical admission on immediate
 commit and replay. Run the offline contract gate for the full handoff.

@@ -204,6 +204,31 @@ func TestResultCandidateStopsRepairWhenReportExceedsPreservationLimit(t *testing
 	}
 }
 
+func TestResultCandidateStopsOnlyPinnedModeWhenInputCannotBeCaptured(t *testing.T) {
+	t.Parallel()
+	legacy := strings.Replace(candidateTestSchema, `"x-hufu-pinned-candidate-repair":true,`, "", 1)
+	for _, tc := range []struct {
+		name, schema string
+		want         RepairFailureReason
+	}{
+		{"pinned", candidateTestSchema, RepairFailureContract},
+		{"legacy", legacy, RepairFailureInvalidSchema},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, item, ctx, journal := resultCandidateFixtureWithSchema(t, tc.schema)
+			tool := &submitResultTool{coordinator: c, todoID: item.ID}
+			response, err := tool.Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: `{"status":"success",`})
+			if err != nil || !response.IsError || response.StopTurn != (tc.want == RepairFailureContract) || submissionFailureMetadata(response.Metadata) != tc.want {
+				t.Fatalf("incorrect uncapturable submission disposition: %+v, %v", response, err)
+			}
+			replayed := ReduceToTodoList(journal.events)
+			if len(replayed) != 1 || replayed[0].ResultCandidate != nil || replayed[0].TypedResult != nil || c.GetTaskResult(item.ID) != nil {
+				t.Fatal("uncapturable submission published candidate or result state")
+			}
+		})
+	}
+}
+
 func TestPinnedResultCandidateRejectsFullSubmission(t *testing.T) {
 	t.Parallel()
 	c, item, ctx, _ := resultCandidateFixture(t)
