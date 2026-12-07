@@ -124,7 +124,7 @@ func decodeSubmitResultInput(raw []byte, contract taskResultSubmissionContract) 
 		}
 		if !contract.AllowEvidence {
 			if _, ok := fields["evidence"]; ok {
-				return SubmitResultInput{}, fmt.Errorf("evidence is not a legal field for this task; report observed files in files_read")
+				return SubmitResultInput{}, contract.disallowedEvidenceError()
 			}
 		}
 		if !contract.AllowArtifacts {
@@ -179,22 +179,25 @@ func (t *submitResultTool) fullInfo() fantasy.ToolInfo {
 }
 
 func localResultSubmissionInfo(coordinator *Coordinator, todoID string) fantasy.ToolInfo {
-	info := submitResultToolInfo(localResultSubmissionContract(coordinator, todoID))
-	if coordinator != nil {
-		_, compiled, _ := coordinator.boundResultContract(todoID)
-		if compiled != nil {
-			info = projectResultSubmissionFields(info, compiled.submissionFields)
-			schema, _ := info.Parameters["structured_payload"].(map[string]any)
-			advertiseResultEvidenceKeys(schema, compiled.evidenceKeys)
-			advertiseResultWorksetPaths(schema, compiled.worksetPaths)
-			info.Parameters["structured_payload"] = providerResultIntegerStrings(schema, 0)
-			if hasResultDecisions(compiled) {
-				// A failed bound decision cannot provide a successful payload.
-				// Successful results still pass the full contract in Run/commit.
-				info.Required = []string{"status", "summary"}
-				info.Description += " For a bound-decision task that cannot settle its required decisions, submit status=blocked and summary, omitting structured_payload and any unavailable success-only fields. Success and completed_with_gaps still require the complete validated payload."
-			}
-		}
+	_, compiled, _ := coordinator.boundResultContract(todoID)
+	return modelFacingSubmitResultInfo(localResultSubmissionContract(coordinator, todoID), compiled)
+}
+
+func modelFacingSubmitResultInfo(contract taskResultSubmissionContract, compiled *CompiledResultContract) fantasy.ToolInfo {
+	info := submitResultToolInfo(contract)
+	if compiled == nil {
+		return info
+	}
+	info = projectResultSubmissionFields(info, compiled.submissionFields)
+	schema, _ := info.Parameters["structured_payload"].(map[string]any)
+	advertiseResultEvidenceKeys(schema, compiled.evidenceKeys)
+	advertiseResultWorksetPaths(schema, compiled.worksetPaths)
+	info.Parameters["structured_payload"] = providerResultIntegerStrings(schema, 0)
+	if hasResultDecisions(compiled) {
+		// A failed bound decision cannot provide a successful payload.
+		// Successful results still pass the full contract in Run/commit.
+		info.Required = []string{"status", "summary"}
+		info.Description += " For a bound-decision task that cannot settle its required decisions, submit status=blocked and summary, omitting structured_payload and any unavailable success-only fields. Success and completed_with_gaps still require the complete validated payload."
 	}
 	return info
 }
@@ -226,15 +229,20 @@ func localResultSubmissionContract(coordinator *Coordinator, todoID string) task
 		// A drifted contract still advertises the property; the submission
 		// itself is then rejected by structuredPayloadForSubmission.
 		compiled, _ := coordinator.compiledResultContract(item.ResultContract)
-		if compiled != nil {
-			contract.claimsProjection = compiled.claimsProjection
-			contract.runtimeCompletion = compiled.runtimeCompletion != ""
-		}
-		contract.RuntimeOwnedFilesRead = runtimeOwnsFilesRead(compiled)
-		contract.ResultContract = item.ResultContract.clone()
-		contract.resultPayloadSchema = coordinator.fixedCollectionSubmissionSchema(todoID, *item.ResultContract, compiled)
+		contract.bindStructuredResult(item.ResultContract, compiled, coordinator.fixedCollectionSubmissionSchema(todoID, *item.ResultContract, compiled))
 	}
 	return contract
+}
+
+func (contract *taskResultSubmissionContract) bindStructuredResult(ref *ResultContractRef, compiled *CompiledResultContract, schema map[string]any) {
+	contract.ResultContract = ref.clone()
+	contract.resultPayloadSchema = schema
+	contract.RuntimeOwnedFilesRead = runtimeOwnsFilesRead(compiled)
+	if compiled != nil {
+		contract.claimsProjection = compiled.claimsProjection
+		contract.runtimeCompletion = hasRuntimeCompletion(compiled)
+		contract.pinnedCandidateRepair = compiled.pinnedCandidateRepair
+	}
 }
 
 func submitResultToolInfo(contract taskResultSubmissionContract) fantasy.ToolInfo {

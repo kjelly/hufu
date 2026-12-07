@@ -125,6 +125,7 @@ const (
 	// EventTeamActionProposed records a worker's typed recommendation that the
 	// coordinator run one catalog action with specific arguments.
 	EventTeamActionProposed        EventType = "team_action_proposed"
+	EventProviderInvocationSettled EventType = "provider_invocation_settled"
 	EventCostPriceSnapshotResolved EventType = EventType(cost.EventPriceSnapshotResolved)
 	EventCostReservationCommitted  EventType = EventType(cost.EventReservationCommitted)
 	EventCostSettled               EventType = EventType(cost.EventSettled)
@@ -139,7 +140,7 @@ func (e EventType) String() string { return string(e) }
 // reducers intentionally ignore what they do not understand.
 func IsKnownEventType(eventType string) bool {
 	switch EventType(eventType) {
-	case EventArtifactReadCoverageObserved, EventHumanVerificationObserved, EventTaskResultPayloadReconciled:
+	case EventArtifactReadCoverageObserved, EventHumanVerificationObserved, EventTaskResultPayloadReconciled, EventProviderInvocationSettled:
 		return true
 	case EventMediaInputAdmitted, EventTaskMediaBound, EventMediaProviderAdmitted, EventToolMediaPublished, EventMediaConsumerBound, EventTaskResultCandidate, EventTaskResultCollectionCheckpointed, EventProviderQuotaCooldown, EventRunStarted, EventRunFinished, EventWrapUpPhase, EventRunCancellationRequested,
 		EventDecisionArtifactObserved, EventArtifactEvidenceObserved, EventDecisionPrimitiveStarted, EventDecisionPrimitiveSettled, EventDecisionPrimitiveReused, EventControlDecisionObserved, EventRecoveryChangeObserved,

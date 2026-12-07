@@ -9,8 +9,10 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"charm.land/fantasy"
 	"charm.land/fantasy/schema"
@@ -22,13 +24,14 @@ import (
 )
 
 type costAdmissionLanguageModel struct {
-	calls int
-	usage fantasy.Usage
+	calls  int
+	usage  fantasy.Usage
+	finish fantasy.FinishReason
 }
 
 func (m *costAdmissionLanguageModel) Generate(context.Context, fantasy.Call) (*fantasy.Response, error) {
 	m.calls++
-	return &fantasy.Response{Usage: m.usage}, nil
+	return &fantasy.Response{Usage: m.usage, FinishReason: m.finish}, nil
 }
 
 func (*costAdmissionLanguageModel) Stream(context.Context, fantasy.Call) (fantasy.StreamResponse, error) {
@@ -158,6 +161,16 @@ func TestContextWindowManagerUnboundZeroRetainsRegistryCompatibility(t *testing.
 }
 
 func TestProviderCostReservationAndSettlementSurroundTransport(t *testing.T) {
+	t.Run("diagnostics available", func(t *testing.T) {
+		testProviderCostReservationAndSettlement(t, false)
+	})
+	t.Run("diagnostic commit stalls", func(t *testing.T) {
+		testProviderCostReservationAndSettlement(t, true)
+	})
+}
+
+func testProviderCostReservationAndSettlement(t *testing.T, stallObservation bool) {
+	t.Helper()
 	manager := newProviderAdmissionCostManager(t, "ollama/gpt", cost.UnknownPriceDeny)
 	store, err := NewEventStore(t.TempDir(), "run-provider-cost", "session-provider-cost")
 	if err != nil {
@@ -175,13 +188,51 @@ func TestProviderCostReservationAndSettlementSurroundTransport(t *testing.T) {
 		providerManager: providerManager, eventStore: store, executionRunID: "run-provider-cost", costManager: manager,
 	}
 	bound := providerAdmissionTestContext(t, "ollama/gpt")
-	inner := &costAdmissionLanguageModel{usage: fantasy.Usage{InputTokens: 17, OutputTokens: 3, TotalTokens: 20}}
+	inner := &costAdmissionLanguageModel{
+		usage:  fantasy.Usage{InputTokens: 17, OutputTokens: 3, TotalTokens: 20, ReasoningTokens: 2},
+		finish: fantasy.FinishReasonLength,
+	}
 	wrapped := agent.NewAdmittedLanguageModelWithContext("ollama/gpt", inner, c.providerAdmission(), bound)
 	ctx := withInvocationMetadata(t.Context(), InvocationMetadata{
 		RunID: "stale-run", TaskID: "task-1", Attempt: 2, AgentName: "worker", AgentRole: "reviewer", Purpose: "task_execution",
 	})
-	if _, err := wrapped.Generate(ctx, fantasy.Call{Prompt: fantasy.Prompt{fantasy.NewUserMessage("review")}, MaxOutputTokens: new(int64(32))}); err != nil {
-		t.Fatal(err)
+	call := fantasy.Call{Prompt: fantasy.Prompt{fantasy.NewUserMessage("review")}, MaxOutputTokens: new(int64(32))}
+	var callErr error
+	if stallObservation {
+		entered, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		unblock := sync.OnceFunc(func() { close(release) })
+		original := store.commitHook
+		store.commitHook = func() error {
+			if store.cachedEvents[len(store.cachedEvents)-1].Type == string(EventProviderInvocationSettled) {
+				close(entered)
+				<-release
+			}
+			return original()
+		}
+		go func() {
+			defer close(done)
+			_, callErr = wrapped.Generate(ctx, call)
+		}()
+		t.Cleanup(func() {
+			unblock()
+			<-done
+		})
+		select {
+		case <-entered:
+		case <-time.After(10 * time.Second):
+			t.Fatal("provider invocation did not reach the diagnostic commit")
+		}
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("diagnostic commit held the completed provider invocation")
+		}
+		unblock()
+	} else {
+		_, callErr = wrapped.Generate(ctx, call)
+	}
+	if callErr != nil {
+		t.Fatal(callErr)
 	}
 	if inner.calls != 1 {
 		t.Fatalf("provider calls = %d, want one", inner.calls)
@@ -190,7 +241,7 @@ func TestProviderCostReservationAndSettlementSurroundTransport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantTypes := []EventType{EventModelProfileResolved, EventCostPriceSnapshotResolved, EventCostReservationCommitted, EventCostSettled}
+	wantTypes := []EventType{EventModelProfileResolved, EventCostPriceSnapshotResolved, EventCostReservationCommitted, EventCostSettled, EventProviderInvocationSettled}
 	if len(events) != len(wantTypes) {
 		t.Fatalf("events = %#v", eventTypes(events))
 	}
@@ -206,6 +257,12 @@ func TestProviderCostReservationAndSettlementSurroundTransport(t *testing.T) {
 	reservation := decoded.Reservation
 	if reservation.RunID != "run-provider-cost" || reservation.TaskID != "task-1" || reservation.OccurrenceAttempt != 2 || reservation.Agent != "worker" || reservation.Role != "reviewer" || reservation.Purpose != cost.PurposeWorker || reservation.ReservedOutputTokens != 32 {
 		t.Fatalf("reservation identity = %#v", reservation)
+	}
+	observation, err := decodeProviderInvocationSettlement(events[4])
+	if err != nil || observation.FinishReason != fantasy.FinishReasonLength || observation.Usage == nil ||
+		observation.Usage.InputTokens != 17 || observation.Usage.OutputTokens != 3 || observation.Usage.ReasoningTokens != 2 ||
+		observation.InvocationID != reservation.ProviderInvocationID {
+		t.Fatalf("provider observation = %#v, %v", observation, err)
 	}
 	settled, err := cost.DecodeEvent(events[3].Type, events[3].Payload)
 	if err != nil {

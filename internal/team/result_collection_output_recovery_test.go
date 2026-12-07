@@ -108,8 +108,10 @@ func TestResultCollectionRecoversOutputExhaustionWithoutWorkerReplay(t *testing.
 		restartAfter   string
 		cancelInFlight bool
 		workflow       bool
+		unclosedFence  bool
 	}{
 		{name: "provider finish reason", outputTokens: limit},
+		{name: "complete object without closing fence", outputTokens: limit, unclosedFence: true},
 		{name: "sealed response after ordinary restart", outputTokens: limit, resumeTurn: true},
 		{name: "restart after grant", outputTokens: limit, restartAfter: "grant"},
 		{name: "restart after sealed correction", outputTokens: limit, restartAfter: "returned"},
@@ -139,6 +141,9 @@ func TestResultCollectionRecoversOutputExhaustionWithoutWorkerReplay(t *testing.
 				body, finish, wantLimit := complete, "stop", increased
 				if !tc.legacy && !tc.resumeTurn && call <= 2 {
 					body, finish, wantLimit = partial, "length", limit
+					if tc.unclosedFence {
+						body = "```json\n" + complete
+					}
 				} else if tc.failRepair {
 					body, finish = partial, "length"
 				}

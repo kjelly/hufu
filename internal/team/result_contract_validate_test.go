@@ -512,12 +512,12 @@ func TestResultProtocolInstructionsIncludeResultContract(t *testing.T) {
 	compiled, ref := compiledReviewContract(t, true)
 	c := &Coordinator{session: &TeamSession{ResultContracts: map[string]*CompiledResultContract{compiled.ID: compiled}}}
 	task := TaskDef{Agent: "worker", Execution: ExecutionContract{RequiresResult: true}, ResultContract: &ref}
-	got := c.resultProtocolInstructions(task, map[string]bool{"submit_result": true})
+	got := c.resultProtocolInstructions("", task, map[string]bool{"submit_result": true})
 	if !strings.Contains(got, "## Result Contract") {
 		t.Fatalf("instructions lack the result contract section: %q", got)
 	}
 	task.Execution.RequiresResult = false
-	if got := c.resultProtocolInstructions(task, map[string]bool{"submit_result": true}); got != "" {
+	if got := c.resultProtocolInstructions("", task, map[string]bool{"submit_result": true}); got != "" {
 		t.Fatalf("a task without a result protocol got instructions: %q", got)
 	}
 }

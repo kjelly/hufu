@@ -109,9 +109,10 @@ type ExecutionContract struct {
 	// unrepaired omission fails through the normal retry policy. External
 	// provider proposals are additionally held to their observed workspace
 	// delta (see ExternalResultCanonicalizer).
-	RequiresGroundedResult bool  `json:"requires_grounded_result,omitempty" yaml:"requires-grounded-result,omitempty"`
-	AllowsReplay           *bool `json:"allows_replay,omitempty" yaml:"allows-replay,omitempty"`
-	ForbidArtifacts        bool  `json:"forbid_artifacts,omitempty" yaml:"forbid-artifacts,omitempty"`
+	RequiresGroundedResult   bool  `json:"requires_grounded_result,omitempty" yaml:"requires-grounded-result,omitempty"`
+	SubmitAfterRequiredReads bool  `json:"submit_after_required_reads,omitzero" yaml:"submit-after-required-reads,omitempty"`
+	AllowsReplay             *bool `json:"allows_replay,omitempty" yaml:"allows-replay,omitempty"`
+	ForbidArtifacts          bool  `json:"forbid_artifacts,omitempty" yaml:"forbid-artifacts,omitempty"`
 	// RequiresEvidence requires completed evidence_from results to be delivered
 	// in full, unchanged, to the worker and sealed in its context manifest.
 	// Missing delivery cannot be accepted as success or terminal TaskDone.
@@ -343,6 +344,14 @@ func DefaultExecutionContract(c ExecutionContract) ExecutionContract {
 	return c
 }
 
+func requiredReadHandoffFindings(task TaskDef, c ExecutionContract) []ContractFinding {
+	if c.SubmitAfterRequiredReads && (!c.RequiresResult || task.Action != nil || task.Sidecar || task.PlanFirst || len(c.Steps) > 0 || len(c.ToolSequence) > 0 || len(task.ExecutionTopology) > 1) {
+		return []ContractFinding{{Severity: FindingSeverityError, Code: "invalid_required_read_handoff",
+			Field: "execution.submit_after_required_reads", Message: "submit-after-required-reads requires an inline worker with tool result submission and no fixed execution steps"}}
+	}
+	return nil
+}
+
 // ValidateExecutionContract validates the execution contract for a task.
 // It is a pure function that returns an error if the execution contract is invalid.
 // It DOES NOT read task.Goal, task.Constraints, or any descriptive text.
@@ -376,6 +385,7 @@ func ValidateExecutionContractFull(task TaskDef, lintMode string) ContractPrefli
 	mode := agent.NormalizeVerifierLintMode(lintMode)
 	c := DefaultExecutionContract(task.Execution)
 	var findings []ContractFinding
+	findings = append(findings, requiredReadHandoffFindings(task, c)...)
 	if _, err := evidenceSourceLimit(c); err != nil {
 		findings = append(findings, ContractFinding{
 			Severity: FindingSeverityError, Code: "invalid_evidence_source_limit",

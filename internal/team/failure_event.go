@@ -279,19 +279,33 @@ func (c *Coordinator) failureEventForItem(item *TodoItem, class TaskFailureClass
 		event.Hint = "Result collection stopped after the work returned: " + diagnostic
 		return RedactedFailureEvent(event)
 	}
-	if diagnostic, ok := protocolRepairValidationDiagnostic(item.ExecutionReceipt); class == FailureProtocol && ok {
-		// A rejected final submission is the current failure. An earlier
-		// recoverable read/verification error remains in its receipt, but must
-		// not replace the protocol rejection in operator or recovery evidence.
-		event.Phase = "protocol"
-		event.Command = submitResultToolName
-		event.WorkDir = ""
-		event.Shell = ""
-		event.ExitCode = nil
-		event.Stderr = diagnostic
-		event.FailureType = "validation"
-		event.Hint = "Correct submit_result using the recorded validation rejection: " + diagnostic
-		return RedactedFailureEvent(event)
+	if class == FailureProtocol {
+		receiptID, diagnostic := stoppingSubmissionEvidence(item.ExecutionReceipt)
+		schemaDiagnostic, schemaRejected := protocolRepairValidationDiagnostic(item.ExecutionReceipt)
+		if receiptID != "" || schemaRejected {
+			// Earlier failures remain in their receipts. Project the rejection
+			// that actually ended the submission or its result-only repair.
+			event.Phase = "protocol"
+			event.FailureType = string(item.ExecutionReceipt.RepairProvenance.FailureReason)
+			event.Command = submitResultToolName
+			event.WorkDir, event.Shell = "", ""
+			event.ExitCode = nil
+			event.Stderr = diagnostic
+			if schemaRejected {
+				event.FailureType = "validation"
+				event.Stderr = schemaDiagnostic
+				event.Hint = "Correct submit_result using the recorded validation rejection: " + schemaDiagnostic
+			}
+			stopping := item.ExecutionReceipt.RepairProvenance.StoppingSubmission
+			if receiptID != "" && stopping.ReceiptID == receiptID && stopping.ExitCode != 0 {
+				event.FailedStepID, event.ReceiptID = stopping.StepID, stopping.ReceiptID
+				event.ExitCode = new(stopping.ExitCode)
+				if stopping.Stderr != "" {
+					event.Stderr = stopping.Stderr
+				}
+			}
+			return RedactedFailureEvent(event)
+		}
 	}
 	if event.Command == "" && c != nil {
 		event.Command = c.GetCurrentTool()

@@ -168,6 +168,7 @@ func applyCLIGenerationOverridesToAgents(session *team.TeamSession, overrides Mo
 		}
 		if overrides.ReasoningEffort != "" {
 			def.Generation.ReasoningEffort = overrides.ReasoningEffort
+			def.ReasoningEffortByModel = nil
 		}
 		if def.ProviderURL == "" && session.Config.ProviderURL != "" {
 			def.ProviderURL = session.Config.ProviderURL

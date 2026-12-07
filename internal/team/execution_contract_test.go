@@ -651,6 +651,7 @@ func TestExecutionContract_SpecFieldsOnly(t *testing.T) {
 		"Kind":                       true,
 		"RequiresResult":             true,
 		"RequiresGroundedResult":     true,
+		"SubmitAfterRequiredReads":   true,
 		"RequiresVerification":       true,
 		"AllowsReplay":               true,
 		"ToolSequence":               true,

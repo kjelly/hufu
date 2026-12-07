@@ -82,11 +82,12 @@ type ContextWindowRequest struct {
 	// ProtectedMessages are runtime-required messages appended for this
 	// request. They are removed before compaction and reattached verbatim after
 	// the compacted history, preserving recovery and step-budget directives.
-	ProtectedMessages    []fantasy.Message
-	ReservedOutputTokens int
-	SafetyMarginTokens   int
-	Window               int
-	StepNumber           int
+	ProtectedMessages      []fantasy.Message
+	PreserveFittingRequest bool
+	ReservedOutputTokens   int
+	SafetyMarginTokens     int
+	Window                 int
+	StepNumber             int
 }
 
 // ContextWindowCandidate is a verified transient message projection that still
@@ -264,7 +265,8 @@ func (m *ContextWindowManager) Admit(ctx context.Context, request ContextWindowR
 			},
 			&ContextWindowMetadataUnavailableError{ModelID: request.ModelID}
 	}
-	projected, err := projectHistoryToolPairs(request.Messages)
+	rawMessages := request.Messages
+	projected, err := projectHistoryToolPairs(rawMessages)
 	if err != nil {
 		return ContextWindowAdmission{Decision: ContextWindowCannotFit, RejectionReason: contextWindowReasonInvalidPairing}, fmt.Errorf("context window request has invalid tool-call/result pairing: %w", err)
 	}
@@ -307,7 +309,7 @@ func (m *ContextWindowManager) Admit(ctx context.Context, request ContextWindowR
 	if highWater <= 0 {
 		highWater = budget.Available
 	}
-	if requestTokens <= highWater {
+	if requestTokens <= highWater || (request.PreserveFittingRequest && requestTokens <= budget.Available) {
 		admission.Decision = ContextWindowNoop
 		admission.Messages = request.effectiveMessages()
 		return admission, nil
@@ -317,6 +319,9 @@ func (m *ContextWindowManager) Admit(ctx context.Context, request ContextWindowR
 	// stream. Remove that one current message before handing history to the
 	// compactor; otherwise prompt-only overflow can invoke compaction and the
 	// compactor can summarize the request that must remain verbatim.
+	if request.PreserveFittingRequest {
+		request.Messages, request.ProtectedMessages = detachProtectedToolParts(rawMessages, projected, request.ProtectedMessages)
+	}
 	prior, fixed, currentPrompt, protected := splitRequestForCompaction(request)
 	candidateHistory := prior
 	compacted := false
@@ -442,6 +447,74 @@ func (m *ContextWindowManager) countRequest(ctx context.Context, request Context
 		return 0, err
 	}
 	return messageTokens + toolTokens, nil
+}
+
+// Match against the original SDK parts and retain the corresponding projected
+// IDs. A parallel tool turn can contain both required and compactable results.
+type historyPartPosition struct{ message, part int }
+
+type historyExchange struct{ call, result historyPartPosition }
+
+func historyToolExchanges(messages []fantasy.Message) []historyExchange {
+	var exchanges []historyExchange
+	pending := make(map[string]int)
+	for i, message := range messages {
+		for j, part := range message.Content {
+			position := historyPartPosition{i, j}
+			if call, ok := fantasy.AsMessagePart[fantasy.ToolCallPart](part); ok {
+				pending[call.ToolCallID] = len(exchanges)
+				exchanges = append(exchanges, historyExchange{position, historyPartPosition{-1, -1}})
+			}
+			if result, ok := fantasy.AsMessagePart[fantasy.ToolResultPart](part); ok {
+				if idx, found := pending[result.ToolCallID]; found {
+					exchanges[idx].result = position
+					delete(pending, result.ToolCallID)
+				}
+			}
+		}
+	}
+	return exchanges
+}
+
+func (pos historyPartPosition) get(messages []fantasy.Message) fantasy.MessagePart {
+	return messages[pos.message].Content[pos.part]
+}
+
+func detachProtectedToolParts(raw, projected, required []fantasy.Message) ([]fantasy.Message, []fantasy.Message) {
+	protected := cloneMessages(required)
+	all := historyToolExchanges(raw)
+	selected := make(map[historyPartPosition]bool)
+	for _, want := range historyToolExchanges(required) {
+		if want.result.message < 0 {
+			continue
+		}
+		for _, have := range all {
+			if have.result.message < 0 || selected[have.call] || !reflect.DeepEqual(have.call.get(raw), want.call.get(required)) || !reflect.DeepEqual(have.result.get(raw), want.result.get(required)) {
+				continue
+			}
+			for _, pair := range [][2]historyPartPosition{{want.call, have.call}, {want.result, have.result}} {
+				dst, src := pair[0], pair[1]
+				protected[dst.message].Content = slices.Clone(protected[dst.message].Content)
+				protected[dst.message].Content[dst.part] = src.get(projected)
+				selected[src] = true
+			}
+			break
+		}
+	}
+	var history []fantasy.Message
+	for i, message := range projected {
+		var retained []fantasy.MessagePart
+		for j, part := range message.Content {
+			if !selected[historyPartPosition{i, j}] {
+				retained = append(retained, part)
+			}
+		}
+		if len(retained) > 0 {
+			message.Content = retained
+			history = append(history, message)
+		}
+	}
+	return history, protected
 }
 
 func splitRequestForCompaction(request ContextWindowRequest) (prior, fixed []fantasy.Message, currentPrompt string, protected []fantasy.Message) {

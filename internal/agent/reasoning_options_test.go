@@ -21,6 +21,43 @@ type namedLanguageModel struct {
 
 func (m namedLanguageModel) Provider() string { return m.name }
 
+func TestReasoningEffortByModel(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		settings map[string]string
+		invalid  bool
+	}{
+		{name: "qualified", settings: map[string]string{"local/vendor/model:tag": "none"}},
+		{name: "bare", settings: map[string]string{"model": "none"}, invalid: true},
+		{name: "invalid effort", settings: map[string]string{"ollama/model": "disabled"}, invalid: true},
+		{name: "duplicate alias", settings: map[string]string{"ollama/model": "low", "local/model": "none"}, invalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			settings, err := NormalizeReasoningEffortByModel(tc.settings)
+			if (err != nil) != tc.invalid {
+				t.Fatalf("normalization error = %v", err)
+			}
+			if tc.invalid {
+				return
+			}
+			worker := AgentDef{Generation: GenerationParams{ReasoningEffort: "low"}, ReasoningEffortByModel: settings}
+			if actual := worker.ReasoningEffortForModel("local", "vendor/model:tag", "high"); actual != "none" {
+				t.Errorf("matching worker effort = %q, want none", actual)
+			}
+			other := AgentDef{Generation: GenerationParams{ReasoningEffort: "medium"}}
+			if actual := other.ReasoningEffortForModel("ollama", "vendor/model:tag", "high"); actual != "medium" {
+				t.Errorf("other worker effort = %q, want medium", actual)
+			}
+			if actual := worker.ReasoningEffortForModel("custom", "vendor/model:tag", "high"); actual != "low" {
+				t.Errorf("different backend effort = %q, want low", actual)
+			}
+			if actual := (&AgentDef{}).ReasoningEffortForModel("ollama", "vendor/model:tag", "high"); actual != "high" {
+				t.Errorf("fallback effort = %q, want high", actual)
+			}
+		})
+	}
+}
+
 func TestReasoningEffortProviderOptionsKeysByProviderName(t *testing.T) {
 	cases := []struct {
 		name  string

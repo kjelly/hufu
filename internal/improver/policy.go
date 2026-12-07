@@ -47,7 +47,8 @@ var agentFields = map[string]policyFieldClass{
 	"Shell": fixedPolicy, "MCPTools": fixedPolicy, "Requirements": fixedPolicy, "ProviderURL": fixedPolicy,
 	"SideEffect": fixedPolicy, "Recovery": fixedPolicy, "ReconcileTool": fixedPolicy, "ToolRecovery": fixedPolicy,
 	"MemoryID": fixedPolicy, "Memory": fixedPolicy, "Generation": fixedPolicy, "ExtraModels": fixedPolicy,
-	"SubagentProvider": fixedPolicy, "ResultContract": fixedPolicy, "WorkerWorkspace": fixedPolicy, "ExecutionRoute": fixedPolicy, "ResultTransport": fixedPolicy,
+	"ReasoningEffortByModel": fixedPolicy,
+	"SubagentProvider":       fixedPolicy, "ResultContract": fixedPolicy, "WorkerWorkspace": fixedPolicy, "ExecutionRoute": fixedPolicy, "ResultTransport": fixedPolicy,
 }
 
 func checkClassifiedFields(typ reflect.Type, classes map[string]policyFieldClass) error {

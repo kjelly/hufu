@@ -51,6 +51,9 @@ type publicationSource struct {
 			Publication *publication `json:"publication"`
 		} `json:"runtime_outputs"`
 		Payload struct {
+			Contract struct {
+				ID string `json:"id"`
+			} `json:"contract"`
 			Value reviewReport `json:"value"`
 		} `json:"structured_payload"`
 	} `json:"typed_result"`
@@ -129,9 +132,11 @@ func verifiedReviewReports(pr target, sources []publicationSource) (prScope, []r
 		if source.ContractID != "analyze-pr" {
 			continue
 		}
-		report := source.Result.Payload.Value
+		payload := source.Result.Payload
+		report := payload.Value
+		delivered := report.Status == "delivered" || (payload.Contract.ID == "schemas/pr-report-v2.json" && report.Status == "")
 		if !source.VerifiedResult || source.Workset == nil || source.Workset.ID == "" ||
-			(worksetID != "" && source.Workset.ID != worksetID) || report.Status != "delivered" || strings.TrimSpace(report.Report) == "" ||
+			(worksetID != "" && source.Workset.ID != worksetID) || !delivered || strings.TrimSpace(report.Report) == "" ||
 			report.Scope.RequestedHash != scope.RequestedHash || report.Scope.ReviewModelsHash != scope.ReviewModelsHash ||
 			report.Scope.PublishHash != scope.PublishHash || report.Scope.RequestedLanguageHash != scope.RequestedLanguageHash ||
 			report.Scope.ResponseLanguage != scope.ResponseLanguage || report.Scope.EvidenceParts != scope.EvidenceParts ||
@@ -325,12 +330,22 @@ func findPublication(ctx context.Context, workspace string, destination publicat
 	if err != nil {
 		return githubPublication{}, fmt.Errorf("look up the existing GitHub review publication: %w", err)
 	}
-	if len(bytes.TrimSpace(raw)) == 0 {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 {
 		return githubPublication{}, nil
 	}
 	var existing githubPublication
-	if err := json.Unmarshal(raw, &existing); err != nil || existing.ID <= 0 || (destination.Kind == "issue" && existing.Number <= 0) {
-		return githubPublication{}, fmt.Errorf("GitHub returned an invalid or ambiguous existing review publication")
+	matches := 0
+	for _, line := range bytes.Split(raw, []byte{'\n'}) {
+		var match githubPublication
+		if err := json.Unmarshal(line, &match); err != nil || match.ID <= 0 || (destination.Kind == "issue" && match.Number <= 0) {
+			return githubPublication{}, fmt.Errorf("GitHub returned an invalid existing review publication")
+		}
+		existing = match
+		matches++
+	}
+	if matches > 1 {
+		return githubPublication{}, fmt.Errorf("multiple existing GitHub review publications match this PR and CLI account; keep one matching publication before retrying")
 	}
 	return existing, nil
 }
