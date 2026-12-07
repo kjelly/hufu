@@ -166,8 +166,8 @@ mise exec -- go run ./scripts/testlayers -list > work/test-inventory.json
 
 The four short package scopes cover `cmd/hufu`, `internal/team`,
 `internal/improver`, and all other packages. `ci-success` requires every short
-and integration partition, as well as lint, vet, build, docs, cgo-free, eval-core
-and contracts.
+and integration partition, as well as `lint`, `checks` (`docs`, `vet`, `build`,
+`eval-core`), and `cgo-free`.
 Race is preserved across both layers. CGO-free still executes the original
 full release acceptance suite; compile-only checks do not replace it.
 

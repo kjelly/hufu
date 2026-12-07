@@ -57,7 +57,7 @@ func run(layer, scope string, list bool, extra []string, shard testShard) error 
 		!slices.Contains([]string{"all", "cli", "team", "improver", "other"}, scope) {
 		return fmt.Errorf("invalid layer %q or scope %q", layer, scope)
 	}
-	inventory, err := discoverCommand(exec.Command("go", "list", "-json", "./...", "./.agent-teams/hufu-dev/diagnostic-pilot/...", "./.agent-teams/hufu-pr/evidence", "./.agent-teams/web-research/tests", "./.agent-teams/taiex-forecast/tests"), os.Stderr)
+	inventory, err := discoverCommand(exec.Command("go", "list", "-json", "./...", "./.agent-teams/hufu-code-review/reviewgate", "./.agent-teams/hufu-code-review/reviewprep", "./.agent-teams/hufu-code-review/reports/review-scope", "./.agent-teams/hufu-dev/diagnostic-pilot/...", "./.agent-teams/hufu-dev/review-repair", "./.agent-teams/hufu-pr/evidence", "./.agent-teams/web-research/tests", "./.agent-teams/taiex-forecast/tests"), os.Stderr)
 	if err != nil {
 		return err
 	}
