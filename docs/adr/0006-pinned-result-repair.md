@@ -57,7 +57,8 @@ changed by persistence redaction is rejected before a successor is written.
 Current commit and resumed commit consume the prepared artifact's arguments.
 Historical accepted results are not retroactively rewritten. A genuinely
 overlength claim remains blocked for review rather than being shortened at
-the cost of its meaning.
+the cost of its meaning. Because no edit can fit such a value, result-only
+repair stops with `candidate_requires_review` before requesting a model turn.
 
 ## Confirmation
 
