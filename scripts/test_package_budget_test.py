@@ -19,44 +19,57 @@ class PackageBudgetTests(unittest.TestCase):
         # Guard the effective CI wiring as well as the standalone reporter.
         workflow = (SCRIPT.parents[1] / '.github/workflows/ci.yml').read_text()
         test_job = workflow.split('\n  test:\n', 1)[1].split('\n  integration:\n', 1)[0]
-        integration = workflow.split('\n  integration:\n', 1)[1].split('\n  build:\n', 1)[0]
-        vet_job = workflow.split('\n  vet:\n', 1)[1].split('\n  test:\n', 1)[0]
-        self.assertIn('run: mise exec -- go mod tidy -diff', vet_job)
-        self.assertNotIn('|| true', vet_job)
-        self.assertNotIn('Only the known x/sys', vet_job)
+        integration = workflow.split('\n  integration:\n', 1)[1].split('\n  cgo-free:\n', 1)[0]
+        checks_job = workflow.split('\n  checks:\n', 1)[1].split('\n  test:\n', 1)[0]
+        self.assertIn('run: go mod tidy -diff', checks_job)
+        self.assertIn('go vet -p 2 ', checks_job)
+        self.assertIn('timeout-minutes: 5', checks_job)
+        self.assertIn("if: always() && steps.setup-go.outcome == 'success'", checks_job)
+        self.assertNotIn('|| true', checks_job)
+        self.assertNotIn('Only the known x/sys', checks_job)
         self.assertIn('scope: team\n            package-timeout: 30m\n            job-timeout: 40', test_job)
         self.assertIn('scope: improver\n            package-timeout: 30m\n            job-timeout: 40', test_job)
         self.assertEqual(test_job.count('package-timeout: 20m'), 2)
         self.assertIn('timeout-minutes: ${{ matrix.job-timeout }}', test_job)
+        # Three hash shards plus the bounded-parts lifecycle that owns one runner.
         self.assertEqual(test_job.count('scope: team\n'), 3)
         self.assertEqual(test_job.count('shard-count: 3'), 3)
+        self.assertEqual(test_job.count('package-timeout: 30m\n            job-timeout: 40'), 5)
         for index in range(3):
             self.assertIn(f'partition: team-{index}\n            shard-index: {index}\n            shard-count: 3', test_job)
+        self.assertIn('partition: team-bounded-parts\n            shard-index: 0\n            shard-count: 1', test_job)
+        self.assertIn('BOUNDED_PARTS_CASE: TestHufuPRReviewsBoundedPartsForEveryModel', test_job)
         self.assertIn('TEST_SHARD_INDEX: ${{ matrix.shard-index }}', test_job)
         self.assertIn('TEST_SHARD_COUNT: ${{ matrix.shard-count }}', test_job)
         self.assertIn('name: short-${{ matrix.partition }}', test_job)
         self.assertIn('.cache/go-race-${{ matrix.partition }}', test_job)
-        self.assertIn('-shard-count "$TEST_SHARD_COUNT" -list > work/ci-tests/shard-inventory.json', test_job)
-        self.assertIn('-layer short -scope "$TEST_SCOPE" -shard-index "$TEST_SHARD_INDEX" -shard-count "$TEST_SHARD_COUNT" -- -race -json -timeout "$PACKAGE_TIMEOUT"', test_job)
-        self.assertIn('shard-index: [0, 1, 2, review-scale]', integration)
+        self.assertIn('-shard-count "$TEST_SHARD_COUNT" -list', test_job)
+        self.assertIn('.short -= [$test]', test_job)
+        # The owning partition runs exactly the lifecycle; every other one skips it.
+        self.assertIn('if [[ "$TEST_SCOPE" == team-bounded-parts ]]', test_job)
+        self.assertIn('go test -p 2 -count=1 -race -json -short -timeout "$PACKAGE_TIMEOUT" -run "$selector" ./internal/team', test_job)
+        self.assertIn('events("run") == 1 and events("pass") == 1 and events("fail") == 0', test_job)
+        self.assertIn('-layer short -scope "$TEST_SCOPE" -shard-index "$TEST_SHARD_INDEX" -shard-count "$TEST_SHARD_COUNT" -- -race -json -timeout "$PACKAGE_TIMEOUT" -skip "$selector"', test_job)
+        self.assertIn("all(.[]; .Package != $package or .Test != $test)", test_job)
+        self.assertIn('shard-index: [0, 1, 2]', integration)
+        self.assertNotIn('review-scale', integration)
         self.assertIn('TEST_SHARD_INDEX: ${{ matrix.shard-index }}', integration)
         self.assertIn('TEST_SHARD_COUNT: "3"', integration)
-        self.assertIn("matrix.shard-index == 'review-scale' && '45m' || '30m'", integration)
-        self.assertIn("matrix.shard-index == 'review-scale' && 60 || 40", integration)
+        self.assertIn('PACKAGE_TIMEOUT: 30m', integration)
+        self.assertIn('timeout-minutes: 40', integration)
         self.assertIn('name: integration-${{ matrix.shard-index }}', integration)
         self.assertIn('.cache/go-race-integration-${{ matrix.shard-index }}', integration)
         self.assertIn('-shard-count "$TEST_SHARD_COUNT" -list > work/ci-tests/shard-inventory.json', integration)
-        self.assertIn('REVIEW_CASE: TestHufuCodeReviewCompletesReportFromAcceptedInventory/accepted_report_over_a_single_evidence_inventory', integration)
-        self.assertIn('go test -p 2 -count=1 -race -json -timeout "$PACKAGE_TIMEOUT" -run "$case_filter" ./internal/team', integration)
-        self.assertIn('-layer integration -shard-index "$TEST_SHARD_INDEX" -shard-count "$TEST_SHARD_COUNT" -- -race -json -timeout "$PACKAGE_TIMEOUT" -skip "$case_filter"', integration)
-        self.assertIn('events($test; "run") == $expected and events($test; "pass") == $expected', integration)
+        self.assertIn('-layer integration -shard-index "$TEST_SHARD_INDEX" -shard-count "$TEST_SHARD_COUNT" -- -race -json -timeout "$PACKAGE_TIMEOUT"', integration)
         for job in [test_job, integration]:
             self.assertIn('if: always()\n        env:\n          GO_CACHE_HIT:', job)
             self.assertIn('scripts/test-package-budget.py --timeout "$PACKAGE_TIMEOUT"', job)
             self.assertIn('path: work/ci-tests/', job)
-        cgo_free = workflow.split('\n  cgo-free:\n', 1)[1].split('\n  eval-core:\n', 1)[0]
-        self.assertIn('CGO_ENABLED=0 go test -timeout 30m ./... ./.agent-teams/hufu-dev/diagnostic-pilot/...', cgo_free)
-        self.assertIn('needs: [lint, vet, test, integration, build, cgo-free, docs, eval-core, contracts]', workflow)
+        cgo_free = workflow.split('\n  cgo-free:\n', 1)[1].split('\n  ci-success:\n', 1)[0]
+        self.assertIn('shard-index: [0, 1]', cgo_free)
+        self.assertIn('.cache/go-cgo-free-${{ matrix.shard-index }}', cgo_free)
+        self.assertIn('CGO_ENABLED=0 go run ./scripts/testlayers -layer full -shard-index ${{ matrix.shard-index }} -shard-count 2 -- -timeout 20m', cgo_free)
+        self.assertIn('needs: [lint, checks, test, integration, cgo-free]', workflow)
 
     def test_package_elapsed_not_sum_of_test_or_command_elapsed(self):
         events = [

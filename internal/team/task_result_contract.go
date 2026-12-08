@@ -3,6 +3,7 @@ package team
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"sort"
@@ -24,6 +25,7 @@ type taskResultSubmissionContract struct {
 	SubmissionTaskResultAssertions []TaskResultAssertion
 	FilesReadMinItems              int
 	RuntimeOwnedFilesRead          bool
+	pinnedCandidateRepair          bool
 	AllowEvidence                  bool
 	AllowArtifacts                 bool
 	InvariantVerification          InvariantVerificationMode
@@ -147,9 +149,16 @@ func (contract taskResultSubmissionContract) validateWorkerClaims(result *TaskRe
 		}
 	}
 	if !contract.AllowEvidence && len(result.Evidence) > 0 {
-		return fmt.Errorf("evidence is not a legal field for this task; report observed files in files_read")
+		return contract.disallowedEvidenceError()
 	}
 	return nil
+}
+
+func (contract taskResultSubmissionContract) disallowedEvidenceError() error {
+	if contract.RuntimeOwnedFilesRead {
+		return errors.New("omit top-level evidence; the runtime supplies files_read from observed reads")
+	}
+	return errors.New("omit top-level evidence; report observed files in files_read")
 }
 
 // validateFinalizableResult evaluates assertions against the canonical result
@@ -167,6 +176,54 @@ func (contract taskResultSubmissionContract) validateFinalizableResult(result *T
 		return fmt.Errorf("task_result_assert admission failed: %s", strings.Join(failures, "; "))
 	}
 	return nil
+}
+
+// Only declared representation checks qualify as format repair: duplicate
+// findings/invariants, or a successful status label derived from payload items.
+// Other assertion failures remain contract failures.
+// Never retry admission that may already have materialized artifact declarations.
+func submissionProjectionFormatFailure(contract taskResultSubmissionContract, result *TaskResult) bool {
+	if result == nil || len(result.Artifacts) != 0 {
+		return false
+	}
+	document, err := canonicalTaskResultDocument(result)
+	if err != nil {
+		return false
+	}
+	found := false
+	for _, assertion := range contract.SubmissionTaskResultAssertions {
+		if len(evaluateTaskResultAssertions(document, []TaskResultAssertion{assertion})) == 0 {
+			continue
+		}
+		if !repairableSubmissionRepresentation(assertion) {
+			return false
+		}
+		if contract.pinnedCandidateRepair && assertion.Op == "equals_by_items" {
+			source, err := resolveJSONPointer(document, taskResultAssertionReferencePointer(assertion))
+			items, ok := source.([]any)
+			if err != nil || !ok || len(items) > maxTaskResultAssertionItems {
+				return false
+			}
+		}
+		found = true
+	}
+	return found
+}
+
+func repairableSubmissionRepresentation(assertion TaskResultAssertion) bool {
+	if taskResultAssertionRootField(taskResultAssertionReferencePointer(assertion)) != "structured_payload" {
+		return false
+	}
+	switch assertion.Op {
+	case "equals_projection":
+		return assertion.Pointer == "/findings" || assertion.Pointer == "/invariant_verification/assessments"
+	case "equals_by_items":
+		projection, err := decodeTaskResultItemsProjection(assertion.Value)
+		return err == nil && assertion.Pointer == "/status" &&
+			taskResultStatusIsSuccessful(*projection.Empty) && taskResultStatusIsSuccessful(*projection.NonEmpty)
+	default:
+		return false
+	}
 }
 
 // validateTranscriptFinalization evaluates only assertions whose values are

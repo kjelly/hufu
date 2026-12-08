@@ -32,7 +32,7 @@ type RouteDecision struct {
 // by a schema-validated sidecar response.
 type ExecutionRouter struct {
 	sidecar        *sidecar.Sidecar
-	sidecarBuilder func(context.Context) *preflightSidecarHandle
+	sidecarBuilder func(context.Context) (*preflightSidecarHandle, error)
 }
 
 // NewExecutionRouter constructs a new ExecutionRouter instance.
@@ -42,23 +42,28 @@ func NewExecutionRouter(_ *team.TeamRegistry, sidecar *sidecar.Sidecar) *Executi
 	}
 }
 
-func (r *ExecutionRouter) selectionSidecar(ctx context.Context) (*sidecar.Sidecar, context.Context, func()) {
+func (r *ExecutionRouter) selectionSidecar(ctx context.Context) (*sidecar.Sidecar, context.Context, func(), error) {
 	if r.sidecar != nil || r.sidecarBuilder == nil {
-		return r.sidecar, ctx, func() {}
+		return r.sidecar, ctx, func() {}, nil
 	}
-	handle := r.sidecarBuilder(ctx)
+	handle, err := r.sidecarBuilder(ctx)
+	if err != nil {
+		return nil, ctx, func() {}, err
+	}
 	if handle == nil {
-		return nil, ctx, func() {}
+		return nil, ctx, func() {}, nil
 	}
-	return handle.Sidecar(), handle.Context(), handle.Close
+	return handle.Sidecar(), handle.Context(), handle.Close, nil
 }
 
 var classifyRouteWithSelectionSidecar = func(ctx context.Context, s *sidecar.Sidecar, prompt string) (sidecar.RouteClassification, error) {
 	return s.ClassifyRoute(ctx, prompt)
 }
 
-// Route determines the route decision (fast vs team path and target team) for a prompt.
-func (r *ExecutionRouter) Route(ctx context.Context, prompt string, targetTeam string) RouteDecision {
+// Route determines the route decision (fast vs team path and target team) for a
+// prompt. It returns an error only when the selection builder reports a
+// configuration error; an unavailable or uncertain resolver falls back safely.
+func (r *ExecutionRouter) Route(ctx context.Context, prompt string, targetTeam string) (RouteDecision, error) {
 	prompt = strings.TrimSpace(prompt)
 
 	// Check explicit CLI flag override
@@ -73,14 +78,14 @@ func (r *ExecutionRouter) Route(ctx context.Context, prompt string, targetTeam s
 			Team:       teamName,
 			Confidence: 1.0,
 			Reasons:    []string{"explicit CLI flag override (--route fast)"},
-		}
+		}, nil
 	case "team":
 		return RouteDecision{
 			Route:      RouteTeam,
 			Team:       targetTeam,
 			Confidence: 1.0,
 			Reasons:    []string{"explicit CLI flag override (--route team)"},
-		}
+		}, nil
 	}
 
 	// A named non-default team is an explicit request for that team's
@@ -92,13 +97,16 @@ func (r *ExecutionRouter) Route(ctx context.Context, prompt string, targetTeam s
 			Team:       targetTeam,
 			Confidence: 1.0,
 			Reasons:    []string{"explicit non-default agent team requested"},
-		}
+		}, nil
 	}
 
 	// Natural-language route selection is model-backed and schema validated.
 	// Construction remains lazy: explicit non-default teams never need a
 	// selection preflight.
-	selectionSidecar, selectionContext, closeSelectionSidecar := r.selectionSidecar(ctx)
+	selectionSidecar, selectionContext, closeSelectionSidecar, err := r.selectionSidecar(ctx)
+	if err != nil {
+		return RouteDecision{}, err
+	}
 	defer closeSelectionSidecar()
 	if selectionSidecar != nil {
 		if classification, err := classifyRouteWithSelectionSidecar(sidecar.WithPurpose(selectionContext, "team_selection"), selectionSidecar, prompt); err == nil && (classification.Accepted || classification.Confidence >= minimumStructuredRouteConfidence) {
@@ -115,7 +123,7 @@ func (r *ExecutionRouter) Route(ctx context.Context, prompt string, targetTeam s
 				Team:       chosenTeam,
 				Confidence: classification.Confidence,
 				Reasons:    []string{"sidecar LLM classification: " + classification.Reason},
-			}
+			}, nil
 		}
 	}
 
@@ -127,7 +135,7 @@ func (r *ExecutionRouter) Route(ctx context.Context, prompt string, targetTeam s
 		Team:       targetTeam,
 		Confidence: 0,
 		Reasons:    []string{"safe fallback: structured route resolver unavailable or invalid"},
-	}
+	}, nil
 }
 
 // CanEscalateToTeam determines if a Fast Path execution should escalate to Team Path.

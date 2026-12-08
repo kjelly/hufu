@@ -1,9 +1,9 @@
 {
   "team": {
     "name": "hufu-pr",
-    "description": "Summarize GitHub pull requests, diagnose CI, review changes, and assess merge readiness",
+    "description": "Summarize GitHub pull requests, diagnose CI, review changes, verify findings, and optionally publish verified reviews",
     "max_rounds": 12,
-    "max_steps": 45,
+    "max_steps": 60,
     "timeout": 1200,
     "verify_timeout": 120,
     "max_retries": 0,
@@ -12,8 +12,7 @@
     "max_wall_clock": 1200,
     "acceptance_spec": {
       "required_workers": [
-        "reviewer",
-        "reporter"
+        "reviewer"
       ],
       "required_workers_accept_gaps": true,
       "require_no_unresolved_tasks": true,
@@ -41,6 +40,26 @@
               "pointer": "/review_models_input_hash",
               "op": "equals_input_hash",
               "input": "pr.review-models"
+            },
+            {
+              "pointer": "/publish_review",
+              "op": "equals_input",
+              "input": "pr.publish-review"
+            },
+            {
+              "pointer": "/publish_review_input_hash",
+              "op": "equals_input_hash",
+              "input": "pr.publish-review"
+            },
+            {
+              "pointer": "/requested_language",
+              "op": "equals_input",
+              "input": "pr.target-language"
+            },
+            {
+              "pointer": "/requested_language_input_hash",
+              "op": "equals_input_hash",
+              "input": "pr.target-language"
             },
             {
               "pointer": "/satisfied",
@@ -80,6 +99,18 @@
           ],
           "source_task": "finish-finding-review",
           "output": "review_completion"
+        },
+        {
+          "type": "task_output_assert",
+          "assertions": [
+            {
+              "pointer": "/published",
+              "op": "equals_input",
+              "input": "pr.publish-review"
+            }
+          ],
+          "source_task": "publish-pr-review",
+          "output": "publication"
         }
       ]
     },
@@ -95,6 +126,8 @@
     "workflow": {
       "phases": [
         "prepare",
+        "audit",
+        "execute",
         "verify"
       ]
     },
@@ -105,7 +138,8 @@
     },
     "capabilities": {
       "required": [
-        "read-github-pr"
+        "read-github-pr",
+        "publish-github-pr-review"
       ]
     },
     "verification": {
@@ -114,8 +148,7 @@
     "delegation": {
       "AllowedWorkers": [
         "reviewer",
-        "finding-verifier",
-        "reporter"
+        "finding-verifier"
       ],
       "InitialBatch": null,
       "RequireExactInitialBatch": false,
@@ -153,14 +186,6 @@
       "max_retries": -1
     },
     {
-      "name": "reporter",
-      "role": "worker",
-      "tools": "submit_result",
-      "side_effect": "none",
-      "max_retries": -1,
-      "no_net": true
-    },
-    {
       "name": "reviewer",
       "role": "worker",
       "tools": "view_artifact",
@@ -179,36 +204,42 @@
     {
       "id": "analyze-pr",
       "agent": "reviewer",
-      "phase": "VERIFY",
+      "phase": "AUDIT",
       "side_effect": "none"
     },
     {
       "id": "collect-finding-context",
       "agent": "reviewer",
-      "phase": "VERIFY",
+      "phase": "EXECUTE",
       "side_effect": "none",
       "optional": true
     },
     {
       "id": "verify-findings",
       "agent": "finding-verifier",
-      "phase": "VERIFY",
+      "phase": "EXECUTE",
       "side_effect": "none",
       "optional": true
     },
     {
       "id": "finish-finding-review",
       "agent": "reviewer",
-      "phase": "VERIFY",
+      "phase": "EXECUTE",
       "side_effect": "none",
       "optional": true
     },
     {
-      "id": "deliver-pr-report",
-      "agent": "reporter",
+      "id": "publish-pr-review",
+      "agent": "reviewer",
+      "phase": "EXECUTE",
+      "side_effect": "external_write",
+      "recovery": "manual"
+    },
+    {
+      "id": "verify-pr-publication",
+      "agent": "reviewer",
       "phase": "VERIFY",
-      "side_effect": "none",
-      "optional": true
+      "side_effect": "none"
     }
   ]
 }

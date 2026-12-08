@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"hash/fnv"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -83,8 +84,18 @@ func (shard testShard) commands(layer string, selected []suite, extra []string) 
 	return matchingTestCommands(base, selected, names, auxiliary), nil
 }
 
+// maxRunPatternBytes keeps every -run argument well below Linux's
+// MAX_ARG_STRLEN (32 pages, 128 KiB per argument). A sharded full-layer
+// internal/team filter alone exceeds that limit, and exec then fails with
+// "argument list too long" before any test runs.
+const maxRunPatternBytes = 96 << 10
+
 // Combine package invocations only when the union filter cannot select a test
-// assigned to another layer or shard in any participating package.
+// assigned to another layer or shard in any participating package and fits in
+// one -run argument. Otherwise run each package separately, splitting an
+// oversized package filter into consecutive invocations so every selected
+// test (and, on the auxiliary shard, each package's examples and fuzz seeds)
+// still runs exactly once.
 func matchingTestCommands(base []string, selected []suite, names map[string][]string, auxiliary bool) [][]string {
 	var active []suite
 	var union []string
@@ -108,19 +119,8 @@ func matchingTestCommands(base []string, selected []suite, names map[string][]st
 			}
 		}
 	}
-	pattern := func(chosen []string) string {
-		result := exactPattern(chosen)
-		if auxiliary {
-			result = strings.TrimSuffix(result, ")$")
-			if len(chosen) > 0 {
-				result += "|"
-			}
-			result += "Example.*|Fuzz.*)$"
-		}
-		return result
-	}
-	if !collision {
-		command := append(slices.Clone(base), "-run", pattern(union))
+	if combined := runPattern(union, auxiliary); !collision && len(combined) <= maxRunPatternBytes {
+		command := append(slices.Clone(base), "-run", combined)
 		for _, entry := range active {
 			command = append(command, entry.Package)
 		}
@@ -128,7 +128,43 @@ func matchingTestCommands(base []string, selected []suite, names map[string][]st
 	}
 	var commands [][]string
 	for _, entry := range active {
-		commands = append(commands, append(slices.Clone(base), "-run", pattern(names[entry.Package]), entry.Package))
+		for index, chunk := range runPatternChunks(names[entry.Package], auxiliary) {
+			commands = append(commands, append(slices.Clone(base), "-run", runPattern(chunk, auxiliary && index == 0), entry.Package))
+		}
 	}
 	return commands
+}
+
+const auxiliaryRunPattern = "Example.*|Fuzz.*"
+
+func runPattern(chosen []string, auxiliary bool) string {
+	result := exactPattern(chosen)
+	if auxiliary {
+		result = strings.TrimSuffix(result, ")$")
+		if len(chosen) > 0 {
+			result += "|"
+		}
+		result += auxiliaryRunPattern + ")$"
+	}
+	return result
+}
+
+// runPatternChunks splits names, in order, into groups whose runPattern stays
+// within maxRunPatternBytes; the first group also reserves room for the
+// auxiliary alternatives. It always returns at least one (possibly empty)
+// group, so an auxiliary-only package still gets its examples and fuzz seeds.
+func runPatternChunks(names []string, auxiliary bool) [][]string {
+	chunks := [][]string{nil}
+	size := len(runPattern(nil, auxiliary))
+	for _, name := range names {
+		cost := len(regexp.QuoteMeta(name)) + 1
+		current := chunks[len(chunks)-1]
+		if len(current) > 0 && size+cost > maxRunPatternBytes {
+			chunks = append(chunks, nil)
+			size = len(runPattern(nil, false))
+		}
+		chunks[len(chunks)-1] = append(chunks[len(chunks)-1], name)
+		size += cost
+	}
+	return chunks
 }

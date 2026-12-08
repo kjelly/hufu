@@ -183,6 +183,57 @@ class FixEvidenceTests(unittest.TestCase):
         head = self.git('rev-parse', 'HEAD')
         self.assertNotEqual(self.run_check(base, head, '').returncode, 0)
 
+    def test_compact_maintenance_only_applies_to_skill_and_doc_diffs(self):
+        self.assertTrue(evidence.compact_eligible(['.agents/skills/pr-ready/SKILL.md']))
+        self.assertTrue(evidence.compact_eligible(['.agents/skills/pr-ready/SKILL.md', 'docs/reference/fix-evidence.md']))
+        for paths in [[], ['.agent-teams/team/worker.md'], ['.github/workflows/ci.yml'],
+                      ['internal/example.go'], ['.agents/skills/example/script.py']]:
+            self.assertFalse(evidence.compact_eligible(paths))
+
+        compact = {
+            'kind': 'maintenance',
+            'acceptance': 'Remove duplicate check instructions from skill documentation.',
+            'limitations': 'Skill prose change only; runtime behavior is unchanged.',
+        }
+        evidence.validate(compact, self.root, compact_allowed=True)
+        with self.assertRaises(evidence.EvidenceError):
+            evidence.validate(compact, self.root, compact_allowed=False)
+        for missing in ('acceptance', 'limitations'):
+            with self.subTest(missing=missing):
+                broken = dict(compact)
+                broken[missing] = ''
+                with self.assertRaises(evidence.EvidenceError):
+                    evidence.validate(broken, self.root, compact_allowed=True)
+
+        with_checks = dict(compact, checks=[{'command': 'bin/check-docs', 'result': 'passed', 'evidence': '0 errors'}])
+        evidence.validate(with_checks, self.root, compact_allowed=True)
+        bad_checks = dict(compact, checks=[{'command': 'bin/check-docs', 'result': 'bogus', 'evidence': '0 errors'}])
+        with self.assertRaises(evidence.EvidenceError):
+            evidence.validate(bad_checks, self.root, compact_allowed=True)
+
+        self.git('init', '-q')
+        source = self.root / 'internal/example.go'
+        source.write_text('package example\n')
+        skill = self.root / '.agents/skills/example/SKILL.md'
+        skill.parent.mkdir(parents=True)
+        skill.write_text('# Skill\n')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'baseline')
+        base = self.git('rev-parse', 'HEAD')
+
+        skill.write_text('# Skill updated\n')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'skill only')
+        skill_head = self.git('rev-parse', 'HEAD')
+        self.assertEqual(self.run_check(base, skill_head, body(compact)).returncode, 0)
+        self.assertEqual(self.run_check(base, skill_head, body(declaration())).returncode, 0)
+
+        source.rename(self.root / '.agents/skills/example/moved.md')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'move source to skill')
+        moved_head = self.git('rev-parse', 'HEAD')
+        self.assertNotEqual(self.run_check(base, moved_head, body(compact)).returncode, 0)
+
 
 if __name__ == '__main__':
     unittest.main()

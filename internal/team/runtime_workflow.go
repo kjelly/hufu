@@ -520,7 +520,7 @@ func (w *runtimeWorkflow) validateTasks(tasks []TaskDef) error {
 	expectedContracts := w.phaseContracts[w.state]
 	optionalContracts := w.phaseOptionalContracts[w.state]
 	providedContracts := make(map[string]bool, len(tasks))
-	ordinary := false
+	hasRequired := false
 	for _, task := range tasks {
 		if task.CatalogAction != nil {
 			if err := w.validateCatalogTaskLocked(task); err != nil {
@@ -528,7 +528,6 @@ func (w *runtimeWorkflow) validateTasks(tasks []TaskDef) error {
 			}
 			continue
 		}
-		ordinary = true
 		if task.Phase != w.state {
 			return fmt.Errorf("workflow phase %s only accepts %s tasks; task for agent %q is bound to %s%s", w.state, w.state, task.Agent, task.Phase, w.phaseContractGuideLocked())
 		}
@@ -538,6 +537,9 @@ func (w *runtimeWorkflow) validateTasks(tasks []TaskDef) error {
 		if !expectedContracts[task.ContractID] && !optionalContracts[task.ContractID] {
 			return fmt.Errorf("task for agent %q is not bound to a static contract for workflow phase %s%s", task.Agent, w.state, w.phaseContractGuideLocked())
 		}
+		if expectedContracts[task.ContractID] {
+			hasRequired = true
+		}
 		// Fan-out creates one child per workset item under one static contract.
 		// Keep rejecting duplicate ordinary dispatches while allowing those
 		// immutable, item-bound children.
@@ -546,7 +548,7 @@ func (w *runtimeWorkflow) validateTasks(tasks []TaskDef) error {
 		}
 		providedContracts[task.ContractID] = true
 	}
-	if ordinary && w.results[w.state].Status != PhaseStatusSuccess {
+	if hasRequired && w.results[w.state].Status != PhaseStatusSuccess {
 		return w.missingPhaseContractsLocked(providedContracts)
 	}
 	return nil

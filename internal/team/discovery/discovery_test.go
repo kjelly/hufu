@@ -1,4 +1,4 @@
-package team
+package discovery
 
 import (
 	"os"

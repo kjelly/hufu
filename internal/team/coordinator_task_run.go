@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -550,7 +551,7 @@ func (c *Coordinator) executeTask(parentCtx context.Context, task TaskDef, todoI
 	// be stated. A worker that ends its turn with prose fails the contract, and
 	// the failure is indistinguishable from real non-completion.
 	if !task.PlanFirst || task.PlanID != "" {
-		protocolInstructions = c.resultProtocolInstructions(task, granted)
+		protocolInstructions = c.resultProtocolInstructions(todoID, task, granted)
 		instructions += protocolInstructions
 	}
 	if taskUsesVerbatimTranscript(task) {
@@ -960,7 +961,7 @@ retryLoop:
 		if !task.PlanFirst || task.PlanID != "" {
 			protocolTask := task
 			protocolTask.ResolvedExecutionTarget = attemptTarget
-			attemptInput.AgentInstructions = protocolPrefix + c.resultProtocolInstructions(protocolTask, toolNameSet(resolvedTools.Names)) + protocolSuffix
+			attemptInput.AgentInstructions = protocolPrefix + c.resultProtocolInstructions(todoID, protocolTask, toolNameSet(resolvedTools.Names)) + protocolSuffix
 		}
 		attemptInput.Request = request
 		if attempt > 1 && lastErr != nil && !fallbackRound {
@@ -1147,6 +1148,9 @@ retryLoop:
 			taskCtx = context.WithValue(taskCtx, attemptBudgetKey{}, attemptTokens)
 			taskCtx = context.WithValue(taskCtx, tools.AgentNameKey, agentName)
 			taskCtx = context.WithValue(taskCtx, workerStepBudgetKey{}, stepBudget)
+			if task.Execution.SubmitAfterRequiredReads {
+				taskCtx = context.WithValue(taskCtx, submitAfterRequiredReadsKey{}, true)
+			}
 			// Read-only teams that explicitly opt into free-text handoffs must
 			// still get a usable final budget step.  Their contract deliberately
 			// has no submit_result tool, so the terminal step below closes every
@@ -1326,7 +1330,7 @@ retryLoop:
 							Task:                        task,
 							Prompt:                      currentPrompt,
 							ModelID:                     target.Model,
-							ReasoningEffort:             c.effectiveReasoningEffort(agentDef),
+							ReasoningEffort:             c.effectiveReasoningEffort(agentDef, target),
 							MaxSteps:                    stepBudget,
 							Tools:                       cloneResolvedWorkerTools(resolvedTools),
 							History:                     conversationHistory,
@@ -1414,6 +1418,12 @@ retryLoop:
 		}()
 		if checkpointStopped {
 			return "", err
+		}
+		if _, handoff := err.(*requiredReadHistoryHandoff); handoff && !runtimeCollection && attemptContextErr == nil && parentCtx.Err() == nil {
+			// Seal the original transcript and recheck coverage before entering
+			// the result-only continuation. Sealing and validation can still fail.
+			err = nil
+			c.report(c.newEvent("step").withAgent(agentName).withMessage("required reads completed; ambiguous tool history requires result-only continuation").withTodoID(todoID))
 		}
 		if !attemptChangedNothing(steps, attemptDispositions, c.readOnlyToolCall) {
 			changedState = true
@@ -1507,7 +1517,7 @@ retryLoop:
 		if rejectedExternalSubmission {
 			repairFailure = externalSubmission.reason
 		}
-		if item := c.todoItemByID(todoID); !runtimeCollection && item != nil && item.ResultContract != nil && item.ResultContract.Normalizer != "" && attemptIdentityOK {
+		if item := c.todoItemByID(todoID); !runtimeCollection && item != nil && (normalizationContract(item) || task.Execution.SubmitAfterRequiredReads) && attemptIdentityOK {
 			receipt.ResultWorkDispatchID = attemptIdentity.DispatchID
 			receipt.ResultWorkOccurrenceRevision = attemptIdentity.OccurrenceRevision
 		}
@@ -1522,7 +1532,11 @@ retryLoop:
 			receipt.RepairProvenance.FailureReason = repairFailure
 			receipt.RepairProvenance.Error = utils.TruncateRunes(utils.RedactSecrets(err.Error()), resultPayloadMaxErrors*resultPayloadErrorMaxRunes)
 		} else if stopsResultSubmission(receipt.WorkSubmissionFailure) {
-			receipt.RepairProvenance = &RepairProvenance{FailureReason: receipt.WorkSubmissionFailure, Error: repairValidationError(steps)}
+			receipt.RepairProvenance = &RepairProvenance{
+				FailureReason:       receipt.WorkSubmissionFailure,
+				SubmissionReceiptID: submissionFailure.receiptID(todoID, attempt, 0),
+				Error:               schemaRepairDiagnostic(submissionFailure.diagnostic),
+			}
 		}
 		receipt.ToolInvocations, receipt.ToolInvocationsTruncated = dynamicInvocations.snapshot()
 		receipt.setToolLoopEvidence(err)
@@ -1686,6 +1700,17 @@ retryLoop:
 			c.report(c.newEvent("step").withAgent(agentName).withMessage("submit_result validation loop detected; entering result-only protocol repair").withTodoID(todoID))
 		}
 
+		if err == nil && task.Execution.SubmitAfterRequiredReads && c.GetTaskResult(todoID) == nil && !stopsResultSubmission(receipt.WorkSubmissionFailure) {
+			// A submit-only continuation can correct a report only after work
+			// delivered all assigned ranges. Route unfinished reads through
+			// normal execution recovery while the original lease is available.
+			readCtx := withSubmitResultRuntimeIdentity(parentCtx, attemptIdentity)
+			readCtx = withInvocationMetadata(readCtx, invocationMetadataFromRequest(request, contextManifest))
+			if readErr := c.validateRequiredArtifactReadSubmission(readCtx, todoID); readErr != nil {
+				err = withFailureClassOverride(readErr, FailureExecution)
+			}
+		}
+
 		if err == nil {
 			var typedRes *TaskResult
 			c.pendingPlansMu.Lock()
@@ -1742,18 +1767,18 @@ retryLoop:
 			if typedRes == nil {
 				if task.Execution.RequiresResult {
 					if reason := receipt.WorkSubmissionFailure; stopsResultSubmission(reason) {
-						err = fmt.Errorf("result submission stopped (%s): %s", reason, receipt.RepairProvenance.Error)
+						err = stoppedWorkSubmissionError(&receipt)
 						if canResumeDirectNormalization(c.todoItemByID(todoID)) {
 							retainIsolatedNormalization(isolated, true)
 							closeTranscript()
 							return "", errors.Join(rejectLocalResult(reason, err), c.checkpointNormalizedContinuation(parentCtx, todoID, output))
 						}
-						c.PersistFailureWithClassAndStatusAndOutput(agentName, task.Goal, todoID, c.FailureDetail(err, FailureSourceError), NeedsHuman, FailureProtocol, TaskBlocked, output)
+						err = c.persistStoppedWorkSubmission(agentName, task.Goal, todoID, output, err)
 						closeTranscript()
 						return "", err
 					}
 					budgetExhausted := receipt.StepBudget != nil && receipt.StepBudget.Exhausted
-					safePolicyDenial := !budgetExhausted && attemptDispositions.onlyPolicyDeniedToolCalls(steps) && parentCtx.Err() == nil
+					safePolicyDenial := !task.Execution.SubmitAfterRequiredReads && !budgetExhausted && attemptDispositions.onlyPolicyDeniedToolCalls(steps) && parentCtx.Err() == nil
 					if safePolicyDenial {
 						receipt.HandoffState = ResultHandoffMissingAfterSafeDenial
 						if protocolCapabilityRetryUsed {
@@ -1805,9 +1830,13 @@ retryLoop:
 						c.report(c.newEvent("step").withAgent(agentName).withMessage(protocolErrMsg).withTodoID(todoID))
 
 						{
-							observationEvidence, hasSuccessfulObservation := c.protocolRepairObservations(todoID, transcript, steps)
+							observationEvidence, hasSuccessfulObservation, observationErr := c.protocolRepairObservations(parentCtx, todoID, transcript, steps)
 							repairEvidence := utils.TruncateRunes(output, 12000) + observationEvidence
-							rejectedSubmission := protocolRepairRejectedSubmission(attemptEvidence, steps)
+							rejectionSteps := steps
+							if task.Execution.SubmitAfterRequiredReads {
+								rejectionSteps = protocolRepairTranscriptSteps(transcript)
+							}
+							rejectedSubmission := protocolRepairRejectedSubmission(attemptEvidence, rejectionSteps)
 							repairEvidence += rejectedSubmission
 							// A repair turn can only restate evidence it is given. With
 							// neither output text, a successful observation, nor a submission, a completed_with_gaps
@@ -1837,6 +1866,9 @@ retryLoop:
 							var repairTools ResolvedWorkerTools
 							var repairCallEvidence *toolCallEvidence
 							runRepair := func(prompt, rejected string, correction bool, history []RepairAttemptProvenance) ([]fantasy.StepResult, error) {
+								if observationErr != nil {
+									return nil, observationErr
+								}
 								var repairAg fantasy.Agent
 								workerCtx := withoutCoordinatorRequestPreflight(parentCtx)
 								workerCtx = withInvocationMetadata(workerCtx, invocationMetadataFromRequest(request, contextManifest))
@@ -1916,6 +1948,8 @@ retryLoop:
 								// marker before accounting this auxiliary LLM stream.
 								repairCtx = context.WithValue(repairCtx, llmUsageReceiptExpectedKey{}, false)
 								repairCtx = context.WithValue(repairCtx, todoIDKey{}, todoID)
+								repairCtx = context.WithValue(repairCtx, executionAttemptKey{}, attempt)
+								repairCtx = context.WithValue(repairCtx, protocolRepairAttemptKey{}, len(history)+1)
 								repairCtx = context.WithValue(repairCtx, modelKey{}, resolvedModel)
 								repairCtx = context.WithValue(repairCtx, tools.AgentNameKey, agentName)
 								// The protocol_incomplete transition above revoked the
@@ -1956,6 +1990,9 @@ retryLoop:
 							repairSteps, repairErr := runRepair(repairPrompt, rejectedSubmission, receipt.WorkSubmissionFailure == RepairFailureInvalidSchema, nil)
 							repairSuccess := typedRes != nil && isLocalSubmittedResultSource(typedRes.Source) && validateCompletedTaskResult(typedRes) == nil
 							repairDiagnostic := repairValidationError(repairSteps)
+							if observationErr != nil {
+								repairDiagnostic = observationErr.Error()
+							}
 							// §7: classify the repair failure sub-reason so the next-step
 							// disposition is driven by evidence rather than a generic
 							// "protocol failed" message. progress_not_final and
@@ -1973,6 +2010,7 @@ retryLoop:
 								repairSuccess = false
 								repairReason, reclassifyExecution = RepairFailureNoEvidence, true
 							}
+							repairSubmissionFailure := submissionFailureDetails(repairSteps)
 							repairAttempts = append(repairAttempts, RepairAttemptProvenance{
 								Attempt:                        1,
 								InvocationRunID:                c.executionRunID,
@@ -1982,7 +2020,8 @@ retryLoop:
 								FailureReason:                  repairReason,
 								Error:                          repairDiagnostic,
 								Generation:                     protocolRepairGenerationDiagnostic(repairSteps),
-								InterruptedResultNormalization: submissionFailureDetails(repairSteps).Normalization,
+								InterruptedResultNormalization: repairSubmissionFailure.Normalization,
+								SubmissionReceiptID:            repairSubmissionFailure.receiptID(todoID, attempt, 1),
 							})
 
 							// Schema correction, failed preparation and a missing tool
@@ -2025,6 +2064,7 @@ retryLoop:
 									repairSuccess = false
 									repairReason, reclassifyExecution = RepairFailureNoEvidence, true
 								}
+								repairSubmissionFailure = submissionFailureDetails(schemaRepairSteps)
 								repairAttempts = append(repairAttempts, RepairAttemptProvenance{
 									Attempt:                        len(repairAttempts) + 1,
 									InvocationRunID:                c.executionRunID,
@@ -2034,7 +2074,8 @@ retryLoop:
 									FailureReason:                  repairReason,
 									Error:                          repairValidationError(schemaRepairSteps),
 									Generation:                     protocolRepairGenerationDiagnostic(schemaRepairSteps),
-									InterruptedResultNormalization: submissionFailureDetails(schemaRepairSteps).Normalization,
+									InterruptedResultNormalization: repairSubmissionFailure.Normalization,
+									SubmissionReceiptID:            repairSubmissionFailure.receiptID(todoID, attempt, len(repairAttempts)+1),
 								})
 								repairSteps = schemaRepairSteps
 								repairDiagnostic = repairValidationError(schemaRepairSteps)
@@ -2153,6 +2194,9 @@ retryLoop:
 									}
 									err = withFailureClassOverride(err, FailureProtocol)
 									receipt.RepairProvenance.Error = err.Error()
+									if _, diagnostic := stoppingSubmissionEvidence(&receipt); diagnostic != "" {
+										receipt.RepairProvenance.Error = diagnostic
+									}
 								}
 							}
 							if !repairSuccess && repairReason == RepairFailureNoToolCall && !budgetExhausted && receipt.WorkSubmissionFailure != RepairFailureInvalidSchema &&
@@ -2950,7 +2994,7 @@ func promoteValidatedReadOnlyHandoff(task TaskDef, todoID, agentName, output str
 	// A grounded task must be completed by a typed submit_result, either the
 	// worker's own or one made in the result-only repair turn. Prose is never
 	// grounded evidence, however well it validates.
-	if task.Execution.RequiresGroundedResult {
+	if task.Execution.RequiresGroundedResult || task.Execution.SubmitAfterRequiredReads {
 		return nil
 	}
 	// Free text can never carry a validated structured payload.
@@ -3639,7 +3683,10 @@ func (c *Coordinator) resumeProtocolIncompleteTask(parentCtx context.Context, ta
 func (c *Coordinator) resumeProtocolIncompleteResult(parentCtx context.Context, task TaskDef, item *TodoItem) (string, error) {
 	output := item.Output
 
-	hasCompletedResult := item.TypedResult != nil && isLocalSubmittedResultSource(item.TypedResult.Source) && validateCompletedTaskResult(item.TypedResult) == nil
+	if err := interruptedStoppedWorkSubmission(item); err != nil {
+		return "", c.persistStoppedWorkSubmission(item.Agent, task.Goal, item.ID, output, err)
+	}
+	hasCompletedResult := isCompletedLocalResult(item.TypedResult)
 	if !hasCompletedResult && canResumeDirectNormalization(item) {
 		return c.resumeDirectNormalization(parentCtx, task, item)
 	}
@@ -3695,10 +3742,6 @@ func (c *Coordinator) resumeProtocolIncompleteResult(parentCtx context.Context, 
 		agentName = "worker"
 	}
 	resolvedModel := task.Model
-	if item.ExecutionReceipt != nil && stopsResultSubmission(item.ExecutionReceipt.WorkSubmissionFailure) {
-		return "", fmt.Errorf("result-only repair cannot retry submission failure %q", item.ExecutionReceipt.WorkSubmissionFailure)
-	}
-
 	// If a successful repair was checkpointed before the status transition,
 	// finalize it locally. This avoids spending another repair turn and still
 	// never replays worker execution.
@@ -3789,7 +3832,8 @@ func (c *Coordinator) resumeProtocolIncompleteResult(parentCtx context.Context, 
 		}
 	}
 	restoredSteps := protocolRepairTranscriptSteps(repairEvidence)
-	observationText, hasSuccessfulObservation := c.protocolRepairObservations(item.ID, repairEvidence, restoredSteps)
+	observationText, hasSuccessfulObservation, observationErr := c.protocolRepairObservations(parentCtx, item.ID, repairEvidence, restoredSteps)
+	bindErr = errors.Join(bindErr, observationErr)
 	rejectedSubmission, rejectionErr := c.recoveredNormalizationRejection(parentCtx, item)
 	if rejectionErr != nil {
 		return "", c.settleNormalizedRecoveryRead(item, task, rejectNormalizationRecoveryRead(rejectionErr))
@@ -3901,10 +3945,10 @@ func (c *Coordinator) resumeProtocolIncompleteResult(parentCtx context.Context, 
 	repairCtx = context.WithValue(repairCtx, hooks.TaskDescKey, task.Goal)
 	if task.InvariantVerification != "" {
 		repairCtx = withInvocationMetadata(repairCtx, invariantRepairMetadata)
-	} else if item.ResultContract != nil && item.ResultContract.Normalizer != "" && item.ExecutionReceipt != nil && item.ExecutionReceipt.ResultWorkDispatchID != "" {
+	} else if (normalizationContract(item) || item.Execution.SubmitAfterRequiredReads) && item.ExecutionReceipt != nil && item.ExecutionReceipt.ResultWorkDispatchID != "" {
 		manifest, manifestErr := authoritativeTaskContextManifest(item, item.ExecutionReceipt.Attempt, item.ExecutionReceipt.ModelExecutionID)
 		if manifestErr != nil {
-			return "", fmt.Errorf("restore normalization repair context: %w", manifestErr)
+			return "", fmt.Errorf("restore work evidence for result repair: %w", manifestErr)
 		}
 		repairCtx = withInvocationMetadata(repairCtx, invocationMetadataFromManifest(manifest))
 	}
@@ -3936,6 +3980,7 @@ func (c *Coordinator) resumeProtocolIncompleteResult(parentCtx context.Context, 
 		}
 		c.setCurrentTaskAttempt(item.ID, workerAttempt)
 		attemptCtx := context.WithValue(repairCtx, executionAttemptKey{}, workerAttempt)
+		attemptCtx = context.WithValue(attemptCtx, protocolRepairAttemptKey{}, attempt)
 		if identity, ok := c.activeTaskResultOccurrence(item.ID); ok {
 			attemptCtx = withSubmitResultRuntimeIdentity(attemptCtx, identity)
 		}
@@ -3981,6 +4026,7 @@ func (c *Coordinator) resumeProtocolIncompleteResult(parentCtx context.Context, 
 		}
 		repairDiagnostic := repairValidationError(steps)
 		repairSuccess = typedRes != nil && isLocalSubmittedResultSource(typedRes.Source) && validateCompletedTaskResult(typedRes) == nil
+		repairSubmissionFailure := submissionFailureDetails(steps)
 		repairHistory = append(repairHistory, RepairAttemptProvenance{
 			Attempt:                        attempt,
 			InvocationRunID:                c.executionRunID,
@@ -3991,7 +4037,8 @@ func (c *Coordinator) resumeProtocolIncompleteResult(parentCtx context.Context, 
 			FailureReason:                  repairReason,
 			Error:                          repairDiagnostic,
 			Generation:                     protocolRepairGenerationDiagnostic(steps),
-			InterruptedResultNormalization: submissionFailureDetails(steps).Normalization,
+			InterruptedResultNormalization: repairSubmissionFailure.Normalization,
+			SubmissionReceiptID:            repairSubmissionFailure.receiptID(item.ID, workerAttempt, attempt),
 		})
 		if err := c.checkpointProtocolRepairAttempt(item, agentName, repairPrompt, repairHistory, typedRes, repairSuccess, repairReason, runErr); err != nil {
 			return "", err
@@ -4430,6 +4477,8 @@ type toolCallEvidenceKey struct{}
 type workerStepBudgetKey struct{}
 
 type workerStepBudgetTerminalOnlyKey struct{}
+type submitAfterRequiredReadsKey struct{}
+type requiredReadsCompleteKey struct{}
 
 // workerFreeTextFinalizationKey marks the narrow compatibility mode in which
 // a read-only worker is expected to finish in prose rather than submit a typed
@@ -4794,9 +4843,18 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 	// Maps in-flight tool call IDs to their input so error counting can match
 	// on tool+input; counting by tool name alone lets one failure of input A
 	// plus one failure of input B trip the detector on a first repeat of B.
-	pendingToolInputs := make(map[string]string)
-	pendingToolStarted := make(map[string]time.Time)
+	type pendingToolCall struct {
+		input   string
+		started time.Time
+	}
+	type toolCallKey struct {
+		name, id string
+	}
+	pendingTools := make(map[toolCallKey][]pendingToolCall)
 	submitResultFailures := make(map[string]*toolLoopResults)
+	// Fantasy can reorder results across IDs. Local submit_result is serial
+	// and the returned steps preserve result order within each ID.
+	submissionResults := make(map[string]int)
 	var recoveryMu sync.Mutex
 	pendingRecovery := ""
 	tp := &ThinkParser{}
@@ -4824,7 +4882,19 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 		})
 	}
 
+	submitAfterReads, _ := ctx.Value(submitAfterRequiredReadsKey{}).(bool)
+	var readHandoffPrepared atomic.Bool
 	stopWhen := append([]fantasy.StopCondition(nil), extraStop...)
+	stopWhen = append(stopWhen, func(steps []fantasy.StepResult) bool {
+		if readHandoffPrepared.Load() && len(steps) > 0 {
+			for _, call := range steps[len(steps)-1].Content.ToolCalls() {
+				if call.ToolName != submitResultToolName {
+					return true
+				}
+			}
+		}
+		return false
+	})
 	stopWhen = append(stopWhen, func([]fantasy.StepResult) bool {
 		// finish seals both successful and failed coordinator outcomes. Stop
 		// before another model turn can reinterpret that terminal tool result.
@@ -4896,7 +4966,12 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 			freeTextFinalization, _ := ctx.Value(workerFreeTextFinalizationKey{}).(bool)
 			stepBudgetCheckpoint := ""
 			var runtimeRequiredMessages []fantasy.Message
+			var readCalls requiredReadCalls
+			if submitAfterReads {
+				readCalls = make(requiredReadCalls)
+			}
 			terminalOnly := false
+			readsComplete := false
 			if hasStepBudget && stepBudget > 0 {
 				remaining := stepBudget - opts.StepNumber
 				// Reserve the same final 20% window used for the checkpoint as a
@@ -4929,7 +5004,11 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 				runtimeRequiredMessages = append(runtimeRequiredMessages, directive)
 			}
 			if collector, _ := ctx.Value(resultCollectionInvocationKey{}).(string); collector == "" {
-				if readErr := c.validateRequiredArtifactReadSubmission(ctx, todoID); readErr != nil {
+				readErr := c.validateRequiredArtifactReadDelivery(ctx, todoID, readCalls)
+				if submitAfterReads {
+					runtimeRequiredMessages = append(requiredReadHistory(opts.Steps, readCalls), runtimeRequiredMessages...)
+				}
+				if readErr != nil {
 					if _, missing := readErr.(*artifactReadCoverageIncomplete); !missing {
 						return ctx, fantasy.PrepareStepResult{}, readErr
 					}
@@ -4937,6 +5016,11 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 					preparedMessages = append(append([]fantasy.Message(nil), preparedMessages...), directive)
 					runtimeRequiredMessages = append(runtimeRequiredMessages, directive)
 					terminalOnly = false
+				} else if submitAfterReads {
+					readsComplete = true
+					directive := fantasy.NewUserMessage("All required artifact ranges have been delivered. Call submit_result with the report supported by that evidence.")
+					preparedMessages = append(append([]fantasy.Message(nil), preparedMessages...), directive)
+					runtimeRequiredMessages = append(runtimeRequiredMessages, directive)
 				}
 			}
 			recoveryMu.Lock()
@@ -4956,6 +5040,10 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 			}
 			preparedMessages = historicalMessages
 			runtimeRequiredMessages = append(runtimeRequiredMessages, historicalProtected...)
+			stepDescriptor := workerDescriptor
+			if readsComplete {
+				stepDescriptor.Tools = filterConcreteToolsByNames(workerDescriptor.Tools, []string{submitResultToolName})
+			}
 			var preflightSystem string
 			var preflightTools []fantasy.AgentTool
 			preflightApplied := false
@@ -4963,7 +5051,7 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 			if contextManager != nil {
 				if activePreflight == nil {
 					attempt, _ := ctx.Value(executionAttemptKey{}).(int)
-					descriptor := workerDescriptor
+					descriptor := stepDescriptor
 					if descriptor.ModelID == "" {
 						descriptor.ModelID = modelID
 					}
@@ -4982,12 +5070,21 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 					admission, admissionErr := c.admitCoordinatorContext(ctx, contextManager, ContextWindowRequest{
 						ModelID: descriptor.ModelID, System: descriptor.System, Tools: descriptor.Tools,
 						Messages: preparedMessages, Prompt: admissionPrompt, Window: descriptor.Window,
-						AdmissionContext:     descriptor.AdmissionContext,
-						ProtectedMessages:    runtimeRequiredMessages,
-						ReservedOutputTokens: descriptor.ReservedOutputTokens, SafetyMarginTokens: descriptor.SafetyMarginTokens,
+						AdmissionContext:       descriptor.AdmissionContext,
+						ProtectedMessages:      runtimeRequiredMessages,
+						PreserveFittingRequest: submitAfterReads,
+						ReservedOutputTokens:   descriptor.ReservedOutputTokens, SafetyMarginTokens: descriptor.SafetyMarginTokens,
 						StepNumber: opts.StepNumber, Owner: descriptor.Owner, Scope: descriptor.Scope,
 					}, "worker", todoID, attempt)
 					if admissionErr != nil {
+						// Only the admission error itself can authorize this
+						// handoff. Joined telemetry failures must propagate.
+						if pairing, ok := errors.Unwrap(admissionErr).(*toolPairingError); ok &&
+							admission.RejectionReason == contextWindowReasonInvalidPairing &&
+							pairing.Reason == "duplicate_call_id" && !pairing.PriorResult &&
+							readsComplete && len(readCalls) > 0 {
+							return ctx, fantasy.PrepareStepResult{}, &requiredReadHistoryHandoff{cause: admissionErr, steps: opts.Steps}
+						}
 						return ctx, fantasy.PrepareStepResult{}, admissionErr
 					}
 					if admission.Decision == ContextWindowCannotFit {
@@ -5087,7 +5184,7 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 			requestTokens := estimateStepRequestTokens(preparedMessages, admissionPrompt)
 			if nativeWorkerInput(ctx) || agent.MessagesHaveToolMedia(preparedMessages) {
 				var countErr error
-				requestTokens, countErr = nativeWorkerStepTokens(ctx, workerDescriptor, preparedMessages)
+				requestTokens, countErr = nativeWorkerStepTokens(ctx, stepDescriptor, preparedMessages)
 				if countErr != nil {
 					return ctx, fantasy.PrepareStepResult{}, countErr
 				}
@@ -5116,13 +5213,20 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 			llmLogMu.Lock()
 			loggedMsgs, lastReqBytes = llmLogRequest(logWrite, opts, preparedMessages, loggedMsgs)
 			llmLogMu.Unlock()
-			if contextChanged || terminalOnly || stepBudgetCheckpoint != "" || preflightApplied {
+			if submitAfterReads {
+				readHandoffPrepared.Store(readsComplete)
+				ctx = context.WithValue(ctx, requiredReadsCompleteKey{}, readsComplete)
+			}
+			if contextChanged || readsComplete || terminalOnly || stepBudgetCheckpoint != "" || preflightApplied {
 				result := fantasy.PrepareStepResult{Messages: preparedMessages}
 				if preflightApplied {
 					result.System = &preflightSystem
 					result.Tools = preflightTools
 				}
-				if terminalOnly {
+				if readsComplete {
+					result.ActiveTools = []string{submitResultToolName}
+					result.ToolChoice = new(fantasy.SpecificToolChoice(submitResultToolName))
+				} else if terminalOnly {
 					if freeTextFinalization {
 						// An empty active-tool set is intentional: it gives the model a
 						// final text-only turn without advertising a result tool that
@@ -5207,8 +5311,12 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 
 			// 🔁 Deadloop / thrashing detection!
 			loopDetectMu.Lock()
-			pendingToolInputs[tc.ToolCallID] = tc.Input
-			pendingToolStarted[tc.ToolCallID] = time.Now().UTC()
+			key := toolCallKey{tc.ToolName, tc.ToolCallID}
+			pendingTools[key] = append(pendingTools[key], pendingToolCall{input: tc.Input, started: time.Now().UTC()})
+			if readHandoffPrepared.Load() && tc.ToolName != submitResultToolName {
+				loopDetectMu.Unlock()
+				return nil
+			}
 			inputFingerprint := toolCallInputFingerprint(tc.Input)
 			if lastToolCall != nil && lastToolCall.toolName == tc.ToolName && lastToolCall.inputFingerprint == inputFingerprint {
 				if consecutiveErrCount >= maxRepeatedFailedToolCalls {
@@ -5253,6 +5361,26 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 			return nil
 		},
 		OnToolResult: func(tr fantasy.ToolResultContent) (callbackErr error) {
+			receiptCtx := ctx
+			loopDetectMu.Lock()
+			key := toolCallKey{tr.ToolName, tr.ToolCallID}
+			var pending pendingToolCall
+			queue := pendingTools[key]
+			tracked := len(queue) > 0
+			if tracked {
+				pending = queue[0]
+				if len(queue) == 1 {
+					delete(pendingTools, key)
+				} else {
+					pendingTools[key] = queue[1:]
+				}
+			}
+			if tr.ToolName == submitResultToolName && !tr.ProviderExecuted {
+				submissionResults[tr.ToolCallID]++
+				receiptCtx = context.WithValue(ctx, submissionReceiptOrdinalKey{}, submissionResults[tr.ToolCallID])
+			}
+			loopDetectMu.Unlock()
+			callInput, callStarted := pending.input, pending.started
 			defer func() {
 				if isSubmitResultProtocolLoop(callbackErr) {
 					loopDetectMu.Lock()
@@ -5272,8 +5400,12 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 			llmLogStreamEvent(logWrite, "tool_result", formatToolResultContent(tr))
 			_, isErrResult := fantasy.AsToolResultOutputType[fantasy.ToolResultOutputContentError](tr.Result)
 			var repeatedProtocolErr error
+			submissionFailure := submissionFailureMetadata(tr.ClientMetadata)
+			if submitAfterReads && tr.ToolName == submitResultToolName && !readHandoffPrepared.Load() {
+				submissionFailure = submissionNeedsArtifactRead
+			}
 			if transcript, _ := ctx.Value(taskTranscriptKey{}).(*taskTranscript); transcript != nil {
-				if err := transcript.RecordToolResult(tr.ToolCallID, tr.ToolName, resultPreview, isErrResult); err != nil {
+				if err := transcript.recordToolResult(tr.ToolCallID, tr.ToolName, resultPreview, isErrResult, submissionFailure); err != nil {
 					return err
 				}
 			}
@@ -5288,10 +5420,6 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 			// detector is watching; results of other in-flight calls of the
 			// same tool must not inflate the counter.
 			loopDetectMu.Lock()
-			callInput, tracked := pendingToolInputs[tr.ToolCallID]
-			callStarted := pendingToolStarted[tr.ToolCallID]
-			delete(pendingToolInputs, tr.ToolCallID)
-			delete(pendingToolStarted, tr.ToolCallID)
 			if tracked && lastToolCall != nil && lastToolCall.toolName == tr.ToolName && lastToolCall.inputFingerprint == toolCallInputFingerprint(callInput) {
 				if isErrResult {
 					if lastToolCall.consecutiveSuccesses > 0 {
@@ -5308,7 +5436,6 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 				}
 				lastToolCall.recordResult(toolLoopResult(ctx, tr.ToolCallID, tr.ToolName))
 			}
-			submissionFailure := submissionFailureMetadata(tr.ClientMetadata)
 			if tr.ToolName == submitResultToolName && tracked && submissionFailure != ignoredSiblingSubmission && submissionFailure != submissionNeedsArtifactRead {
 				if ev, _ := ctx.Value(toolCallEvidenceKey{}).(*toolCallEvidence); ev != nil {
 					if isErrResult {
@@ -5339,7 +5466,7 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 				}
 			}
 			attempt, _ := ctx.Value(executionAttemptKey{}).(int)
-			if receiptErr := c.recordActualToolReceipt(ctx, todoID, attempt, tr.ToolCallID, tr.ToolName, callInput, resultPreview, isErrResult, callStarted); receiptErr != nil {
+			if receiptErr := c.recordActualToolReceipt(receiptCtx, todoID, attempt, tr.ToolCallID, tr.ToolName, callInput, resultPreview, isErrResult, callStarted); receiptErr != nil {
 				return fmt.Errorf("record tool execution receipt: %w", receiptErr)
 			}
 			if c.phaseWorkflow != nil && c.phaseWorkflow.Enabled() {
@@ -5692,7 +5819,7 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 	// A planning worker that already submitted its plan must stop for review.
 	requiresResult, _ := ctx.Value(taskRequiresResultKey{}).(bool)
 	runtimeResult, _ := ctx.Value(workerRuntimeResultKey{}).(bool)
-	if err == nil && ctx.Err() == nil && result != nil && todoID != "" && requiresResult && c.GetTaskResult(todoID) == nil && !c.planSubmittedFor(todoID) && stalledWithoutToolCall(result.Steps) {
+	if err == nil && ctx.Err() == nil && result != nil && todoID != "" && requiresResult && c.GetTaskResult(todoID) == nil && !c.planSubmittedFor(todoID) && !submitAfterReads && stalledWithoutToolCall(result.Steps) {
 		continuationPrompt := stallContinuationPrompt(result.Steps)
 		stallReason := "model stopped without a tool call or submit_result"
 		if stalledAtOutputLimit(result.Steps) {
@@ -5783,6 +5910,9 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 		if result != nil {
 			output = result.Response.Content.Text()
 			steps = result.Steps
+		} else if handoff, ok := err.(*requiredReadHistoryHandoff); ok {
+			// Fantasy discards prior steps when PrepareStep returns an error.
+			steps = handoff.steps
 		}
 		return output, steps, err
 	}
@@ -6057,7 +6187,7 @@ func resultProtocolInstructions(task TaskDef, granted map[string]bool) string {
 // the execution registry. Named LLM providers such as openrouter still run
 // Hufu's local submit_result protocol; only an agent-kind backend such as the
 // Codex app-server consumes the external WorkerResultProposal protocol.
-func (c *Coordinator) resultProtocolInstructions(task TaskDef, granted map[string]bool) string {
+func (c *Coordinator) resultProtocolInstructions(todoID string, task TaskDef, granted map[string]bool) string {
 	backendKind := execution.BackendKindLLM
 	if c != nil && !task.ResolvedExecutionTarget.IsZero() {
 		if backend, err := c.ExecutionRegistry().ResolveBackend(task.ResolvedExecutionTarget.Backend); err == nil {
@@ -6065,12 +6195,8 @@ func (c *Coordinator) resultProtocolInstructions(task TaskDef, granted map[strin
 		}
 	}
 	var compiled *CompiledResultContract
-	var fields []string
 	if task.ResultContract != nil {
 		compiled, _ = c.compiledResultContract(task.ResultContract)
-		if compiled != nil {
-			fields = compiled.submissionFields
-		}
 	}
 	if c != nil && task.Execution.RequiresResult && backendKind == execution.BackendKindLLM {
 		if def, _, err := c.AgentPool().ResolveAgentName(task.Agent); err == nil {
@@ -6079,7 +6205,19 @@ func (c *Coordinator) resultProtocolInstructions(task TaskDef, granted map[strin
 			}
 		}
 	}
-	instructions := resultProtocolInstructionsForSubmission(task, granted, backendKind, fields, compiled)
+	var submissionInfo fantasy.ToolInfo
+	if task.Execution.RequiresResult && granted[submitResultToolName] && !taskUsesExternalResultProtocol(task, backendKind) {
+		if c.todoItemByID(todoID) != nil {
+			submissionInfo = localResultSubmissionInfo(c, todoID)
+		} else {
+			contract := taskResultSubmissionContractForTask(task)
+			if task.ResultContract != nil {
+				contract.bindStructuredResult(task.ResultContract, compiled, providerVisibleResultPayloadSchema(*task.ResultContract, compiled))
+			}
+			submissionInfo = modelFacingSubmitResultInfo(contract, compiled)
+		}
+	}
+	instructions := resultProtocolInstructionsForSubmission(task, granted, backendKind, compiled, submissionInfo)
 	if instructions == "" || task.ResultContract == nil {
 		return instructions
 	}
@@ -6087,11 +6225,10 @@ func (c *Coordinator) resultProtocolInstructions(task TaskDef, granted map[strin
 }
 
 func resultProtocolInstructionsForBackendKind(task TaskDef, granted map[string]bool, backendKind execution.BackendKind) string {
-	return resultProtocolInstructionsForSubmission(task, granted, backendKind, nil, nil)
+	return resultProtocolInstructionsForSubmission(task, granted, backendKind, nil, submitResultToolInfo(taskResultSubmissionContractForTask(task)))
 }
 
-func resultProtocolInstructionsForSubmission(task TaskDef, granted map[string]bool, backendKind execution.BackendKind, submissionFields []string, compiled *CompiledResultContract) string {
-	runtimeOwnedReads := runtimeOwnsFilesRead(compiled)
+func resultProtocolInstructionsForSubmission(task TaskDef, granted map[string]bool, backendKind execution.BackendKind, compiled *CompiledResultContract, info fantasy.ToolInfo) string {
 	if !task.Execution.RequiresResult {
 		return ""
 	}
@@ -6111,45 +6248,45 @@ func resultProtocolInstructionsForSubmission(task TaskDef, granted map[string]bo
 	if hasRuntimeCompletion(compiled) {
 		b.WriteString("- Omit outer status and summary for completed work. Supply them only for an unsuccessful outcome, with the concrete reason.\n")
 	} else {
-		b.WriteString("- Set `status` truthfully: use `success` when the goal is fully met without a known target limitation; use `completed_with_gaps` when the assigned work is complete but it discovered a target limitation, and record that limitation in findings/risks/open questions; otherwise use `partial`, `failed`, or `blocked`. A truthful `partial` is far more useful than an optimistic completion claim.\n")
+		b.WriteString("- Set `status` truthfully: use `success` when the goal is fully met without a known target limitation; use `completed_with_gaps` when the assigned work is complete with a known limitation; otherwise use `partial`, `failed`, or `blocked`. A truthful `partial` is far more useful than an optimistic completion claim.\n")
 	}
-	if len(submissionFields) == 0 && !hasRuntimeCompletion(compiled) {
+	if _, hasPayload := info.Parameters["structured_payload"]; hasPayload {
+		b.WriteString("- Put domain data in `structured_payload` using its declared fields. Use the outer fields for the result envelope.\n")
+	} else {
 		b.WriteString("- Put the facts a later agent needs into `summary`, `details`, `findings`, and `decisions`. Use `details` for the complete textual plan, analysis, review, or handoff; do not create a report file merely to make that content available.\n")
 		b.WriteString("- `open_questions` accepts strings, or structured objects with required string `question` and optional string `context` and `detail`; do not send arbitrary object shapes.\n")
-	} else {
-		b.WriteString("- Put domain findings only in structured_payload. Use only the fields advertised by this task's submit_result schema.\n")
+		b.WriteString("- For `completed_with_gaps`, record the known limitation in findings, risks, or open questions as appropriate.\n")
 	}
 	contract := taskResultSubmissionContractForTask(task)
-	contract.RuntimeOwnedFilesRead = runtimeOwnedReads
-	contract.runtimeCompletion = hasRuntimeCompletion(compiled)
-	info := submitResultToolInfo(contract)
-	if len(submissionFields) > 0 {
-		info.Parameters["structured_payload"] = map[string]any{"type": "object"}
-		if task.ResultContract != nil && task.ResultContract.RequireStructured {
-			info.Required = append(info.Required, "structured_payload")
+	if !hasRuntimeCompletion(compiled) {
+		for _, assertion := range contract.SubmissionTaskResultAssertions {
+			if assertion.Pointer != "/status" || assertion.Op != "equals_by_items" {
+				continue
+			}
+			if projection, err := decodeTaskResultItemsProjection(assertion.Value); err == nil {
+				fmt.Fprintf(b, "- For completed work, use status %q when the array at canonical result path %q is empty and %q when it has items. Preserve every item in the array.\n", *projection.Empty, projection.Pointer, *projection.NonEmpty)
+			}
 		}
-		info = projectResultSubmissionFields(info, submissionFields)
 	}
-	fields := make([]string, 0, len(info.Parameters))
-	for field := range info.Parameters {
-		fields = append(fields, field)
-	}
-	slices.Sort(fields)
+	fields := slices.Sorted(maps.Keys(info.Parameters))
 	fmt.Fprintf(b, "- Legal top-level submit_result fields for this task: `%s`. The runtime rejects fields outside this list.\n", strings.Join(fields, "`, `"))
 	if len(info.Required) > 0 {
 		required := append([]string(nil), info.Required...)
 		slices.Sort(required)
 		fmt.Fprintf(b, "- Required submit_result fields for this task: `%s`.\n", strings.Join(required, "`, `"))
 	}
-	fmt.Fprintf(b, "- Schema-valid submit_result payload example: `%s`.\n", compactToolExampleJSON(info))
+	example := compactToolExampleJSON(info)
+	if len(example) <= maxToolRepairExampleBytes && validateToolArguments(example, info) == nil {
+		fmt.Fprintf(b, "- Schema-valid submit_result payload example: `%s`.\n", example)
+	}
 	if contract.InvariantVerification != "" {
-		b.WriteString("- In that example, replace the placeholder `invariant_id` value with each exact invariant ID injected into this task.\n")
+		b.WriteString("- Use each exact invariant ID injected into this task as its `invariant_id` value.\n")
 	}
-	if contract.FilesReadMinItems > 0 && !runtimeOwnedReads {
-		fmt.Fprintf(b, "- A successful result must include `files_read` with at least %d object(s), each containing a non-empty `path`; use `files_read`, not evidence, for observed inputs.\n", contract.FilesReadMinItems)
+	if _, acceptsFilesRead := info.Parameters["files_read"]; contract.FilesReadMinItems > 0 && acceptsFilesRead {
+		fmt.Fprintf(b, "- A successful result must include `files_read` with at least %d object(s), each containing a non-empty `path`.\n", contract.FilesReadMinItems)
 	}
-	if !contract.AllowEvidence {
-		b.WriteString("- `evidence` is not a legal field for this task. Do not submit it; use the documented `files_read` entries instead.\n")
+	if _, acceptsEvidence := info.Parameters["evidence"]; !acceptsEvidence {
+		b.WriteString("- `evidence` is not a legal field for this task at the top level. Use the field paths declared by the schema.\n")
 	}
 	if contract.InvariantVerification != "" {
 		writeInvariantAssessmentProtocol(b, false)

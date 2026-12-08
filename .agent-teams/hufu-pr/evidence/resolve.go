@@ -31,7 +31,6 @@ type lookupIntent struct {
 	Repository  string   `json:"repository"`
 	Number      *int     `json:"number"`
 	SearchTerms []string `json:"search_terms"`
-	Language    string   `json:"report_language"`
 }
 
 type lookupChoice struct {
@@ -41,6 +40,9 @@ type lookupChoice struct {
 }
 
 func resolve(ctx context.Context, req request, run githubCommand) resolverResult {
+	if req.InputName == "pr.target-language" && req.ResolverID == "github-pr-language-v1" {
+		return resolveReportLanguage(req)
+	}
 	if req.InputName != "pr.target" || req.ResolverID != "github-pr-v3" {
 		return rejectedLookup("invalid", "unsupported PR resolver request")
 	}
@@ -48,6 +50,9 @@ func resolve(ctx context.Context, req request, run githubCommand) resolverResult
 		var pr target
 		if err := decodeLookupValue(req.ExplicitValue, &pr); err != nil {
 			return rejectedLookup("invalid", explicitTargetHint)
+		}
+		if diagnostic := publicationConflict(req, pr.Action); diagnostic != "" {
+			return rejectedLookup("invalid", diagnostic)
 		}
 		return resolveNumber(ctx, req, pr, run)
 	}
@@ -64,6 +69,9 @@ func resolve(ctx context.Context, req request, run githubCommand) resolverResult
 	if err := validateAction(intent.Action); err != nil {
 		return rejectedLookup("invalid", err.Error())
 	}
+	if diagnostic := publicationConflict(req, intent.Action); diagnostic != "" {
+		return rejectedLookup("invalid", diagnostic)
+	}
 	if !validLookupSelector(intent) {
 		return rejectedLookup("invalid", "choose one PR number or supply a title fragment or description; "+explicitTargetHint)
 	}
@@ -78,9 +86,24 @@ func resolve(ctx context.Context, req request, run githubCommand) resolverResult
 		return rejectedLookup("invalid", explicitTargetHint)
 	}
 	if intent.Number != nil {
-		return resolveNumber(ctx, req, target{Action: intent.Action, Repository: intent.Repository, Number: *intent.Number, Language: intent.Language}, run)
+		return resolveNumber(ctx, req, target{Action: intent.Action, Repository: intent.Repository, Number: *intent.Number}, run)
 	}
 	return searchPullRequests(ctx, req.InvocationDir, intent, run)
+}
+
+func resolveReportLanguage(req request) resolverResult {
+	language := bytes.TrimSpace(req.CandidateValue)
+	if len(language) == 0 || bytes.Equal(language, []byte("null")) {
+		language = bytes.TrimSpace(req.ExplicitValue)
+	}
+	if len(language) == 0 || bytes.Equal(language, []byte("null")) {
+		return resolverResult{Status: "no_match"}
+	}
+	var tag string
+	if err := decodeLookupValue(language, &tag); err != nil || tag == "" || !validResponseLanguage(tag) {
+		return rejectedLookup("invalid", "provide a valid response language tag")
+	}
+	return resolverResult{Status: "matched", Version: "1", Value: language}
 }
 
 // The embedded Go action runtime exposes encoding/json v1.
@@ -122,6 +145,23 @@ func resolveNumber(ctx context.Context, req request, pr target, run githubComman
 		return rejectedLookup("invalid", "could not encode the verified PR target")
 	}
 	return resolverResult{Status: "matched", Version: resolverVersion, Value: value}
+}
+
+// publicationConflict rejects a publication request for an action other than
+// review before the resolver reads the checkout or calls GitHub.
+func publicationConflict(req request, action string) string {
+	raw, ok := req.ContextInputs["pr.publish-review"]
+	if !ok {
+		return ""
+	}
+	var publish bool
+	if err := json.Unmarshal(raw, &publish); err != nil {
+		return "pr.publish-review must be a boolean"
+	}
+	if publish && action != operationReview {
+		return "pr.publish-review requires the review action; use review or omit pr.publish-review"
+	}
+	return ""
 }
 
 func rejectedLookup(status, diagnostic string) resolverResult {
@@ -214,7 +254,7 @@ func searchPullRequests(ctx context.Context, dir string, intent lookupIntent, ru
 	choices := make([]lookupChoice, 0, maxSearchChoices)
 	seen := make(map[int]bool)
 	for _, item := range found {
-		pr := target{Action: intent.Action, Repository: intent.Repository, Number: item.Number, Language: intent.Language}
+		pr := target{Action: intent.Action, Repository: intent.Repository, Number: item.Number}
 		expectedURL := fmt.Sprintf("https://github.com/%s/pull/%d", pr.Repository, pr.Number)
 		if pr.validate() != nil || !strings.EqualFold(item.URL, expectedURL) {
 			return rejectedLookup("invalid", "GitHub search returned a PR outside the requested scope; "+explicitTargetHint)

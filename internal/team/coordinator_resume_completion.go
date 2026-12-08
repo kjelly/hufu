@@ -32,6 +32,41 @@ func (c *Coordinator) resumeInvocationTasks(ctx context.Context, prompt string, 
 		return response, true, runCompletionError(c.LastRunResult())
 	}
 	c.continuationResume = nil
+	return c.completeResumedWorksetReport(ctx)
+}
+
+func (c *Coordinator) deliverVerifiedWorksetOnResume(ctx context.Context) (string, error) {
+	if cause := context.Cause(ctx); cause != nil {
+		return "", c.finalizePublicInvocationFailureError(cause)
+	}
+	c.reconcileTaskStatusProjection()
+	report, finished, err := c.completeResumedWorksetReport(ctx)
+	if finished || err != nil {
+		return report, err
+	}
+	if cause := context.Cause(ctx); cause != nil {
+		return "", c.finalizePublicInvocationFailureError(cause)
+	}
+	return "", c.finalizePublicInvocationFailureError(fmt.Errorf("%w: no completed report", errWorksetReportDelivery))
+}
+
+func (c *Coordinator) completeResumedWorksetReport(ctx context.Context) (string, bool, error) {
+	if report, handled, err := c.finalizeCompletedWorksetReport(ctx); err != nil {
+		return "", true, c.finalizePublicInvocationFailureError(err)
+	} else if handled {
+		if err := c.checkWorksetReportCommit(); err != nil {
+			return "", true, err
+		}
+		c.addSessionAssistantMessage(report)
+		c.persistSessionRounds()
+		c.finalizeNormalCompletion()
+		c.report(c.newEvent("done").withMessage("verified workset finalized").withData(runResultStatusData(c.LastRunResult())).withTodoID(CoordTodoID))
+		c.SetCurrentStage("idle")
+		if result := c.LastRunResult(); result != nil && !IsRunOutcomeSuccess(result.Outcome) {
+			return report, true, runCompletionError(result)
+		}
+		return report, true, nil
+	}
 	return "", false, nil
 }
 
@@ -56,7 +91,7 @@ func (c *Coordinator) finalizeOperatorBlockedResume(ctx context.Context, prompt 
 	if !newWorkflowCycle {
 		c.addSessionUserMessage(prompt)
 	}
-	response := c.finalizeTerminalUnresolvedRun()
+	response := c.finalizeTerminalUnresolvedRun(ctx)
 	c.addSessionAssistantMessage(response)
 	c.persistSessionRounds()
 	c.finalizeNormalCompletion()

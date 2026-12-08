@@ -171,8 +171,237 @@ func TestActionableDecisionRequiresVerifiedClaim(t *testing.T) {
 	}
 }
 
+func TestBlankLineAndEmptySourceExcerpts(t *testing.T) {
+	head, base := strings.Repeat("b", 40), strings.Repeat("a", 40)
+	makeReader := func(files map[string]string) contextReader {
+		return contextReader{
+			scope: prScope{Requested: target{Action: operationReview, Repository: "owner/repo", Number: 7}, HeadSHA: head, BaseSHA: base},
+			files: map[contextFileKey]contextFile{}, comparisonChecked: true, comparisonBaseSHA: base,
+			run: func(_ context.Context, _ string, args []string) ([]byte, error) {
+				endpoint := args[len(args)-1]
+				path := strings.TrimPrefix(strings.Split(endpoint, "?")[0], "repos/owner/repo/contents/")
+				content, ok := files[path]
+				if !ok {
+					return nil, fmt.Errorf("missing fixture %s", path)
+				}
+				return json.Marshal(map[string]any{
+					"path": path, "type": "file", "encoding": "base64",
+					"content": base64.StdEncoding.EncodeToString([]byte(content)),
+					"size":    len(content),
+				})
+			},
+		}
+	}
+
+	t.Run("changed single blank line succeeds", func(t *testing.T) {
+		reader := makeReader(map[string]string{"blank.txt": "\n"})
+		excerpt := reader.excerpt(t.Context(), codeLocation{Path: "blank.txt", Side: "new", Line: "1"})
+		if excerpt.Gap != "" || excerpt.First != 1 || excerpt.Last != 1 || excerpt.Text != "" || excerpt.SHA != head {
+			t.Fatalf("single blank line excerpt = %+v, want valid 1..1 empty text without gap", excerpt)
+		}
+		change := relevantChange([]changedFile{{Path: "blank.txt", Status: "added", Patch: "@@ -0,0 +1 @@\n+"}}, excerpt)
+		if change.Gap != "" || change.Line != 1 || change.Status != "added" {
+			t.Fatalf("single blank line change = %+v, want matched line 1", change)
+		}
+	})
+
+	t.Run("truly empty file fails at line 0 and line 1", func(t *testing.T) {
+		reader := makeReader(map[string]string{"empty.txt": ""})
+		for _, line := range []json.Number{"", "1"} {
+			excerpt := reader.excerpt(t.Context(), codeLocation{Path: "empty.txt", Side: "new", Line: line})
+			if excerpt.Gap == "" || excerpt.First != 0 || excerpt.Last != 0 {
+				t.Fatalf("empty file (line=%q) excerpt = %+v, want gap and 0..0", line, excerpt)
+			}
+		}
+	})
+
+	t.Run("out of range line on blank file fails", func(t *testing.T) {
+		reader := makeReader(map[string]string{"blank.txt": "\n"})
+		excerpt := reader.excerpt(t.Context(), codeLocation{Path: "blank.txt", Side: "new", Line: "2"})
+		if excerpt.Gap == "" || excerpt.First != 0 || excerpt.Last != 0 {
+			t.Fatalf("out-of-range blank line excerpt = %+v, want gap and 0..0", excerpt)
+		}
+	})
+}
+
+func TestFindingReviewAt60CandidateLimit(t *testing.T) {
+	head, base := strings.Repeat("b", 40), strings.Repeat("a", 40)
+	repo, prNumber := "kjelly/hufu", 62
+	requested := target{Action: operationReview, Repository: repo, Number: prNumber}
+	scope := prScope{
+		Requested: requested, Satisfied: true,
+		URL: fmt.Sprintf("https://github.com/%s/pull/%d", repo, prNumber),
+		HeadSHA: head, BaseSHA: base, EvidenceParts: 1,
+		ReviewModels: []string{"ollama/primary", "ollama/secondary"},
+		ResponseLanguage: "en",
+	}
+	changes := []changedFile{{Path: "source.go", Status: "modified", Additions: 1, Patch: "@@ -1 +1,2 @@\n+subprocess()\n preserve()"}}
+	var candidates []reviewCandidate
+	var analyzeTasks []reviewSource
+	fetchID := "1"
+	for modelIndex, model := range scope.ReviewModels {
+		taskID := fmt.Sprint(modelIndex + 2)
+		var findings []finding
+		for i := range 30 {
+			f := finding{
+				Path: "source.go", Line: "1", Side: "new", Severity: "warning",
+				Summary: fmt.Sprintf("Subprocess can run without a timeout (%d)", i+1),
+				Detail:  "Missing timeout",
+			}
+			findings = append(findings, f)
+			candidates = append(candidates, reviewCandidate{ID: fmt.Sprintf("%s/%d", taskID, i), Model: model, Item: f})
+		}
+		rawPayload, err := json.Marshal(map[string]any{"report": model + " report", "findings": findings, "limitations": []string{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		analyzeTasks = append(analyzeTasks, reviewSource{
+			ID: taskID, ContractID: "analyze-pr", VerifiedResult: true,
+			Binding: &struct {
+				SourceArtifactID string            `json:"source_artifact_id"`
+				ItemKey          string            `json:"item_key"`
+				Bindings         map[string]string `json:"bindings"`
+				SourceArtifact   struct {
+					TaskID string `json:"task_id"`
+				} `json:"source_artifact"`
+			}{
+				ItemKey: fmt.Sprintf("%s#%d/model-%d", repo, prNumber, modelIndex+1),
+				Bindings: map[string]string{
+					"pr_url": scope.URL, "pr_action": operationReview,
+					"review_model": model, "evidence_part": "1 of 1",
+				},
+				SourceArtifact: struct {
+					TaskID string `json:"task_id"`
+				}{TaskID: fetchID},
+			},
+			Result: &struct {
+				Outputs map[string]json.RawMessage `json:"runtime_outputs"`
+				Payload *struct {
+					Value json.RawMessage `json:"value"`
+				} `json:"structured_payload"`
+			}{Payload: &struct {
+				Value json.RawMessage `json:"value"`
+			}{Value: rawPayload}},
+		})
+	}
+	lookups := 0
+	ctxOut, err := prepareFindingContext(t.Context(), t.TempDir(), scope, changes, candidates, "ollama/verifier",
+		func(_ context.Context, _ string, args []string) ([]byte, error) {
+			lookups++
+			return []byte(`{"path":"source.go","type":"file","encoding":"base64","size":24,"content":"c3VicHJvY2VzcygpCnByZXNlcnZlKCkK"}`), nil
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ctxOut.Outputs["finding_count"]; got != 60 {
+		t.Fatalf("finding_count = %v, want 60", got)
+	}
+	if lookups != 1 {
+		t.Fatalf("context file lookups = %d, want 1 cached lookup", lookups)
+	}
+	plan := ctxOut.Outputs["finding_plan"].(findingPlan)
+	if len(plan.Batches) != 15 {
+		t.Fatalf("verification batches = %d, want 15", len(plan.Batches))
+	}
+	rawScope, _ := json.Marshal(scope)
+	rawCount, _ := json.Marshal(60)
+	rawPlan, _ := json.Marshal(plan)
+	collectorID := "4"
+	view := reviewSourceView{
+		Version: 1,
+		Tasks: append([]reviewSource{
+			{ID: fetchID, ContractID: "fetch-pr", VerifiedOutputs: true, Result: &struct {
+				Outputs map[string]json.RawMessage `json:"runtime_outputs"`
+				Payload *struct {
+					Value json.RawMessage `json:"value"`
+				} `json:"structured_payload"`
+			}{Outputs: map[string]json.RawMessage{"scope": rawScope}}},
+		}, analyzeTasks...),
+	}
+	view.Tasks = append(view.Tasks, reviewSource{
+		ID: collectorID, ContractID: "collect-finding-context", VerifiedOutputs: true,
+		EvidenceFrom: []string{fetchID, "2", "3"},
+		Result: &struct {
+			Outputs map[string]json.RawMessage `json:"runtime_outputs"`
+			Payload *struct {
+				Value json.RawMessage `json:"value"`
+			} `json:"structured_payload"`
+		}{Outputs: map[string]json.RawMessage{"finding_count": rawCount, "finding_plan": rawPlan}},
+	})
+	var finishEvidence []string
+	finishEvidence = append(finishEvidence, collectorID)
+	for b := 1; b <= 15; b++ {
+		key := fmt.Sprintf("finding-batch-%d", b)
+		batch := plan.Batches[key]
+		var decisions []findingDecision
+		for id, planned := range batch {
+			num := strings.TrimPrefix(candidates[0].Item.Summary, "Subprocess can run without a timeout ")
+			for _, cand := range candidates {
+				if cand.ID == id {
+					num = strings.TrimPrefix(cand.Item.Summary, "Subprocess can run without a timeout ")
+					break
+				}
+			}
+			decisions = append(decisions, findingDecision{
+				ID: id, Disposition: "actionable",
+				Title:   "Subprocess lacks a timeout " + num,
+				Trigger: "The child process never exits",
+				Impact:  "The review worker waits indefinitely",
+				Reason:  "The subprocess invocation has no timeout",
+				Evidence: []string{planned.ArtifactID},
+			})
+		}
+		rawDecisions, _ := json.Marshal(map[string]any{"decisions": decisions})
+		verifyID := fmt.Sprint(4 + b)
+		finishEvidence = append(finishEvidence, verifyID)
+		view.Tasks = append(view.Tasks, reviewSource{
+			ID: verifyID, ContractID: "verify-findings", VerifiedResult: true,
+			EvidenceFrom: []string{collectorID},
+			Binding: &struct {
+				SourceArtifactID string            `json:"source_artifact_id"`
+				ItemKey          string            `json:"item_key"`
+				Bindings         map[string]string `json:"bindings"`
+				SourceArtifact   struct {
+					TaskID string `json:"task_id"`
+				} `json:"source_artifact"`
+			}{
+				SourceArtifactID: plan.ManifestID, ItemKey: key,
+				Bindings: map[string]string{"verifier_model": "ollama/verifier", "report_language": "en"},
+				SourceArtifact: struct {
+					TaskID string `json:"task_id"`
+				}{TaskID: collectorID},
+			},
+			Result: &struct {
+				Outputs map[string]json.RawMessage `json:"runtime_outputs"`
+				Payload *struct {
+					Value json.RawMessage `json:"value"`
+				} `json:"structured_payload"`
+			}{Payload: &struct {
+				Value json.RawMessage `json:"value"`
+			}{Value: rawDecisions}},
+		})
+	}
+	finishID := "20"
+	current := reviewSource{ID: finishID, ContractID: "finish-finding-review", EvidenceFrom: finishEvidence}
+	view.Tasks = append(view.Tasks, current)
+	gotScope, discovery, err := reviewCandidates(view, requested)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := completeFindingReview(view, current, gotScope, discovery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	completion := res.Outputs["review_completion"].(map[string]any)
+	report := completion["report"].(string)
+	if completion["passed"] != true || strings.Count(report, "Verification evidence") != 30 || strings.Count(report, "`sha256-") != 60 {
+		t.Fatalf("60-candidate review completion unexpected: passed=%v, findings=%d, evidence=%d",
+			completion["passed"], strings.Count(report, "Verification evidence"), strings.Count(report, "`sha256-"))
+	}
+}
+
 func TestFindingContextLocationSchema(t *testing.T) {
-	location := "../schemas/pr-report-v1.json#/properties/findings/items/properties/context/items"
+	location := "../schemas/pr-report-v2.json#/properties/findings/items/properties/context/items"
 	schema, err := jsonschema.NewCompiler().Compile(location)
 	if err != nil {
 		t.Fatal(err)

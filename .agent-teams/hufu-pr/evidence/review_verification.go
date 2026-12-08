@@ -150,10 +150,19 @@ func (view reviewSourceView) unique(contract string) (reviewSource, error) {
 	return found, nil
 }
 
+type discoveryPart struct {
+	Key         string
+	Part        string
+	Model       string
+	Report      string
+	Limitations []string
+}
+
 type discoveryResults struct {
 	GapLabels   map[string]string
 	Labels      map[string]string
 	SourceIDs   []string
+	Parts       []discoveryPart
 	Candidates  []reviewCandidate
 	Report      string
 	Limitations []string
@@ -176,6 +185,60 @@ func sameReviewSources(actual, expected []string) bool {
 	return len(ids) == 0
 }
 
+type expectedReviewPass struct {
+	part  string
+	model string
+}
+
+func expectedReviewPasses(requested target, scope prScope) (map[string]expectedReviewPass, []string, string, error) {
+	models, err := reviewModelTargets(requested.Action, scope.ReviewModels)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	if len(models) == 0 {
+		models = []string{""}
+	}
+	expected := make(map[string]expectedReviewPass, scope.EvidenceParts*len(models))
+	orderedKeys := make([]string, 0, scope.EvidenceParts*len(models))
+	for part := 1; part <= scope.EvidenceParts; part++ {
+		partKey := fmt.Sprintf("%s#%d", requested.Repository, requested.Number)
+		if scope.EvidenceParts > 1 {
+			partKey = fmt.Sprintf("%s/part-%d", partKey, part)
+		}
+		partLabel := evidencePartBinding(part, scope.EvidenceParts)
+		for modelIndex, model := range models {
+			key := partKey
+			if model != "" {
+				key = fmt.Sprintf("%s/model-%d", partKey, modelIndex+1)
+			}
+			expected[key] = expectedReviewPass{part: partLabel, model: model}
+			orderedKeys = append(orderedKeys, key)
+		}
+	}
+	return expected, orderedKeys, models[0], nil
+}
+
+func validateAnalyzePRSource(source reviewSource, fetchID string, scope prScope, requested target, expected map[string]expectedReviewPass, seen map[string]bool) (string, expectedReviewPass, error) {
+	if !source.VerifiedResult {
+		return "", expectedReviewPass{}, fmt.Errorf("review task %s lacks a verified result: %s", source.ID, source.ResultError)
+	}
+	if source.Result == nil || source.Result.Payload == nil {
+		return "", expectedReviewPass{}, fmt.Errorf("review task %s has no structured report", source.ID)
+	}
+	if (len(source.EvidenceFrom) > 0 && !sameReviewSources(source.EvidenceFrom, []string{fetchID})) ||
+		source.Binding == nil || source.Binding.SourceArtifact.TaskID != fetchID ||
+		source.Binding.Bindings["pr_url"] != scope.URL || source.Binding.Bindings["pr_action"] != requested.Action {
+		return "", expectedReviewPass{}, fmt.Errorf("review task %s does not belong to the frozen PR workset", source.ID)
+	}
+	key := source.Binding.ItemKey
+	want, ok := expected[key]
+	model := source.Binding.Bindings["review_model"]
+	if !ok || seen[key] || model != want.model || source.Binding.Bindings["evidence_part"] != want.part {
+		return "", expectedReviewPass{}, fmt.Errorf("review task %s has an unexpected or repeated workset item", source.ID)
+	}
+	return key, want, nil
+}
+
 func reviewCandidates(view reviewSourceView, requested target) (prScope, discoveryResults, error) {
 	var scope prScope
 	var discovery discoveryResults
@@ -183,53 +246,28 @@ func reviewCandidates(view reviewSourceView, requested target) (prScope, discove
 	if err != nil || !fetch.VerifiedOutputs || fetch.Result == nil ||
 		json.Unmarshal(fetch.Result.Outputs["scope"], &scope) != nil ||
 		scope.Requested != requested || !scope.Satisfied ||
-		!gitSHA.MatchString(scope.HeadSHA) || !gitSHA.MatchString(scope.BaseSHA) {
+		!gitSHA.MatchString(scope.HeadSHA) || !gitSHA.MatchString(scope.BaseSHA) ||
+		scope.EvidenceParts < 1 || scope.EvidenceParts > maxReviewParts {
 		return scope, discovery, fmt.Errorf("review source differs from the frozen PR scope")
 	}
-	models, err := reviewModelTargets(requested.Action, scope.ReviewModels)
+	expected, orderedKeys, primaryModel, err := expectedReviewPasses(requested, scope)
 	if err != nil {
 		return scope, discovery, err
 	}
-	expected := len(models)
-	if expected == 0 {
-		expected = 1
-	}
 	seen := map[string]bool{}
+	partsByKey := make(map[string]discoveryPart, len(expected))
 	discovery.SourceIDs = append(discovery.SourceIDs, fetch.ID)
 	for _, source := range view.Tasks {
 		if source.ContractID != "analyze-pr" {
 			continue
 		}
-		if !source.VerifiedResult {
-			return scope, discovery, fmt.Errorf("review task %s lacks a verified result: %s", source.ID, source.ResultError)
-		}
-		if source.Result == nil || source.Result.Payload == nil {
-			return scope, discovery, fmt.Errorf("review task %s has no structured report", source.ID)
-		}
-		if !sameReviewSources(source.EvidenceFrom, []string{fetch.ID}) || source.Binding == nil || source.Binding.SourceArtifact.TaskID != fetch.ID ||
-			source.Binding.Bindings["pr_url"] != scope.URL || source.Binding.Bindings["pr_action"] != requested.Action ||
-			source.Binding.Bindings["report_language"] != requested.reportLanguage() {
-			return scope, discovery, fmt.Errorf("review task %s does not belong to the frozen PR workset", source.ID)
-		}
-		model := source.Binding.Bindings["review_model"]
-		key := fmt.Sprintf("%s#%d", requested.Repository, requested.Number)
-		if len(models) > 0 {
-			index := -1
-			for i, selected := range models {
-				if selected == model {
-					index = i
-				}
-			}
-			if index < 0 {
-				return scope, discovery, fmt.Errorf("review task %s uses a model outside the frozen selection", source.ID)
-			}
-			key = fmt.Sprintf("%s/model-%d", key, index+1)
-		}
-		if source.Binding.ItemKey != key || seen[key] || (len(models) == 0 && model != "") {
-			return scope, discovery, fmt.Errorf("review task %s has an unexpected or repeated workset item", source.ID)
+		key, want, err := validateAnalyzePRSource(source, fetch.ID, scope, requested, expected, seen)
+		if err != nil {
+			return scope, discovery, err
 		}
 		seen[key] = true
 		var report struct {
+			Status      string            `json:"report_status"`
 			Findings    []finding         `json:"findings"`
 			Report      string            `json:"report"`
 			Limitations []string          `json:"limitations"`
@@ -239,12 +277,18 @@ func reviewCandidates(view reviewSourceView, requested target) (prScope, discove
 		if err := json.Unmarshal(source.Result.Payload.Value, &report); err != nil {
 			return scope, discovery, fmt.Errorf("read findings from review task %s: %w", source.ID, err)
 		}
+		if report.Status != "" && report.Status != "delivered" {
+			return scope, discovery, fmt.Errorf("review task %s was not delivered", source.ID)
+		}
 		if requested.Action != operationReview && len(report.Findings) != 0 {
 			return scope, discovery, fmt.Errorf("non-review action returned review findings")
 		}
 		discovery.SourceIDs = append(discovery.SourceIDs, source.ID)
 		discovery.Limitations = append(discovery.Limitations, report.Limitations...)
-		if requested.reportLanguage() != "en" && (discovery.Labels == nil || len(models) == 0 || model == models[0]) {
+		partsByKey[key] = discoveryPart{
+			Key: key, Part: want.part, Model: want.model, Report: report.Report, Limitations: report.Limitations,
+		}
+		if effectiveResponseLanguage(scope) != "en" && len(report.Labels) > 0 && (discovery.Labels == nil || want.model == primaryModel) {
 			discovery.Labels = report.Labels
 			discovery.GapLabels = report.GapLabels
 		}
@@ -253,12 +297,16 @@ func reviewCandidates(view reviewSourceView, requested target) (prScope, discove
 		}
 		for index, item := range report.Findings {
 			discovery.Candidates = append(discovery.Candidates, reviewCandidate{
-				ID: fmt.Sprintf("%s/%d", source.ID, index), Model: model, Item: item,
+				ID: fmt.Sprintf("%s/%d", source.ID, index), Model: want.model, Item: item,
 			})
 		}
 	}
-	if len(seen) != expected {
-		return scope, discovery, fmt.Errorf("accepted PR reviews: got %d, want %d", len(seen), expected)
+	if len(seen) != len(expected) {
+		return scope, discovery, fmt.Errorf("accepted PR reviews: got %d, want %d", len(seen), len(expected))
+	}
+	discovery.Parts = make([]discoveryPart, 0, len(orderedKeys))
+	for _, key := range orderedKeys {
+		discovery.Parts = append(discovery.Parts, partsByKey[key])
 	}
 	return scope, discovery, nil
 }
@@ -289,7 +337,7 @@ func completeFindingReview(view reviewSourceView, current reviewSource, scope pr
 		var plan findingPlan
 		if json.Unmarshal(collector.Result.Outputs["finding_plan"], &plan) != nil ||
 			plan.HeadSHA != scope.HeadSHA || plan.BaseSHA != scope.BaseSHA || plan.ManifestID == "" ||
-			plan.Language != scope.Requested.reportLanguage() {
+			plan.Language != effectiveResponseLanguage(scope) {
 			return result{}, fmt.Errorf("finding verification has no receipt-verified context plan")
 		}
 		decisions, err = collectFindingDecisions(view, collector.ID, plan)

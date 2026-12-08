@@ -26,6 +26,8 @@
       }
     }
   },
+  "x-hufu-pinned-candidate-repair": true,
+  "x-hufu-submission-fields": ["status", "summary", "structured_payload"],
   "x-hufu-evidence-keys": {
     "runtime_owned_files_read": true,
     "pointers": ["/decisions/*/evidence/*"]

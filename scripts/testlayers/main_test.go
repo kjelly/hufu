@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go/parser"
 	"go/token"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -229,5 +231,38 @@ func TestPackageTimeoutOverridePreservesRaceAndFreshExecution(t *testing.T) {
 		if timeout != "30m" || !strings.Contains(command, "-count=1") || !strings.Contains(command, "-race -json") {
 			t.Fatalf("%s command = %v", layer, commands[0])
 		}
+	}
+}
+
+func TestRunAllExecutesEveryCommandAndJoinsFailures(t *testing.T) {
+	first, third := errors.New("first failed"), errors.New("third failed")
+	for _, tc := range []struct {
+		name     string
+		failures map[int]error
+		want     []error
+	}{
+		{"all pass", nil, nil},
+		{"one failure", map[int]error{0: first}, []error{first}},
+		{"several failures", map[int]error{0: first, 2: third}, []error{first, third}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			commands := [][]string{{"test", "a"}, {"test", "b"}, {"test", "c"}}
+			var ran []string
+			err := runAll(commands, func(command []string) error {
+				ran = append(ran, command[1])
+				return tc.failures[len(ran)-1]
+			})
+			if !slices.Equal(ran, []string{"a", "b", "c"}) {
+				t.Fatalf("ran %v, want every command", ran)
+			}
+			if (err == nil) != (len(tc.want) == 0) {
+				t.Fatalf("err = %v, want failures %v", err, tc.want)
+			}
+			for _, want := range tc.want {
+				if !errors.Is(err, want) {
+					t.Fatalf("err = %v, missing %v", err, want)
+				}
+			}
+		})
 	}
 }

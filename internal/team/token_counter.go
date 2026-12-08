@@ -2,6 +2,7 @@ package team
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -273,18 +274,24 @@ func (r *ModelSpecRegistry) RegisterObservedContextWindow(modelID string, window
 	r.registerContextSpec(spec)
 }
 
+// Local admission diagnostics can contain context-window wording and numeric
+// model IDs or message positions. They do not report a provider capacity.
+func isLocalContextAdmissionError(err error) bool {
+	if _, provenNoSend := isProvenPreProviderCannotFit(err); provenNoSend {
+		return true
+	}
+	if _, metadataUnavailable := errors.AsType[*ContextWindowMetadataUnavailableError](err); metadataUnavailable {
+		return true
+	}
+	_, invalidPairing := errors.AsType[*toolPairingError](err)
+	return invalidPairing
+}
+
 // ParseObservedContextWindow extracts a provider-reported effective context
 // size from a context overflow error. The parser is intentionally generic and
 // does not name Lemonade, llama.cpp, Ollama, or any other vendor.
 func ParseObservedContextWindow(err error) (int, bool) {
-	if err == nil {
-		return 0, false
-	}
-	// CannotFitError is produced by Hufu before the provider boundary. Its
-	// message contains both "context window" and the model identifier, so the
-	// generic parser could otherwise mistake a model-version digit for the
-	// provider's advertised window.
-	if _, preProvider := isProvenPreProviderCannotFit(err); preProvider {
+	if err == nil || isLocalContextAdmissionError(err) {
 		return 0, false
 	}
 	matches := observedContextCapacityRE.FindStringSubmatch(err.Error())
@@ -591,13 +598,7 @@ func TruncateToTokenBudget(text, estimator string, maxTokens int) string {
 
 // IsContextOverflowError checks if an error indicates a model context length overflow.
 func IsContextOverflowError(err error) bool {
-	if err == nil {
-		return false
-	}
-	// A local admission rejection is not provider feedback. Keeping it out of
-	// this predicate prevents callers from learning a bogus context window from
-	// CannotFitError.Error().
-	if _, preProvider := isProvenPreProviderCannotFit(err); preProvider {
+	if err == nil || isLocalContextAdmissionError(err) {
 		return false
 	}
 	msg := strings.ToLower(err.Error())

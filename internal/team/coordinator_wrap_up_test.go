@@ -205,7 +205,7 @@ func TestGracefulWorkflowWrapUpDuringCoordinatorContinuation(t *testing.T) {
 				}
 				return "continue verification", nil, nil
 			}
-			result, steps := c.ensureFinished(t.Context(), nil, "step limit reached", nil)
+			result, steps, _ := c.ensureFinished(t.Context(), nil, "step limit reached", nil)
 			if calls != stopOnCall || !reflect.DeepEqual(steps, lastSteps) || !c.finishCalled.Load() || c.LastRunResult().Outcome != RunOutcomeCancelled || !strings.Contains(result, "prepared immutable evidence") {
 				t.Fatalf("continuation did not seal cancellation with its final steps: calls=%d result=%s steps=%#v", calls, result, steps)
 			}
@@ -246,7 +246,7 @@ func TestGracefulWorkflowWrapUpStopsCoordinatorBeforeAnotherModelStep(t *testing
 	if script.modelCalls != 1 {
 		t.Fatalf("coordinator continued for %d model steps after workers drained", script.modelCalls)
 	}
-	result, _ = c.ensureFinished(ctx, nil, result, steps)
+	result, _, _ = c.ensureFinished(ctx, nil, result, steps)
 	if !c.finishCalled.Load() || !strings.Contains(result, "prepared immutable evidence") || c.LastRunResult().Outcome != RunOutcomeCancelled {
 		t.Fatalf("coordinator did not seal cancellation: %s", result)
 	}
@@ -339,7 +339,10 @@ func TestCoordinatorEOFRequiresDeclaredFinalReport(t *testing.T) {
 	c.runOrchestratorOverride = func(context.Context, *agent.AgentDef, string) (string, []fantasy.StepResult, error) {
 		return "UNVERIFIED DISCOVERY", nil, nil
 	}
-	response, _ := c.ensureFinished(t.Context(), nil, "UNVERIFIED DISCOVERY", nil)
+	response, _, err := c.ensureFinished(t.Context(), nil, "UNVERIFIED DISCOVERY", nil)
+	if err != nil {
+		t.Fatalf("ensureFinished error: %v", err)
+	}
 	result := c.LastRunResult()
 	if result == nil || result.Outcome != RunOutcomePartial ||
 		result.StopReason != StopReasonAcceptanceFailed || result.Acceptance == nil || result.Acceptance.Passed ||

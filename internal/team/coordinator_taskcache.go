@@ -943,6 +943,52 @@ func formatTaskResults(results []agentTaskResult, totalTasks int, duplicateWarni
 	return b.String(), nil
 }
 
+func (c *Coordinator) formatDelegatedResults(results []agentTaskResult, totalTasks int, warnings []string) (string, error) {
+	contract, err := c.configuredFinalReportWorkset()
+	if err != nil || contract == nil {
+		return formatTaskResults(results, totalTasks, warnings)
+	}
+	parent := normalizeTaskReferenceID(contract.finalReportWorkset)
+	var source string
+	fanOutParents := map[string]bool{parent: true}
+	for _, task := range c.session.ContractTasks {
+		if task.FanOut == nil {
+			continue
+		}
+		taskID := normalizeTaskReferenceID(task.ID)
+		fanOutParents[taskID] = true
+		if taskID == parent {
+			source = normalizeTaskReferenceID(task.FanOut.SourceArtifact.TaskID)
+		}
+	}
+	verifiedTasks := finalReportVerifiedOutputTasks(contract.finalReport)
+	projected := slices.Clone(results)
+	for i, result := range results {
+		if result.err != nil || result.planText != "" {
+			continue
+		}
+		item := c.todoItemByID(result.todoID)
+		if item == nil || item.Status != TaskDone || item.TypedResult == nil || !taskResultStatusIsSuccessful(item.TypedResult.Status) {
+			continue
+		}
+		if source != "" && item.Action != nil && normalizeTaskReferenceID(item.ContractID) == source {
+			projected[i].output = "Workset input recorded. Dispatch the declared fan-out contract."
+		} else if item.Action != nil && verifiedTasks[normalizeTaskReferenceID(item.ContractID)] {
+			projected[i].output = "Verified action output recorded for the final report."
+		}
+		if item.WorksetBinding != nil {
+			if payload := item.TypedResult.StructuredPayload; payload != nil {
+				parentID := normalizeTaskReferenceID(item.WorksetBinding.ParentTaskID)
+				if (parentID == parent && payload.Contract.ID == contract.ID && payload.Contract.SchemaSHA256 == contract.SchemaSHA256) ||
+					(parentID != parent && fanOutParents[parentID]) {
+					projected[i].output = "Accepted workset result stored for the final report."
+				}
+			}
+		}
+	}
+	return formatTaskResults(projected, totalTasks, warnings)
+}
+
 func truncateTaskDesc(task string) string {
 	const maxLen = 80
 	if utf8.RuneCountInString(task) > maxLen {

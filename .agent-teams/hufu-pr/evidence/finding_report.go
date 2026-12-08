@@ -24,16 +24,23 @@ var reviewLabels = map[string]string{
 	"readiness":     "Readiness from observed GitHub signals",
 }
 
+func effectiveResponseLanguage(scope prScope) string {
+	if scope.ResponseLanguage == "" {
+		return "en"
+	}
+	return scope.ResponseLanguage
+}
+
 func renderFindingReview(scope prScope, discovery discoveryResults, decisions map[string]findingDecision) (string, error) {
 	if len(decisions) != len(discovery.Candidates) {
 		return "", fmt.Errorf("finding decisions do not cover all review candidates")
 	}
 	labels := reviewLabels
-	if scope.Requested.reportLanguage() != "en" {
+	if language := effectiveResponseLanguage(scope); language != "en" {
 		labels = discovery.Labels
 		for name := range reviewLabels {
 			if strings.TrimSpace(labels[name]) == "" {
-				return "", fmt.Errorf("missing PR report label %q for %s", name, scope.Requested.reportLanguage())
+				return "", fmt.Errorf("missing PR report label %q for %s", name, language)
 			}
 		}
 	}
@@ -41,6 +48,21 @@ func renderFindingReview(scope prScope, discovery discoveryResults, decisions ma
 	fmt.Fprintf(&report, "%s\n\n%s `%s` · %s `%s`\n", scope.URL, reportInline(labels["head"], 120), scope.HeadSHA, reportInline(labels["base"], 120), scope.BaseSHA)
 	switch scope.Requested.Action {
 	case operationReview:
+		if len(discovery.Candidates) == 0 {
+			for _, part := range discovery.Parts {
+				if strings.TrimSpace(part.Report) == "" {
+					continue
+				}
+				heading := part.Key
+				if scope.EvidenceParts > 1 {
+					heading = "Evidence part " + part.Part
+				}
+				if part.Model != "" {
+					heading = fmt.Sprintf("%s (%s)", heading, part.Model)
+				}
+				fmt.Fprintf(&report, "\n## %s\n\n%s\n", reportInline(heading, 220), strings.TrimSpace(part.Report))
+			}
+		}
 		rows, err := groupedReviewFindings(discovery.Candidates, decisions)
 		if err != nil {
 			return "", err
@@ -91,7 +113,7 @@ func renderFindingReview(scope prScope, discovery discoveryResults, decisions ma
 
 func reviewLimitations(scope prScope, discovery discoveryResults) ([]string, error) {
 	var limits []string
-	if scope.Requested.reportLanguage() == "en" {
+	if effectiveResponseLanguage(scope) == "en" {
 		limits = append(limits, scope.Gaps...)
 	} else {
 		if len(scope.Gaps) != len(scope.GapFacts) {

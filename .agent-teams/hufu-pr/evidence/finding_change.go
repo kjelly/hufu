@@ -92,11 +92,18 @@ var changeHunkHeader = regexp.MustCompile(`^@@ -([0-9]+)(?:,[0-9]+)? \+([0-9]+)(
 // Check exact changed lines against the pinned blob. A file-level anchor uses
 // the first matching changed line in its complete, bounded file excerpt.
 func matchingChange(patch string, anchor sourceExcerpt, old bool) (string, int) {
+	if anchor.First <= 0 || anchor.Last < anchor.First {
+		return "", 0
+	}
 	requestedLine, valid := sourceLine(anchor.Location.Line)
 	if !valid {
 		return "", 0
 	}
-	source := strings.Split(strings.TrimSuffix(anchor.Text, "\n"), "\n")
+	text := anchor.Text
+	if expected := anchor.Last - anchor.First + 1; strings.HasSuffix(text, "\n") && strings.Count(text, "\n")+1 > expected {
+		text = strings.TrimSuffix(text, "\n")
+	}
+	source := strings.Split(text, "\n")
 	var oldLine, newLine int
 	for i, line := range strings.Split(patch, "\n") {
 		if match := changeHunkHeader.FindStringSubmatch(line); match != nil {

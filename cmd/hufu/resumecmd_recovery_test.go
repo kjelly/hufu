@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json/v2"
 	"fmt"
 	"net/http"
@@ -10,10 +11,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/kjelly/hufu/internal/auditverify"
 	"github.com/kjelly/hufu/internal/inspect"
@@ -22,6 +26,163 @@ import (
 	workspacepkg "github.com/kjelly/hufu/internal/workspace"
 	"github.com/spf13/cobra"
 )
+
+func TestResumeVerifiedWorksetReportWithoutProvider(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("GitHub CLI fixture uses a POSIX shell")
+	}
+	search, err := filepath.Abs("../../.agent-teams")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	project := canonicalRuntimePath(filepath.Join(root, "project"))
+	if output, err := exec.CommandContext(t.Context(), "git", "init", "--quiet", project).CombinedOutput(); err != nil {
+		t.Fatalf("initialize project: %v\n%s", err, output)
+	}
+	logPath := filepath.Join(root, "github-calls")
+	const githubFixture = `#!/bin/sh
+printf '%s\n' "$*" >> "$HUFU_TEST_GITHUB_LOG"
+case "$1 $2" in
+  'pr view') printf '%s\n' '{"number":62,"url":"https://github.com/kjelly/hufu/pull/62","baseRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","headRefOid":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","changedFiles":1,"state":"MERGED","title":"Review fixture"}' ;;
+  'api --hostname') printf '%s\n' '[[{"filename":"source.go","status":"added","additions":1,"patch":"@@ -0,0 +1 @@\n+// FixturePatchMarker"}]]' ;;
+  *) exit 1 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(root, "gh"), []byte(githubFixture), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var offline atomic.Bool
+	var providerCalls, coordinatorTurns atomic.Int32
+	assignedArtifact := regexp.MustCompile("`([^`]+)` \\(sha256 `[a-f0-9]{64}`\\)")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		providerCalls.Add(1)
+		if offline.Load() {
+			t.Error("resume tried to contact the provider")
+			http.Error(w, "offline", http.StatusServiceUnavailable)
+			return
+		}
+		if r.URL.Path != "/v1/chat/completions" {
+			_, _ = fmt.Fprint(w, `{"parameters":"num_ctx 131072","capabilities":["completion","tools"]}`)
+			return
+		}
+		var request map[string]any
+		if err := json.UnmarshalRead(r.Body, &request); err != nil {
+			t.Error(err)
+			http.Error(w, "invalid fixture request", http.StatusBadRequest)
+			return
+		}
+		prompt := fmt.Sprint(request["messages"])
+		switch {
+		case strings.Contains(prompt, `typed JSON value for input "pr.target-language"`):
+			if request["stream"] == true {
+				writeResumeWorksetTurn(t, w, "", `"en"`)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprint(w, `{"id":"language","object":"chat.completion","created":1,"model":"review-cli-fixture","choices":[{"index":0,"message":{"role":"assistant","content":"\"en\""},"finish_reason":"stop"}]}`)
+		case strings.Contains(fmt.Sprint(request["tools"]), "name:finish"):
+			switch coordinatorTurns.Add(1) {
+			case 1:
+				writeResumeWorksetTurn(t, w, "agent", `{"tasks":[{"agent":"reviewer","goal":"Fetch the frozen scope","contract_id":"fetch-pr"}]}`)
+			case 2:
+				writeResumeWorksetTurn(t, w, "agent", `{"tasks":[{"agent":"reviewer","goal":"Review the assigned part","contract_id":"analyze-pr"}]}`)
+			case 3:
+				writeResumeWorksetTurn(t, w, "agent", `{"tasks":[{"agent":"reviewer","goal":"Collect finding context","contract_id":"collect-finding-context","evidence_from":["1","2"]}]}`)
+			case 4:
+				writeResumeWorksetTurn(t, w, "agent", `{"tasks":[{"agent":"reviewer","goal":"Finalize finding review","contract_id":"finish-finding-review","evidence_from":["3"]}]}`)
+			case 5:
+				writeResumeWorksetTurn(t, w, "agent", `{"tasks":[{"agent":"reviewer","goal":"Handle optional publication","contract_id":"publish-pr-review"}]}`)
+			case 6:
+				writeResumeWorksetTurn(t, w, "agent", `{"tasks":[{"agent":"reviewer","goal":"Verify publication status","contract_id":"verify-pr-publication"}]}`)
+			default:
+				http.Error(w, "provider failed after verification", http.StatusBadRequest)
+			}
+		case strings.Contains(prompt, "FixturePatchMarker"):
+			writeResumeWorksetTurn(t, w, "submit_result", `{"status":"success","summary":"Reviewed the fixture patch","structured_payload":{"report":"Offline verified review","findings":[],"limitations":[]}}`)
+		default:
+			if match := assignedArtifact.FindStringSubmatch(prompt); len(match) == 2 {
+				writeResumeWorksetTurn(t, w, "view_artifact", fmt.Sprintf(`{"artifact_ref":%q,"byte_offset":0,"byte_limit":16384}`, match[1]))
+				return
+			}
+			t.Error("review worker received no assigned artifact")
+			http.Error(w, "missing assigned artifact", http.StatusBadRequest)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	workspace := filepath.Join(root, "workspace")
+	binary := buildTestBinary(t)
+	run := func(subcommand string, args ...string) ([]byte, error) {
+		launch := []string{subcommand, "--team", "hufu-pr", "--agent-team-search-path", search,
+			"--workspace", workspace, "--provider-url", server.URL + "/v1", "--model", "ollama/review-cli-fixture",
+			"--coordinator-model", "ollama/review-cli-fixture", "--context-window", "131072", "--timeout", "120", "--quiet"}
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, binary, append(launch, args...)...)
+		cmd.Dir = project
+		cmd.Env = []string{
+			"HOME=" + filepath.Join(root, "home"),
+			"XDG_CONFIG_HOME=" + filepath.Join(root, "config"),
+			"HUFU_STATE_HOME=" + filepath.Join(root, "state"),
+			"HUFU_TEST_GITHUB_LOG=" + logPath,
+			"PATH=" + root + string(os.PathListSeparator) + os.Getenv("PATH"),
+			"TMPDIR=" + os.TempDir(), "GOMAXPROCS=2", "TERM=dumb", "NO_COLOR=1",
+		}
+		return cmd.CombinedOutput()
+	}
+	output, runErr := run("run", "--input", `pr.target={"action":"review","repository":"kjelly/hufu","number":62}`, "Review the fixture pull request.")
+	if runErr == nil {
+		t.Fatalf("expected interrupted delivery, got %q", output)
+	}
+	before, err := team.ReadResumeSource(workspace, "", "")
+	if err != nil {
+		t.Fatalf("read interrupted run (%v): %v\n%s", runErr, err, output)
+	}
+	if before.Session.WorkflowState != team.PhaseDone || before.Session.RunResult == nil || before.Session.RunResult.GoalSatisfied {
+		t.Fatalf("expected a verified workflow with pending delivery, phase=%s\n%s", before.Session.WorkflowState, output)
+	}
+	githubCalls, err := os.ReadFile(logPath)
+	if err != nil || !bytes.Contains(githubCalls, []byte("/pulls/62/files")) {
+		t.Fatalf("fixture did not fetch the review evidence: %q (%v)", githubCalls, err)
+	}
+	calls := providerCalls.Load()
+	offline.Store(true)
+	if output, err := run("resume"); err != nil || !bytes.Contains(output, []byte("Offline verified review")) {
+		t.Fatalf("CLI resume failed to deliver verified report: %v\n%s", err, output)
+	}
+	after, err := team.ReadResumeSource(workspace, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := after.Session.RunResult
+	if result == nil || !result.GoalSatisfied || !strings.Contains(result.Response, "Offline verified review") {
+		t.Fatal("resume did not deliver the verified workset report")
+	}
+	afterGitHub, err := os.ReadFile(logPath)
+	if err != nil || !bytes.Equal(githubCalls, afterGitHub) || providerCalls.Load() != calls {
+		t.Fatal("report delivery contacted GitHub or the model provider")
+	}
+}
+
+func writeResumeWorksetTurn(t *testing.T, w http.ResponseWriter, tool, value string) {
+	t.Helper()
+	delta := map[string]any{"role": "assistant", "content": value}
+	finishReason := "stop"
+	if tool != "" {
+		delete(delta, "content")
+		delta["tool_calls"] = []any{map[string]any{"index": 0, "id": "fixture-" + tool + value, "type": "function", "function": map[string]any{"name": tool, "arguments": value}}}
+		finishReason = "tool_calls"
+	}
+	chunk := map[string]any{"id": "fixture", "object": "chat.completion.chunk", "created": 1, "model": "review-cli-fixture", "choices": []any{map[string]any{"index": 0, "delta": delta, "finish_reason": finishReason}}}
+	body, err := json.Marshal(chunk)
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", body)
+}
 
 func TestResumeRecoveryPreviewThenExecute(t *testing.T) {
 	if testing.Short() {

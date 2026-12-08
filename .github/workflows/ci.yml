@@ -22,7 +22,7 @@ env:
 
 jobs:
   # Parallel jobs: each gates independently, so a lint config bug no longer
-  # hides test or build results, and the merge gate is the aggregate of nine
+  # hides test or build results, and the merge gate is the aggregate of five
   # independent required job groups.
   lint:
     # NOTE: jobs.<id>.name cannot reference the env context (workflow-level
@@ -37,7 +37,7 @@ jobs:
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: ${{ env.GO_VERSION }}
-          cache: false
+          cache: true
 
       - name: Run golangci-lint
         uses: golangci/golangci-lint-action@a4f60bb28d35aeee14e6880718e0c85ff1882e64 # v6.0.1
@@ -47,30 +47,82 @@ jobs:
           args: --timeout 10m ./... ./.agent-teams/hufu-dev/diagnostic-pilot/... ./.agent-teams/hufu-code-review/reviewprep/... ./.agent-teams/hufu-code-review/reviewgate/... ./.agent-teams/hufu-pr/evidence ./.agent-teams/web-research/tests ./.agent-teams/taiex-forecast/tests
           only-new-issues: true
 
-  vet:
-    name: vet (go mod tidy -diff + go vet ./...)
+  checks:
+    name: checks (docs, vet, build, eval-core)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GOTOOLCHAIN: local
     steps:
       - name: Checkout
+        id: checkout
         uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
 
-      - name: Set up mise toolchain
-        uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db # v3
+      - name: Check documentation lifecycle and links
+        run: bin/check-docs
+
+      - name: Set up Go ${{ env.GO_VERSION }}
+        id: setup-go
+        if: always() && steps.checkout.outcome == 'success'
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
 
       - name: go mod tidy -diff
+        if: always() && steps.setup-go.outcome == 'success'
         # The pinned toolchain must produce an empty diff. Preserve tidy's
         # exit status for dependency drift and command/download failures alike.
-        run: mise exec -- go mod tidy -diff
+        run: go mod tidy -diff
 
       - name: go vet
-        run: mise exec -- go vet -p 2 ./... ./.agent-teams/hufu-dev/diagnostic-pilot/... ./.agent-teams/hufu-code-review/reviewprep/... ./.agent-teams/hufu-code-review/reviewgate/... ./.agent-teams/hufu-pr/evidence ./.agent-teams/web-research/tests ./.agent-teams/taiex-forecast/tests
+        if: always() && steps.setup-go.outcome == 'success'
+        run: go vet -p 2 ./... ./.agent-teams/hufu-dev/diagnostic-pilot/... ./.agent-teams/hufu-dev/review-repair ./.agent-teams/hufu-code-review/reviewprep/... ./.agent-teams/hufu-code-review/reviewgate/... ./.agent-teams/hufu-code-review/reports/review-scope ./.agent-teams/hufu-pr/evidence ./.agent-teams/web-research/tests ./.agent-teams/taiex-forecast/tests
+
+      - name: Build
+        id: build
+        if: always() && steps.setup-go.outcome == 'success'
+        run: go build -v -o /tmp/hufu ./cmd/hufu
+
+      - name: Build Darwin release target
+        if: always() && steps.setup-go.outcome == 'success'
+        run: GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go build -v ./cmd/hufu
+
+      - name: Compile Darwin debug tests
+        if: always() && steps.setup-go.outcome == 'success'
+        run: GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go test -c -o /tmp/hufu-darwin.test ./cmd/hufu
+
+      - name: Run every eval suite (offline, no live model, no network)
+        if: always() && steps.build.outcome == 'success'
+        timeout-minutes: 5
+        run: |
+          set -uo pipefail
+          mkdir -p eval-reports
+          status=0
+          for suite in evals/*/; do
+            suite="${suite%/}"
+            name="$(basename "$suite")"
+            if ! /tmp/hufu eval run "$suite" --format json >"eval-reports/${name}.json"; then
+              status=1
+            fi
+            cat "eval-reports/${name}.json"
+          done
+          exit "$status"
+
+      - name: Upload eval reports
+        if: always() && steps.build.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: eval-reports
+          path: eval-reports/*.json
+          retention-days: 14
 
   test:
     name: test (${{ matrix.partition }}; race, short, timeout ${{ matrix.package-timeout }})
     runs-on: ubuntu-latest
     timeout-minutes: ${{ matrix.job-timeout }}
     strategy:
-      # Report every partition even when another fails. ci-success needs all six.
+      # Report every partition even when another fails. ci-success needs all seven.
       fail-fast: false
       matrix:
         include:
@@ -98,6 +150,16 @@ jobs:
             partition: team-2
             shard-index: 2
             shard-count: 3
+          # The bounded review lifecycle runs multiple offline coordinator
+          # lifecycles. Under race it exhausted a shared team shard in
+          # https://github.com/kjelly/hufu/actions/runs/47650438058, so it owns
+          # one runner and the three team shards skip exactly that test.
+          - scope: team-bounded-parts
+            package-timeout: 30m
+            job-timeout: 40
+            partition: team-bounded-parts
+            shard-index: 0
+            shard-count: 1
           - scope: improver
             package-timeout: 30m
             job-timeout: 40
@@ -111,9 +173,10 @@ jobs:
             shard-index: 0
             shard-count: 1
     env:
-      GOMAXPROCS: "2"
+      GOMAXPROCS: "4"
       GOTOOLCHAIN: local
       PACKAGE_TIMEOUT: ${{ matrix.package-timeout }}
+      BOUNDED_PARTS_CASE: TestHufuPRReviewsBoundedPartsForEveryModel
       # Cache versions include the archived paths. Distinct race paths keep
       # immutable non-race caches and other scopes from winning the save race.
       GOCACHE: ${{ github.workspace }}/.cache/go-race-${{ matrix.partition }}
@@ -139,16 +202,40 @@ jobs:
           TEST_SHARD_COUNT: ${{ matrix.shard-count }}
         # Discovery preserves all four existing package groups. The integration
         # matrix below runs every whole-test short guard without -short.
+        # The bounded-parts partition runs exactly one lifecycle test with the
+        # same race and short flags; every other partition skips that test.
         run: |
           set -o pipefail
           mkdir -p work/ci-tests
-          go run ./scripts/testlayers -list > work/ci-tests/inventory.json
-          go run ./scripts/testlayers -scope "$TEST_SCOPE" -shard-index "$TEST_SHARD_INDEX" -shard-count "$TEST_SHARD_COUNT" -list > work/ci-tests/shard-inventory.json
           du -sk "$(go env GOCACHE)" > work/ci-tests/cache-before.txt
-          /usr/bin/time -f 'wall_seconds=%e\nuser_seconds=%U\nsystem_seconds=%S' \
-            -o work/ci-tests/time.txt \
-            go run ./scripts/testlayers -layer short -scope "$TEST_SCOPE" -shard-index "$TEST_SHARD_INDEX" -shard-count "$TEST_SHARD_COUNT" -- -race -json -timeout "$PACKAGE_TIMEOUT" \
-            | tee work/ci-tests/tests.jsonl
+          timer=(/usr/bin/time -f 'wall_seconds=%e\nuser_seconds=%U\nsystem_seconds=%S' -o work/ci-tests/time.txt)
+          package=github.com/kjelly/hufu/internal/team
+          selector="^${BOUNDED_PARTS_CASE}$"
+          go run ./scripts/testlayers -list > work/ci-tests/inventory.json
+          if [[ "$TEST_SCOPE" == team-bounded-parts ]]; then
+            jq -e --arg package "$package" --arg test "$BOUNDED_PARTS_CASE" '
+              [.[] | select(.package == $package) | (.short // [])[] | select(. == $test)] | length == 1
+            ' work/ci-tests/inventory.json > /dev/null
+            jq -n --arg package "$package" --arg test "$BOUNDED_PARTS_CASE" \
+              '[{package: $package, short: [$test], integration: []}]' > work/ci-tests/shard-inventory.json
+            "${timer[@]}" go test -p 2 -count=1 -race -json -short -timeout "$PACKAGE_TIMEOUT" -run "$selector" ./internal/team \
+              | tee work/ci-tests/tests.jsonl
+            # The owning runner must report exactly one successful execution.
+            jq -es --arg package "$package" --arg test "$BOUNDED_PARTS_CASE" '
+              def events($action): map(select(.Package == $package and .Test == $test and .Action == $action)) | length;
+              events("run") == 1 and events("pass") == 1 and events("fail") == 0
+            ' work/ci-tests/tests.jsonl
+          else
+            go run ./scripts/testlayers -scope "$TEST_SCOPE" -shard-index "$TEST_SHARD_INDEX" -shard-count "$TEST_SHARD_COUNT" -list \
+              | jq --arg package "$package" --arg test "$BOUNDED_PARTS_CASE" '
+                  map(if .package == $package and .short != null then .short -= [$test] else . end)
+                ' > work/ci-tests/shard-inventory.json
+            "${timer[@]}" go run ./scripts/testlayers -layer short -scope "$TEST_SCOPE" -shard-index "$TEST_SHARD_INDEX" -shard-count "$TEST_SHARD_COUNT" -- -race -json -timeout "$PACKAGE_TIMEOUT" -skip "$selector" \
+              | tee work/ci-tests/tests.jsonl
+            # An ordinary partition must not execute the dedicated test.
+            jq -es --arg package "$package" --arg test "$BOUNDED_PARTS_CASE" \
+              'all(.[]; .Package != $package or .Test != $test)' work/ci-tests/tests.jsonl
+          fi
 
       - name: Record timing and cache cost
         if: always()
@@ -188,19 +275,17 @@ jobs:
   integration:
     name: integration-${{ matrix.shard-index }} (race, process/PTY, persistence, architecture)
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ matrix.shard-index == 'review-scale' && 60 || 40 }}
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        shard-index: [0, 1, 2, review-scale]
+        shard-index: [0, 1, 2]
     env:
-      GOMAXPROCS: "2"
+      GOMAXPROCS: "4"
       GOTOOLCHAIN: local
-      PACKAGE_TIMEOUT: ${{ matrix.shard-index == 'review-scale' && '45m' || '30m' }}
+      PACKAGE_TIMEOUT: 30m
       TEST_SHARD_INDEX: ${{ matrix.shard-index }}
       TEST_SHARD_COUNT: "3"
-      REVIEW_PACKAGE: github.com/kjelly/hufu/internal/team
-      REVIEW_CASE: TestHufuCodeReviewCompletesReportFromAcceptedInventory/accepted_report_over_a_single_evidence_inventory
       GOCACHE: ${{ github.workspace }}/.cache/go-race-integration-${{ matrix.shard-index }}
     steps:
       - name: Checkout
@@ -218,37 +303,11 @@ jobs:
           set -o pipefail
           mkdir -p work/ci-tests
           go run ./scripts/testlayers -list > work/ci-tests/inventory.json
-          parent="${REVIEW_CASE%%/*}"
-          case_filter=$(printf '^%s$/^%s$' "$parent" "${REVIEW_CASE#*/}")
           du -sk "$(go env GOCACHE)" > work/ci-tests/cache-before.txt
           timer=(/usr/bin/time -f 'wall_seconds=%e\nuser_seconds=%U\nsystem_seconds=%S' -o work/ci-tests/time.txt)
-          expected=0
-          siblings=false
-          if [[ "$TEST_SHARD_INDEX" == review-scale ]]; then
-            expected=1
-            jq -n --arg package "$REVIEW_PACKAGE" --arg test "$REVIEW_CASE" \
-              '[{package: $package, short: [], integration: [$test]}]' > work/ci-tests/shard-inventory.json
-            "${timer[@]}" go test -p 2 -count=1 -race -json -timeout "$PACKAGE_TIMEOUT" -run "$case_filter" ./internal/team \
-              | tee work/ci-tests/tests.jsonl
-          else
-            go run ./scripts/testlayers -shard-index "$TEST_SHARD_INDEX" -shard-count "$TEST_SHARD_COUNT" -list > work/ci-tests/shard-inventory.json
-            siblings=$(jq --arg package "$REVIEW_PACKAGE" --arg parent "$parent" \
-              'any(.[]; .package == $package and ((.integration // []) | index($parent) != null))' work/ci-tests/shard-inventory.json)
-            "${timer[@]}" go run ./scripts/testlayers -layer integration -shard-index "$TEST_SHARD_INDEX" -shard-count "$TEST_SHARD_COUNT" -- -race -json -timeout "$PACKAGE_TIMEOUT" -skip "$case_filter" \
-              | tee work/ci-tests/tests.jsonl
-          fi
-          # Go can pass a matched parent without finding its requested child.
-          jq -es --arg package "$REVIEW_PACKAGE" --arg test "$REVIEW_CASE" --arg parent "$parent" \
-            --argjson expected "$expected" --argjson siblings "$siblings" '
-            def events($name; $action):
-              map(select(.Package == $package and .Test == $name and .Action == $action)) | length;
-            . as $events
-              | events($test; "run") == $expected and events($test; "pass") == $expected
-              and (if $siblings then
-                all(["accepted_report_under_the_default_task_budget", "blocked_report"][];
-                  . as $child | $events | events($parent + "/" + $child; "pass") == 1)
-              else true end)
-            ' work/ci-tests/tests.jsonl
+          go run ./scripts/testlayers -shard-index "$TEST_SHARD_INDEX" -shard-count "$TEST_SHARD_COUNT" -list > work/ci-tests/shard-inventory.json
+          "${timer[@]}" go run ./scripts/testlayers -layer integration -shard-index "$TEST_SHARD_INDEX" -shard-count "$TEST_SHARD_COUNT" -- -race -json -timeout "$PACKAGE_TIMEOUT" \
+            | tee work/ci-tests/tests.jsonl
 
       - name: Record timing and cache cost
         if: always()
@@ -285,49 +344,27 @@ jobs:
           path: work/ci-tests/
           retention-days: 14
 
-  build:
-    name: build (go build ./cmd/hufu)
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
-
-      - name: Set up Go ${{ env.GO_VERSION }}
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
-
-      - name: Build
-        run: go build -v ./cmd/hufu
-
-      - name: Build Darwin release target
-        run: GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go build -v ./cmd/hufu
-
-      - name: Compile Darwin debug tests
-        run: GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go test -c -o /tmp/hufu-darwin.test ./cmd/hufu
-
-  docs:
-    name: docs (lifecycle and links)
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
-
-      - name: Check documentation lifecycle and links
-        run: bin/check-docs
-
-  # Native CGO_ENABLED=0 build + full test run. The release pipeline ships
-  # with CGO_ENABLED=0 (modernc.org/sqlite is pure Go), and the `build` job
-  # above only cross-compiles/compiles a Darwin *test binary* without
-  # executing it, so this is the only job that actually runs the suite
-  # under the real release build constraint. -race is deliberately not used
-  # here: it requires cgo on Linux and would silently reintroduce a C
-  # toolchain dependency into this gate; "CGO_ENABLED=0 go test ./..." is a
-  # hard release acceptance criterion.
+  # Native CGO_ENABLED=0 build + sharded full test run. The release pipeline
+  # ships with CGO_ENABLED=0 (modernc.org/sqlite is pure Go), and the `checks`
+  # job above only cross-compiles/compiles a Darwin *test binary* without
+  # executing it, so this matrix runs the complete package suite under the real
+  # release build constraint (no -short per ADR-0007), sharded in two via
+  # scripts/testlayers -layer full. -race is deliberately not used here: it
+  # requires cgo on Linux and would silently reintroduce a C toolchain
+  # dependency into this gate.
   cgo-free:
-    name: cgo-free (CGO_ENABLED=0 go build/test ./...)
+    name: cgo-free-${{ matrix.shard-index }} (CGO_ENABLED=0 go build/test)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard-index: [0, 1]
+    env:
+      CGO_ENABLED: "0"
+      GOTOOLCHAIN: local
+      GOMAXPROCS: "4"
+      GOCACHE: ${{ github.workspace }}/.cache/go-cgo-free-${{ matrix.shard-index }}
     steps:
       - name: Checkout
         uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
@@ -339,74 +376,14 @@ jobs:
           cache: true
 
       - name: CGO_ENABLED=0 build
+        if: matrix.shard-index == 0
         run: CGO_ENABLED=0 go build -v ./cmd/hufu
 
       - name: CGO_ENABLED=0 test
-        # Match the full-suite package budget in mise run test.
-        run: CGO_ENABLED=0 go test -timeout 30m ./... ./.agent-teams/hufu-dev/diagnostic-pilot/... ./.agent-teams/hufu-pr/evidence ./.agent-teams/web-research/tests ./.agent-teams/taiex-forecast/tests
-
-  # Offline deterministic workflow regression harness. All ten critical
-  # semantic cases plus the core lifecycle baseline are implemented, so this
-  # job is part of ci-success's required dependency set.
-  eval-core:
-    name: eval-core (hufu eval run ./evals/*)
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Checkout
-        uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
-
-      - name: Set up Go ${{ env.GO_VERSION }}
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
-
-      - name: Build hufu
-        run: go build -o /tmp/hufu ./cmd/hufu
-
-      - name: Run every eval suite (offline, no live model, no network)
-        run: |
-          set -uo pipefail
-          mkdir -p eval-reports
-          status=0
-          for suite in evals/*/; do
-            suite="${suite%/}"
-            name="$(basename "$suite")"
-            if ! /tmp/hufu eval run "$suite" --format json >"eval-reports/${name}.json"; then
-              status=1
-            fi
-            cat "eval-reports/${name}.json"
-          done
-          exit "$status"
-
-      - name: Upload eval reports
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: eval-reports
-          path: eval-reports/*.json
-          retention-days: 14
-
-  contracts:
-    name: contracts (offline result pipeline and recovery)
-    runs-on: ubuntu-latest
-    # Allow the sequential package checks and cold compilation to complete.
-    timeout-minutes: 40
-    steps:
-      - name: Checkout
-        uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
-      - name: Set up mise toolchain
-        uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db # v3
-      - name: Exercise contracts without live models
-        run: |
-          task_tmp=$(mktemp -d /tmp/codex-task.XXXXXX)
-          trap 'rm -rf -- "$task_tmp"' EXIT
-          export TMPDIR="$task_tmp" GOMAXPROCS=2
-          mise run test-contracts
+        run: CGO_ENABLED=0 go run ./scripts/testlayers -layer full -shard-index ${{ matrix.shard-index }} -shard-count 2 -- -timeout 20m
 
   # Aggregate gate. Required by branch protection so PRs cannot merge with
-  # any of the nine parallel checks red.
+  # any of the five parallel job groups red.
   ci-success:
     name: ci-success
     permissions:
@@ -414,7 +391,7 @@ jobs:
       contents: read
       pull-requests: read
     runs-on: ubuntu-latest
-    needs: [lint, vet, test, integration, build, cgo-free, docs, eval-core, contracts]
+    needs: [lint, checks, test, integration, cgo-free]
     if: always()
     steps:
       - name: Checkout
@@ -422,7 +399,8 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Validate fix evidence
+      - name: Lint fix-evidence declaration
+        id: evidence-lint
         if: github.event_name == 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -443,3 +421,40 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/ci-test-cost.py
+
+      - name: Write CI receipt summary
+        if: always()
+        continue-on-error: true
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          EVIDENCE_LINT_OUTCOME: ${{ steps.evidence-lint.outcome }}
+          RES_LINT: ${{ needs.lint.result }}
+          RES_CHECKS: ${{ needs.checks.result }}
+          RES_TEST: ${{ needs.test.result }}
+          RES_INTEGRATION: ${{ needs.integration.result }}
+          RES_CGO_FREE: ${{ needs.cgo-free.result }}
+        run: |
+          {
+            echo "## CI Receipt"
+            echo ""
+            echo "- Run: ${RUN_URL}"
+            echo "- Head SHA: \`${HEAD_SHA}\`"
+            if [[ "${EVENT_NAME}" == "pull_request" && -n "${BASE_SHA}" ]]; then
+              echo "- Base SHA: \`${BASE_SHA}\`"
+            fi
+            echo ""
+            echo "| Required Job | CI Receipt |"
+            echo "| --- | --- |"
+            echo "| \`lint\` | \`${RES_LINT}\` |"
+            echo "| \`checks\` | \`${RES_CHECKS}\` |"
+            echo "| \`test\` | \`${RES_TEST}\` |"
+            echo "| \`integration\` | \`${RES_INTEGRATION}\` |"
+            echo "| \`cgo-free\` | \`${RES_CGO_FREE}\` |"
+            if [[ "${EVENT_NAME}" == "pull_request" ]]; then
+              echo ""
+              echo "- Fix-evidence declaration lint (\`scripts/check-fix-evidence.py --refresh-pr\`): \`${EVIDENCE_LINT_OUTCOME}\` — format and consistency lint of author-declared claims only; it does not execute or verify self-reported checks or root-cause truth."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

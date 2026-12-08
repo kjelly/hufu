@@ -17,6 +17,7 @@ import (
 )
 
 func TestResultCollectionRaisesOutputLimitForRemainingCorrection(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/chat/completions" {
@@ -93,6 +94,7 @@ func TestResultCollectionRaisesOutputLimitForRemainingCorrection(t *testing.T) {
 }
 
 func TestResultCollectionRecoversOutputExhaustionWithoutWorkerReplay(t *testing.T) {
+	t.Parallel()
 	const limit = 32768
 	const increased = 65536
 	const partial = `{"status":"success","summary":"truncated`
@@ -106,8 +108,10 @@ func TestResultCollectionRecoversOutputExhaustionWithoutWorkerReplay(t *testing.
 		restartAfter   string
 		cancelInFlight bool
 		workflow       bool
+		unclosedFence  bool
 	}{
 		{name: "provider finish reason", outputTokens: limit},
+		{name: "complete object without closing fence", outputTokens: limit, unclosedFence: true},
 		{name: "sealed response after ordinary restart", outputTokens: limit, resumeTurn: true},
 		{name: "restart after grant", outputTokens: limit, restartAfter: "grant"},
 		{name: "restart after sealed correction", outputTokens: limit, restartAfter: "returned"},
@@ -120,6 +124,7 @@ func TestResultCollectionRecoversOutputExhaustionWithoutWorkerReplay(t *testing.
 		{name: "legacy correction gets only one turn", legacy: true, outputTokens: limit, failRepair: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var calls atomic.Int32
 			cancelCorrection := make(chan context.CancelFunc, 1)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -136,6 +141,9 @@ func TestResultCollectionRecoversOutputExhaustionWithoutWorkerReplay(t *testing.
 				body, finish, wantLimit := complete, "stop", increased
 				if !tc.legacy && !tc.resumeTurn && call <= 2 {
 					body, finish, wantLimit = partial, "length", limit
+					if tc.unclosedFence {
+						body = "```json\n" + complete
+					}
 				} else if tc.failRepair {
 					body, finish = partial, "length"
 				}

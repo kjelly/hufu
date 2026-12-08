@@ -1,0 +1,187 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "evidence_gap_kind": {
+      "type": "string",
+      "enum": ["github_patch_gaps", "patch_budget", "patch_redaction", "oversized_diff_line", "check_budget", "evidence_redaction", "description_budget", "no_checks", "thread_coverage", "pre_receive_hooks", "unknown_merge_state", "ci_log_coverage"]
+    }
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["scope", "report", "findings", "limitations"],
+  "if": {
+    "required": ["scope"],
+    "properties": {
+      "scope": {
+        "required": ["response_language"],
+        "properties": {"response_language": {"not": {"const": "en"}}}
+      }
+    }
+  },
+  "then": {
+    "required": ["labels"],
+    "if": {
+      "properties": {
+        "scope": {
+          "required": ["evidence_gap_facts"],
+          "properties": {"evidence_gap_facts": {"minItems": 1}}
+        }
+      }
+    },
+    "then": {"required": ["gap_labels"]}
+  },
+  "properties": {
+    "scope": {
+      "type": "object",
+      "required": ["requested", "requested_input_hash", "review_models", "review_models_input_hash", "requested_language", "requested_language_input_hash", "response_language", "publish_review", "publish_review_input_hash", "satisfied", "url", "base_sha", "head_sha", "changed_files", "evidence_parts", "unavailable_files", "checks", "evidence_gaps", "evidence_gap_facts", "readiness"],
+      "additionalProperties": false,
+      "properties": {
+        "requested": {
+          "type": "object",
+          "required": ["action", "repository", "number"],
+          "additionalProperties": false,
+          "properties": {
+            "action": {"type": "string", "enum": ["summarize", "triage_ci", "review", "assess_readiness"]},
+            "repository": {"type": "string", "minLength": 3, "maxLength": 140},
+            "number": {"type": "integer", "minimum": 1},
+            "response_language": {"type": "string", "maxLength": 35, "pattern": "^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$"}
+          }
+        },
+        "url": {"type": "string", "pattern": "^https://github\\.com/"},
+        "requested_input_hash": {"type": "string", "pattern": "^sha256:[a-f0-9]{64}$"},
+        "review_models": {"type": "array", "maxItems": 2, "items": {"type": "string", "maxLength": 160}},
+        "review_models_input_hash": {"type": "string", "pattern": "^sha256:[a-f0-9]{64}$"},
+        "publish_review": {"type": "boolean"},
+        "publish_review_input_hash": {"type": "string", "pattern": "^sha256:[a-f0-9]{64}$"},
+        "satisfied": {"const": true},
+        "base_sha": {"type": "string", "pattern": "^[a-f0-9]{40}$"},
+        "head_sha": {"type": "string", "pattern": "^[a-f0-9]{40}$"},
+        "changed_files": {"type": "integer", "minimum": 0},
+        "evidence_parts": {"type": "integer", "minimum": 1, "maximum": 16},
+        "unavailable_files": {"type": "array", "items": {"type": "string"}, "maxItems": 256},
+        "evidence_gaps": {"type": "array", "maxItems": 8, "items": {"type": "string"}},
+        "evidence_gap_facts": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "required": ["kind"],
+            "additionalProperties": false,
+            "properties": {
+              "kind": {"$ref": "#/$defs/evidence_gap_kind"},
+              "counts": {"type": "array", "maxItems": 2, "items": {"type": "integer", "minimum": 0}}
+            }
+          }
+        },
+        "requested_language": {"type": "string", "maxLength": 35, "pattern": "^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$"},
+        "requested_language_input_hash": {"type": "string", "pattern": "^sha256:[a-f0-9]{64}$"},
+        "response_language": {"type": "string", "maxLength": 35, "pattern": "^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$"},
+        "readiness": {"type": "string", "enum": ["not_assessed", "blocked", "undetermined", "ready"]},
+        "readiness_signals": {
+          "type": "object",
+          "required": ["state", "draft", "mergeable", "merge_state", "review_decision", "unresolved_threads", "thread_coverage_complete"],
+          "additionalProperties": false,
+          "properties": {
+            "state": {"type": "string"},
+            "draft": {"type": "boolean"},
+            "mergeable": {"type": "string"},
+            "merge_state": {"type": "string"},
+            "review_decision": {"type": "string"},
+            "unresolved_threads": {"type": "integer", "minimum": 0},
+            "thread_coverage_complete": {"type": "boolean"}
+          }
+        },
+        "checks": {
+          "type": "object",
+          "required": ["passed", "failed", "pending", "other"],
+          "additionalProperties": false,
+          "properties": {
+            "passed": {"type": "integer", "minimum": 0},
+            "failed": {"type": "integer", "minimum": 0},
+            "pending": {"type": "integer", "minimum": 0},
+            "other": {"type": "integer", "minimum": 0}
+          }
+        }
+      }
+    },
+    "gap_labels": {
+      "type": "object",
+      "maxProperties": 8,
+      "propertyNames": {"$ref": "#/$defs/evidence_gap_kind"},
+      "additionalProperties": {"type": "string", "minLength": 1, "maxLength": 180}
+    },
+    "labels": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["head", "base", "old", "source_paths", "actionable", "no_actionable", "low_priority", "inconclusive", "refuted", "limitations", "trigger", "impact", "evidence", "readiness"],
+      "properties": {
+        "head": {"type": "string", "minLength": 1, "maxLength": 100},
+        "base": {"type": "string", "minLength": 1, "maxLength": 100},
+        "old": {"type": "string", "minLength": 1, "maxLength": 100},
+        "source_paths": {"type": "string", "minLength": 1, "maxLength": 100},
+        "actionable": {"type": "string", "minLength": 1, "maxLength": 100},
+        "no_actionable": {"type": "string", "minLength": 1, "maxLength": 100},
+        "low_priority": {"type": "string", "minLength": 1, "maxLength": 100},
+        "inconclusive": {"type": "string", "minLength": 1, "maxLength": 100},
+        "refuted": {"type": "string", "minLength": 1, "maxLength": 100},
+        "limitations": {"type": "string", "minLength": 1, "maxLength": 100},
+        "trigger": {"type": "string", "minLength": 1, "maxLength": 100},
+        "impact": {"type": "string", "minLength": 1, "maxLength": 100},
+        "evidence": {"type": "string", "minLength": 1, "maxLength": 100},
+        "readiness": {"type": "string", "minLength": 1, "maxLength": 100}
+      }
+    },
+    "report": {"type": "string", "pattern": "\\S", "minLength": 1, "maxLength": 8000},
+    "findings": {
+      "type": "array",
+      "maxItems": 30,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "severity", "summary", "detail", "evidence"],
+        "dependentRequired": {"line": ["side"]},
+        "properties": {
+          "path": {"type": "string", "minLength": 1, "maxLength": 1024},
+          "line": {"type": "number", "multipleOf": 1, "minimum": 1, "maximum": 2147483647},
+          "side": {"type": "string", "enum": ["new", "old"]},
+          "severity": {"type": "string", "enum": ["error", "warning", "info"]},
+          "summary": {"type": "string", "minLength": 1, "maxLength": 200},
+          "detail": {"type": "string", "minLength": 1, "maxLength": 1200},
+          "context": {
+            "type": "array",
+            "maxItems": 2,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["path", "side"],
+              "oneOf": [{"required": ["line"]}, {"required": ["match"]}],
+              "properties": {
+                "path": {"type": "string", "minLength": 1, "maxLength": 1024},
+                "side": {"type": "string", "enum": ["new", "old"]},
+                "line": {"type": "number", "multipleOf": 1, "minimum": 1, "maximum": 2147483647},
+                "match": {"type": "string", "minLength": 1, "maxLength": 160}
+              }
+            }
+          },
+          "evidence": {"type": "array", "minItems": 1, "maxItems": 4, "items": {"type": "string", "minLength": 1}}
+        }
+      }
+    },
+    "limitations": {
+      "type": "array",
+      "maxItems": 30,
+      "items": {"type": "string", "minLength": 1, "maxLength": 500}
+    }
+  },
+  "x-hufu-final-report-workset": "analyze-pr",
+  "x-hufu-final-report": "{{$root := .}}{{with verifiedOutput \"finish-finding-review\" \"review_completion\"}}{{.report}}{{with (index $root 0).Value.scope.unavailable_files}}\n## Missing or incomplete patches\n\n{{range .}}- {{.}}\n{{end}}{{end}}{{with verifiedOutput \"verify-pr-publication\" \"publication\"}}{{if .published}}\nPublished review: {{.url}}\n{{end}}{{end}}{{end}}",
+  "x-hufu-runtime-inputs": [
+    {"target": "/scope", "source_task": "fetch-pr", "output": "scope"}
+  ],
+  "x-hufu-pinned-candidate-repair": true,
+  "x-hufu-submission-fields": ["status", "summary", "structured_payload"],
+  "x-hufu-evidence-keys": {
+    "runtime_owned_files_read": true,
+    "pointers": ["/findings/*/evidence/*"]
+  }
+}

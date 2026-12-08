@@ -1,13 +1,16 @@
 //go:build !windows
 
-package team
+package process
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -22,6 +25,26 @@ import (
 func requireUnixProcessSupervisor(t *testing.T) ProcessSupervisor {
 	t.Helper()
 	return NewProcessSupervisor()
+}
+
+func processAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	if runtime.GOOS == "linux" {
+		data, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
+		if err == nil {
+			if lastParen := strings.LastIndex(string(data), ")"); lastParen >= 0 {
+				fields := strings.Fields(string(data)[lastParen+1:])
+				if len(fields) >= 1 {
+					return fields[0] != "Z"
+				}
+			}
+		} else if os.IsNotExist(err) || errors.Is(err, syscall.ESRCH) {
+			return false
+		}
+	}
+	return !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
 }
 
 func waitUntil(t *testing.T, timeout time.Duration, condition func() bool) bool {

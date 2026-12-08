@@ -2,14 +2,13 @@ package team
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -22,7 +21,15 @@ import (
 	"github.com/kjelly/hufu/internal/tools"
 )
 
+func testHufuPRScaleCandidates() int {
+	if os.Getenv("HUFU_FULL_SCALE_PR_REVIEW") == "1" {
+		return 60
+	}
+	return 12
+}
+
 func TestHufuPRFindingReview(t *testing.T) {
+	scaleCount := testHufuPRScaleCandidates()
 	for _, tc := range []struct {
 		name, action string
 		dual         bool
@@ -32,7 +39,7 @@ func TestHufuPRFindingReview(t *testing.T) {
 		{"dual review without findings", "review", true, 0},
 		{"dual review with verified and inconclusive findings", "review", true, 7},
 		{"localized dual review with shared and distinct defects", "review", true, 9},
-		{"dual review at the 60-candidate limit", "review", true, 60},
+		{"dual review across verification batches", "review", true, scaleCount},
 		{"default reviewer without an explicit model selection", "review", false, 6},
 		{"non-review summary", "summarize", false, 0},
 	} {
@@ -58,6 +65,18 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, task := range session.ContractTasks {
+		switch task.ID {
+		case "collect-finding-context":
+			if task.Execution.MaxEvidenceSources < 33 {
+				t.Fatalf("collect-finding-context max-evidence-sources = %d, want >= 33", task.Execution.MaxEvidenceSources)
+			}
+		case "finish-finding-review":
+			if task.Execution.MaxEvidenceSources < 16 {
+				t.Fatalf("finish-finding-review max-evidence-sources = %d, want >= 16", task.Execution.MaxEvidenceSources)
+			}
+		}
+	}
 	session.Workspace = t.TempDir()
 	if err := session.SetCompatibilityWorkspaceScope(checkout); err != nil {
 		t.Fatal(err)
@@ -66,67 +85,20 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 	session.Config.WorkerModel = "ollama/primary"
 	session.Config.CoordinatorModel = "ollama/primary"
 	session.Config.Generation.ContextWindow = 131072
-	collected := make(chan string, 8)
-	reportPattern := regexp.MustCompile(`fixture-report:([a-zA-Z0-9+/=]+)`)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/chat/completions" {
 			_, _ = fmt.Fprint(w, `{"parameters":"num_ctx 131072","capabilities":["completion","tools"]}`)
 			return
 		}
-		var request struct {
-			Model    string `json:"model"`
-			Messages any    `json:"messages"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			t.Error(err)
-			http.Error(w, "invalid request", http.StatusBadRequest)
-			return
-		}
-		if !strings.Contains(fmt.Sprint(request.Messages), resultCollectorTextSystem) {
-			t.Error("expected the data-only collector")
-			http.Error(w, "unexpected request", http.StatusBadRequest)
-			return
-		}
-		match := reportPattern.FindStringSubmatch(fmt.Sprint(request.Messages))
-		if len(match) != 2 {
-			t.Error("collector did not receive the fixture report")
-			http.Error(w, "missing report", http.StatusBadRequest)
-			return
-		}
-		report, err := base64.StdEncoding.DecodeString(match[1])
-		if err != nil {
-			t.Error(err)
-			http.Error(w, "invalid report", http.StatusBadRequest)
-			return
-		}
-		if strings.Contains(string(report), `"findings"`) {
-			collected <- request.Model
-		} else if dual && strings.Contains(string(report), `"decisions"`) && request.Model != "verifier" {
-			t.Errorf("verification collector used target %q", request.Model)
-		}
-		writeNativeRepairStream(t, w, map[string]any{"content": string(report)}, "stop", request.Model)
+		t.Errorf("unexpected auxiliary model request: %s", r.URL.Path)
+		http.Error(w, "unexpected request", http.StatusBadRequest)
 	}))
 	t.Cleanup(server.Close)
 
 	modelsInPolicy := []config.ModelEntry{{ID: "ollama/primary"}, {ID: "ollama/secondary"}, {ID: "ollama/verifier"}}
-	c, err := NewCoordinator(session, server.URL+"/v1", "", nil, modelsInPolicy, RoleModels{}, session.Config.MaxConcurrent, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = c.Close() })
-	c.providerBoundaryStart = func(context.Context, string) error { return nil }
-	c.SetRunInputInvocationDir(checkout)
 	var assignments []RunInputAssignment
 	prompt := "Review kjelly/hufu#62"
-	if localized {
-		prompt = "請用繁體中文審查 kjelly/hufu#62"
-		if action == "assess_readiness" {
-			prompt = "請用繁體中文評估 kjelly/hufu#62 是否可合併"
-		}
-		c.SetSemanticRunInputResolver(prLookupModel(func(_ context.Context, _ SemanticRunInputRequest) (json.RawMessage, error) {
-			return fmt.Appendf(nil, `{"action":%q,"repository":"kjelly/hufu","number":62,"report_language":"zh-Hant"}`, action), nil
-		}))
-	} else {
+	if !localized {
 		assignments = append(assignments, RunInputAssignment{
 			Name: "pr.target", RawValue: fmt.Appendf(nil, `{"action":%q,"repository":"kjelly/hufu","number":62}`, action), Source: RunInputSourceCLI,
 		})
@@ -136,6 +108,32 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 	}
 	if dual && wantCount > 0 {
 		assignments = append(assignments, RunInputAssignment{Name: "pr.verifier-model", RawValue: []byte(`"ollama/verifier"`), Source: RunInputSourceCLI})
+	}
+	c, err := NewCoordinator(session, server.URL+"/v1", "", nil, modelsInPolicy, RoleModels{}, session.Config.MaxConcurrent, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false, WithRunInputModelAssignments(assignments))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	c.providerBoundaryStart = func(context.Context, string) error { return nil }
+	c.SetRunInputInvocationDir(checkout)
+	if localized {
+		prompt = "請用繁體中文審查 kjelly/hufu#62"
+		if action == "assess_readiness" {
+			prompt = "請用繁體中文評估 kjelly/hufu#62 是否可合併"
+		}
+		c.SetSemanticRunInputResolver(prLookupModel(func(_ context.Context, request SemanticRunInputRequest) (json.RawMessage, error) {
+			if request.InputName == "pr.target-language" {
+				return json.RawMessage(`"zh-Hant"`), nil
+			}
+			return fmt.Appendf(nil, `{"action":%q,"repository":"kjelly/hufu","number":62}`, action), nil
+		}))
+	} else {
+		c.SetSemanticRunInputResolver(prLookupModel(func(_ context.Context, request SemanticRunInputRequest) (json.RawMessage, error) {
+			if request.InputName == "pr.target-language" {
+				return json.RawMessage(`"en"`), nil
+			}
+			return nil, fmt.Errorf("unexpected semantic request for %s", request.InputName)
+		}))
 	}
 	c.SetRunInputAssignments(assignments)
 	c.SetSessionData(NewSession())
@@ -184,23 +182,31 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 			}
 		}
 		view := c.gatePolicyTools([]fantasy.AgentTool{tools.NewArtifactViewTool(tools.WithArtifactOpener(c.openArtifactRef))})[0]
+		var artifactText strings.Builder
 		if item.WorksetBinding != nil {
 			for i, ref := range item.WorksetBinding.Inputs {
 				read, err := view.Run(ctx, fantasy.ToolCall{ID: fmt.Sprint("read-", i), Name: "view_artifact", Input: fmt.Sprintf(`{"artifact_ref":%q,"byte_offset":0,"byte_limit":16384}`, ref.ID)})
 				if err != nil || read.IsError {
 					return nil, fmt.Errorf("read PR artifact: %s (%v)", read.Content, err)
 				}
+				artifactText.WriteString(read.Content)
 			}
 		}
-		if localized && item.WorksetBinding != nil &&
+		if localized && item.ContractID == "analyze-pr" && !strings.Contains(artifactText.String(), "Response language: zh-Hant") {
+			return nil, fmt.Errorf("response language was lost before %s: %s", item.ContractID, artifactText.String())
+		}
+		if localized && item.ContractID == "verify-findings" && item.WorksetBinding != nil &&
 			(item.WorksetBinding.Bindings["report_language"] != "zh-Hant" || !strings.Contains(item.Desc, "zh-Hant")) {
 			return nil, fmt.Errorf("report language was lost before %s: %s", item.ContractID, item.Desc)
 		}
 		payload := map[string]any{}
 		switch item.ContractID {
 		case "analyze-pr":
-			payload = hufuPRDiscoveryFixture(item, wantCount, dual)
+			payload = hufuPRDiscoveryFixture(item, wantCount, dual, localized)
 		case "verify-findings":
+			if dual && wantCount > 0 && item.ExecutionTarget.String() != "ollama/verifier" {
+				return nil, fmt.Errorf("verify-findings used target %s, want ollama/verifier", item.ExecutionTarget.String())
+			}
 			var err error
 			payload, err = hufuPRVerificationFixture(ctx, c, item)
 			if err != nil {
@@ -211,11 +217,12 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 		if err != nil {
 			return nil, err
 		}
-		workReport := "fixture-report:" + base64.StdEncoding.EncodeToString(report)
-		if item.ContractID == "analyze-pr" {
-			workReport += "\n\n```hufu-declaration\n{\"report_status\":\"delivered\"}\n```"
+		submit := c.gatePolicyTools([]fantasy.AgentTool{&submitResultTool{coordinator: c, todoID: id}})[0]
+		res, err := submit.Run(ctx, fantasy.ToolCall{ID: "submit-" + id, Name: submitResultToolName, Input: string(report)})
+		if err != nil || res.IsError {
+			return nil, fmt.Errorf("submit %s result: %s (%v)", item.ContractID, res.Content, err)
 		}
-		return textAgentResult(workReport), nil
+		return reviewTurn("", reviewStep("", fantasy.FinishReasonToolCalls)), nil
 	}})
 
 	reviewCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -261,23 +268,12 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 	}
 	slices.Sort(models)
 	if dual {
-		for _, label := range []string{"**Execution model**: ollama/primary", "**Execution model**: ollama/secondary", "primary report", "secondary report"} {
-			if !strings.Contains(result.output, label) {
-				t.Fatalf("analyze-pr did not return %q to the coordinator: %s", label, result.output)
-			}
+		if !strings.Contains(result.output, "Accepted workset result stored for the final report.") {
+			t.Fatalf("analyze-pr did not store the workset result: %s", result.output)
 		}
 		if !slices.Equal(models, wantModels) {
 			t.Fatalf("workset models = %v, want %v", models, wantModels)
 		}
-	}
-	close(collected)
-	var collectorModels []string
-	for model := range collected {
-		collectorModels = append(collectorModels, model)
-	}
-	slices.Sort(collectorModels)
-	if len(collectorModels) != len(wantModels) || (dual && !slices.Equal(collectorModels, []string{"primary", "secondary"})) {
-		t.Fatalf("collector targets = %v", collectorModels)
 	}
 	for _, item := range items {
 		verified := c.todoItemByID(item.ID)
@@ -299,30 +295,29 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 		}
 	}
 	prerequisites := append(slices.Clone(collectorIDs), taskIDs("verify-findings")...)
-	completionTask := TaskDef{Agent: "reviewer", ContractID: "finish-finding-review", Goal: "Verify completion", EvidenceFrom: prerequisites}
-	reportTask := TaskDef{Agent: "reporter", ContractID: "deliver-pr-report", Goal: "Deliver the final report"}
-	if action == "assess_readiness" {
-		_, err := c.ExecuteTasks(ctx, []TaskDef{completionTask})
-		if err == nil || !strings.Contains(err.Error(), `static workflow edge "deliver-pr-report" -> "finish-finding-review"`) {
-			t.Fatalf("expected the static dependency to require a reporter in the batch, got %v", err)
-		}
+	if output, err := dispatch(ctx, "finish-finding-review", prerequisites...); err != nil {
+		t.Fatalf("finish-finding-review: %v (%s)", err, output)
 	}
-	if output, err := c.ExecuteTasks(ctx, []TaskDef{completionTask, reportTask}); err != nil {
-		t.Fatalf("complete report: %v (%s)", err, output)
-	}
-	reportID := taskIDs("deliver-pr-report")[0]
 	completionID := taskIDs("finish-finding-review")[0]
-	if actual := c.todoItemByID(reportID).DependsOn; !slices.Equal(actual, []string{completionID}) {
-		t.Fatalf("final report does not depend on completion: %v", actual)
-	}
 	if actual := c.todoItemByID(completionID).EvidenceFrom; !slices.Equal(actual, prerequisites) {
 		t.Fatalf("completion does not depend on accepted verification: %v", actual)
+	}
+	if wantCount == 7 {
+		assertHufuPRReportRecovery(t, c, server.URL, modelsInPolicy, completionID)
+	}
+	for _, stage := range []string{"publish-pr-review", "verify-pr-publication"} {
+		if output, err := dispatch(ctx, stage); err != nil {
+			t.Fatalf("%s: %v (%s)", stage, err, output)
+		}
 	}
 	if action == "assess_readiness" {
 		c.runOrchestratorOverride = func(context.Context, *agent.AgentDef, string) (string, []fantasy.StepResult, error) {
 			return "READY TO MERGE", nil, nil
 		}
-		response, _ := c.ensureFinished(ctx, nil, "READY TO MERGE", nil)
+		response, _, err := c.ensureFinished(ctx, nil, "READY TO MERGE", nil)
+		if err != nil {
+			t.Fatalf("ensureFinished error: %v", err)
+		}
 		if result := c.LastRunResult(); result == nil || result.Outcome != RunOutcomeCompleted || result.Response != response {
 			t.Fatalf("coordinator EOF did not accept the bound report: %+v, %s", result, response)
 		}
@@ -337,9 +332,11 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 		t.Fatalf("finish accepted contradictory coordinator prose: %s", final)
 	}
 	switch wantCount {
-	case 60:
-		if len(prerequisites) != 16 || strings.Count(final, "Verification evidence") != 30 || strings.Count(final, "`sha256-") != 60 {
-			t.Fatalf("maximum review lost accepted findings: %d sources, %d findings", len(prerequisites), strings.Count(final, "`sha256-"))
+	case 12, 60:
+		wantBatches := wantCount / 4
+		wantRows := wantCount / 2
+		if len(prerequisites) != 1+wantBatches || strings.Count(final, "Verification evidence") != wantRows || strings.Count(final, "`sha256-") != wantCount {
+			t.Fatalf("batch review lost accepted findings: %d sources, %d findings, %d evidence", len(prerequisites), strings.Count(final, "Verification evidence"), strings.Count(final, "`sha256-"))
 		}
 	case 9:
 		actionable, _, found := strings.Cut(final, "## 低優先觀察")
@@ -399,7 +396,7 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 	}
 	wantReads := 0
 	switch wantCount {
-	case 60:
+	case 12, 60:
 		wantReads = 1
 	case 6, 7, 9:
 		wantReads = 4
@@ -407,20 +404,17 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 	if got := strings.Count(string(calls), "/contents/"); got != wantReads {
 		t.Fatalf("got %d context lookups, want %d: %s", got, wantReads, calls)
 	}
-	if wantCount == 7 {
-		assertHufuPRReportRecovery(t, c, completionID, reportID)
-	}
-
 }
 
-func assertHufuPRReportRecovery(t *testing.T, c *Coordinator, completionID, reportID string) {
+func assertHufuPRReportRecovery(t *testing.T, c *Coordinator, providerURL string, models []config.ModelEntry, completionID string) {
 	t.Helper()
 	source, err := ReadResumeSource(c.session.Workspace, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
+	cloned := cloneSession(c.session, c.session.Workspace)
 	const schema = "schemas/finding-verification-v1.json"
-	current := c.session.ResultContracts[schema]
+	current := cloned.ResultContracts[schema]
 	document := strings.Replace(string(current.CanonicalSchema), `"type":"object"`, `"type":"object","description":"Updated verification contract"`, 1)
 	revised, err := CompileResultContractDocument(schema, []byte(document))
 	if err != nil {
@@ -429,19 +423,26 @@ func assertHufuPRReportRecovery(t *testing.T, c *Coordinator, completionID, repo
 	if revised.SchemaSHA256 == current.SchemaSHA256 {
 		t.Fatal("fixture did not change the verification contract")
 	}
-	c.session.ResultContracts[schema] = revised
-	for i := range c.session.ContractTasks {
-		task := &c.session.ContractTasks[i]
+	cloned.ResultContracts = maps.Clone(cloned.ResultContracts)
+	cloned.ResultContracts[schema] = revised
+	cloned.ContractTasks = slices.Clone(cloned.ContractTasks)
+	for i := range cloned.ContractTasks {
+		task := &cloned.ContractTasks[i]
 		if task.ID == "verify-findings" {
 			ref := revised.ref(true)
 			task.ResultContract = &ref
 		}
 	}
-	plan, err := c.AssessContractRecovery(t.Context(), source)
+	rc, err := NewCoordinator(cloned, providerURL+"/v1", "", nil, models, RoleModels{}, cloned.Config.MaxConcurrent, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false, WithRunInputModelAssignments(c.runInputAssignments))
 	if err != nil {
 		t.Fatal(err)
 	}
-	pending := map[string]bool{completionID: true, reportID: true}
+	defer func() { _ = rc.Close() }()
+	plan, err := rc.AssessContractRecovery(t.Context(), source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending := map[string]bool{completionID: true}
 	for _, task := range plan.Tasks {
 		if pending[task.ID] && task.Action == "retry" {
 			delete(pending, task.ID)
@@ -452,7 +453,7 @@ func assertHufuPRReportRecovery(t *testing.T, c *Coordinator, completionID, repo
 	}
 }
 
-func hufuPRDiscoveryFixture(item *TodoItem, wantCount int, dual bool) map[string]any {
+func hufuPRDiscoveryFixture(item *TodoItem, wantCount int, dual, localized bool) map[string]any {
 	model := strings.TrimPrefix(item.ExecutionTarget.String(), "ollama/")
 	findings := []map[string]any{}
 	if wantCount > 0 {
@@ -462,8 +463,8 @@ func hufuPRDiscoveryFixture(item *TodoItem, wantCount int, dual bool) map[string
 			findings = append(findings, finding)
 			return finding
 		}
-		if wantCount == 60 {
-			for index := range 30 {
+		if wantCount == 12 || wantCount == 60 {
+			for index := range wantCount / 2 {
 				add("source.go", fmt.Sprintf("Subprocess can run without a timeout (%d)", index+1))
 			}
 			return map[string]any{"report": model + " report", "findings": findings, "limitations": []string{}}
@@ -485,7 +486,7 @@ func hufuPRDiscoveryFixture(item *TodoItem, wantCount int, dual bool) map[string
 		}
 	}
 	report := map[string]any{"report": model + " report", "findings": findings, "limitations": []string{}}
-	if item.WorksetBinding.Bindings["report_language"] == "zh-Hant" {
+	if localized {
 		report["labels"] = map[string]string{
 			"head": "審查版本", "base": "基礎版本", "old": "舊版", "source_paths": "來源路徑",
 			"actionable": "值得修正的問題", "no_actionable": "未確認需要修正的問題。",

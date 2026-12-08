@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -265,6 +266,7 @@ func (c *Coordinator) canonicalJournalOwner() *Coordinator {
 // when running multiple models concurrently.
 func cloneAgentDef(def *agent.AgentDef) *agent.AgentDef {
 	clone := *def
+	clone.ReasoningEffortByModel = maps.Clone(def.ReasoningEffortByModel)
 	if len(def.ExtraModels) > 0 {
 		clone.ExtraModels = make([]string, len(def.ExtraModels))
 		copy(clone.ExtraModels, def.ExtraModels)

@@ -1,7 +1,7 @@
 //go:build linux
 // +build linux
 
-package team
+package process
 
 import (
 	"fmt"
@@ -11,7 +11,8 @@ import (
 	"syscall"
 )
 
-func getProcessIdentity(pid int) (*ProcessIdentity, error) {
+// GetIdentity captures durable process identity attributes for pid.
+func GetIdentity(pid int) (*ProcessIdentity, error) {
 	if pid <= 0 {
 		return nil, fmt.Errorf("invalid pid: %d", pid)
 	}
@@ -42,9 +43,9 @@ func getProcessIdentity(pid int) (*ProcessIdentity, error) {
 	}, nil
 }
 
-// getTerminalLaunchIdentity captures only the process-group ownership needed
+// GetTerminalLaunchIdentity captures only the process-group ownership needed
 // for immediate launch custody. Durable identity validation remains separate.
-func getTerminalLaunchIdentity(pid int) (*ProcessIdentity, error) {
+func GetTerminalLaunchIdentity(pid int) (*ProcessIdentity, error) {
 	if pid <= 0 {
 		return nil, fmt.Errorf("invalid pid: %d", pid)
 	}
@@ -58,11 +59,12 @@ func getTerminalLaunchIdentity(pid int) (*ProcessIdentity, error) {
 	return &ProcessIdentity{PID: pid, PGID: pgid}, nil
 }
 
-func verifyProcessIdentity(expected *ProcessIdentity) (bool, error) {
+// VerifyIdentity checks whether expected still matches the live OS process.
+func VerifyIdentity(expected *ProcessIdentity) (bool, error) {
 	if expected == nil || expected.PID <= 0 || expected.PGID <= 0 || expected.StartTime <= 0 {
 		return false, nil
 	}
-	current, err := getProcessIdentity(expected.PID)
+	current, err := GetIdentity(expected.PID)
 	if err != nil {
 		return false, nil
 	}

@@ -1,4 +1,5 @@
-package team
+// Package streamguard detects degenerate repetition loops in streaming model output.
+package streamguard
 
 import (
 	"errors"
@@ -17,9 +18,10 @@ const (
 	// repetitions of the same non-whitespace rune.
 	DefaultMaxConsecutiveRunes = 100
 
-	// Allow ordinary indentation and formatting while bounding output that
-	// continues without producing any non-whitespace content.
-	maxConsecutiveWhitespaceRunes = 1024
+	// DefaultMaxConsecutiveWhitespaceRunes bounds output that continues
+	// without producing any non-whitespace content.
+	DefaultMaxConsecutiveWhitespaceRunes = 1024
+	maxConsecutiveWhitespaceRunes        = DefaultMaxConsecutiveWhitespaceRunes
 
 	// DefaultMaxRollingBufferRunes is the maximum history kept for n-gram cycle detection.
 	DefaultMaxRollingBufferRunes = 1024

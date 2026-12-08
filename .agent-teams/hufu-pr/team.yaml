@@ -1,20 +1,32 @@
 name: hufu-pr
-description: Summarize GitHub pull requests, diagnose CI, review changes, and assess merge readiness
+description: Summarize GitHub pull requests, diagnose CI, review changes, verify findings, and optionally publish verified reviews
 goal-mode: outcome
 execution-profile: fresh-session
 unattended: true
 max-rounds: 12
-max-steps: 45
+max-steps: 60
 max-retries: 0
 max-concurrent: 2
 timeout: 1200
 max-duration: 1200
 allow-free-text-results: false
-collector-response-channel: text_json
+execution-report:
+  sections:
+    - id: review-publication
+      title: GitHub Review Publication
+      source: {task: publish-pr-review, output: publication, require: passed-task-output-assertion}
+      renderer:
+        template: '{{if .Output.published}}{{.Output.url}}{{else}}Publication was disabled.{{end}}'
+vars:
+  PR_REVIEW_DISABLE_THINKING: "false"
 tools:
   denied: [view, grep, glob, ls, load_skill]
 
 inputs:
+  pr.publish-review:
+    type: boolean
+    default: false
+
   pr.review-models:
     type: array
     default: []
@@ -34,7 +46,7 @@ inputs:
       action: {type: string, enum: [summarize, triage_ci, review, assess_readiness]}
       repository: {type: string, min-length: 3, max-length: 140}
       number: {type: integer, minimum: 1, maximum: 2147483647}
-      report_language: {type: string, min-length: 2, max-length: 44}
+      response_language: {type: string, min-length: 2, max-length: 35}
     required-properties: [action, repository, number]
     additional-properties: false
     resolver:
@@ -45,13 +57,13 @@ inputs:
       source: invocation_prompt
       side_effect: none
       timeout: 10
+      context-inputs: [pr.publish-review]
       lookup-schema:
         type: object
         properties:
           action: {type: string, enum: [summarize, triage_ci, review, assess_readiness]}
           repository: {type: string, min-length: 3, max-length: 140}
           number: {type: integer, minimum: 1, maximum: 2147483647}
-          report_language: {type: string, min-length: 2, max-length: 44}
           search_terms:
             type: array
             min-items: 1
@@ -60,12 +72,9 @@ inputs:
         required-properties: [action]
         additional-properties: false
       semantic-guidance: |
-        Identify one GitHub.com pull request and one read-only action.
+        Identify one GitHub.com pull request and one analysis action.
         Use summarize for an overview, triage_ci for investigating failed CI,
         review for code review, and assess_readiness for merge readiness.
-        Set report_language to the language of the request or the language
-        explicitly requested for the answer. Use a language tag such as en,
-        zh-Hant, or fr. If the request has no language signal, omit the field.
         An unambiguous PR reference without an action defaults to review.
         Use the explicitly named owner/repo where present, including from a
         GitHub.com PR URL or owner/repo#123. Otherwise omit repository.
@@ -77,18 +86,45 @@ inputs:
         Translate descriptions into likely repository terminology where needed.
         Return null for an absent target, multiple requested pull requests or
         actions, an issue URL, a branch or revision, another host, or a
-        request to change a PR, comment, approve, push, rerun CI, or merge.
+        request to change a PR, approve, push, rerun CI, or merge. A request
+        to publish a code review still uses review. Publishing is controlled
+        separately by the explicit pr.publish-review run input.
+
+  pr.target-language:
+    type: string
+    min-length: 2
+    max-length: 35
+    default: en
+    resolver:
+      id: github-pr-language-v1
+      capability: read-github-pr
+      type: resolve_github_pr_language
+      mode: semantic_json
+      source: invocation_prompt
+      side_effect: none
+      timeout: 10
+      use-coordinator-model: true
+      skip-semantic-if-explicit: {input: pr.target, property: response_language}
+      semantic-guidance: |
+        Return only the BCP 47 language tag explicitly requested for the PR
+        report. If the user does not specify a language, return the language
+        of the user's request. If the prompt has no language, return null.
 
 workflow:
-  phases: [prepare, verify]
+  phases: [prepare, audit, execute, verify]
 policies:
   require_phase_success: true
   allow_phase_skip: true
   fail_fast: true
 capabilities:
-  required: [read-github-pr]
+  required: [read-github-pr, publish-github-pr-review]
 action-providers:
   read-github-pr:
+    runtime: golang
+    source: ./evidence
+    mode: trusted-static
+    timeout: 90
+  publish-github-pr-review:
     runtime: golang
     source: ./evidence
     mode: trusted-static
@@ -96,13 +132,13 @@ action-providers:
 delegation:
   bind-task-goal-contracts: true
   forbid-context-files: true
-  allowed-workers: [reviewer, finding-verifier, reporter]
+  allowed-workers: [reviewer, finding-verifier]
 verification:
   required: true
 acceptance:
   mode: blocking
   require-no-unresolved-tasks: true
-  required-workers: [reviewer, reporter]
+  required-workers: [reviewer]
   required-workers-accept-gaps: true
   verifications:
     - type: task_output_assert
@@ -113,6 +149,10 @@ acceptance:
         - {pointer: /requested_input_hash, op: equals_input_hash, input: pr.target}
         - {pointer: /review_models, op: equals_input, input: pr.review-models}
         - {pointer: /review_models_input_hash, op: equals_input_hash, input: pr.review-models}
+        - {pointer: /publish_review, op: equals_input, input: pr.publish-review}
+        - {pointer: /publish_review_input_hash, op: equals_input_hash, input: pr.publish-review}
+        - {pointer: /requested_language, op: equals_input, input: pr.target-language}
+        - {pointer: /requested_language_input_hash, op: equals_input_hash, input: pr.target-language}
         - {pointer: /satisfied, op: equals, value: true}
         - {pointer: /head_sha, op: non_empty}
         - {pointer: /base_sha, op: non_empty}
@@ -126,6 +166,11 @@ acceptance:
       output: review_completion
       assertions:
         - {pointer: /passed, op: equals, value: true}
+    - type: task_output_assert
+      source-task: publish-pr-review
+      output: publication
+      assertions:
+        - {pointer: /published, op: equals_input, input: pr.publish-review}
 
 contracts:
   - id: fetch-pr
@@ -135,10 +180,12 @@ contracts:
     action:
       capability: read-github-pr
       type: fetch_github_pr
-      payload: '{"target":{},"review_models":[]}'
+      payload: '{"target":{},"review_models":[],"response_language":"en","publish":false}'
       input-bindings:
         - {input: pr.target, target: /target}
         - {input: pr.review-models, target: /review_models}
+        - {input: pr.target-language, target: /response_language}
+        - {input: pr.publish-review, target: /publish}
     verify-spec:
       type: task_result_assert
       task-result-assertions:
@@ -147,37 +194,38 @@ contracts:
 
   - id: analyze-pr
     agent: reviewer
-    phase: verify
+    phase: audit
     side_effect: none
-    result-contract: {schema: schemas/pr-report-v1.json, require-structured: true}
+    result-contract: {schema: schemas/pr-report-v2.json, require-structured: true}
     fan_out:
       source-artifact: {task_id: fetch-pr, artifact: GitHub PR workset}
       model-binding: review_model
-      goal-template: 'Execute the read-only {pr_action} task for {pr_url} using the bound evidence. Write the report in {report_language}.'
+      goal-template: 'Execute the read-only {pr_action} task for {pr_url} using bound evidence part {evidence_part}.'
     constraints: |
-      Answer only the frozen action in the receipt-verified scope.
-      Receipt-verified PR scope: {scope}
-    fact_refs:
-      - {name: scope, task_id: fetch-pr, runtime_output: scope}
+      Follow the action, response language, and evidence boundaries in the
+      assigned receipt-verified artifact.
     execution:
       requires-result: true
       requires-grounded-result: true
+      submit-after-required-reads: true
       forbid-artifacts: true
     verify-spec:
       type: task_result_assert
       task-result-assertions:
         - {pointer: /summary, op: non_empty}
         - {pointer: /files_read, op: min_items, value: 1}
-        - {pointer: /structured_payload/value/report_status, op: equals, value: delivered}
         - pointer: /status
           op: equals_by_items
           value: {pointer: /structured_payload/value/limitations, empty: success, non_empty: completed_with_gaps}
 
   - id: collect-finding-context
     agent: reviewer
-    phase: verify
+    phase: execute
     optional: true
     side_effect: none
+    execution:
+      # One fetch-pr source plus up to 32 analyze-pr part/model items.
+      max-evidence-sources: 33
     action:
       capability: read-github-pr
       type: collect_finding_context
@@ -192,7 +240,7 @@ contracts:
 
   - id: verify-findings
     agent: finding-verifier
-    phase: verify
+    phase: execute
     optional: true
     side_effect: none
     result-contract: {schema: schemas/finding-verification-v1.json, require-structured: true}
@@ -203,6 +251,7 @@ contracts:
     execution:
       requires-result: true
       requires-grounded-result: true
+      submit-after-required-reads: true
       forbid-artifacts: true
     verify-spec:
       type: task_result_assert
@@ -212,12 +261,12 @@ contracts:
 
   - id: finish-finding-review
     agent: reviewer
-    phase: verify
+    phase: execute
     optional: true
     side_effect: none
     execution:
-      # One collector and up to 15 batches of four from two 30-finding reviews.
-      max-evidence-sources: 16
+      # One collector and up to 63 batches of four findings.
+      max-evidence-sources: 64
     action:
       capability: read-github-pr
       type: finish_finding_review
@@ -229,18 +278,35 @@ contracts:
       task-result-assertions:
         - {pointer: /runtime_outputs/review_completion/passed, op: equals, value: true}
 
-
-  - id: deliver-pr-report
-    agent: reporter
-    phase: verify
-    optional: true
-    side_effect: none
-    depends-on-contracts: [finish-finding-review]
-    result-contract: {schema: schemas/final-pr-report-v1.json, require-structured: true}
-    execution:
-      requires-result: true
-      forbid-artifacts: true
+  - id: publish-pr-review
+    agent: reviewer
+    phase: execute
+    side_effect: external_write
+    recovery: manual
+    action:
+      capability: publish-github-pr-review
+      type: publish_github_pr_review
+      payload: '{"target":{},"publish":false}'
+      input-bindings:
+        - {input: pr.target, target: /target}
+        - {input: pr.publish-review, target: /publish}
     verify-spec:
       type: task_result_assert
       task-result-assertions:
-        - {pointer: /structured_payload/value/completion/passed, op: equals, value: true}
+        - {pointer: /runtime_outputs/publication/published, op: exists}
+
+  - id: verify-pr-publication
+    agent: reviewer
+    phase: verify
+    side_effect: none
+    action:
+      capability: read-github-pr
+      type: verify_pr_publication
+      payload: '{"target":{},"publish":false}'
+      input-bindings:
+        - {input: pr.target, target: /target}
+        - {input: pr.publish-review, target: /publish}
+    verify-spec:
+      type: task_result_assert
+      task-result-assertions:
+        - {pointer: /runtime_outputs/verified, op: equals, value: true}

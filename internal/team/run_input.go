@@ -90,18 +90,28 @@ type runInputResolverYAML struct {
 }
 
 type RunInputResolverSpec struct {
-	ID                  string               `json:"id" yaml:"id"`
-	Capability          string               `json:"capability" yaml:"capability"`
-	Type                string               `json:"type" yaml:"type"`
-	Mode                string               `json:"mode,omitempty" yaml:"mode,omitempty"`
-	Source              string               `json:"source" yaml:"source"`
-	SideEffect          string               `json:"side_effect" yaml:"side_effect"`
-	Timeout             int                  `json:"timeout" yaml:"timeout"`
-	SemanticGuidance    string               `json:"semantic_guidance,omitempty" yaml:"semantic-guidance,omitempty"`
-	LookupSchema        *RunInputSchema      `json:"lookup_schema,omitempty" yaml:"-"`
-	UseCoordinatorModel bool                 `json:"use_coordinator_model,omitempty" yaml:"use-coordinator-model,omitempty"`
-	ShareWithRequest    bool                 `json:"share_with_request,omitempty" yaml:"share-with-request,omitempty"`
-	ResultCheck         *runInputResultCheck `json:"result_check,omitempty" yaml:"result-check,omitempty"`
+	ID                  string          `json:"id" yaml:"id"`
+	Capability          string          `json:"capability" yaml:"capability"`
+	Type                string          `json:"type" yaml:"type"`
+	Mode                string          `json:"mode,omitempty" yaml:"mode,omitempty"`
+	Source              string          `json:"source" yaml:"source"`
+	SideEffect          string          `json:"side_effect" yaml:"side_effect"`
+	Timeout             int             `json:"timeout" yaml:"timeout"`
+	SemanticGuidance    string          `json:"semantic_guidance,omitempty" yaml:"semantic-guidance,omitempty"`
+	LookupSchema        *RunInputSchema `json:"lookup_schema,omitempty" yaml:"-"`
+	UseCoordinatorModel bool            `json:"use_coordinator_model,omitempty" yaml:"use-coordinator-model,omitempty"`
+	ShareWithRequest    bool            `json:"share_with_request,omitempty" yaml:"share-with-request,omitempty"`
+	// ContextInputs names other inputs whose explicit or default values the
+	// resolver receives, so it can reject a cross-input combination before
+	// it performs external I/O.
+	ContextInputs          []string             `json:"context_inputs,omitempty" yaml:"context-inputs,omitempty"`
+	ResultCheck            *runInputResultCheck `json:"result_check,omitempty" yaml:"result-check,omitempty"`
+	SkipSemanticIfExplicit *runInputProperty    `json:"skip_semantic_if_explicit,omitempty" yaml:"skip-semantic-if-explicit,omitempty"`
+}
+
+type runInputProperty struct {
+	Input    string `json:"input" yaml:"input"`
+	Property string `json:"property" yaml:"property"`
 }
 
 type RunInputDefinition struct {
@@ -183,6 +193,9 @@ type RunInputResolverRequest struct {
 	InvocationDir  string          `json:"invocation_dir,omitempty"`
 	Preview        bool            `json:"preview,omitzero"`
 	NoNet          bool            `json:"no_net,omitempty"`
+	// ContextInputs carries the canonical values of the resolver's declared
+	// context inputs that have an explicit or default value.
+	ContextInputs map[string]json.RawMessage `json:"context_inputs,omitempty"`
 }
 
 type RunInputResolverEvidence struct {
@@ -257,7 +270,16 @@ func normalizeRunInputDefinitions(raw map[string]runInputDefinitionYAML) ([]RunI
 		if err := validateModelRouteInputDefinition(definition); err != nil {
 			return nil, fmt.Errorf("inputs.%s.model-routes: %w", name, err)
 		}
+		if definition.Resolver != nil && definition.Resolver.SkipSemanticIfExplicit != nil {
+			condition := definition.Resolver.SkipSemanticIfExplicit
+			if _, ok := raw[condition.Input].Properties[condition.Property]; !ok {
+				return nil, fmt.Errorf("inputs.%s.resolver.skip-semantic-if-explicit: undeclared property %q of input %q", name, condition.Property, condition.Input)
+			}
+		}
 		definitions = append(definitions, definition)
+	}
+	if err := validateRunInputResolverContexts(definitions); err != nil {
+		return nil, err
 	}
 	return definitions, nil
 }
@@ -399,6 +421,9 @@ func validateRunInputResolver(resolver *RunInputResolverSpec) error {
 	}
 	if resolver.LookupSchema != nil && resolver.Mode != runInputResolverModeSemanticJSON {
 		return errors.New("lookup-schema requires mode semantic_json")
+	}
+	if resolver.SkipSemanticIfExplicit != nil && (resolver.Mode != runInputResolverModeSemanticJSON || resolver.LookupSchema != nil) {
+		return errors.New("skip-semantic-if-explicit requires mode semantic_json without lookup-schema")
 	}
 	return nil
 }
@@ -1115,8 +1140,12 @@ func cloneRunInputResolver(src *RunInputResolverSpec) *RunInputResolverSpec {
 		return nil
 	}
 	clone := *src
+	clone.ContextInputs = slices.Clone(src.ContextInputs)
 	if src.LookupSchema != nil {
 		clone.LookupSchema = new(cloneRunInputSchema(*src.LookupSchema))
+	}
+	if src.SkipSemanticIfExplicit != nil {
+		clone.SkipSemanticIfExplicit = new(*src.SkipSemanticIfExplicit)
 	}
 	if src.ResultCheck != nil {
 		resultCheck := *src.ResultCheck
@@ -1138,6 +1167,9 @@ func normalizeRunInputResolver(src *RunInputResolverSpec) *RunInputResolverSpec 
 	resolver.Mode = strings.ToLower(strings.TrimSpace(resolver.Mode))
 	resolver.Source = strings.ToLower(strings.TrimSpace(resolver.Source))
 	resolver.SideEffect = strings.ToLower(strings.TrimSpace(resolver.SideEffect))
+	for index, name := range resolver.ContextInputs {
+		resolver.ContextInputs[index] = strings.TrimSpace(name)
+	}
 	return resolver
 }
 

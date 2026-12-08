@@ -443,6 +443,13 @@ intentional fail-closed consistency check, not an override precedence rule. The
 error shows both canonical values, redacted and bounded, so a misread prompt can
 be told apart from an ambiguous one.
 
+A supplemental semantic resolver can declare
+`skip-semantic-if-explicit: {input: target, property: language}` when it has
+no lookup schema. Hufu skips model-based resolution for the supplemental
+input when a schema-validated explicit input supplies the named property.
+Deterministic resolution and the usual assignment and default rules still
+apply.
+
 ### Lookups with bounded semantic selection
 
 A semantic resolver can declare `lookup-schema` under its resolver settings
@@ -469,6 +476,15 @@ Lookup requests include `no_net: true` when the operator disables network
 access. A network-backed resolver can reject that route while still resolving
 local requests. With `use-coordinator-model: true`, a semantic resolver can
 use the coordinator's selected model when a sidecar model is unavailable.
+
+A resolver can list up to eight other inputs in `context-inputs`. Each must be
+a declared input without its own resolver. The request then carries
+`context_inputs`, an object with the canonical explicit value of each listed
+input, or its default when no value was given. An input with neither is
+omitted. A provider can use these values to reject a cross-input combination
+before it performs external I/O. For example, `hufu-pr` lists
+`pr.publish-review` so its target resolver rejects publication for an action
+other than review before reading the checkout or calling GitHub.
 
 Set `share-with-request: true` to deliver a frozen value as required
 historical evidence to workers named in `delegation.share-request-with`.

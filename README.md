@@ -95,6 +95,11 @@ mise run vet
 mise run lint
 ```
 
+Local lint uses Python 3 to share a lock across linked Git worktrees, even when
+their `TMPDIR` values differ. `mise run lint` checks the core and each team in
+sequence. Run `mise run lint-core` for the core or `mise run lint-hufu-dev`
+for a single team. `mise tasks` lists the available lint tasks.
+
 ---
 
 ### Hufu version in execution records

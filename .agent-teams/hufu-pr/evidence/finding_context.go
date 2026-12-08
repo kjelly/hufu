@@ -83,7 +83,10 @@ func prepareFindingContext(ctx context.Context, workspace string, scope prScope,
 		return output, nil
 	}
 	reader := contextReader{scope: scope, workspace: workspace, run: run, files: make(map[contextFileKey]contextFile), changes: changes}
-	plan := findingPlan{Language: scope.Requested.reportLanguage(), VerifierModel: verifier, HeadSHA: scope.HeadSHA, BaseSHA: scope.BaseSHA, Batches: make(map[string]map[string]plannedFinding)}
+	plan := findingPlan{Language: scope.ResponseLanguage, VerifierModel: verifier, HeadSHA: scope.HeadSHA, BaseSHA: scope.BaseSHA, Batches: make(map[string]map[string]plannedFinding)}
+	if plan.Language == "" {
+		plan.Language = "en"
+	}
 	var items []map[string]any
 	for start := 0; start < len(candidates); start += findingsPerBatch {
 		key := fmt.Sprintf("finding-batch-%d", len(items)+1)
@@ -211,7 +214,7 @@ func (reader *contextReader) excerpt(ctx context.Context, location codeLocation)
 		line = strings.Count(file.text[:offset], "\n") + 1
 	}
 	excerpt.Text, excerpt.First, excerpt.Last = boundedSource(file.text, line)
-	if excerpt.Text == "" {
+	if excerpt.First <= 0 || excerpt.Last < excerpt.First {
 		excerpt.Gap = "Source is empty or the requested line or file-wide excerpt is unavailable within the byte limit."
 	}
 	return excerpt
@@ -273,6 +276,9 @@ func (reader *contextReader) getFile(ctx context.Context, key contextFileKey) co
 }
 
 func boundedSource(source string, line int) (string, int, int) {
+	if source == "" {
+		return "", 0, 0
+	}
 	if line == 0 && len(source) <= maxExcerptBytes {
 		return source, 1, strings.Count(strings.TrimSuffix(source, "\n"), "\n") + 1
 	}
@@ -280,7 +286,7 @@ func boundedSource(source string, line int) (string, int, int) {
 		return "", 0, 0
 	}
 	lines := strings.Split(strings.TrimSuffix(source, "\n"), "\n")
-	if line > len(lines) || len(lines[line-1]) > maxExcerptBytes || source == "" {
+	if line > len(lines) || len(lines[line-1]) > maxExcerptBytes {
 		return "", 0, 0
 	}
 	first := line - excerptRadius

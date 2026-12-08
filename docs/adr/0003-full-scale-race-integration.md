@@ -1,10 +1,10 @@
 # 0003. Dedicated race integration for full-scale review
 
-> Status: active
+> Status: superseded
 > Authority: reference
 > Verified-Commit: `47f0f0c7` (failure evidence)
 > Supersedes: —
-> Superseded-By: —
+> Superseded-By: [0007. Bounded scale parameters and sharded CGO-free](0007-bounded-scale-parameters-and-sharded-cgo-free.md)
 
 - Date: 2026-11-30
 

@@ -197,7 +197,7 @@ func (t *runAgentsTool) Run(ctx context.Context, call fantasy.ToolCall) (fantasy
 			return t.policyViolationResponse(violation)
 		}
 		if t.coordinator.terminalUnresolvedRun() {
-			return terminalUnresolvedWorkerResponse(t.coordinator), markCoordinatorFatal(errors.New("terminal unresolved worker outcome"))
+			return terminalUnresolvedWorkerResponse(ctx, t.coordinator), markCoordinatorFatal(errors.New("terminal unresolved worker outcome"))
 		}
 		if errors.Is(err, errCoordinatorFatal) {
 			return renderRunAgentsToolResponse(result, err), err
@@ -233,7 +233,7 @@ var modelTaskRuntimeOwnedFields = []string{
 
 // modelExecutionRuntimeOwnedFields are execution-contract keys reserved for
 // configuration-owned result contracts.
-var modelExecutionRuntimeOwnedFields = []string{"result", "result_contract", "result-contract", "max_evidence_sources", "max-evidence-sources"}
+var modelExecutionRuntimeOwnedFields = []string{"result", "result_contract", "result-contract", "max_evidence_sources", "max-evidence-sources", "submit_after_required_reads", "submit-after-required-reads"}
 
 func rejectModelExecutionRuntimeOwnedFields(raw json.RawMessage) error {
 	if len(raw) == 0 {
@@ -336,11 +336,15 @@ func renderRunAgentsToolResponse(result string, err error) fantasy.ToolResponse 
 // evidence-only nonzero outcome and deliberately returns a tool error: the
 // policy gate converts it into the stream boundary so no finish, team_info, or
 // agent continuation can follow.
-func terminalUnresolvedWorkerResponse(c *Coordinator) fantasy.ToolResponse {
+func terminalUnresolvedWorkerResponse(ctx context.Context, c *Coordinator) fantasy.ToolResponse {
 	if c == nil {
 		return fantasy.NewTextErrorResponse("terminal unresolved worker task; coordinator continuation disabled")
 	}
-	return fantasy.NewTextErrorResponse(c.finalizeTerminalUnresolvedRun())
+	response := c.finalizeTerminalUnresolvedRun(ctx)
+	if contract, _ := c.configuredFinalReportWorkset(); contract != nil {
+		response = "terminal unresolved worker task; coordinator continuation disabled"
+	}
+	return fantasy.NewTextErrorResponse(response)
 }
 
 type finishTool struct {
@@ -524,7 +528,7 @@ func (t *finishTool) run(ctx context.Context, call fantasy.ToolCall) (fantasy.To
 		t.coordinator.requestTerminalResult(ctx, TerminalEntryNoProgress, "no_progress", false, preserved, acceptance)
 		t.coordinator.finishCalled.Store(true)
 		t.coordinator.coordinatorPolicyRepairPending.Store(false)
-		return fantasy.NewTextResponse(fmt.Sprintf("FINISHED:%s", response)), nil
+		return t.modelCompletionResponse(response), nil
 	}
 
 	// Every finish persists a final evidence manifest. Strict profiles already
@@ -576,7 +580,16 @@ func (t *finishTool) run(ctx context.Context, call fantasy.ToolCall) (fantasy.To
 
 	t.coordinator.finishCalled.Store(true)
 	t.coordinator.coordinatorPolicyRepairPending.Store(false)
-	return fantasy.NewTextResponse(fmt.Sprintf("FINISHED:%s", response)), nil
+	return t.modelCompletionResponse(response), nil
+}
+
+func (t *finishTool) modelCompletionResponse(response string) fantasy.ToolResponse {
+	if workset, _ := t.coordinator.configuredFinalReportWorkset(); workset != nil {
+		// The full report is delivered from the committed run result. Keep the
+		// tool response bounded so it does not enter coordinator history.
+		return fantasy.NewTextResponse("FINISHED:Run result recorded.")
+	}
+	return fantasy.NewTextResponse("FINISHED:" + response)
 }
 
 // handleAcceptanceFailure applies the acceptance failure policy to a finish

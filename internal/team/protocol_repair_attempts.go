@@ -136,6 +136,9 @@ func (c *Coordinator) checkpointProtocolRepairAttempt(item *TodoItem, agentName,
 	if runErr != nil && !success {
 		receipt.RepairProvenance.Error = runErr.Error()
 	}
+	if _, diagnostic := stoppingSubmissionEvidence(&receipt); diagnostic != "" {
+		receipt.RepairProvenance.Error = diagnostic
+	}
 	c.applyResultContractReceipt(item.ID, result, &receipt)
 	if err := c.setAttemptReceipt(item.ID, &receipt); err != nil {
 		return fmt.Errorf("checkpoint result repair attempt: %w", err)

@@ -1,7 +1,9 @@
 # GitHub pull request tasks
 
-`hufu-pr` takes one pull request target and one read-only task. It needs a configured model and `gh` on PATH with access to
-that repository. The target can be outside the project where Hufu is running.
+`hufu-pr` takes one pull request target and one analysis task. It needs a
+configured model and a recent `gh` on PATH with access to the target
+repository. Reviews use `gh pr view --json baseRefOid` and `gh api --slurp`.
+The target can be outside the project where Hufu is running.
 
 ```bash
 hufu run --team hufu-pr --new "Summarize kjelly/hufu#51"
@@ -28,10 +30,10 @@ lists their numbers, titles, and URLs so you can rerun with an explicit target.
 
 A structured target supplied with `--input` or `--input-file` takes precedence
 over the prompt. The `action` values are
-`summarize`, `triage_ci`, `review`, and `assess_readiness`. For a structured
-target, set `report_language` to a tag such as `zh-Hant` to choose the final
-report language. With a prose request, the target resolver derives that
-language from the request or an explicit language instruction.
+`summarize`, `triage_ci`, `review`, and `assess_readiness`.
+The resolver records the language requested in the prompt or the language
+the user writes in. Set `response_language` on a structured target to
+override it explicitly with a language tag such as `zh-TW`.
 
 ```bash
 hufu run --team hufu-pr --new --input 'pr.target={"action":"triage_ci","repository":"kjelly/hufu","number":51}' "Check CI failures for kjelly/hufu#51"
@@ -77,32 +79,60 @@ resuming, or repeat the same value; to review with different models, start
 a new run with `--new`. A resolver, the coordinator or the PR workset cannot
 add models to the run.
 
-The `reviewer` executes both passes concurrently against the same frozen PR
-evidence, subject to provider concurrency limits. Each pass must submit a
-valid evidence-backed report. Omit this input to use the regular single-model
-review. A failed discovery pass blocks completion. Summaries, CI diagnosis
-and merge-readiness assessments use the regular model selection.
-To use a separate model for verification, add
+The `reviewer` assesses each part of the same frozen PR evidence with both
+models, subject to the team's concurrency limit. Every part and model must
+submit a valid evidence-backed report. Summaries, CI diagnosis, and
+merge-readiness assessments use the regular model selection.
+To use a separate model for finding verification, add
 `--input 'pr.verifier-model="ollama/<model>"'` with a backend-qualified
 target registered in `model-list`. This input pins the verification pass
-to the selected model when the run has candidates. `pr.review-models` accepts
-exactly two discovery targets when supplied.
+to the selected model when discovery reports candidates.
 
 When discovery identifies candidates, the GitHub adapter collects bounded
 source excerpts at the frozen head and the merge base of the frozen
 comparison. It checks each candidate's location against the frozen patch
-and can read up to two requested callers, guards or tests. The read-only
-finding verifier tests each candidate independently. A supported finding can
-be actionable even if a single model found it. The final review includes
-the verifier's title, trigger, and impact for actionable findings and
-identifies low-priority, inconclusive and refuted candidates. When the
+and can read up to two requested callers, guards, or tests. The read-only
+`finding-verifier` tests each candidate independently. A supported finding can
+be `actionable` even if a single model found it. The final review includes
+the verifier's `title`, `trigger`, and `impact` for actionable findings and
+identifies low-priority, inconclusive, and refuted candidates. When the
 verifier gives actionable candidates at the same source location the same
-title, trigger and impact, the report shows them once with all of their
-discovery models and verification evidence. A missing or inconsistent changed
-line or missing source context leaves a candidate inconclusive. The
-bounded lookups can be exhausted on larger reviews. The runtime renders
-the report from the accepted decisions and keeps the full discovery and
-verification results in the session.
+`title`, `trigger`, and `impact`, the report shows them once with all of
+their discovery models and verification evidence. A missing or inconsistent
+changed line or missing source context leaves a candidate `inconclusive`.
+The bounded lookups can be exhausted on larger reviews. Hufu renders the
+final report directly from the verified completion result, including
+evidence gaps and unavailable patches, and keeps full discovery and
+verification results in the session. If the coordinator is interrupted after
+the workflow has verified the parts, finding review, and publication status,
+resume delivers those results without contacting a model provider.
+Use `hufu results final --team hufu-pr --all-branches` to read saved final reports.
+
+### Publish a code review
+
+Enable publication with `--input pr.publish-review=true` when running `review`.
+The GitHub CLI account must be able to comment on the PR and create issues in
+the repository.
+
+```bash
+hufu run --team hufu-pr --new --input pr.publish-review=true \
+  'Review kjelly/hufu#51'
+```
+
+After every review pass and finding verification delivers a verified report,
+Hufu checks the current PR state through `gh`. An unmerged PR gets a review
+summary in its conversation. A merged PR gets an issue in the same repository
+with the original PR link, reviewed commit SHAs, verified findings, and
+limitations. Re-running under the same GitHub account updates its matching
+Hufu comment or issue for that PR. A different account can create a separate
+publication. If the same account has multiple matching publications, keep one
+before rerunning.
+Read the verified publication URL with `hufu results report --team hufu-pr`.
+If GitHub rejects the write or the reviewed head has changed, the run reports
+the failure and the verified report remains in Hufu.
+Omit `pr.publish-review` for read-only analysis. Publication applies only to
+`review`; another action with `pr.publish-review=true` fails while Hufu
+resolves the target, before it reads the checkout or calls GitHub.
 
 | Action | Evidence |
 | --- | --- |
@@ -111,31 +141,38 @@ verification results in the session.
 | Review | PR metadata, checks, the complete changed-file list, and complete patches that fit the evidence budget |
 | Assess readiness | Draft and merge state, GitHub review decision, checks, and up to 100 review threads |
 
-Review takes up to 256 changed files and 128 KiB of evidence. It reserves
+Review takes up to 256 changed files and 128 KiB of source evidence. It reserves
 space for the file list before adding patches and identifies paths whose
-patches are unavailable or exceed the remaining budget. The other actions
-use metadata or logs and do not download patches. CI excerpts include
+patches are unavailable or exceed the remaining budget. Larger reviews use
+up to 16 parts of at most 32 KiB each. Parts keep the frozen base and head
+SHAs. Hunk fragments retain the original context and show the exact line
+ranges covered in each part. An oversized diff line is marked as omitted.
+A reviewer records material gaps in the context of its assigned part.
+Other actions use metadata or logs and do not download patches. CI excerpts include
 selected diagnostics and a bounded log tail. The availability of job logs
 depends on GitHub access and retention.
 
 The trusted GitHub adapter masks recognizable credentials before publishing
 evidence. If masking would invalidate a patch's line ranges, the report lists
-the patch as unavailable. The reviewer reads only the assigned artifacts using
-`view_artifact`, with local filesystem tools and worker tool network access
-disabled. The collector validates a JSON report against the team contract.
-The reviewer ends its final response with one `hufu-declaration` block that
-declares `report_status`. The runtime binds that value from the sealed work
-report, and blocking acceptance requires `delivered`. A missing or unusable
-declaration, or a reply that contains only the declaration, rejects the
-result, whatever status the collector claims. The reviewer must run on a
-local language model with runtime result collection; an external backend or
-`result-transport: tool` is rejected before dispatch.
+the patch as unavailable. The `reviewer` and `finding-verifier` read only the
+assigned artifacts using `view_artifact`, with local filesystem tools and
+worker tool network access disabled. Each worker delivers its structured
+payload in one accepted `submit_result` call. Hufu adds the frozen PR scope
+and the observed files read, validates the cited evidence, and requires a
+verified result from every model assigned to each part or batch.
+
+`ollama/deepseek-v4.1-flash:cloud` uses `reasoning-effort: none` by default. Its
+reasoning stream can otherwise exhaust the output budget before it submits a
+report. `ollama/glm-5.3-flash:cloud` and other reviewer targets use `low`.
+`--var PR_REVIEW_DISABLE_THINKING=true` requests `none` for all selected reviewer
+models. Ollama translates this to disabled thinking on supported models.
+Inspect the run trace for `provider_invocation_settled` events to see the
+finish reason and token usage when the provider reports them.
 
 Each report identifies the GitHub base and head SHAs. Multi-request actions
 verify those SHAs again before publishing evidence. Merge readiness describes
 the observed GitHub signals at collection time. The `passed` count includes
 GitHub's successful, skipped, and neutral checks. Cancelled checks count as
-failed and qualify for CI log collection. The team reports its findings in
-Hufu, and GitHub operations are read-only.
+failed and qualify for CI log collection. The team reports its findings in Hufu.
 GitHub's `HAS_HOOKS` state remains `undetermined` when its other signals pass.
 The read-only assessment cannot establish the outcome of a pre-receive hook.

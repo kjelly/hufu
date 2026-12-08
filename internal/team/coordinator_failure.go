@@ -283,6 +283,31 @@ func (c *Coordinator) persistStrandedDependent(item *TodoItem, detail string, cl
 	c.persistFailureRecord(item.Agent, item.Desc, item.ID, detail, RetryNone, class, &blocked, "", false)
 }
 
+func stoppedWorkSubmissionError(receipt *ExecutionReceipt) error {
+	_, diagnostic := stoppingSubmissionEvidence(receipt)
+	if diagnostic == "" && receipt.RepairProvenance != nil {
+		diagnostic = receipt.RepairProvenance.Error
+	}
+	if diagnostic == "" {
+		return fmt.Errorf("result submission stopped (%s)", receipt.WorkSubmissionFailure)
+	}
+	return fmt.Errorf("result submission stopped (%s): %s", receipt.WorkSubmissionFailure, diagnostic)
+}
+
+func interruptedStoppedWorkSubmission(item *TodoItem) error {
+	receipt := item.ExecutionReceipt
+	if receipt == nil || !stopsResultSubmission(receipt.WorkSubmissionFailure) || canResumeDirectNormalization(item) ||
+		isCompletedLocalResult(item.TypedResult) || isCompletedLocalResult(receipt.SubmittedResult) {
+		return nil
+	}
+	return stoppedWorkSubmissionError(receipt)
+}
+
+func (c *Coordinator) persistStoppedWorkSubmission(agent, goal, id, output string, err error) error {
+	blocked := TaskBlocked
+	return errors.Join(err, c.persistFailureWithOutput(agent, goal, id, c.FailureDetail(err, FailureSourceError), NeedsHuman, FailureProtocol, &blocked, output))
+}
+
 func (c *Coordinator) persistFailureWithOutput(agentName, taskDesc, todoID, detail string, disposition RetryDisposition, class TaskFailureClass, forcedStatus *TaskStatus, output string) error {
 	return c.persistFailureRecord(agentName, taskDesc, todoID, detail, disposition, class, forcedStatus, output, true)
 }

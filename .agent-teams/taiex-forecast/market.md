@@ -8,7 +8,7 @@ side_effect: none
 recovery: retry
 delegation: disabled
 result-contract:
-  schema: schemas/research-v1.json
+  schema: schemas/research-v2.json
   require-structured: true
 ---
 

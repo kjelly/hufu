@@ -75,7 +75,7 @@ class DraftAfterFailureTest(unittest.TestCase):
 
     def test_ineligible_run_does_not_call_github(self):
         for fields in ({"event": "push"}, {"conclusion": "cancelled"}, {"conclusion": "success"},
-                       {"path": ".github/workflows/fix-evidence.yml"}, {"head_repository": None}):
+                       {"path": ".github/workflows/release.yml"}, {"head_repository": None}):
             with self.subTest(fields=fields):
                 original = self.run_event.copy()
                 self.run_event.update(fields)

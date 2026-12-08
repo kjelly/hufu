@@ -9,7 +9,7 @@ import (
 
 func TestRoute_UnresolvedNaturalLanguageFailsSafeToTeam(t *testing.T) {
 	router := NewExecutionRouter(nil, nil)
-	dec := router.Route(t.Context(), "fix typo in main.go", "")
+	dec := mustRoute(t, router, t.Context(), "fix typo in main.go", "")
 	if dec.Route != RouteTeam {
 		t.Fatalf("route = %s, want safe team fallback", dec.Route)
 	}
@@ -26,13 +26,13 @@ func TestRoute_ExplicitFlagOverrides(t *testing.T) {
 	defer func() { opts.routeMode = origRoute }()
 
 	opts.routeMode = "fast"
-	decFast := router.Route(ctx, "research and implement a complex multi-agent framework across packages", "")
+	decFast := mustRoute(t, router, ctx, "research and implement a complex multi-agent framework across packages", "")
 	if decFast.Route != RouteFast {
 		t.Errorf("expected RouteFast with --route fast override, got %s", decFast.Route)
 	}
 
 	opts.routeMode = "team"
-	decTeam := router.Route(ctx, "what is hufu?", "")
+	decTeam := mustRoute(t, router, ctx, "what is hufu?", "")
 	if decTeam.Route != RouteTeam {
 		t.Errorf("expected RouteTeam with --route team override, got %s", decTeam.Route)
 	}
@@ -46,7 +46,7 @@ func TestRoute_DefaultTeamStillRequiresStructuredResolution(t *testing.T) {
 	defer func() { opts.defaultTeam = origDefault }()
 
 	opts.defaultTeam = true
-	dec := router.Route(ctx, "fix typo in doc", "default")
+	dec := mustRoute(t, router, ctx, "fix typo in doc", "default")
 	if dec.Route != RouteTeam {
 		t.Errorf("expected safe RouteTeam when resolver is unavailable, got %s", dec.Route)
 	}
@@ -63,7 +63,7 @@ func TestRoute_ExplicitNonDefaultTeamUsesCoordinator(t *testing.T) {
 	defer func() { opts.routeMode = origRoute }()
 	opts.routeMode = "auto"
 
-	dec := router.Route(ctx, "review recent commits", "hufu-code-review")
+	dec := mustRoute(t, router, ctx, "review recent commits", "hufu-code-review")
 	if dec.Route != RouteTeam {
 		t.Fatalf("explicit non-default team route = %s, want %s (reasons: %v)", dec.Route, RouteTeam, dec.Reasons)
 	}
@@ -79,12 +79,12 @@ func TestRoute_SelectionPreflightContextAndCloseEncloseClassifier(t *testing.T) 
 	var calls []string
 
 	router := NewExecutionRouter(nil, nil)
-	router.sidecarBuilder = func(context.Context) *preflightSidecarHandle {
+	router.sidecarBuilder = func(context.Context) (*preflightSidecarHandle, error) {
 		return &preflightSidecarHandle{
 			sidecar: &sidecar.Sidecar{},
 			ctx:     wantContext,
 			close:   func() { calls = append(calls, "close") },
-		}
+		}, nil
 	}
 	originalClassifier := classifyRouteWithSelectionSidecar
 	classifyRouteWithSelectionSidecar = func(ctx context.Context, _ *sidecar.Sidecar, _ string) (sidecar.RouteClassification, error) {
@@ -96,7 +96,7 @@ func TestRoute_SelectionPreflightContextAndCloseEncloseClassifier(t *testing.T) 
 	}
 	t.Cleanup(func() { classifyRouteWithSelectionSidecar = originalClassifier })
 
-	decision := router.Route(context.Background(), "consider the implications of this request carefully before choosing the appropriate execution path for the work", "")
+	decision := mustRoute(t, router, context.Background(), "consider the implications of this request carefully before choosing the appropriate execution path for the work", "")
 	if decision.Route != RouteFast {
 		t.Fatalf("route = %s, want %s", decision.Route, RouteFast)
 	}
@@ -116,7 +116,7 @@ func TestRoute_LowConfidenceFastClassificationFailsSafeToTeam(t *testing.T) {
 	}
 	t.Cleanup(func() { classifyRouteWithSelectionSidecar = originalClassifier })
 
-	decision := router.Route(t.Context(), "ambiguous task", "")
+	decision := mustRoute(t, router, t.Context(), "ambiguous task", "")
 	if decision.Route != RouteTeam || decision.Team != "" || decision.Confidence != 0 {
 		t.Fatalf("low-confidence decision = %#v, want safe team fallback", decision)
 	}
@@ -153,4 +153,13 @@ func TestRoute_CanEscalateToTeam(t *testing.T) {
 	if esc {
 		t.Errorf("already on RouteTeam, should not escalate")
 	}
+}
+
+func mustRoute(t *testing.T, router *ExecutionRouter, ctx context.Context, prompt, targetTeam string) RouteDecision {
+	t.Helper()
+	decision, err := router.Route(ctx, prompt, targetTeam)
+	if err != nil {
+		t.Fatalf("Route(%q, %q): %v", prompt, targetTeam, err)
+	}
+	return decision
 }

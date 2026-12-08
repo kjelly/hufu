@@ -33,11 +33,14 @@ func (c *Coordinator) SetRunInputAssignments(assignments []RunInputAssignment) {
 // prepareInvocationInputs admits frozen recovery evidence before any provider
 // transport, while new invocations retain semantic input resolution ordering.
 func (c *Coordinator) prepareInvocationInputs(ctx context.Context, prompt string) error {
+	return c.prepareInvocationInputSources(ctx, prompt, localCollectionCommitOnly(ctx))
+}
+
+func (c *Coordinator) prepareInvocationInputSources(ctx context.Context, prompt string, offline bool) error {
 	if err := c.ValidateHistoricalResultCycleSources(ctx); err != nil {
 		return err
 	}
-	localCommit := localCollectionCommitOnly(ctx)
-	if c.semanticRuntime != nil && !localCommit {
+	if c.semanticRuntime != nil && !offline {
 		c.semanticRuntime.start()
 	}
 	if err := c.startSemanticRunInputBoundary(ctx); err != nil {
@@ -52,10 +55,10 @@ func (c *Coordinator) prepareInvocationInputs(ctx context.Context, prompt string
 	if err := c.checkRunInputCheckout(ctx); err != nil {
 		return err
 	}
-	if err := c.admitResumeSources(ctx, !localCommit); err != nil {
+	if err := c.admitResumeSources(ctx, !offline); err != nil {
 		return err
 	}
-	if localCommit {
+	if offline {
 		return nil
 	}
 	return c.startProviderExecutionBoundary(ctx)
@@ -215,6 +218,7 @@ func (c *Coordinator) resolveRunInputCandidates(ctx context.Context, prompt stri
 	if err != nil {
 		return nil, err
 	}
+	ctx = withRunInputResolverContext(ctx, c.session.RunInputDefinitions, explicit)
 	for _, definition := range c.session.RunInputDefinitions {
 		resolver := definition.Resolver
 		if resolver == nil {
@@ -235,7 +239,7 @@ func (c *Coordinator) resolveRunInputCandidates(ctx context.Context, prompt stri
 			continue
 		}
 		var semanticFailure error
-		if allowSemantic && resolver.Mode == runInputResolverModeSemanticJSON {
+		if allowSemantic && resolver.Mode == runInputResolverModeSemanticJSON && !resolver.SkipSemanticIfExplicit.presentIn(explicit) {
 			assignment, matched, err := c.resolveValidatedSemanticRunInput(ctx, prompt, explicit[definition.Name], definition, resolver, resolverProvider, schemaHash, runID)
 			if errors.Is(err, errSemanticRunInputFailed) {
 				semanticFailure, err = err, nil
@@ -273,6 +277,18 @@ func (c *Coordinator) resolveRunInputCandidates(ctx context.Context, prompt stri
 	return assignments, nil
 }
 
+func (p *runInputProperty) presentIn(explicit map[string]json.RawMessage) bool {
+	if p == nil || len(explicit[p.Input]) == 0 {
+		return false
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(explicit[p.Input], &fields); err != nil {
+		return false
+	}
+	_, present := fields[p.Property]
+	return present
+}
+
 func (c *Coordinator) runInputResolverProvider(resolver *RunInputResolverSpec) (RunInputResolverProvider, error) {
 	if c.session.ProviderRegistry == nil {
 		return nil, errors.New("input_resolver_failed: action provider registry is unavailable")
@@ -302,9 +318,14 @@ func (c *Coordinator) callRunInputResolver(ctx context.Context, prompt string, e
 		Workspace: c.session.Workspace, Repository: c.projectDir, TeamName: c.session.Config.Name,
 		RunID: runID, TaskID: "<run-input:" + definition.Name + ">", Attempt: 1, ActionInvocationID: invocationID,
 	})
+	contextInputs, err := runInputResolverContextInputs(ctx, resolver.ContextInputs)
+	if err != nil {
+		return RunInputResolverResponse{}, fmt.Errorf("input_resolver_failed: %s: %w", definition.Name, err)
+	}
 	request := RunInputResolverRequest{
 		Type: "resolve_run_input", InputName: definition.Name, Prompt: prompt,
 		ExplicitValue: slices.Clone(explicit), CandidateValue: slices.Clone(candidate), SchemaHash: schemaHash, ResolverID: resolver.ID,
+		ContextInputs: contextInputs,
 	}
 	if resolver.LookupSchema != nil {
 		c.mu.RLock()

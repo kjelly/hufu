@@ -868,7 +868,7 @@ func TestEnsureFinishedNoProgressStopDoesNotSpendAnotherLLMTurn(t *testing.T) {
 		t.Fatalf("pre-existing no-progress stop = (%v, %q), want terminal stop", stopped, reason)
 	}
 
-	result, _ := c.ensureFinished(context.Background(), &agent.AgentDef{Name: "coordinator"}, "partial evidence", nil)
+	result, _, _ := c.ensureFinished(context.Background(), &agent.AgentDef{Name: "coordinator"}, "partial evidence", nil)
 	if calls != 0 {
 		t.Fatalf("no-progress stop invoked %d extra LLM turns, want 0", calls)
 	}
@@ -900,7 +900,7 @@ func TestEnsureFinishedTerminalUnresolvedDoesNotSpendAnotherLLMTurn(t *testing.T
 		return "unexpected coordinator continuation", nil, nil
 	}
 
-	result, _ := c.ensureFinished(context.Background(), &agent.AgentDef{Name: "coordinator"}, "narration", nil)
+	result, _, _ := c.ensureFinished(context.Background(), &agent.AgentDef{Name: "coordinator"}, "narration", nil)
 	if calls != 0 {
 		t.Fatalf("terminal unresolved run invoked %d coordinator continuation turns, want 0", calls)
 	}
@@ -929,7 +929,7 @@ func TestEnsureFinishedCompletesWhenAllTasksDoneButCoordinatorOmitsFinish(t *tes
 		return "I will call finish now.", nil, nil
 	}
 
-	result, _ := c.ensureFinished(context.Background(), &agent.AgentDef{Name: "coordinator"}, "narration", nil)
+	result, _, _ := c.ensureFinished(context.Background(), &agent.AgentDef{Name: "coordinator"}, "narration", nil)
 	if !c.finishCalled.Load() {
 		t.Fatal("deterministic completion must mark finish called")
 	}
@@ -1076,7 +1076,7 @@ func TestEnsureFinishedChecksNoProgressAfterForcedSummary(t *testing.T) {
 		return "summary", nil, nil
 	}
 
-	result, _ := c.ensureFinished(context.Background(), &agent.AgentDef{Name: "coordinator"}, "initial", nil)
+	result, _, _ := c.ensureFinished(context.Background(), &agent.AgentDef{Name: "coordinator"}, "initial", nil)
 	if calls != 2 { // one continuation plus the forced final summary
 		t.Fatalf("orchestrator calls = %d, want 2", calls)
 	}
@@ -1228,7 +1228,7 @@ func TestNoProgressStop_RejectsCandidatesAcrossRestart(t *testing.T) {
 
 		// Trigger stop
 		c.stopForNoProgress("tokens limit exhausted")
-		summary, _ := c.ensureFinished(context.Background(), &agent.AgentDef{Name: "coordinator"}, "initial", nil)
+		summary, _, _ := c.ensureFinished(context.Background(), &agent.AgentDef{Name: "coordinator"}, "initial", nil)
 		if summary == "" {
 			t.Fatal("expected non-empty summary from ensureFinished")
 		}

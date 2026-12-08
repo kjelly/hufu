@@ -153,7 +153,7 @@ For result contracts, exercise the complete producer → inventory → consumer 
 verification/acceptance path offline, with empty and mixed source schemas and a
 rejected submission followed by a bounded field repair. Test local and external
 submissions, runtime-owned override rejection, original receipt preservation,
-and canonical replay. Run `mise run test-contracts` after changing these surfaces.
+and canonical replay. Run `mise run test-contracts` locally after changing these surfaces (in CI, `test`, `integration`, and `cgo-free` execute the same suites without a separate `contracts` job).
 
 For contract recovery, keep the parent immutable. Bind a preview to the exact
 source head and old/new policies; revalidate retained payload bytes, invalidate
