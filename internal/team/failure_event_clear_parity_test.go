@@ -2,6 +2,9 @@ package team
 
 import (
 	"encoding/json"
+	"reflect"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -123,5 +126,31 @@ func TestFailureTransitionClearingOptionalFieldsKeepsCheckpointParity(t *testing
 	}
 	if err := compareSingleTaskProjection(live, replayed[0]); err != nil {
 		t.Fatalf("checkpoint and event-store projections diverged: %v", err)
+	}
+}
+
+// Every field that the nested failure_event can omit must be restorable from
+// the top-level payload; a new omitempty field missing from the list would
+// reintroduce the replay/checkpoint divergence.
+func TestFailureEventOptionalFieldsMatchOmitemptyTags(t *testing.T) {
+	t.Parallel()
+	var omitempty []string
+	fields := reflect.TypeFor[FailureEventPayload]()
+	for i := range fields.NumField() {
+		name, options, _ := strings.Cut(fields.Field(i).Tag.Get("json"), ",")
+		if slices.Contains(strings.Split(options, ","), "omitempty") {
+			omitempty = append(omitempty, name)
+		}
+	}
+	slices.Sort(omitempty)
+	listed := slices.Sorted(slices.Values(failureEventOptionalFieldNames))
+	if !slices.Equal(omitempty, listed) {
+		t.Fatalf("optional failure fields = %v, omitempty JSON fields = %v", listed, omitempty)
+	}
+	written := failureEventPayloadMap(&FailureEventPayload{})
+	for _, name := range listed {
+		if _, ok := written[name]; !ok {
+			t.Errorf("transition payload does not write optional field %q at the top level", name)
+		}
 	}
 }
