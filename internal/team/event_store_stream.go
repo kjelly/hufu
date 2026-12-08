@@ -182,7 +182,7 @@ func preflightEventRead(ctx context.Context, query runtimestore.Queryer, limits 
 // including decision idempotency, without creating or changing any file. A
 // workspace without runtime.sqlite has no events.
 func readValidatedEventJournal(ctx context.Context, workspace string) ([]RunEvent, error) {
-	store, err := runtimestore.OpenReadOnly(ctx, workspace)
+	store, err := runtimestore.OpenRead(ctx, workspace)
 	if errors.Is(err, runtimestore.ErrNotFound) {
 		return nil, nil
 	}

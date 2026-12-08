@@ -174,6 +174,7 @@ func loadTeamCommon(ctx context.Context, teamName string, session *team.TeamSess
 	if err := ensureSessionWorkspaceScope(session); err != nil {
 		return nil, err
 	}
+	defer beginTeamLoadReadSession(ctx, session.Workspace)()
 	if err := restoreResumeLaunchSettings(ctx, session); err != nil {
 		return nil, fmt.Errorf("restore saved launch settings: %w", err)
 	}

@@ -98,7 +98,7 @@ func (c *Coordinator) historicalResultGrantPolicy(ctx context.Context, scope His
 	store := c.EventStore()
 	if store == nil {
 		var err error
-		store, err = OpenEventStoreReadOnly(scope.Workspace)
+		store, err = openEventStoreRead(ctx, scope.Workspace)
 		if errors.Is(err, os.ErrNotExist) {
 			return policy, nil
 		}

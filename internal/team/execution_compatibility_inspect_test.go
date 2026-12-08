@@ -234,3 +234,94 @@ func TestCompatibilityScannerClassifiesBranchTaskOccurrences(t *testing.T) {
 		t.Fatalf("feature branch classifications = %#v", feature)
 	}
 }
+
+func TestInspectExecutionCompatibilitySnapshotReuse(t *testing.T) {
+	t.Parallel()
+	workspace := t.TempDir()
+	store, err := NewEventStore(workspace, "run-1", "session-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendCompatibilityEvent(t, store, RunEvent{
+		Type: string(EventTaskCreated), TaskID: "canonical", RunID: "run-1", SessionID: "session-1", Actor: "worker", Timestamp: "2026-01-01T00:00:00Z",
+		Payload: compatibilityPayload(t, map[string]any{"id": "canonical", "status": "pending", "execution_target": map[string]any{"backend": "ollama", "model": "qwen3:8b"}}),
+	})
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveSessionTree(workspace, NewSessionTree()); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveSession(workspace, &SessionData{Tasks: []*TodoItem{{
+		ID: "canonical", Status: TaskPending,
+		ExecutionTarget: execution.ExecutionTarget{Backend: "ollama", Model: "qwen3:8b"},
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+
+	baseSnapshots := runtimestore.SnapshotCount(workspace)
+	report, err := InspectExecutionCompatibility(t.Context(), workspace, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.CanonicalTasks != 1 || report.MigratableTasks != 0 {
+		t.Fatalf("standalone report = %#v", report)
+	}
+	if got := runtimestore.SnapshotCount(workspace) - baseSnapshots; got != 1 {
+		t.Fatalf("standalone InspectExecutionCompatibility snapshots = %d, want 1", got)
+	}
+
+	readSession, err := runtimestore.OpenReadSession(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = readSession.Close() }()
+
+	sessionBase := runtimestore.SnapshotCount(workspace)
+	if _, err := InspectExecutionCompatibility(t.Context(), workspace, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := runtimestore.SnapshotCount(workspace) - sessionBase; got != 1 {
+		t.Fatalf("first session InspectExecutionCompatibility snapshots = %d, want 1", got)
+	}
+
+	// Write a legacy task into the session document inside the ReadSession.
+	if err := SaveSession(workspace, &SessionData{Tasks: []*TodoItem{{
+		ID: "legacy-session-only", Status: TaskPending, Model: "qwen3:8b", SubagentProvider: "hufu-local",
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := InspectExecutionCompatibility(t.Context(), workspace, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := runtimestore.SnapshotCount(workspace) - sessionBase; got != 1 {
+		t.Fatalf("post-write session InspectExecutionCompatibility snapshots = %d, want 1", got)
+	}
+	if updated.MigratableTasks != 1 {
+		t.Fatalf("post-write InspectExecutionCompatibility missed in-process session write: %#v", updated)
+	}
+}
+
+func TestInspectExecutionCompatibilityNormalizesEmptyBranchTree(t *testing.T) {
+	t.Parallel()
+	workspace := t.TempDir()
+	store, err := runtimestore.Open(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB().ExecContext(t.Context(), `INSERT INTO session_tree_head(id, active_branch) VALUES (1, 'main')`); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	report, err := InspectExecutionCompatibility(t.Context(), workspace, "")
+	if err != nil {
+		t.Fatalf("InspectExecutionCompatibility on empty-branch session tree failed: %v", err)
+	}
+	if report.Scope != "all" {
+		t.Fatalf("report scope = %q, want all", report.Scope)
+	}
+}
