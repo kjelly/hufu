@@ -44,6 +44,9 @@ func TestHufuPRReviewerUsesBoundSubmissionContractWithIndependentEffort(t *testi
 			testHufuPRReviewerSubmissions(t, []string{deepseek, glm}, map[string]string{deepseek: "none", glm: "low"}, true, severity)
 		})
 	}
+	t.Run("untrimmable limitation stops for review without a repair turn", func(t *testing.T) {
+		testHufuPRReviewerSubmissions(t, []string{deepseek, glm}, map[string]string{deepseek: "none", glm: "low"}, true, "overlength")
+	})
 	t.Run("canonical limit rejection cannot reopen full submission", func(t *testing.T) {
 		testHufuPRReviewerSubmissions(t, []string{deepseek, glm}, map[string]string{deepseek: "none", glm: "low"}, true, "max_items")
 	})
@@ -64,6 +67,8 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 	rejectSeverity := repairMode == `"critical"` || repairMode == `5`
 	rejectCanonicalLimit := repairMode == "max_items"
 	rejectRepair := rejectFullRepair || rejectSeverity || rejectCanonicalLimit
+	rejectOverlength := repairMode == "overlength"
+	overlength := strings.TrimSpace(strings.Repeat("unavailable patch ", 33))
 	checkout, _ := fakePRLookupCheckout(t, nil)
 	var coordinator atomic.Pointer[Coordinator]
 	var requestsMu sync.Mutex
@@ -170,6 +175,10 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 				writePRCoordinatorTool(t, w, request.Model, submitResultToolName, reviewerSubmission(t, TaskResultStatusCompletedWithGaps, tooMany), int64(turn))
 				return
 			}
+			if rejectOverlength && request.Model == models[0] {
+				writePRCoordinatorTool(t, w, request.Model, submitResultToolName, reviewerSubmission(t, TaskResultStatusCompletedWithGaps, []string{overlength}), int64(turn))
+				return
+			}
 			if rejectFullRepair && request.Model == models[0] {
 				raw := reviewerSubmission(t, TaskResultStatusSuccess, limitations)
 				if repairMode == "type" {
@@ -207,6 +216,11 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 			writePRCoordinatorTool(t, w, request.Model, "view_artifact", `{"byte_offset":"invalid"}`, 2)
 			return
 		case 4, 5:
+			if rejectOverlength && request.Model == models[0] {
+				t.Error("an untrimmable length rejection opened a repair model turn")
+				http.Error(w, "unexpected repair turn", http.StatusBadRequest)
+				return
+			}
 			if rejectCanonicalLimit && request.Model == models[0] {
 				writePRCoordinatorTool(t, w, request.Model, submitResultToolName, reviewerSubmission(t, TaskResultStatusSuccess, []string{}), int64(turn))
 				return
@@ -283,7 +297,7 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 	ctx, _ := startPRReviewTestRun(t, c)
 	for _, contractID := range []string{"fetch-pr", "analyze-pr"} {
 		output, err := c.ExecuteTasks(ctx, []TaskDef{{Agent: "reviewer", ContractID: contractID, Goal: contractID}})
-		if err != nil && !(rejectRepair && contractID == "analyze-pr") {
+		if err != nil && !((rejectRepair || rejectOverlength) && contractID == "analyze-pr") {
 			t.Fatalf("%s: %v (%s)", contractID, err, output)
 		}
 	}
@@ -316,6 +330,10 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 		needsRepair := item.WorksetBinding.Bindings["review_model"] == selectors[1]
 		if needsRepair || repairLength {
 			wantCalls, wantStatus = 4, TaskResultStatusCompletedWithGaps
+		}
+		if rejectOverlength && !needsRepair {
+			assertOverlengthCandidateStopsForReview(t, events, item, observations[item.ID], settlements[item.ID])
+			continue
 		}
 		if rejectCanonicalLimit && !needsRepair {
 			if item.Status != TaskBlocked || c.GetTaskResult(item.ID) != nil || observations[item.ID] != 2 || settlements[item.ID] != 3 {
@@ -373,6 +391,27 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 	}
 }
 
+func assertOverlengthCandidateStopsForReview(t *testing.T, events []RunEvent, item *TodoItem, reads, calls int) {
+	t.Helper()
+	receipt := item.ExecutionReceipt
+	if item.Status != TaskBlocked || item.TypedResult != nil && taskResultStatusIsSuccessful(item.TypedResult.Status) ||
+		item.ResultCandidate == nil || item.ResultCandidate.Version != 1 || reads != 2 || calls != 3 {
+		t.Fatalf("overlength candidate: status=%s candidate=%v reads=%d calls=%d", item.Status, item.ResultCandidate != nil, reads, calls)
+	}
+	if receipt == nil || receipt.RepairProvenance == nil || !strings.Contains(receipt.RepairProvenance.Error, "candidate_requires_review") {
+		t.Fatalf("overlength candidate did not record the review stop: %+v", receipt)
+	}
+	for _, replayed := range ReduceToTodoList(events) {
+		if replayed.ID == item.ID {
+			if err := compareSingleTaskProjection(item, replayed); err != nil {
+				t.Fatalf("blocked overlength task diverged on replay: %v", err)
+			}
+			return
+		}
+	}
+	t.Fatal("replay omitted the overlength reviewer task")
+}
+
 func assertPinnedPRSeverity(t *testing.T, c *Coordinator, events []RunEvent, item *TodoItem, severity string) {
 	t.Helper()
 	for _, replayed := range ReduceToTodoList(events) {
@@ -421,6 +460,8 @@ func assertPRReviewerPrompt(t *testing.T, messages jsontext.Value, info fantasy.
 		"Legal top-level submit_result fields for this task: `" + strings.Join(properties, "`, `") + "`.",
 		"`evidence` is not a legal field for this task at the top level.",
 		jsonStringContent(`use status "success" when the array at canonical result path "/structured_payload/value/limitations" is empty and "completed_with_gaps" when it has items`),
+		jsonStringContent("Keep each limitation to\none sentence under 500 characters."),
+		jsonStringContent("state their count and effect instead of listing\npaths."),
 	} {
 		if !strings.Contains(string(messages), line) {
 			t.Errorf("reviewer prompt omitted %q", line)
