@@ -163,14 +163,33 @@ printf '%s\n' "$*" >> "$PR_LOOKUP_LOG"
 case "$*" in
   'pr view 62 --repo github.com/'*)
     repo=${5#github.com/}
-    printf '{"number":62,"url":"https://github.com/%s/pull/62","baseRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","headRefOid":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","changedFiles":%d,"state":"MERGED","title":"Reviewed PR"}\n' "$repo" "${PR_LOOKUP_CHANGED_FILES:-1}"
+    printf '{"number":62,"url":"https://github.com/%s/pull/62","baseRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","headRefOid":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","changedFiles":%d,"state":"%s","title":"Reviewed PR"}\n' "$repo" "${PR_LOOKUP_CHANGED_FILES:-3}" "${PR_LOOKUP_STATE:-MERGED}"
     ;;
   'api --hostname github.com --method GET --paginate --slurp repos/'*'/pulls/62/files?'*)
     if [ -n "$PR_LOOKUP_FILE_PAGES" ]; then
       cat -- "$PR_LOOKUP_FILE_PAGES"
     else
-      printf '%s\n' '[[{"filename":"source.go","status":"added","additions":1,"patch":"@@ -0,0 +1 @@\n+package example"}]]'
+      printf '%s\n' '[[{"filename":"source.go","status":"modified","additions":1,"patch":"@@ -1 +1,2 @@\n+subprocess()\n preserve()"},{"filename":"old guard.go","status":"removed","deletions":1,"patch":"@@ -1 +0,0 @@\n-if quote != \"\" { return }"},{"filename":"mismatch.go","status":"added","additions":1,"patch":"@@ -0,0 +1 @@\n+package example"}]]'
     fi
+    ;;
+  'api --hostname github.com --method GET repos/kjelly/hufu/contents/source-'*'.go?ref=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')
+    path=${6#repos/kjelly/hufu/contents/}
+    path=${path%%\?*}
+    line='// review code review code review code review code review code review code review code review code '
+    body=$(awk -v l="$line" 'BEGIN{for(i=0;i<180;i++) printf "%s\n", l}' | base64 | tr -d '\n')
+    printf '{"type":"file","path":"%s","encoding":"base64","size":18000,"content":"%s"}\n' "$path" "$body"
+    ;;
+  'api --hostname github.com --method GET repos/kjelly/hufu/contents/source.go?ref=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')
+    printf '%s\n' '{"type":"file","path":"source.go","encoding":"base64","size":24,"content":"c3VicHJvY2VzcygpCnByZXNlcnZlKCkK"}'
+    ;;
+  'api --hostname github.com --method GET repos/kjelly/hufu/contents/mismatch.go?ref=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')
+    printf '%s\n' '{"type":"file","path":"mismatch.go","encoding":"base64","size":13,"content":"c3VicHJvY2VzcygpCg=="}'
+    ;;
+  'api --hostname github.com --method GET --jq '*'/compare/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa...bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb?per_page=1')
+    printf '%s\n' '{"base":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","merge_base":"cccccccccccccccccccccccccccccccccccccccc"}'
+    ;;
+  'api --hostname github.com --method GET repos/kjelly/hufu/contents/old%20guard.go?ref=cccccccccccccccccccccccccccccccccccccccc')
+    printf '%s\n' '{"type":"file","path":"old guard.go","encoding":"base64","size":26,"content":"aWYgcXVvdGUgIT0gIiIgeyByZXR1cm4gfQo="}'
     ;;
   'api --hostname github.com user')
     printf '%s\n' '{"login":"fixture"}'
@@ -503,8 +522,8 @@ func testHufuPRDualReview(t *testing.T, tc dualReviewCase) {
 	}
 	ctx, _ := startPRReviewTestRun(t, c)
 	coordinator.Store(c)
-	dispatch := func(ctx context.Context, id string) (string, error) {
-		return c.ExecuteTasks(ctx, []TaskDef{{Agent: "reviewer", ContractID: id, Goal: id}})
+	dispatch := func(ctx context.Context, id string, sources ...string) (string, error) {
+		return c.ExecuteTasks(ctx, []TaskDef{{Agent: "reviewer", ContractID: id, Goal: id, EvidenceFrom: sources}})
 	}
 	if output, err := dispatch(ctx, "fetch-pr"); err != nil {
 		t.Fatalf("fetch-pr: %v (%s)", err, output)
@@ -655,6 +674,25 @@ func testHufuPRDualReview(t *testing.T, tc dualReviewCase) {
 		if verified.Status != TaskDone || !isVerifySuccess(verified.VerifyResult) || verified.TypedResult == nil || verified.TypedResult.StructuredPayload == nil {
 			t.Fatalf("%s did not produce a verified structured report: %s (%s)", item.ExecutionTarget, verified.Status, verified.Detail)
 		}
+	}
+	if acceptance, err := c.runTeamAcceptance(ctx); err == nil || acceptance == nil || acceptance.Passed {
+		t.Fatalf("delivered discovery reports alone satisfied blocking acceptance: %+v (%v)", acceptance, err)
+	}
+	taskIDs := func(contract string) []string {
+		var ids []string
+		for _, item := range c.taskTracker.TodoList().Items() {
+			if item.ContractID == contract {
+				ids = append(ids, item.ID)
+			}
+		}
+		return ids
+	}
+	collectSources := append(taskIDs("fetch-pr"), taskIDs("analyze-pr")...)
+	if output, err := dispatch(ctx, "collect-finding-context", collectSources...); err != nil {
+		t.Fatalf("collect-finding-context: %v (%s)", err, output)
+	}
+	if output, err := dispatch(ctx, "finish-finding-review", taskIDs("collect-finding-context")...); err != nil {
+		t.Fatalf("finish-finding-review: %v (%s)", err, output)
 	}
 	for _, stage := range []string{"publish-pr-review", "verify-pr-publication"} {
 		if output, err := dispatch(ctx, stage); err != nil {

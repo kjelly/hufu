@@ -35,7 +35,7 @@ const (
 var (
 	reviewModel    = regexp.MustCompile(`^([a-zA-Z0-9][a-zA-Z0-9._-]*)/([a-zA-Z0-9][a-zA-Z0-9._:/@+-]*)$`)
 	repositoryName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}/[a-zA-Z0-9_.-]{1,100}$`)
-	languageTag    = regexp.MustCompile(`^[a-zA-Z]{2,8}(-[a-zA-Z0-9]{1,8})*$`)
+	languageTag    = regexp.MustCompile(`^[a-zA-Z]{2,8}(-[A-Za-z0-9]{1,8})*$`)
 	gitSHA         = regexp.MustCompile(`^[a-f0-9]{40}$`)
 	hunkHeader     = regexp.MustCompile(`^@@ -([0-9]+)(,[0-9]+)? \+([0-9]+)(,[0-9]+)? @@`)
 )
@@ -136,26 +136,48 @@ type changedFile struct {
 	Patch        string `json:"patch,omitempty"`
 }
 
+type evidenceGap struct {
+	Kind   string `json:"kind"`
+	Counts []int  `json:"counts,omitempty"`
+}
+
+type readinessSignals struct {
+	State           string `json:"state"`
+	Draft           bool   `json:"draft"`
+	Mergeable       string `json:"mergeable"`
+	MergeState      string `json:"merge_state"`
+	ReviewDecision  string `json:"review_decision"`
+	Unresolved      int    `json:"unresolved_threads"`
+	ThreadsComplete bool   `json:"thread_coverage_complete"`
+}
+
 type prScope struct {
-	EvidenceParts         int         `json:"evidence_parts"`
-	Requested             target      `json:"requested"`
-	RequestedHash         string      `json:"requested_input_hash"`
-	ReviewModels          []string    `json:"review_models"`
-	ReviewModelsHash      string      `json:"review_models_input_hash"`
-	PublishReview         bool        `json:"publish_review"`
-	PublishHash           string      `json:"publish_review_input_hash"`
-	Satisfied             bool        `json:"satisfied"`
-	URL                   string      `json:"url"`
-	BaseSHA               string      `json:"base_sha"`
-	HeadSHA               string      `json:"head_sha"`
-	ChangedFiles          int         `json:"changed_files"`
-	UnavailableFiles      []string    `json:"unavailable_files"`
-	Checks                checkCounts `json:"checks"`
-	Gaps                  []string    `json:"evidence_gaps"`
-	Readiness             string      `json:"readiness"`
-	RequestedLanguage     string      `json:"requested_language"`
-	RequestedLanguageHash string      `json:"requested_language_input_hash"`
-	ResponseLanguage      string      `json:"response_language"`
+	EvidenceParts         int               `json:"evidence_parts"`
+	Requested             target            `json:"requested"`
+	RequestedHash         string            `json:"requested_input_hash"`
+	ReviewModels          []string          `json:"review_models"`
+	ReviewModelsHash      string            `json:"review_models_input_hash"`
+	PublishReview         bool              `json:"publish_review"`
+	PublishHash           string            `json:"publish_review_input_hash"`
+	Satisfied             bool              `json:"satisfied"`
+	URL                   string            `json:"url"`
+	BaseSHA               string            `json:"base_sha"`
+	HeadSHA               string            `json:"head_sha"`
+	ChangedFiles          int               `json:"changed_files"`
+	UnavailableFiles      []string          `json:"unavailable_files"`
+	Checks                checkCounts       `json:"checks"`
+	Gaps                  []string          `json:"evidence_gaps"`
+	GapFacts              []evidenceGap     `json:"evidence_gap_facts"`
+	Readiness             string            `json:"readiness"`
+	ReadinessSignals      *readinessSignals `json:"readiness_signals,omitempty"`
+	RequestedLanguage     string            `json:"requested_language"`
+	RequestedLanguageHash string            `json:"requested_language_input_hash"`
+	ResponseLanguage      string            `json:"response_language"`
+}
+
+func addEvidenceGap(scope *prScope, kind, detail string, counts ...int) {
+	scope.Gaps = append(scope.Gaps, detail)
+	scope.GapFacts = append(scope.GapFacts, evidenceGap{Kind: kind, Counts: counts})
 }
 
 type checkCounts struct {
@@ -224,6 +246,17 @@ func Run(ctx context.Context, in io.Reader, out io.Writer) error {
 	if req.Type == "resolve_run_input" {
 		return json.NewEncoder(out).Encode(resolve(ctx, req, runGitHub))
 	}
+	workspace := os.Getenv("HUFU_WORKSPACE")
+	if !filepath.IsAbs(workspace) {
+		return fmt.Errorf("PR action requires its invocation workspace")
+	}
+	if req.Type == collectFindingContext || req.Type == finishFindingReview {
+		accepted, err := runFindingAction(ctx, req.Type, req.Payload, workspace, os.Getenv("HUFU_TASK_ID"))
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(out).Encode(accepted)
+	}
 	var payload struct {
 		Target           target   `json:"target"`
 		ReviewModels     []string `json:"review_models"`
@@ -238,10 +271,6 @@ func Run(ctx context.Context, in io.Reader, out io.Writer) error {
 	}
 	if payload.Publish && payload.Target.Action != operationReview {
 		return fmt.Errorf("pr.publish-review requires the review action")
-	}
-	workspace := os.Getenv("HUFU_WORKSPACE")
-	if !filepath.IsAbs(workspace) {
-		return fmt.Errorf("PR action requires its invocation workspace")
 	}
 	var accepted result
 	switch req.Type {
@@ -299,9 +328,10 @@ func fetchPR(ctx context.Context, pr target, workspace string, run githubCommand
 	var header []byte
 	var section string
 	var files []reviewFile
+	var changes []changedFile
 	switch pr.Action {
 	case operationReview:
-		header, files, err = collectDiff(ctx, workspace, &scope, before, run)
+		header, files, changes, err = collectDiff(ctx, workspace, &scope, before, run)
 	case operationSummary:
 		section = summarizeInput(before, &scope)
 	case operationCI:
@@ -326,28 +356,28 @@ func fetchPR(ctx context.Context, pr target, workspace string, run githubCommand
 		}
 	}
 	if pr.Action == operationReview {
-		return writeReviewEvidence(workspace, scope, string(header), files, models)
+		return writeReviewEvidence(workspace, scope, string(header), files, changes, models)
 	}
 	header, err = evidenceHeader(&scope, before, utils.RedactSecrets)
 	if err != nil {
 		return result{}, err
 	}
-	return writeEvidence(workspace, scope, []string{string(header) + section}, models)
+	return writeEvidence(workspace, scope, []string{string(header) + section}, models, nil)
 }
 
-func collectDiff(ctx context.Context, workspace string, scope *prScope, metadata pullRequest, run githubCommand) ([]byte, []reviewFile, error) {
+func collectDiff(ctx context.Context, workspace string, scope *prScope, metadata pullRequest, run githubCommand) ([]byte, []reviewFile, []changedFile, error) {
 	if scope.ChangedFiles > maxFiles {
-		return nil, nil, fmt.Errorf("PR has %d changed files; the review limit is %d", scope.ChangedFiles, maxFiles)
+		return nil, nil, nil, fmt.Errorf("PR has %d changed files; the review limit is %d", scope.ChangedFiles, maxFiles)
 	}
 	pr := scope.Requested
 	endpoint := fmt.Sprintf("repos/%s/pulls/%d/files?per_page=100", pr.Repository, pr.Number)
 	raw, err := run(ctx, workspace, []string{"api", "--hostname", "github.com", "--method", "GET", "--paginate", "--slurp", endpoint})
 	if err != nil {
-		return nil, nil, fmt.Errorf("read PR changed files: %w", err)
+		return nil, nil, nil, fmt.Errorf("read PR changed files: %w", err)
 	}
 	var pages [][]changedFile
 	if err := json.Unmarshal(raw, &pages); err != nil || len(pages) == 0 {
-		return nil, nil, fmt.Errorf("GitHub returned invalid PR file pages")
+		return nil, nil, nil, fmt.Errorf("GitHub returned invalid PR file pages")
 	}
 	return prepareReviewEvidence(scope, metadata, pages)
 }
@@ -372,14 +402,13 @@ func readPRFields(ctx context.Context, pr target, workspace string, run githubCo
 		"pr", "view", strconv.Itoa(pr.Number), "--repo", "github.com/" + pr.Repository, "--json", fields,
 	})
 	if err != nil {
-		return pullRequest{}, fmt.Errorf("read PR metadata and checks: %w", err)
+		return pullRequest{}, fmt.Errorf("GitHub PR metadata is unavailable: %w", err)
 	}
 	var observed pullRequest
-	wantURL := fmt.Sprintf("https://github.com/%s/pull/%d", pr.Repository, pr.Number)
 	if err := json.Unmarshal(raw, &observed); err != nil || observed.Number != pr.Number ||
-		!strings.EqualFold(observed.URL, wantURL) || !gitSHA.MatchString(observed.BaseSHA) ||
-		!gitSHA.MatchString(observed.HeadSHA) || observed.ChangedFiles < 0 {
-		return pullRequest{}, fmt.Errorf("GitHub returned an invalid identity for the requested PR")
+		!gitSHA.MatchString(observed.BaseSHA) || !gitSHA.MatchString(observed.HeadSHA) ||
+		!strings.EqualFold(observed.URL, fmt.Sprintf("https://github.com/%s/pull/%d", pr.Repository, pr.Number)) {
+		return pullRequest{}, fmt.Errorf("GitHub returned unexpected metadata for PR #%d", pr.Number)
 	}
 	return observed, nil
 }
@@ -398,7 +427,7 @@ func newScope(pr target, observed pullRequest) prScope {
 		RequestedHash: "sha256:" + hex.EncodeToString(digest[:]), Satisfied: true,
 		ReviewModels: []string{}, ReviewModelsHash: "sha256:" + hex.EncodeToString(modelsDigest[:]),
 		PublishHash: canonicalBoolHash(false),
-		Gaps:        []string{}, Readiness: "not_assessed",
+		Gaps:        []string{}, GapFacts: []evidenceGap{}, Readiness: "not_assessed",
 	}
 }
 
@@ -408,7 +437,7 @@ func canonicalBoolHash(value bool) string {
 	return "sha256:" + hex.EncodeToString(digest[:])
 }
 
-func renderDiff(scope *prScope, pages [][]changedFile, budget int, redact func(string) string) ([]reviewFile, error) {
+func renderDiff(scope *prScope, pages [][]changedFile, budget int, redact func(string) string) ([]reviewFile, []changedFile, error) {
 	type entry struct {
 		file   changedFile
 		path   string
@@ -422,11 +451,11 @@ func renderDiff(scope *prScope, pages [][]changedFile, budget int, redact func(s
 			path := redact(file.Path)
 			switch {
 			case file.Path == "":
-				return nil, fmt.Errorf("GitHub returned a PR file without a path")
+				return nil, nil, fmt.Errorf("GitHub returned a PR file without a path")
 			case seen[file.Path]:
-				return nil, fmt.Errorf("GitHub returned a duplicate PR file path %q", path)
+				return nil, nil, fmt.Errorf("GitHub returned a duplicate PR file path %q", path)
 			case len(seen) == maxFiles:
-				return nil, fmt.Errorf("GitHub returned more than the %d allowed PR files", maxFiles)
+				return nil, nil, fmt.Errorf("GitHub returned more than the %d allowed PR files", maxFiles)
 			}
 			seen[file.Path] = true
 			header := fmt.Sprintf("\nFile %q (%s, +%d/-%d)\n", path, redact(file.Status), file.Additions, file.Deletions)
@@ -439,12 +468,13 @@ func renderDiff(scope *prScope, pages [][]changedFile, budget int, redact func(s
 		}
 	}
 	if len(seen) != scope.ChangedFiles {
-		return nil, fmt.Errorf("GitHub reported %d changed files but delivered %d", scope.ChangedFiles, len(seen))
+		return nil, nil, fmt.Errorf("GitHub reported %d changed files but delivered %d", scope.ChangedFiles, len(seen))
 	}
 	if remaining < 0 {
-		return nil, fmt.Errorf("PR file inventory exceeds the evidence publication budget")
+		return nil, nil, fmt.Errorf("PR file inventory exceeds the evidence publication budget")
 	}
 	files := make([]reviewFile, 0, len(entries))
+	changes := make([]changedFile, 0, len(entries))
 	githubGaps, budgetGaps, redactionGaps, redactedPatches := 0, 0, 0, 0
 	for _, entry := range entries {
 		redacted := entry.file
@@ -461,7 +491,12 @@ func renderDiff(scope *prScope, pages [][]changedFile, budget int, redact func(s
 			if redacted.Patch != entry.file.Patch {
 				redactedPatches++
 			}
-			files = append(files, reviewFile{entry.path, entry.header, strings.TrimSuffix(redacted.Patch, "\n") + "\n"})
+			patch := strings.TrimSuffix(redacted.Patch, "\n") + "\n"
+			files = append(files, reviewFile{entry.path, entry.header, patch})
+			changes = append(changes, changedFile{
+				Path: entry.path, PreviousPath: redact(entry.file.PreviousPath),
+				Status: redact(entry.file.Status), Patch: patch,
+			})
 			remaining -= patchCost
 			continue
 		}
@@ -469,15 +504,15 @@ func renderDiff(scope *prScope, pages [][]changedFile, budget int, redact func(s
 		scope.UnavailableFiles = append(scope.UnavailableFiles, entry.path)
 	}
 	if githubGaps > 0 {
-		scope.Gaps = append(scope.Gaps, fmt.Sprintf("GitHub omitted or truncated %d file patches. The affected paths are listed in unavailable_files.", githubGaps))
+		addEvidenceGap(scope, "github_patch_gaps", fmt.Sprintf("GitHub omitted or truncated %d file patches. The affected paths are listed in unavailable_files.", githubGaps), githubGaps)
 	}
 	if budgetGaps > 0 {
-		scope.Gaps = append(scope.Gaps, fmt.Sprintf("%d complete file patches exceeded the review evidence budget. The affected paths are listed in unavailable_files.", budgetGaps))
+		addEvidenceGap(scope, "patch_budget", fmt.Sprintf("%d complete file patches exceeded the review evidence budget. The affected paths are listed in unavailable_files.", budgetGaps), budgetGaps)
 	}
 	if redactionGaps > 0 || redactedPatches > 0 {
-		scope.Gaps = append(scope.Gaps, fmt.Sprintf("Recognizable credentials were masked in %d patches. Redaction invalidated the line ranges of %d patches, which are listed in unavailable_files.", redactedPatches, redactionGaps))
+		addEvidenceGap(scope, "patch_redaction", fmt.Sprintf("Recognizable credentials were masked in %d patches. Redaction invalidated the line ranges of %d patches, which are listed in unavailable_files.", redactedPatches, redactionGaps), redactedPatches, redactionGaps)
 	}
-	return files, nil
+	return files, changes, nil
 }
 
 func completePatch(file changedFile) bool {
@@ -547,7 +582,7 @@ func evidenceHeader(scope *prScope, observed pullRequest, redact func(string) st
 		if len(checks) > maxCheckDetail {
 			data = fmt.Appendf(data, "Recorded GitHub checks: %d passed, %d failed, %d pending, %d other\n\n",
 				scope.Checks.Passed, scope.Checks.Failed, scope.Checks.Pending, scope.Checks.Other)
-			scope.Gaps = append(scope.Gaps, "GitHub check details exceed the evidence budget. The report includes counts from the full response.")
+			addEvidenceGap(scope, "check_budget", "GitHub check details exceed the evidence budget. The report includes counts from the full response.")
 		} else {
 			data = fmt.Appendf(data, "Recorded GitHub checks: %s\n\n", checks)
 		}
@@ -565,19 +600,16 @@ func reviewModelTargets(action string, models []string) ([]string, error) {
 	targets := make([]string, 0, 2)
 	identities := make([]string, 0, 2)
 	for _, model := range models {
-		parts := reviewModel.FindStringSubmatch(model)
-		if parts == nil || len(model) > 160 {
+		selector := canonicalReviewModel(model)
+		if selector == "" {
 			return nil, fmt.Errorf("pr.review-models requires backend-qualified model selectors")
 		}
-		backend := strings.ToLower(parts[1])
-		if backend == "local" {
-			backend = "ollama"
-		}
-		identity, err := reviewModelIdentity(backend, parts[2])
+		backend, modelID, _ := strings.Cut(selector, "/")
+		identity, err := reviewModelIdentity(backend, modelID)
 		if err != nil {
 			return nil, fmt.Errorf("pr.review-models: %w", err)
 		}
-		targets = append(targets, backend+"/"+parts[2])
+		targets = append(targets, selector)
 		identities = append(identities, identity)
 	}
 	if identities[0] == identities[1] {
@@ -585,6 +617,18 @@ func reviewModelTargets(action string, models []string) ([]string, error) {
 			models[0], models[1], identities[1])
 	}
 	return targets, nil
+}
+
+func canonicalReviewModel(model string) string {
+	parts := reviewModel.FindStringSubmatch(model)
+	if parts == nil || len(model) > 160 {
+		return ""
+	}
+	backend := strings.ToLower(parts[1])
+	if backend == "local" {
+		backend = "ollama"
+	}
+	return backend + "/" + parts[2]
 }
 
 func evidenceIdentity(scope prScope) string {
@@ -598,7 +642,7 @@ func evidenceGapNotes(gaps []string) string {
 	return "\nEvidence gaps:\n- " + strings.Join(gaps, "\n- ") + "\n"
 }
 
-func writeEvidence(workspace string, scope prScope, parts []string, models []string) (result, error) {
+func writeEvidence(workspace string, scope prScope, parts []string, models []string, changes []changedFile) (result, error) {
 	if len(models) == 0 {
 		models = []string{""}
 	}
@@ -616,7 +660,7 @@ func writeEvidence(workspace string, scope prScope, parts []string, models []str
 		}
 	}
 	if masked {
-		scope.Gaps = append(scope.Gaps, "Recognizable credentials were masked before publication.")
+		addEvidenceGap(&scope, "evidence_redaction", "Recognizable credentials were masked before publication.")
 	}
 	gapNotes := evidenceGapNotes(scope.Gaps)
 	for index, part := range parts {
@@ -625,7 +669,7 @@ func writeEvidence(workspace string, scope prScope, parts []string, models []str
 		}
 		parts[index] = part + gapNotes
 	}
-	artifacts := make([]artifact, 0, len(parts)+1)
+	artifacts := make([]artifact, 0, len(parts)+2)
 	items := make([]map[string]any, 0, len(parts)*len(models))
 	for index, part := range parts {
 		path := "github-pr-evidence.txt"
@@ -667,7 +711,16 @@ func writeEvidence(workspace string, scope prScope, parts []string, models []str
 	if err != nil {
 		return result{}, fmt.Errorf("write PR review workset: %w", err)
 	}
-	return result{Outputs: map[string]any{"scope": scope}, Artifacts: append(artifacts, workset)}, nil
+	output := result{Outputs: map[string]any{"scope": scope}, Artifacts: append(artifacts, workset)}
+	if scope.Requested.Action == operationReview {
+		ref, err := writeFrozenChanges(workspace, scope, changes)
+		if err != nil {
+			return result{}, err
+		}
+		output.Outputs["frozen_changes"] = ref
+		output.Artifacts = append(output.Artifacts, ref)
+	}
+	return output, nil
 }
 
 func writeArtifact(workspace, path, kind, description string, data []byte) (artifact, error) {

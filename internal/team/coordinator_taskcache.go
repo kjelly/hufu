@@ -950,12 +950,18 @@ func (c *Coordinator) formatDelegatedResults(results []agentTaskResult, totalTas
 	}
 	parent := normalizeTaskReferenceID(contract.finalReportWorkset)
 	var source string
+	fanOutParents := map[string]bool{parent: true}
 	for _, task := range c.session.ContractTasks {
-		if normalizeTaskReferenceID(task.ID) == parent && task.FanOut != nil {
+		if task.FanOut == nil {
+			continue
+		}
+		taskID := normalizeTaskReferenceID(task.ID)
+		fanOutParents[taskID] = true
+		if taskID == parent {
 			source = normalizeTaskReferenceID(task.FanOut.SourceArtifact.TaskID)
-			break
 		}
 	}
+	verifiedTasks := finalReportVerifiedOutputTasks(contract.finalReport)
 	projected := slices.Clone(results)
 	for i, result := range results {
 		if result.err != nil || result.planText != "" {
@@ -967,10 +973,16 @@ func (c *Coordinator) formatDelegatedResults(results []agentTaskResult, totalTas
 		}
 		if source != "" && item.Action != nil && normalizeTaskReferenceID(item.ContractID) == source {
 			projected[i].output = "Workset input recorded. Dispatch the declared fan-out contract."
+		} else if item.Action != nil && verifiedTasks[normalizeTaskReferenceID(item.ContractID)] {
+			projected[i].output = "Verified action output recorded for the final report."
 		}
-		if item.WorksetBinding != nil && normalizeTaskReferenceID(item.WorksetBinding.ParentTaskID) == parent {
-			if payload := item.TypedResult.StructuredPayload; payload != nil && payload.Contract.ID == contract.ID && payload.Contract.SchemaSHA256 == contract.SchemaSHA256 {
-				projected[i].output = "Accepted workset result stored for the final report."
+		if item.WorksetBinding != nil {
+			if payload := item.TypedResult.StructuredPayload; payload != nil {
+				parentID := normalizeTaskReferenceID(item.WorksetBinding.ParentTaskID)
+				if (parentID == parent && payload.Contract.ID == contract.ID && payload.Contract.SchemaSHA256 == contract.SchemaSHA256) ||
+					(parentID != parent && fanOutParents[parentID]) {
+					projected[i].output = "Accepted workset result stored for the final report."
+				}
 			}
 		}
 	}

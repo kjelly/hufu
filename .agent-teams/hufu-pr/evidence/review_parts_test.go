@@ -33,13 +33,13 @@ func TestReviewEvidencePartsKeepCoordinatesAndCoverage(t *testing.T) {
 		{Path: "new.go", PreviousPath: "old.go", Status: "renamed", Additions: 5, Deletions: 1, Patch: patch},
 		{Path: "large.txt", Status: "added", Additions: 2, Patch: "@@ -0,0 +1,2 @@\n+" + strings.Repeat("e", maxReviewPartBytes) + "\n+kept line"},
 	}}
-	header, files, err := prepareReviewEvidence(&scope, metadata, pages)
+	header, files, changes, err := prepareReviewEvidence(&scope, metadata, pages)
 	if err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
 	models := []string{"ollama/primary", "ollama/secondary"}
-	got, err := writeReviewEvidence(dir, scope, string(header), files, models)
+	got, err := writeReviewEvidence(dir, scope, string(header), files, changes, models)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +47,7 @@ func TestReviewEvidencePartsKeepCoordinatesAndCoverage(t *testing.T) {
 		t.Fatalf("unavailable files = %v", unavailable)
 	}
 	var combined strings.Builder
-	parts := got.Artifacts[:len(got.Artifacts)-1]
+	parts := got.Artifacts[:len(got.Artifacts)-2]
 	if len(parts) < 2 {
 		t.Fatal("large diff was not split")
 	}
@@ -121,18 +121,18 @@ func TestReviewMetadataExcerptsAreIndependentQuotedRecords(t *testing.T) {
 	requested := target{Action: operationReview, Repository: "example/project", Number: 53}
 	metadata := pullRequest{URL: "https://github.com/example/project/pull/53", Body: strings.Repeat("\x01", 4095) + "尾" + strings.Repeat("\x01\\\n\"", 2900)}
 	scope := newScope(requested, metadata)
-	header, _, err := prepareReviewEvidence(&scope, metadata, nil)
+	header, _, changes, err := prepareReviewEvidence(&scope, metadata, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	got, err := writeReviewEvidence(dir, scope, string(header), nil, nil)
-	if err != nil || len(got.Artifacts) < 3 {
+	got, err := writeReviewEvidence(dir, scope, string(header), nil, changes, nil)
+	if err != nil || len(got.Artifacts) < 4 {
 		t.Fatalf("escaped description was not sent in bounded parts: %+v (%v)", got.Artifacts, err)
 	}
 	var body strings.Builder
 	index := 0
-	for _, ref := range got.Artifacts[:len(got.Artifacts)-1] {
+	for _, ref := range got.Artifacts[:len(got.Artifacts)-2] {
 		data, err := os.ReadFile(filepath.Join(dir, ref.Path))
 		if err != nil || len(data) > maxReviewPartBytes || !utf8.Valid(data) {
 			t.Fatalf("invalid metadata part: %d bytes (%v)", len(data), err)
@@ -161,7 +161,7 @@ func TestReviewPartsSizePatchesAfterDiscoveryAcrossFiles(t *testing.T) {
 	const start = 301
 	metadata := pullRequest{URL: "https://github.com/example/project/pull/53", ChangedFiles: 2}
 	scope := newScope(target{Action: operationReview, Repository: "example/project", Number: 53}, metadata)
-	header, files, err := prepareReviewEvidence(&scope, metadata, [][]changedFile{{
+	header, files, changes, err := prepareReviewEvidence(&scope, metadata, [][]changedFile{{
 		{Path: "references.txt", Status: "added", Additions: lines,
 			Patch: fmt.Sprintf("@@ -0,0 +%d,%d @@\n", start, lines) + strings.Repeat("+"+token+"\n", lines)},
 		{Path: "config.txt", Status: "added", Additions: 1,
@@ -171,12 +171,12 @@ func TestReviewPartsSizePatchesAfterDiscoveryAcrossFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	got, err := writeReviewEvidence(dir, scope, string(header), files, nil)
+	got, err := writeReviewEvidence(dir, scope, string(header), files, changes, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	next := start
-	for _, ref := range got.Artifacts[:len(got.Artifacts)-1] {
+	for _, ref := range got.Artifacts[:len(got.Artifacts)-2] {
 		data, err := os.ReadFile(filepath.Join(dir, ref.Path))
 		if err != nil || len(data) > maxReviewPartBytes || strings.Contains(string(data), token) {
 			t.Fatalf("invalid or unmasked part %s (%d bytes): %v", ref.Path, len(data), err)
@@ -216,16 +216,16 @@ func TestReviewInventoryWithoutPatchesSpansBoundedParts(t *testing.T) {
 			Path: fmt.Sprintf("unavailable-%03d-%s.bin", i, strings.Repeat("long-subdirectory/", 52)), Status: "modified",
 		})
 	}
-	header, review, err := prepareReviewEvidence(&scope, metadata, pages)
+	header, review, changes, err := prepareReviewEvidence(&scope, metadata, pages)
 	if err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	got, err := writeReviewEvidence(dir, scope, string(header), review, nil)
+	got, err := writeReviewEvidence(dir, scope, string(header), review, changes, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	parts := got.Artifacts[:len(got.Artifacts)-1]
+	parts := got.Artifacts[:len(got.Artifacts)-2]
 	if len(parts) < 2 || len(parts) > maxReviewParts {
 		t.Fatalf("inventory of %d unavailable files used %d parts", files, len(parts))
 	}

@@ -1,9 +1,9 @@
 {
   "team": {
     "name": "hufu-pr",
-    "description": "Summarize GitHub pull requests, diagnose CI, review changes, and optionally publish verified reviews",
+    "description": "Summarize GitHub pull requests, diagnose CI, review changes, verify findings, and optionally publish verified reviews",
     "max_rounds": 12,
-    "max_steps": 45,
+    "max_steps": 60,
     "timeout": 1200,
     "verify_timeout": 120,
     "max_retries": 0,
@@ -92,6 +92,18 @@
           "type": "task_output_assert",
           "assertions": [
             {
+              "pointer": "/passed",
+              "op": "equals",
+              "value": true
+            }
+          ],
+          "source_task": "finish-finding-review",
+          "output": "review_completion"
+        },
+        {
+          "type": "task_output_assert",
+          "assertions": [
+            {
               "pointer": "/published",
               "op": "equals_input",
               "input": "pr.publish-review"
@@ -135,7 +147,8 @@
     },
     "delegation": {
       "AllowedWorkers": [
-        "reviewer"
+        "reviewer",
+        "finding-verifier"
       ],
       "InitialBatch": null,
       "RequireExactInitialBatch": false,
@@ -157,6 +170,14 @@
       "tools": "ask_user",
       "side_effect": "none",
       "max_retries": -1
+    },
+    {
+      "name": "finding-verifier",
+      "role": "worker",
+      "tools": "view_artifact",
+      "side_effect": "none",
+      "max_retries": -1,
+      "no_net": true
     },
     {
       "name": "Helper",
@@ -185,6 +206,27 @@
       "agent": "reviewer",
       "phase": "AUDIT",
       "side_effect": "none"
+    },
+    {
+      "id": "collect-finding-context",
+      "agent": "reviewer",
+      "phase": "EXECUTE",
+      "side_effect": "none",
+      "optional": true
+    },
+    {
+      "id": "verify-findings",
+      "agent": "finding-verifier",
+      "phase": "EXECUTE",
+      "side_effect": "none",
+      "optional": true
+    },
+    {
+      "id": "finish-finding-review",
+      "agent": "reviewer",
+      "phase": "EXECUTE",
+      "side_effect": "none",
+      "optional": true
     },
     {
       "id": "publish-pr-review",

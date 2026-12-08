@@ -1615,25 +1615,18 @@ func (c *Coordinator) continueCoordinatorUntilFinished(ctx context.Context, orch
 	if report, handled, err := c.finalizeCompletedWorksetReport(ctx); handled {
 		return report, steps, err
 	}
-	if c.canDeterministicallyFinishCompletedTasks(ctx) {
-		// The coordinator has no remaining work to authorize or verify: every
-		// delegated task already reached a successful terminal state. Some
-		// tool-weak models nevertheless keep narrating that they will call
-		// finish without ever emitting the tool call. Finish deterministically
-		// from the durable task outputs rather than reporting a false unresolved
-		// run. Failed, blocked, pending, or in-progress tasks never enter this
-		// path and therefore retain the usual fail-closed behavior.
-		rejection := c.finishRejectionSnapshot()
-		result = c.completedTasksSummary(rejection)
-		continuationReason = deterministicFinishReason(rejection)
-		c.finishCalled.Store(true)
-		c.report(c.newEvent("wrap_up_phase").withMessage(continuationReason).withTodoID(CoordTodoID))
-	}
+	result, continuationReason, reportErr := c.prepareCoordinatorEOF(ctx, result, continuationReason)
 
 	if c.LastRunResult() == nil {
 		items := c.taskTracker.TodoList().Items()
-		result = cmp.Or(c.verifiedWorksetFailureResponse(ctx, continuationReason, items), result)
-		accRes, accErr := c.runAcceptance(ctx, strings.TrimPrefix(result, "FINISHED:"))
+		var accRes *AcceptanceResult
+		var accErr error
+		if reportErr != nil {
+			accRes = &AcceptanceResult{State: AcceptanceFailed, Errors: []string{result}}
+		} else {
+			result = cmp.Or(c.verifiedWorksetFailureResponse(ctx, continuationReason, items), result)
+			accRes, accErr = c.runAcceptance(ctx, strings.TrimPrefix(result, "FINISHED:"))
+		}
 		if manifestErr := c.finalizeEvidenceManifest(ctx, accRes); manifestErr != nil {
 			c.report(c.newEvent("error").withMessage("evidence manifest finalization failed: " + manifestErr.Error()))
 		}
@@ -1691,6 +1684,34 @@ func (c *Coordinator) continueCoordinatorUntilFinished(ctx context.Context, orch
 	}
 
 	return result, steps, nil
+}
+
+// prepareCoordinatorEOF selects the final response when the coordinator returns
+// without calling finish. A declared final report remains authoritative here.
+func (c *Coordinator) prepareCoordinatorEOF(ctx context.Context, result, reason string) (string, string, error) {
+	if c.LastRunResult() != nil || ctx.Err() != nil {
+		return result, reason, nil
+	}
+	report, configured, err := c.renderedContractFinalReport(ctx)
+	if err != nil {
+		diagnostic := "Final report unavailable: " + utils.RedactSecrets(err.Error())
+		return diagnostic, diagnostic, err
+	}
+	if configured {
+		result = report + c.runInputResolutionNotice()
+	}
+	if c.canDeterministicallyFinishCompletedTasks(ctx) {
+		// All delegated tasks have reached a successful terminal state. Finish
+		// from durable results when the model has no remaining work to dispatch.
+		rejection := c.finishRejectionSnapshot()
+		if !configured {
+			result = c.completedTasksSummary(rejection)
+		}
+		reason = deterministicFinishReason(rejection)
+		c.finishCalled.Store(true)
+		c.report(c.newEvent("wrap_up_phase").withMessage(reason).withTodoID(CoordTodoID))
+	}
+	return result, reason, nil
 }
 
 func (c *Coordinator) allTasksCompletedSuccessfully() bool {

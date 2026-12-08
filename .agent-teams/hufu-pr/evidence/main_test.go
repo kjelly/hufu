@@ -65,9 +65,19 @@ esac
 			if err != nil {
 				t.Fatalf("execute embedded provider: %v: %s", err, child.Stderr)
 			}
+			wantArtifacts := 2
+			if action == operationReview {
+				wantArtifacts++ // The verifier also receives the frozen patches.
+			}
 			var published result
-			if err := json.Unmarshal(child.Stdout, &published); err != nil || len(published.Artifacts) != 2 {
+			if err := json.Unmarshal(child.Stdout, &published); err != nil || len(published.Artifacts) != wantArtifacts {
 				t.Fatalf("publication: %s, %v", child.Stdout, err)
+			}
+			if action == operationReview {
+				changes := assertFrozenChangesArtifact(t, workspace, published)
+				if len(changes.Files) != 1 || changes.Files[0].Path != "source.go" || !strings.Contains(changes.Files[0].Patch, wanted) {
+					t.Fatalf("embedded adapter did not freeze the complete patch: %+v", changes)
+				}
 			}
 			evidence, manifest := published.Artifacts[0], published.Artifacts[1]
 			raw, err := os.ReadFile(filepath.Join(workspace, manifest.Path))
@@ -114,12 +124,12 @@ func TestReviewMasksCredentialsBeforePublishingEvidence(t *testing.T) {
 		Patch: "@@ -0,0 +1,3 @@\n+-----BEGIN PRIVATE KEY-----\n+fixture-private-material\n+-----END PRIVATE KEY-----",
 	}
 	scope := prScope{Requested: target{Action: operationReview}, ChangedFiles: 2}
-	header, diff, err := prepareReviewEvidence(&scope, pullRequest{Title: "URL https://example:fixture-pass@example.test/", Body: `{"api_key":"fixture-body-secret"}`}, [][]changedFile{{file, privateKey}})
+	header, diff, changes, err := prepareReviewEvidence(&scope, pullRequest{Title: "URL https://example:fixture-pass@example.test/", Body: `{"api_key":"fixture-body-secret"}`}, [][]changedFile{{file, privateKey}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	workspace := t.TempDir()
-	got, err := writeReviewEvidence(workspace, scope, string(header), diff, nil)
+	got, err := writeReviewEvidence(workspace, scope, string(header), diff, changes, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +256,7 @@ func TestFetchPullRequestEvidence(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || calls != 3 || len(got.Artifacts) != 2 {
+			if err != nil || calls != 3 || len(got.Artifacts) != 3 {
 				t.Fatalf("fetch = %+v, %v, calls=%d", got, err, calls)
 			}
 			scope, ok := got.Outputs["scope"].(prScope)
@@ -255,6 +265,11 @@ func TestFetchPullRequestEvidence(t *testing.T) {
 				!reflect.DeepEqual(scope.UnavailableFiles, []string{"truncated.go"}) ||
 				scope.Checks != (checkCounts{Passed: 1, Pending: 1}) {
 				t.Fatalf("incorrect frozen scope: %+v", scope)
+			}
+			changes := assertFrozenChangesArtifact(t, workspace, got)
+			if changes.BaseSHA != scope.BaseSHA || changes.HeadSHA != scope.HeadSHA ||
+				len(changes.Files) != 1 || changes.Files[0].Path != "a.go" {
+				t.Fatalf("frozen changes included incomplete patches or lost snapshot identity: %+v", changes)
 			}
 			ref := got.Artifacts[0]
 			data, err := os.ReadFile(filepath.Join(workspace, ref.Path))
@@ -267,6 +282,32 @@ func TestFetchPullRequestEvidence(t *testing.T) {
 			}
 		})
 	}
+}
+
+func assertFrozenChangesArtifact(t *testing.T, workspace string, published result) frozenChanges {
+	t.Helper()
+	ref := published.Artifacts[2]
+	bound, err := json.Marshal(published.Outputs["frozen_changes"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var boundRef artifact
+	if err := json.Unmarshal(bound, &boundRef); err != nil || ref != boundRef || ref.Kind != frozenChangesKind {
+		t.Fatalf("frozen changes are not bound to the published artifact: %+v, %v", boundRef, err)
+	}
+	data, err := os.ReadFile(filepath.Join(workspace, ref.Path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(data)
+	if len(data) != ref.Bytes || hex.EncodeToString(digest[:]) != ref.SHA256 {
+		t.Fatalf("frozen changes do not match their artifact identity: %+v", ref)
+	}
+	var changes frozenChanges
+	if err := json.Unmarshal(data, &changes); err != nil {
+		t.Fatal(err)
+	}
+	return changes
 }
 
 func TestReviewPublishesEvidenceWhenPatchExceedsBudget(t *testing.T) {

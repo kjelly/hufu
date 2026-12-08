@@ -81,14 +81,31 @@ add models to the run.
 
 The `reviewer` assesses each part of the same frozen PR evidence with both
 models, subject to the team's concurrency limit. Every part and model must
-submit a valid evidence-backed report. Hufu builds the final report directly
-from accepted results, including the evidence gaps and unavailable patches
-from the evidence collection. Findings with identical locations, severity,
-summary, and detail appear once with every model and source listed. Each part
-keeps its analysis and limitations. If the coordinator is interrupted after the workflow has verified the parts
-and publication status, resume delivers those results without contacting a model
-provider. A failed report blocks completion. Omit this input to use the regular single-model review. Summaries,
-CI diagnosis and merge-readiness assessments use the regular model selection.
+submit a valid evidence-backed report. Summaries, CI diagnosis, and
+merge-readiness assessments use the regular model selection.
+To use a separate model for finding verification, add
+`--input 'pr.verifier-model="ollama/<model>"'` with a backend-qualified
+target registered in `model-list`. This input pins the verification pass
+to the selected model when discovery reports candidates.
+
+When discovery identifies candidates, the GitHub adapter collects bounded
+source excerpts at the frozen head and the merge base of the frozen
+comparison. It checks each candidate's location against the frozen patch
+and can read up to two requested callers, guards, or tests. The read-only
+`finding-verifier` tests each candidate independently. A supported finding can
+be `actionable` even if a single model found it. The final review includes
+the verifier's `title`, `trigger`, and `impact` for actionable findings and
+identifies low-priority, inconclusive, and refuted candidates. When the
+verifier gives actionable candidates at the same source location the same
+`title`, `trigger`, and `impact`, the report shows them once with all of
+their discovery models and verification evidence. A missing or inconsistent
+changed line or missing source context leaves a candidate `inconclusive`.
+The bounded lookups can be exhausted on larger reviews. Hufu renders the
+final report directly from the verified completion result, including
+evidence gaps and unavailable patches, and keeps full discovery and
+verification results in the session. If the coordinator is interrupted after
+the workflow has verified the parts, finding review, and publication status,
+resume delivers those results without contacting a model provider.
 Use `hufu results final --team hufu-pr --all-branches` to read saved final reports.
 
 ### Publish a code review
@@ -102,16 +119,17 @@ hufu run --team hufu-pr --new --input pr.publish-review=true \
   'Review kjelly/hufu#51'
 ```
 
-After every review pass delivers a verified report, Hufu checks the current PR
-state through `gh`. An unmerged PR gets a review summary in its conversation.
-A merged PR gets an issue in the same repository with the original PR link,
-reviewed commit SHAs, findings, and limitations. Re-running under the same
-GitHub account updates its matching Hufu comment or issue for that PR.
-A different account can create a separate publication. If the same account
-has multiple matching publications, keep one before rerunning.
+After every review pass and finding verification delivers a verified report,
+Hufu checks the current PR state through `gh`. An unmerged PR gets a review
+summary in its conversation. A merged PR gets an issue in the same repository
+with the original PR link, reviewed commit SHAs, verified findings, and
+limitations. Re-running under the same GitHub account updates its matching
+Hufu comment or issue for that PR. A different account can create a separate
+publication. If the same account has multiple matching publications, keep one
+before rerunning.
 Read the verified publication URL with `hufu results report --team hufu-pr`.
 If GitHub rejects the write or the reviewed head has changed, the run reports
-the failure and the reports remain in Hufu.
+the failure and the verified report remains in Hufu.
 Omit `pr.publish-review` for read-only analysis. Publication applies only to
 `review`; another action with `pr.publish-review=true` fails while Hufu
 resolves the target, before it reads the checkout or calls GitHub.
@@ -136,12 +154,12 @@ depends on GitHub access and retention.
 
 The trusted GitHub adapter masks recognizable credentials before publishing
 evidence. If masking would invalidate a patch's line ranges, the report lists
-the patch as unavailable. The reviewer reads only the assigned artifacts using
-`view_artifact`, with local filesystem tools and worker tool network access
-disabled. Each reviewer delivers its report, findings, and limitations in
-one accepted `submit_result` call. Hufu adds the frozen PR scope and the
-observed files read, validates the cited evidence, and requires a verified
-result from every model assigned to each part.
+the patch as unavailable. The `reviewer` and `finding-verifier` read only the
+assigned artifacts using `view_artifact`, with local filesystem tools and
+worker tool network access disabled. Each worker delivers its structured
+payload in one accepted `submit_result` call. Hufu adds the frozen PR scope
+and the observed files read, validates the cited evidence, and requires a
+verified result from every model assigned to each part or batch.
 
 `ollama/deepseek-v4.1-flash:cloud` uses `reasoning-effort: none` by default. Its
 reasoning stream can otherwise exhaust the output budget before it submits a

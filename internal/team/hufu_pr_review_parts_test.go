@@ -123,6 +123,21 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 			"patch": "@@ -0,0 +1,180 @@\n" + strings.Repeat("+// "+strings.Repeat("review code ", 8)+"\n", 180),
 		})
 	}
+	if oversizedPublication {
+		files = nil
+		for i := range fileCount {
+			files = append(files, map[string]any{
+				"filename": fmt.Sprintf("source-%d.go", i), "status": "added", "additions": 40,
+				"patch": "@@ -0,0 +1,40 @@\n" + strings.Repeat("+// "+strings.Repeat("review code ", 8)+"\n", 40),
+			})
+			for j := range 65 {
+				files = append(files, map[string]any{
+					"filename": fmt.Sprintf("oversized-unavailable-%d-%03d-%s.bin", i, j, strings.Repeat("long-segment/", 25)),
+					"status":   "modified",
+				})
+			}
+		}
+	}
 	if largeInventory {
 		// The complete inventory is receipt-owned. Keep every path out of the
 		// model-facing prompts while the scope and report stay small enough to
@@ -148,6 +163,7 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 	var wireCalls atomic.Int64
 	var coordinatorCalls atomic.Int64
 	var providerOffline atomic.Bool
+	var coordRef atomic.Pointer[Coordinator]
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		wireCalls.Add(1)
 		if providerOffline.Load() {
@@ -178,6 +194,30 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 			if strings.Contains(messages, prLateFinding) || strings.Contains(messages, prPrimaryFinding) {
 				t.Error("accepted findings were sent back through the coordinator model")
 			}
+			taskIDs := func(contract string) []string {
+				var ids []string
+				if coord := coordRef.Load(); coord != nil {
+					for _, item := range coord.taskTracker.TodoList().Items() {
+						if item.ContractID == contract {
+							ids = append(ids, item.ID)
+						}
+					}
+				}
+				return ids
+			}
+			hasFindings := func() bool {
+				return scenario == "finish" || scenario == "coordinator output exhaustion" || oversizedPublication || providerOutage
+			}
+			agentTask := func(contract, goal string, evidence ...string) string {
+				task := map[string]any{
+					"agent": "reviewer", "goal": goal, "contract_id": contract,
+				}
+				if len(evidence) > 0 {
+					task["evidence_from"] = evidence
+				}
+				payload, _ := json.Marshal(map[string]any{"tasks": []map[string]any{task}})
+				return string(payload)
+			}
 			switch call {
 			case 1:
 				writePRCoordinatorTool(t, w, request.Model, "finish", `{"response":"premature success"}`, call)
@@ -185,16 +225,47 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 				if !strings.Contains(messages, "cannot finish") {
 					t.Error("premature finish was not rejected before dispatch")
 				}
-				writePRCoordinatorTool(t, w, request.Model, "agent", `{"tasks":[{"agent":"reviewer","goal":"Fetch the frozen scope","contract_id":"fetch-pr"}]}`, call)
+				writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("fetch-pr", "Fetch the frozen scope"), call)
 			case 3:
-				writePRCoordinatorTool(t, w, request.Model, "agent", `{"tasks":[{"agent":"reviewer","goal":"Review each assigned part","contract_id":"analyze-pr"}]}`, call)
+				writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("analyze-pr", "Review each assigned part"), call)
 			case 4:
-				writePRCoordinatorTool(t, w, request.Model, "agent", `{"tasks":[{"agent":"reviewer","goal":"Handle optional publication","contract_id":"publish-pr-review"}]}`, call)
+				sources := append(taskIDs("fetch-pr"), taskIDs("analyze-pr")...)
+				writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("collect-finding-context", "Collect finding context", sources...), call)
 			case 5:
-				if oversizedPublication {
-					writePRCoordinatorTool(t, w, request.Model, "finish", `{"response":"Publication failed","acknowledge_failed_tasks":true}`, call)
+				if hasFindings() {
+					payload, _ := json.Marshal(map[string]any{"tasks": []map[string]any{{
+						"agent": "finding-verifier", "goal": "Verify review candidates", "contract_id": "verify-findings", "evidence_from": taskIDs("collect-finding-context"),
+					}}})
+					writePRCoordinatorTool(t, w, request.Model, "agent", string(payload), call)
 				} else {
-					writePRCoordinatorTool(t, w, request.Model, "agent", `{"tasks":[{"agent":"reviewer","goal":"Verify publication status","contract_id":"verify-pr-publication"}]}`, call)
+					writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("finish-finding-review", "Finalize finding review", taskIDs("collect-finding-context")...), call)
+				}
+			case 6:
+				if hasFindings() {
+					sources := append(taskIDs("collect-finding-context"), taskIDs("verify-findings")...)
+					writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("finish-finding-review", "Finalize finding review", sources...), call)
+				} else {
+					writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("publish-pr-review", "Handle optional publication"), call)
+				}
+			case 7:
+				if hasFindings() {
+					writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("publish-pr-review", "Handle optional publication"), call)
+				} else {
+					writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("verify-pr-publication", "Verify publication status"), call)
+				}
+			case 8:
+				if hasFindings() {
+					if oversizedPublication {
+						writePRCoordinatorTool(t, w, request.Model, "finish", `{"response":"Publication failed","acknowledge_failed_tasks":true}`, call)
+					} else {
+						writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("verify-pr-publication", "Verify publication status"), call)
+					}
+					return
+				}
+				if scenario == "finish" || publish {
+					writePRCoordinatorTool(t, w, request.Model, "finish", `{"response":"omitted all findings"}`, call)
+				} else {
+					writeNativeRepairStream(t, w, map[string]any{"content": "omitted all findings"}, "length", request.Model)
 				}
 			default:
 				if providerOutage {
@@ -212,6 +283,7 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 	t.Cleanup(server.Close)
 	// The dense accepted reports stay out of this smaller coordinator window.
 	c := newPRReviewCoordinator(t, checkout, server.URL, 0, 38000, nil)
+	coordRef.Store(c)
 	if publish {
 		c.SetRunInputAssignments(append(slices.Clone(c.runInputAssignments),
 			RunInputAssignment{Name: "pr.publish-review", RawValue: []byte("true"), Source: RunInputSourceCLI}))
@@ -264,25 +336,85 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 			t.Error("the initial worker prompt contains the unbounded unavailable paths")
 		}
 		binding := item.WorksetBinding
-		ref := binding.Inputs[0]
 		view := c.gatePolicyTools([]fantasy.AgentTool{tools.NewArtifactViewTool(tools.WithArtifactOpener(c.openArtifactRef))})[0]
 		const readSize = 16 << 10
 		key := ""
 		var artifactContents strings.Builder
-		for offset := int64(0); offset < ref.Bytes; offset += readSize {
-			token := fmt.Sprintf(`{"artifact_ref":%q,"byte_offset":%d,"byte_limit":%d}`, ref.ID, offset, readSize)
-			read, err := view.Run(ctx, fantasy.ToolCall{ID: fmt.Sprint(offset), Name: "view_artifact", Input: token})
-			if err != nil || read.IsError {
-				return nil, fmt.Errorf("read PR artifact: %s (%v)", read.Content, err)
+		for inputIndex, ref := range binding.Inputs {
+			if ref.Bytes > outputLimit || (exhaustOnePart && binding.ItemKey == failedKey) {
+				return reviewTurn("", reviewStep("", fantasy.FinishReasonLength)), nil
 			}
-			artifactContents.WriteString(read.Content)
-			for line := range strings.SplitSeq(read.Content, "\n") {
-				if strings.HasPrefix(line, evidenceKeyPrefix) {
-					key = strings.Fields(line)[0]
+			for offset := int64(0); offset < ref.Bytes; offset += readSize {
+				token := fmt.Sprintf(`{"artifact_ref":%q,"byte_offset":%d,"byte_limit":%d}`, ref.ID, offset, readSize)
+				read, err := view.Run(ctx, fantasy.ToolCall{ID: fmt.Sprintf("%d-%d", inputIndex, offset), Name: "view_artifact", Input: token})
+				if err != nil || read.IsError {
+					return nil, fmt.Errorf("read PR artifact: %s (%v)", read.Content, err)
+				}
+				artifactContents.WriteString(read.Content)
+				for line := range strings.SplitSeq(read.Content, "\n") {
+					if strings.HasPrefix(line, evidenceKeyPrefix) {
+						key = strings.Fields(line)[0]
+					}
 				}
 			}
 		}
-		if ref.Bytes > outputLimit || (exhaustOnePart && binding.ItemKey == failedKey) {
+		if item.ContractID == "verify-findings" {
+			var decisions []map[string]any
+			for _, vref := range binding.Inputs {
+				reader, err := c.openArtifactRef(ctx, vref.ID)
+				if err != nil {
+					return nil, err
+				}
+				var content struct {
+					Candidate struct {
+						ID      string `json:"id"`
+						Finding struct {
+							Path    string `json:"path"`
+							Line    int    `json:"line"`
+							Summary string `json:"summary"`
+						} `json:"finding"`
+					} `json:"candidate"`
+				}
+				err = json.NewDecoder(reader).Decode(&content)
+				_ = reader.Close()
+				if err != nil {
+					return nil, err
+				}
+				title := content.Candidate.Finding.Summary
+				reason := "Verified in frozen source."
+				trigger := "Trigger for " + content.Candidate.Finding.Summary
+				impact := "Impact for " + content.Candidate.Finding.Summary
+				if oversizedPublication {
+					prefix := fmt.Sprintf("%s (%s:%d)", content.Candidate.Finding.Summary, content.Candidate.Finding.Path, content.Candidate.Finding.Line)
+					title = prefix
+					if pad := 196 - len(prefix); pad >= 7 {
+						title = prefix + " " + strings.Repeat("detail ", pad/7)
+					}
+					reason = strings.Repeat("Verified trigger reaches impact. ", 18)
+					trigger = strings.Repeat("Caller supplies large input. ", 16)
+					impact = strings.Repeat("Body exceeds GitHub limit. ", 17)
+				}
+				decisions = append(decisions, map[string]any{
+					"id": content.Candidate.ID, "disposition": "actionable",
+					"reason": reason, "title": title, "trigger": trigger, "impact": impact,
+					"evidence": []string{vref.ID},
+				})
+			}
+			encoded, err := json.Marshal(map[string]any{
+				"status": "success", "summary": "Verified assigned candidates",
+				"structured_payload": map[string]any{"decisions": decisions},
+			})
+			if err != nil {
+				return nil, err
+			}
+			submit := c.gatePolicyTools([]fantasy.AgentTool{&submitResultTool{coordinator: c, todoID: id}})[0]
+			res, err := submit.Run(ctx, fantasy.ToolCall{ID: "submit-verify", Name: submitResultToolName, Input: string(encoded)})
+			if err != nil || res.IsError {
+				return nil, fmt.Errorf("submit verify result: %s (%v)", res.Content, err)
+			}
+			return reviewTurn("", reviewStep("", fantasy.FinishReasonToolCalls)), nil
+		}
+		if item.ContractID == "analyze-pr" && (binding.Inputs[0].Bytes > outputLimit || (exhaustOnePart && binding.ItemKey == failedKey)) {
 			return reviewTurn("", reviewStep("", fantasy.FinishReasonLength)), nil
 		}
 		if largeInventory || readiness {
@@ -294,18 +426,43 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 			}
 		}
 		report := `{"status":"success","summary":"Reviewed the assigned source part","structured_payload":{"report":"Reviewed the assigned source part and found no actionable defect.","findings":[],"limitations":[]}}`
+		zhLabels := map[string]string{
+			"head": "審查版本", "base": "基礎版本", "old": "舊版", "source_paths": "來源路徑",
+			"actionable": "值得修正的問題", "no_actionable": "未確認需要修正的問題。",
+			"low_priority": "低優先觀察", "inconclusive": "證據不足的候選問題", "refuted": "已排除的候選問題",
+			"limitations": "證據限制", "trigger": "觸發條件", "impact": "影響", "evidence": "驗證證據", "readiness": "GitHub 合併就緒判定",
+		}
 		switch {
 		case largeInventory:
-			report = fmt.Sprintf(`{"status":"success","summary":"Reviewed the assigned source part","structured_payload":{"report":%q,"findings":[],"limitations":[]}}`, inventoryReport)
+			rawPayload, _ := json.Marshal(map[string]any{
+				"status": "success", "summary": "Reviewed the assigned source part",
+				"structured_payload": map[string]any{
+					"report": inventoryReport, "findings": []any{}, "limitations": []any{},
+					"labels":     zhLabels,
+					"gap_labels": map[string]string{"github_patch_gaps": "GitHub 省略或截斷修補檔"},
+				},
+			})
+			report = string(rawPayload)
 		case readiness:
-			report = fmt.Sprintf(`{"status":"completed_with_gaps","summary":"Reviewed the assigned source part","structured_payload":{"report":%q,"findings":[],"limitations":["GitHub 的檢查和討論串資料不完整。"]}}`, readinessReport)
+			rawPayload, _ := json.Marshal(map[string]any{
+				"status": "completed_with_gaps", "summary": "Reviewed the assigned source part",
+				"structured_payload": map[string]any{
+					"report": readinessReport, "findings": []any{}, "limitations": []string{"GitHub 的檢查和討論串資料不完整。"},
+					"labels":     zhLabels,
+					"gap_labels": map[string]string{"thread_coverage": "審查討論串涵蓋不完整", "no_checks": "GitHub 未回傳檢查結果"},
+				},
+			})
+			report = string(rawPayload)
 		case oversizedPublication:
 			path := "source-0.go"
 			if strings.Contains(artifactContents.String(), "source-1.go") {
 				path = "source-1.go"
 			}
-			report = prReviewResult(t, key, path, 10, 17, oversizedFinding, "Publication request used the complete review.",
-				strings.Repeat("Added code has the same trigger and impact. ", 26))
+			firstLine := 22
+			if item.ExecutionTarget.String() == "ollama/secondary" {
+				firstLine = 30
+			}
+			report = prReviewResult(t, key, path, firstLine, 5, oversizedFinding, "Publication request used the complete review.", detail)
 		case publish:
 			// The successful publication fixture must fit GitHub's body limit.
 		case binding.ItemKey == prDenseKey:
@@ -391,6 +548,7 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 			t.Fatalf("the provider outage did not persist an aborted delivery: %s", result.StopReason)
 		}
 		runID, workspace := c.LastRunResult().RunID, c.session.Workspace
+		wantAccepted := len(c.taskTracker.TodoList().Items())
 		profile := c.ExecutionProfile()
 		session := cloneSession(c.session, workspace)
 		if err := c.Close(); err != nil {
@@ -408,7 +566,7 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 			}
 			coord.SetExecutionProfile(profile)
 			assessment, err := coord.AssessResumeSource(t.Context(), open)
-			if err != nil || assessment.Accepted != len(children)+3 || assessment.Resumable != 0 {
+			if err != nil || assessment.Accepted != wantAccepted || assessment.Resumable != 0 {
 				t.Fatalf("preflight did not recognize pending report delivery: %+v (%v)", assessment, err)
 			}
 			if err := coord.AuthorizeSessionRestore(open); err != nil {
@@ -444,6 +602,7 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 		}
 
 		c, _ = reopen(session)
+		coordRef.Store(c)
 		calls := wireCalls.Load()
 		var resumeErr error
 		report, resumeErr = c.Run(WithSessionResume(t.Context()), "Resume the review using completed reports.")
@@ -462,8 +621,8 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 	}
 	if !exhaustOnePart {
 		verifyPRReviewDelivery(t, scenario, report, evidence, inventoryReport, unavailablePathPrefix, readinessReport)
-		if strings.Contains(report, "omitted all findings") || strings.Count(report, "## kjelly/hufu#62") != len(children) {
-			t.Fatal("the terminal report did not render every accepted child")
+		if strings.Contains(report, "omitted all findings") {
+			t.Fatal("the terminal report used coordinator prose instead of the verified report")
 		}
 	}
 	if !c.TerminalLifecycleConfirmed() {
@@ -620,7 +779,7 @@ func verifyPRReviewDelivery(t *testing.T, scenario, report string, evidence map[
 	t.Helper()
 	switch scenario {
 	case "oversized publication":
-		for _, detail := range []string{"65536-character body limit", "Location: source-0.go:26 (new)", "Location: source-1.go:26 (new)", "GitHub publication must preserve this finding locally"} {
+		for _, detail := range []string{"65536-character body limit", "` source-0.go `:26", "` source-1.go `:26", "GitHub publication must preserve this finding locally"} {
 			if !strings.Contains(report, detail) {
 				t.Errorf("failure report omitted %q", detail)
 			}
@@ -630,13 +789,14 @@ func verifyPRReviewDelivery(t *testing.T, scenario, report string, evidence map[
 			t.Fatal("the final review omitted one or more published reports")
 		}
 	case "large unavailable inventory":
-		if !strings.Contains(report, inventoryReport) || !strings.Contains(report, "GitHub omitted or truncated 96 file patches.") ||
+		if !strings.Contains(report, inventoryReport) || !strings.Contains(report, "GitHub 省略或截斷修補檔 · 96") ||
 			!strings.Contains(report, unavailablePathPrefix+"095-") {
 			t.Fatal("the report lost localized analysis or receipt-owned evidence gaps")
 		}
 	case "localized readiness", "explicit language readiness":
-		if !strings.Contains(report, readinessReport) || !strings.Contains(report, "Readiness: blocked") {
-			t.Fatal("delivered report lost its localized analysis or the observed readiness verdict")
+		if !strings.Contains(report, "## GitHub 合併就緒判定") || !strings.Contains(report, "**blocked**") ||
+			!strings.Contains(report, "GitHub 未回傳檢查結果") {
+			t.Fatal("delivered report lost its localized readiness verdict or gap labels")
 		}
 	default:
 		verifyPRReviewFindings(t, report, evidence)
@@ -683,28 +843,24 @@ func writePRCoordinatorTool(t *testing.T, w http.ResponseWriter, model, name, ar
 func verifyPRReviewFindings(t *testing.T, response string, evidence map[string]string) {
 	t.Helper()
 	for _, finding := range []struct{ item, model, summary, location, limit string }{
-		{prPrimaryKey, "ollama/primary", prPrimaryFinding, "source-0.go:12 (new)", prPrimaryLimit},
-		{prDenseKey, "ollama/secondary", prLateFinding, "source-2.go:18 (new)", prLateLimit},
+		{prPrimaryKey, "ollama/primary", prPrimaryFinding, "` source-0.go `:12", prPrimaryLimit},
+		{prDenseKey, "ollama/secondary", prLateFinding, "` source-2.go `:18", prLateLimit},
 	} {
-		heading := "## " + finding.item + " (" + finding.model + ")"
-		_, section, ok := strings.Cut(response, heading)
-		section, _, _ = strings.Cut(section, "\n## ")
-		_, entry, found := strings.Cut(response, "- **warning** "+finding.summary+"\n")
+		_, entry, found := strings.Cut(response, "- **"+finding.summary+"**")
 		entry, _, _ = strings.Cut(entry, "\n- **")
-		if !ok || !found || evidence[finding.item] == "" || !strings.Contains(section, finding.limit) ||
-			!strings.Contains(entry, finding.location) || !strings.Contains(entry, evidence[finding.item]) ||
-			!strings.Contains(entry, finding.model+" ("+finding.item+")") {
-			t.Errorf("the final review lost the original finding, attribution or evidence for %s", finding.item)
+		if !found || evidence[finding.item] == "" || !strings.Contains(response, finding.limit) ||
+			!strings.Contains(entry, finding.location) || !strings.Contains(entry, finding.model) ||
+			!strings.Contains(entry, "Verification evidence `sha256-") {
+			t.Errorf("the final review lost the verified finding, attribution, or evidence for %s", finding.item)
 		}
 	}
-	sharedHeading := "- **warning** " + prSharedFinding + "\n"
+	sharedHeading := "- **" + prSharedFinding + "**"
 	_, shared, _ := strings.Cut(response, sharedHeading)
 	shared, _, _ = strings.Cut(shared, "\n- **")
-	_, distinct, _ := strings.Cut(response, "- **warning** "+prDistinctFinding+"\n")
+	_, distinct, _ := strings.Cut(response, "- **"+prDistinctFinding+"**")
 	distinct, _, _ = strings.Cut(distinct, "\n- **")
-	if strings.Count(response, sharedHeading) != 1 || !strings.Contains(shared, "ollama/primary ("+prPrimaryKey+")") ||
-		!strings.Contains(shared, "ollama/secondary ("+prSharedKey+")") || !strings.Contains(shared, evidence[prPrimaryKey]) ||
-		!strings.Contains(shared, evidence[prSharedKey]) || !strings.Contains(distinct, "source-0.go:5 (new)") ||
+	if strings.Count(response, sharedHeading) != 1 || !strings.Contains(shared, "ollama/primary") ||
+		!strings.Contains(shared, "ollama/secondary") || !strings.Contains(distinct, "` source-0.go `:5") ||
 		strings.Contains(distinct, "ollama/primary") {
 		t.Fatal("the report did not group identical findings while preserving a distinct finding at the same location")
 	}

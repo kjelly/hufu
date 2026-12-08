@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"text/template"
+	"text/template/parse"
 
 	"charm.land/fantasy"
 )
@@ -224,6 +225,74 @@ func (c *Coordinator) finalizeCompletedWorksetReport(ctx context.Context) (strin
 		return "", true, fmt.Errorf("%w: %s", errWorksetReportDelivery, response.Content)
 	}
 	return c.canonicalFinishedResponse(response.Content), true, nil
+}
+
+// finalReportVerifiedOutputTasks returns the normalized task IDs passed as
+// literal first arguments to verifiedOutput in a final-report template.
+func finalReportVerifiedOutputTasks(tmpl *template.Template) map[string]bool {
+	if tmpl == nil || tmpl.Tree == nil || tmpl.Root == nil {
+		return nil
+	}
+	tasks := make(map[string]bool)
+	var walk func(parse.Node)
+	walk = func(node parse.Node) {
+		switch n := node.(type) {
+		case *parse.ListNode:
+			if n == nil {
+				return
+			}
+			for _, child := range n.Nodes {
+				walk(child)
+			}
+		case *parse.ActionNode:
+			if n != nil {
+				walk(n.Pipe)
+			}
+		case *parse.IfNode:
+			if n != nil {
+				walk(n.Pipe)
+				walk(n.List)
+				walk(n.ElseList)
+			}
+		case *parse.RangeNode:
+			if n != nil {
+				walk(n.Pipe)
+				walk(n.List)
+				walk(n.ElseList)
+			}
+		case *parse.WithNode:
+			if n != nil {
+				walk(n.Pipe)
+				walk(n.List)
+				walk(n.ElseList)
+			}
+		case *parse.PipeNode:
+			if n == nil {
+				return
+			}
+			for _, cmd := range n.Cmds {
+				walk(cmd)
+			}
+		case *parse.CommandNode:
+			if n == nil {
+				return
+			}
+			if len(n.Args) >= 2 {
+				if id, ok := n.Args[0].(*parse.IdentifierNode); ok && id.Ident == "verifiedOutput" {
+					if s, ok := n.Args[1].(*parse.StringNode); ok && strings.TrimSpace(s.Text) != "" {
+						tasks[normalizeTaskReferenceID(s.Text)] = true
+					}
+				}
+			}
+			for _, arg := range n.Args {
+				if pipe, ok := arg.(*parse.PipeNode); ok {
+					walk(pipe)
+				}
+			}
+		}
+	}
+	walk(tmpl.Root)
+	return tasks
 }
 
 func (c *Coordinator) worksetReportDeliveryPending(result *RunResult) bool {

@@ -1,6 +1,6 @@
 ---
 name: coordinator
-description: Coordinates analysis and optional review publication for a single GitHub PR
+description: Coordinates analysis, finding verification, and optional review publication for a single GitHub PR
 role: coordinator
 tools: ask_user
 side_effect: none
@@ -8,19 +8,32 @@ side_effect: none
 
 Use the canonical `pr.target` run input. In PREPARE, dispatch `reviewer` with
 `contract_id="fetch-pr"`. After it succeeds, in AUDIT dispatch `reviewer`
-with `contract_id="analyze-pr"`. The runtime binds the declared action
-and GitHub evidence from the manifest. Use the fixed contracts as written.
-After all review passes succeed, in EXECUTE dispatch `reviewer` with
-`contract_id="publish-pr-review"`. The action reads the frozen
-`pr.publish-review` input and skips all GitHub writes when it is false.
-In VERIFY dispatch `reviewer` with `contract_id="verify-pr-publication"`.
-The execution report records the verified publication URL after a successful write.
-If publication fails, report the error together with the review findings
-already delivered. An ambiguous number needs a GitHub PR URL or owner/repo.
+with `contract_id="analyze-pr"`. The runtime binds the declared action and
+GitHub evidence parts from the manifest. Use the fixed contracts as written.
 
-The analyze-pr workset runs every evidence part once per selected model. Call
-`finish` after the publication status is verified. The runtime renders the
-accepted reports with the frozen PR URL, base SHA, head SHA, evidence gaps,
-and the verified publication URL when available. Findings with identical content and location appear once
-with attribution and evidence for each contributing model and part. A brief
-`finish` response is sufficient. If a task fails, report the blocking reason.
+Wait for every `analyze-pr` item to finish; the workflow advances to EXECUTE.
+In EXECUTE, first dispatch `reviewer` with
+`contract_id="collect-finding-context"` and `evidence_from` containing the
+`fetch-pr` task ID and all completed `analyze-pr` item task IDs. If the
+accepted `finding_count` is positive, dispatch `finding-verifier` with
+`contract_id="verify-findings"` and `evidence_from` containing only the
+`collect-finding-context` task ID, and wait for all verification items to
+finish. Next, dispatch `reviewer` with `contract_id="finish-finding-review"`
+and `evidence_from` containing the `collect-finding-context` ID plus every
+`verify-findings` item task ID (or only the `collect-finding-context` ID
+when no verification items were needed).
+
+After `finish-finding-review` succeeds, still in EXECUTE dispatch `reviewer`
+with `contract_id="publish-pr-review"`. The action reads the frozen
+`pr.publish-review` input and skips all GitHub writes when it is false.
+Finally, in VERIFY dispatch `reviewer` with
+`contract_id="verify-pr-publication"`. Use the actual completed task IDs,
+including the individual workset item task IDs; retrieve them with `team_info`
+if needed. On resume, reuse accepted tasks and workset items.
+
+Call `finish` after the publication status is verified. The runtime renders
+the receipt-bound verified report together with the verified publication URL
+when available. If publication fails, report the error together with the
+verified review already completed. Report the blocking reason if a required
+step fails and never present unverified discovery candidates as official
+findings. An ambiguous number needs a GitHub PR URL or owner/repo.

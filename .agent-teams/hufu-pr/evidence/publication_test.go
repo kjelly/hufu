@@ -164,10 +164,17 @@ func reviewSources(t *testing.T, pr target, models []string, parts int) []public
 				ID       string            `json:"workset_id"`
 				Bindings map[string]string `json:"bindings"`
 			}{ID: "workset", Bindings: map[string]string{"review_model": model, "evidence_part": evidencePartBinding(part+1, parts)}}
-			source.Result.Payload.Value = reviewReport{Scope: scope, Status: "delivered", Report: "Report from " + model}
+			rawReport, err := json.Marshal(reviewReport{Scope: scope, Status: "delivered", Report: "Report from " + model})
+			if err != nil {
+				t.Fatal(err)
+			}
+			source.Result.Payload.Value = rawReport
 			sources = append(sources, source)
 		}
 	}
+	finish := publicationSource{ContractID: "finish-finding-review", VerifiedOutputs: true}
+	finish.Result.Outputs.ReviewCompletion = &reviewCompletion{Passed: true, Report: "Verified review report."}
+	sources = append(sources, finish)
 	return sources
 }
 
@@ -188,24 +195,36 @@ func TestVerifiedReviewReportsRequiresEveryDeliveredPass(t *testing.T) {
 		{name: "all parts and models", models: dual, parts: 2, wantReports: 4},
 		{name: "structured reports for all parts and models", models: dual, parts: 2, wantReports: 4, mutate: func(s []publicationSource) []publicationSource {
 			for i := 1; i < len(s); i++ {
+				if s[i].ContractID != "analyze-pr" {
+					continue
+				}
+				var r reviewReport
+				if err := json.Unmarshal(s[i].Result.Payload.Value, &r); err != nil {
+					t.Fatal(err)
+				}
+				r.Status = ""
+				raw, err := json.Marshal(r)
+				if err != nil {
+					t.Fatal(err)
+				}
 				s[i].Result.Payload.Contract.ID = "schemas/pr-report-v2.json"
-				s[i].Result.Payload.Value.Status = ""
+				s[i].Result.Payload.Value = raw
 			}
 			slices.Reverse(s)
 			return s
 		}},
 		{name: "legacy report missing its declaration", mutate: func(s []publicationSource) []publicationSource {
-			s[1].Result.Payload.Value.Status = ""
+			s[1].Result.Payload.Value = replaceReportField(t, s[1].Result.Payload.Value, func(r *reviewReport) { r.Status = "" })
 			return s
 		}, want: "same PR snapshot"},
 		{name: "report for another language", mutate: func(s []publicationSource) []publicationSource {
-			s[1].Result.Payload.Value.Scope.ResponseLanguage = "fr"
+			s[1].Result.Payload.Value = replaceReportField(t, s[1].Result.Payload.Value, func(r *reviewReport) { r.Scope.ResponseLanguage = "fr" })
 			return s
 		}, want: "same PR snapshot"},
 		{name: "missing one part and model", models: dual, parts: 2, mutate: func(s []publicationSource) []publicationSource { return s[:4] }, want: "all verified PR review passes"},
 		{name: "missing pass", models: dual, mutate: func(s []publicationSource) []publicationSource { return s[:2] }, want: "all verified PR review passes"},
 		{name: "undelivered report", mutate: func(s []publicationSource) []publicationSource {
-			s[1].Result.Payload.Value.Status = "incomplete"
+			s[1].Result.Payload.Value = replaceReportField(t, s[1].Result.Payload.Value, func(r *reviewReport) { r.Status = "incomplete" })
 			return s
 		}, want: "same PR snapshot"},
 		{name: "unverified report", mutate: func(s []publicationSource) []publicationSource {
@@ -213,7 +232,7 @@ func TestVerifiedReviewReportsRequiresEveryDeliveredPass(t *testing.T) {
 			return s
 		}, want: "same PR snapshot"},
 		{name: "report for another head", mutate: func(s []publicationSource) []publicationSource {
-			s[1].Result.Payload.Value.Scope.HeadSHA = strings.Repeat("c", 40)
+			s[1].Result.Payload.Value = replaceReportField(t, s[1].Result.Payload.Value, func(r *reviewReport) { r.Scope.HeadSHA = strings.Repeat("c", 40) })
 			return s
 		}, want: "same PR snapshot"},
 		{name: "duplicate pass", models: dual, mutate: func(s []publicationSource) []publicationSource {
@@ -304,7 +323,7 @@ func TestPublicationActionsHonorTheRunInput(t *testing.T) {
 	t.Run("undelivered review writes nothing", func(t *testing.T) {
 		t.Parallel()
 		sources := reviewSources(t, pr, nil, 1)
-		sources[1].Result.Payload.Value.Status = "incomplete"
+		sources[1].Result.Payload.Value = replaceReportField(t, sources[1].Result.Payload.Value, func(r *reviewReport) { r.Status = "incomplete" })
 		read := func(context.Context) ([]publicationSource, error) { return sources, nil }
 		run := func(_ context.Context, _ string, args []string, _ io.Reader) ([]byte, error) {
 			t.Fatalf("undelivered review ran gh %v", args)
@@ -314,6 +333,34 @@ func TestPublicationActionsHonorTheRunInput(t *testing.T) {
 			t.Fatalf("undelivered review published %+v", got)
 		}
 	})
+
+	t.Run("missing verified finding review writes nothing", func(t *testing.T) {
+		t.Parallel()
+		sources := reviewSources(t, pr, nil, 1)
+		sources = sources[:len(sources)-1]
+		read := func(context.Context) ([]publicationSource, error) { return sources, nil }
+		run := func(_ context.Context, _ string, args []string, _ io.Reader) ([]byte, error) {
+			t.Fatalf("unverified finding review ran gh %v", args)
+			return nil, nil
+		}
+		if got, err := publishReviewAction(t.Context(), pr, true, t.TempDir(), read, run); err == nil || !strings.Contains(err.Error(), "finish-finding-review") {
+			t.Fatalf("missing finding review published %+v (%v)", got, err)
+		}
+	})
+}
+
+func replaceReportField(t *testing.T, raw json.RawMessage, update func(*reviewReport)) json.RawMessage {
+	t.Helper()
+	var r reviewReport
+	if err := json.Unmarshal(raw, &r); err != nil {
+		t.Fatal(err)
+	}
+	update(&r)
+	encoded, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encoded
 }
 
 func TestPublishRequiresReviewBeforeAnyAction(t *testing.T) {

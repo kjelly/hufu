@@ -25,16 +25,16 @@ type reviewFile struct {
 	patch  string
 }
 
-func prepareReviewEvidence(scope *prScope, metadata pullRequest, pages [][]changedFile) ([]byte, []reviewFile, error) {
+func prepareReviewEvidence(scope *prScope, metadata pullRequest, pages [][]changedFile) ([]byte, []reviewFile, []changedFile, error) {
 	// Later files can declare a credential that occurs bare in an earlier
 	// patch. Discover across the whole snapshot before sizing any record.
 	var secrets utils.SecretRedactionScope
 	metadataJSON, err := json.Marshal(metadata)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if err := secrets.DiscoverJSON(metadataJSON); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	for _, page := range pages {
 		for _, file := range page {
@@ -45,7 +45,7 @@ func prepareReviewEvidence(scope *prScope, metadata pullRequest, pages [][]chang
 		}
 	}
 	if !secrets.Complete() {
-		return nil, nil, fmt.Errorf("PR evidence exceeds the credential discovery budget")
+		return nil, nil, nil, fmt.Errorf("PR evidence exceeds the credential discovery budget")
 	}
 	masked := false
 	redact := func(value string) string {
@@ -55,16 +55,16 @@ func prepareReviewEvidence(scope *prScope, metadata pullRequest, pages [][]chang
 	}
 	header, err := evidenceHeader(scope, metadata, redact)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	files, err := renderDiff(scope, pages, maxEvidenceBytes-len(header), redact)
+	files, changes, err := renderDiff(scope, pages, maxEvidenceBytes-len(header), redact)
 	if masked {
-		scope.Gaps = append(scope.Gaps, "Recognizable credentials were masked before publication.")
+		addEvidenceGap(scope, "evidence_redaction", "Recognizable credentials were masked before publication.")
 	}
-	return header, files, err
+	return header, files, changes, err
 }
 
-func writeReviewEvidence(workspace string, scope prScope, header string, files []reviewFile, models []string) (result, error) {
+func writeReviewEvidence(workspace string, scope prScope, header string, files []reviewFile, changes []changedFile, models []string) (result, error) {
 	identity := evidenceIdentity(scope)
 	metadata := strings.TrimPrefix(header, identity)
 	// Account for the identity and numbering on every part, plus the diff
@@ -117,7 +117,7 @@ func writeReviewEvidence(workspace string, scope prScope, header string, files [
 		return result{}, fmt.Errorf("PR review requires more than %d bounded evidence parts", maxReviewParts)
 	}
 	if omitted > 0 {
-		scope.Gaps = append(scope.Gaps, fmt.Sprintf(oversizeLineGap, omitted))
+		addEvidenceGap(&scope, "oversized_diff_line", fmt.Sprintf(oversizeLineGap, omitted), omitted)
 	}
 	for i, part := range parts {
 		prefix := identity
@@ -126,7 +126,7 @@ func writeReviewEvidence(workspace string, scope prScope, header string, files [
 		}
 		parts[i] = prefix + part
 	}
-	return writeEvidence(workspace, scope, parts, models)
+	return writeEvidence(workspace, scope, parts, models, changes)
 }
 
 func reviewPartLabel(index, total int) string {

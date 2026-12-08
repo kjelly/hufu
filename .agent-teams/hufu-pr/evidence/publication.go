@@ -26,15 +26,20 @@ type reviewReport struct {
 	Status   string  `json:"report_status"`
 	Report   string  `json:"report"`
 	Findings []struct {
-		Path     string   `json:"path"`
-		Line     int      `json:"line"`
-		Side     string   `json:"side"`
-		Severity string   `json:"severity"`
-		Summary  string   `json:"summary"`
-		Detail   string   `json:"detail"`
-		Evidence []string `json:"evidence"`
+		Path     string      `json:"path"`
+		Line     json.Number `json:"line"`
+		Side     string      `json:"side"`
+		Severity string      `json:"severity"`
+		Summary  string      `json:"summary"`
+		Detail   string      `json:"detail"`
+		Evidence []string    `json:"evidence"`
 	} `json:"findings"`
 	Limitations []string `json:"limitations"`
+}
+
+type reviewCompletion struct {
+	Passed bool   `json:"passed"`
+	Report string `json:"report"`
 }
 
 type publicationSource struct {
@@ -47,14 +52,15 @@ type publicationSource struct {
 	} `json:"workset_binding"`
 	Result struct {
 		Outputs struct {
-			Scope       prScope      `json:"scope"`
-			Publication *publication `json:"publication"`
+			Scope            prScope           `json:"scope"`
+			Publication      *publication      `json:"publication"`
+			ReviewCompletion *reviewCompletion `json:"review_completion"`
 		} `json:"runtime_outputs"`
 		Payload struct {
 			Contract struct {
 				ID string `json:"id"`
 			} `json:"contract"`
-			Value reviewReport `json:"value"`
+			Value json.RawMessage `json:"value"`
 		} `json:"structured_payload"`
 	} `json:"typed_result"`
 }
@@ -133,7 +139,10 @@ func verifiedReviewReports(pr target, sources []publicationSource) (prScope, []r
 			continue
 		}
 		payload := source.Result.Payload
-		report := payload.Value
+		var report reviewReport
+		if len(payload.Value) == 0 || json.Unmarshal(payload.Value, &report) != nil {
+			return prScope{}, nil, nil, fmt.Errorf("publication requires verified reports for the same PR snapshot")
+		}
 		delivered := report.Status == "delivered" || (payload.Contract.ID == "schemas/pr-report-v2.json" && report.Status == "")
 		if !source.VerifiedResult || source.Workset == nil || source.Workset.ID == "" ||
 			(worksetID != "" && source.Workset.ID != worksetID) || !delivered || strings.TrimSpace(report.Report) == "" ||
@@ -160,6 +169,18 @@ func verifiedReviewReports(pr target, sources []publicationSource) (prScope, []r
 
 type publicationSourceReader func(context.Context) ([]publicationSource, error)
 
+func verifiedFindingReview(sources []publicationSource) (string, error) {
+	source, err := verifiedPublicationSource(sources, "finish-finding-review")
+	if err != nil {
+		return "", err
+	}
+	completion := source.Result.Outputs.ReviewCompletion
+	if completion == nil || !completion.Passed || strings.TrimSpace(completion.Report) == "" {
+		return "", fmt.Errorf("publication requires a verified finding review report")
+	}
+	return utils.RedactSecrets(strings.TrimSpace(completion.Report)), nil
+}
+
 // publishReviewAction reads no sources and runs no gh command when
 // publication is disabled, so ordinary analysis stays read-only.
 func publishReviewAction(ctx context.Context, pr target, enabled bool, workspace string, read publicationSourceReader, run githubInputCommand) (result, error) {
@@ -169,11 +190,25 @@ func publishReviewAction(ctx context.Context, pr target, enabled bool, workspace
 		if err != nil {
 			return result{}, err
 		}
-		scope, passes, reports, err := verifiedReviewReports(pr, sources)
+		scope, _, _, err := verifiedReviewReports(pr, sources)
 		if err != nil {
 			return result{}, err
 		}
-		published, err = publishReview(ctx, scope, renderReview(scope, passes, reports), workspace, run)
+		body, err := verifiedFindingReview(sources)
+		if err != nil {
+			return result{}, err
+		}
+		if len(scope.UnavailableFiles) > 0 {
+			var extra strings.Builder
+			extra.WriteString(body)
+			extra.WriteString("\n\n## Missing or incomplete patches\n")
+			for _, path := range scope.UnavailableFiles {
+				extra.WriteString("\n- ")
+				extra.WriteString(utils.RedactSecrets(path))
+			}
+			body = extra.String()
+		}
+		published, err = publishReview(ctx, scope, body, workspace, run)
 		if err != nil {
 			return result{}, err
 		}
@@ -223,8 +258,8 @@ func renderReview(scope prScope, passes []reviewPass, reports map[reviewPass]rev
 		details.WriteString(strings.TrimSpace(report.Report))
 		for _, finding := range report.Findings {
 			location := finding.Path
-			if finding.Line > 0 {
-				location = fmt.Sprintf("%s:%d (%s)", location, finding.Line, finding.Side)
+			if line, valid := sourceLine(finding.Line); valid && line > 0 {
+				location = fmt.Sprintf("%s:%d (%s)", location, line, finding.Side)
 			}
 			fmt.Fprintf(&details, "\n\n[%s] %s — %s\n%s\nEvidence: %s", finding.Severity, location, finding.Summary, finding.Detail, strings.Join(finding.Evidence, ", "))
 		}

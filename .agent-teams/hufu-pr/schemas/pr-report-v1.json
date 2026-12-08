@@ -1,5 +1,11 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "evidence_gap_kind": {
+      "type": "string",
+      "enum": ["github_patch_gaps", "patch_budget", "patch_redaction", "oversized_diff_line", "check_budget", "evidence_redaction", "description_budget", "no_checks", "thread_coverage", "pre_receive_hooks", "unknown_merge_state", "ci_log_coverage"]
+    }
+  },
   "type": "object",
   "additionalProperties": false,
   "required": ["scope", "report_status", "report", "findings", "limitations"],
@@ -33,10 +39,37 @@
         "changed_files": {"type": "integer", "minimum": 0},
         "unavailable_files": {"type": "array", "items": {"type": "string"}, "maxItems": 256},
         "evidence_gaps": {"type": "array", "maxItems": 8, "items": {"type": "string"}},
+        "evidence_gap_facts": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "required": ["kind"],
+            "additionalProperties": false,
+            "properties": {
+              "kind": {"$ref": "#/$defs/evidence_gap_kind"},
+              "counts": {"type": "array", "maxItems": 2, "items": {"type": "integer", "minimum": 0}}
+            }
+          }
+        },
         "requested_language": {"type": "string", "maxLength": 35, "pattern": "^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$"},
         "requested_language_input_hash": {"type": "string", "pattern": "^sha256:[a-f0-9]{64}$"},
         "response_language": {"type": "string", "maxLength": 35, "pattern": "^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$"},
         "readiness": {"type": "string", "enum": ["not_assessed", "blocked", "undetermined", "ready"]},
+        "readiness_signals": {
+          "type": "object",
+          "required": ["state", "draft", "mergeable", "merge_state", "review_decision", "unresolved_threads", "thread_coverage_complete"],
+          "additionalProperties": false,
+          "properties": {
+            "state": {"type": "string"},
+            "draft": {"type": "boolean"},
+            "mergeable": {"type": "string"},
+            "merge_state": {"type": "string"},
+            "review_decision": {"type": "string"},
+            "unresolved_threads": {"type": "integer", "minimum": 0},
+            "thread_coverage_complete": {"type": "boolean"}
+          }
+        },
         "checks": {
           "type": "object",
           "required": ["passed", "failed", "pending", "other"],

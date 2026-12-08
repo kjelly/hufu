@@ -1,10 +1,10 @@
 name: hufu-pr
-description: Summarize GitHub pull requests, diagnose CI, review changes, and optionally publish verified reviews
+description: Summarize GitHub pull requests, diagnose CI, review changes, verify findings, and optionally publish verified reviews
 goal-mode: outcome
 execution-profile: fresh-session
 unattended: true
 max-rounds: 12
-max-steps: 45
+max-steps: 60
 max-retries: 0
 max-concurrent: 2
 timeout: 1200
@@ -33,6 +33,11 @@ inputs:
     model-routes: true
     max-items: 2
     items: {type: string, min-length: 3, max-length: 160}
+
+  pr.verifier-model:
+    type: string
+    default: ""
+    max-length: 160
 
   pr.target:
     type: object
@@ -127,7 +132,7 @@ action-providers:
 delegation:
   bind-task-goal-contracts: true
   forbid-context-files: true
-  allowed-workers: [reviewer]
+  allowed-workers: [reviewer, finding-verifier]
 verification:
   required: true
 acceptance:
@@ -156,6 +161,11 @@ acceptance:
       require-all-terminal: true
       require-all-verified: true
       accepted-statuses: [success, completed_with_gaps]
+    - type: task_output_assert
+      source-task: finish-finding-review
+      output: review_completion
+      assertions:
+        - {pointer: /passed, op: equals, value: true}
     - type: task_output_assert
       source-task: publish-pr-review
       output: publication
@@ -207,6 +217,66 @@ contracts:
         - pointer: /status
           op: equals_by_items
           value: {pointer: /structured_payload/value/limitations, empty: success, non_empty: completed_with_gaps}
+
+  - id: collect-finding-context
+    agent: reviewer
+    phase: execute
+    optional: true
+    side_effect: none
+    execution:
+      # One fetch-pr source plus up to 32 analyze-pr part/model items.
+      max-evidence-sources: 33
+    action:
+      capability: read-github-pr
+      type: collect_finding_context
+      payload: '{"target":{},"verifier_model":""}'
+      input-bindings:
+        - {input: pr.target, target: /target}
+        - {input: pr.verifier-model, target: /verifier_model}
+    verify-spec:
+      type: task_result_assert
+      task-result-assertions:
+        - {pointer: /runtime_outputs/finding_count, op: exists}
+
+  - id: verify-findings
+    agent: finding-verifier
+    phase: execute
+    optional: true
+    side_effect: none
+    result-contract: {schema: schemas/finding-verification-v1.json, require-structured: true}
+    fan_out:
+      source-artifact: {task_id: collect-finding-context, artifact: Finding verification workset}
+      model-binding: verifier_model
+      goal-template: 'Check each assigned candidate for {pr_url} using its targeted source context. Write the decisions in {report_language}.'
+    execution:
+      requires-result: true
+      requires-grounded-result: true
+      submit-after-required-reads: true
+      forbid-artifacts: true
+    verify-spec:
+      type: task_result_assert
+      task-result-assertions:
+        - {pointer: /summary, op: non_empty}
+        - {pointer: /files_read, op: min_items, value: 1}
+
+  - id: finish-finding-review
+    agent: reviewer
+    phase: execute
+    optional: true
+    side_effect: none
+    execution:
+      # One collector and up to 63 batches of four findings.
+      max-evidence-sources: 64
+    action:
+      capability: read-github-pr
+      type: finish_finding_review
+      payload: '{"target":{}}'
+      input-bindings:
+        - {input: pr.target, target: /target}
+    verify-spec:
+      type: task_result_assert
+      task-result-assertions:
+        - {pointer: /runtime_outputs/review_completion/passed, op: equals, value: true}
 
   - id: publish-pr-review
     agent: reviewer

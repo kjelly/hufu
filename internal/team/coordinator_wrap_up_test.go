@@ -325,3 +325,28 @@ func TestDeterministicFinishRequiresWorkflowVerification(t *testing.T) {
 		t.Fatal("verified workflow could not finish deterministically")
 	}
 }
+
+func TestCoordinatorEOFRequiresDeclaredFinalReport(t *testing.T) {
+	t.Parallel()
+	c := newTestCoordinator(t, withTeamConfig(func(cfg *agent.TeamConfig) {
+		cfg.MaxCoordinatorTurns = 1
+		cfg.AllowFreeTextResults = true
+	}))
+	report := evidenceTestContract(t)
+	c.session.ResultContracts = map[string]*CompiledResultContract{report.ID: report}
+	id := addTodo(t, c, "discovery")
+	c.taskTracker.TodoList().UpdateStatus(id, TaskDone, "UNVERIFIED DISCOVERY")
+	c.runOrchestratorOverride = func(context.Context, *agent.AgentDef, string) (string, []fantasy.StepResult, error) {
+		return "UNVERIFIED DISCOVERY", nil, nil
+	}
+	response, _, err := c.ensureFinished(t.Context(), nil, "UNVERIFIED DISCOVERY", nil)
+	if err != nil {
+		t.Fatalf("ensureFinished error: %v", err)
+	}
+	result := c.LastRunResult()
+	if result == nil || result.Outcome != RunOutcomePartial ||
+		result.StopReason != StopReasonAcceptanceFailed || result.Acceptance == nil || result.Acceptance.Passed ||
+		result.Response != response || strings.Contains(response, "UNVERIFIED DISCOVERY") {
+		t.Fatalf("EOF accepted a run without its declared final report: %+v, %q", result, response)
+	}
+}
