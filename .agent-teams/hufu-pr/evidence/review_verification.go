@@ -256,6 +256,7 @@ func reviewCandidates(view reviewSourceView, requested target) (prScope, discove
 	}
 	seen := map[string]bool{}
 	partsByKey := make(map[string]discoveryPart, len(expected))
+	candidatesByKey := make(map[string][]reviewCandidate, len(expected))
 	discovery.SourceIDs = append(discovery.SourceIDs, fetch.ID)
 	for _, source := range view.Tasks {
 		if source.ContractID != "analyze-pr" {
@@ -296,7 +297,7 @@ func reviewCandidates(view reviewSourceView, requested target) (prScope, discove
 			discovery.Report = report.Report
 		}
 		for index, item := range report.Findings {
-			discovery.Candidates = append(discovery.Candidates, reviewCandidate{
+			candidatesByKey[key] = append(candidatesByKey[key], reviewCandidate{
 				ID: fmt.Sprintf("%s/%d", source.ID, index), Model: want.model, Item: item,
 			})
 		}
@@ -307,6 +308,7 @@ func reviewCandidates(view reviewSourceView, requested target) (prScope, discove
 	discovery.Parts = make([]discoveryPart, 0, len(orderedKeys))
 	for _, key := range orderedKeys {
 		discovery.Parts = append(discovery.Parts, partsByKey[key])
+		discovery.Candidates = append(discovery.Candidates, candidatesByKey[key]...)
 	}
 	return scope, discovery, nil
 }
@@ -331,13 +333,15 @@ func completeFindingReview(view reviewSourceView, current reviewSource, scope pr
 	if json.Unmarshal(collector.Result.Outputs["finding_count"], &count) != nil || count != len(discovery.Candidates) {
 		return result{}, fmt.Errorf("finding verification count differs from accepted discovery")
 	}
+	_, omitted := selectVerificationCandidates(discovery.Candidates)
 	reviewSources := []string{collector.ID}
 	decisions := map[string]findingDecision{}
 	if count > 0 {
 		var plan findingPlan
 		if json.Unmarshal(collector.Result.Outputs["finding_plan"], &plan) != nil ||
 			plan.HeadSHA != scope.HeadSHA || plan.BaseSHA != scope.BaseSHA || plan.ManifestID == "" ||
-			plan.Language != effectiveResponseLanguage(scope) {
+			plan.Language != effectiveResponseLanguage(scope) ||
+			plan.OmittedCount != omitted || len(plan.Batches) > maxVerificationBatches {
 			return result{}, fmt.Errorf("finding verification has no receipt-verified context plan")
 		}
 		decisions, err = collectFindingDecisions(view, collector.ID, plan)

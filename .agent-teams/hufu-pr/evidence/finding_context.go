@@ -17,10 +17,12 @@ import (
 )
 
 const (
-	findingsPerBatch = 4
-	maxContextFiles  = 24
-	maxExcerptBytes  = 2400
-	excerptRadius    = 16
+	findingsPerBatch          = 4
+	maxVerificationBatches    = 15
+	maxVerificationCandidates = maxVerificationBatches * findingsPerBatch
+	maxContextFiles           = 24
+	maxExcerptBytes           = 2400
+	excerptRadius             = 16
 )
 
 type findingPlan struct {
@@ -29,6 +31,7 @@ type findingPlan struct {
 	HeadSHA       string                               `json:"head_sha"`
 	BaseSHA       string                               `json:"base_sha"`
 	ManifestID    string                               `json:"manifest_id"`
+	OmittedCount  int                                  `json:"omitted_count,omitempty"`
 	Batches       map[string]map[string]plannedFinding `json:"batches"`
 }
 
@@ -76,29 +79,69 @@ type contextReader struct {
 	comparisonBaseSHA string
 }
 
+func candidateSeverityRank(severity string) int {
+	switch severity {
+	case "error":
+		return 0
+	case "warning":
+		return 1
+	case "info":
+		return 2
+	default:
+		return 3
+	}
+}
+
+func selectVerificationCandidates(candidates []reviewCandidate) ([]reviewCandidate, int) {
+	if len(candidates) <= maxVerificationCandidates {
+		return candidates, 0
+	}
+	var buckets [4][]reviewCandidate
+	for _, candidate := range candidates {
+		rank := candidateSeverityRank(candidate.Item.Severity)
+		buckets[rank] = append(buckets[rank], candidate)
+	}
+	selected := make([]reviewCandidate, 0, maxVerificationCandidates)
+	for _, bucket := range buckets {
+		remaining := maxVerificationCandidates - len(selected)
+		if remaining == 0 {
+			break
+		}
+		if len(bucket) > remaining {
+			bucket = bucket[:remaining]
+		}
+		selected = append(selected, bucket...)
+	}
+	return selected, len(candidates) - len(selected)
+}
+
 func prepareFindingContext(ctx context.Context, workspace string, scope prScope, changes []changedFile, candidates []reviewCandidate,
 	verifier string, run githubCommand) (result, error) {
 	output := result{Outputs: map[string]any{"finding_count": len(candidates)}}
 	if len(candidates) == 0 {
 		return output, nil
 	}
+	selected, omitted := selectVerificationCandidates(candidates)
 	reader := contextReader{scope: scope, workspace: workspace, run: run, files: make(map[contextFileKey]contextFile), changes: changes}
-	plan := findingPlan{Language: scope.ResponseLanguage, VerifierModel: verifier, HeadSHA: scope.HeadSHA, BaseSHA: scope.BaseSHA, Batches: make(map[string]map[string]plannedFinding)}
+	plan := findingPlan{
+		Language: scope.ResponseLanguage, VerifierModel: verifier, HeadSHA: scope.HeadSHA, BaseSHA: scope.BaseSHA,
+		OmittedCount: omitted, Batches: make(map[string]map[string]plannedFinding),
+	}
 	if plan.Language == "" {
 		plan.Language = "en"
 	}
 	var items []map[string]any
-	for start := 0; start < len(candidates); start += findingsPerBatch {
+	for start := 0; start < len(selected); start += findingsPerBatch {
 		key := fmt.Sprintf("finding-batch-%d", len(items)+1)
 		var inputs []artifact
 		var reads []tools.ArtifactReadCoverage
 		batch := make(map[string]plannedFinding)
 		end := start + findingsPerBatch
-		if end > len(candidates) {
-			end = len(candidates)
+		if end > len(selected) {
+			end = len(selected)
 		}
 		for i := start; i < end; i++ {
-			evidence, complete, err := reader.writeCandidate(ctx, candidates[i], i+1)
+			evidence, complete, err := reader.writeCandidate(ctx, selected[i], i+1)
 			if err != nil {
 				return result{}, err
 			}
@@ -107,7 +150,7 @@ func prepareFindingContext(ctx context.Context, workspace string, scope prScope,
 				ArtifactID: evidence.ID, SHA256: evidence.SHA256, ByteSize: int64(evidence.Bytes),
 				Ranges: []tools.ArtifactByteRange{{Start: 0, End: int64(evidence.Bytes)}},
 			})
-			batch[candidates[i].ID] = plannedFinding{ArtifactID: evidence.ID, Complete: complete}
+			batch[selected[i].ID] = plannedFinding{ArtifactID: evidence.ID, Complete: complete}
 		}
 		output.Artifacts = append(output.Artifacts, inputs...)
 		plan.Batches[key] = batch

@@ -425,3 +425,282 @@ func TestFindingContextLocationSchema(t *testing.T) {
 		})
 	}
 }
+
+func TestFindingReviewCapsMultiPartCandidatesAboveBatchLimit(t *testing.T) {
+	head, base := strings.Repeat("b", 40), strings.Repeat("a", 40)
+	repo, prNumber := "kjelly/hufu", 91
+	requested := target{Action: operationReview, Repository: repo, Number: prNumber}
+	scope := prScope{
+		Requested: requested, Satisfied: true,
+		URL: fmt.Sprintf("https://github.com/%s/pull/%d", repo, prNumber),
+		HeadSHA: head, BaseSHA: base, EvidenceParts: 5,
+		ReviewModels:     []string{"ollama/primary", "ollama/secondary"},
+		ResponseLanguage: "en",
+	}
+	changes := []changedFile{{Path: "source.go", Status: "modified", Additions: 1, Patch: "@@ -1 +1,2 @@\n+subprocess()\n preserve()"}}
+	fetchID := "1"
+
+	makePayload := func(value any) *struct {
+		Value json.RawMessage `json:"value"`
+	} {
+		raw, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &struct {
+			Value json.RawMessage `json:"value"`
+		}{Value: raw}
+	}
+
+	var analyzeTasks []reviewSource
+	var expectedErrorIDs []string
+	var collectorEvidence []string
+	collectorEvidence = append(collectorEvidence, fetchID)
+	nextID := 2
+	for part := 1; part <= scope.EvidenceParts; part++ {
+		partLabel := evidencePartBinding(part, scope.EvidenceParts)
+		for modelIndex, model := range scope.ReviewModels {
+			taskID := fmt.Sprint(nextID)
+			nextID++
+			collectorEvidence = append(collectorEvidence, taskID)
+			var findings []finding
+			for i := range 30 {
+				severity := "info"
+				if part == 5 {
+					if i < 15 {
+						severity = "error"
+						expectedErrorIDs = append(expectedErrorIDs, fmt.Sprintf("%s/%d", taskID, i))
+					} else {
+						severity = "warning"
+					}
+				}
+				findings = append(findings, finding{
+					Path: "source.go", Line: "1", Side: "new", Severity: severity,
+					Summary: fmt.Sprintf("Part %d %s finding %d", part, severity, i+1),
+					Detail:  "Candidate detail",
+				})
+			}
+			analyzeTasks = append(analyzeTasks, reviewSource{
+				ID: taskID, ContractID: "analyze-pr", VerifiedResult: true,
+				Binding: &struct {
+					SourceArtifactID string            `json:"source_artifact_id"`
+					ItemKey          string            `json:"item_key"`
+					Bindings         map[string]string `json:"bindings"`
+					SourceArtifact   struct {
+						TaskID string `json:"task_id"`
+					} `json:"source_artifact"`
+				}{
+					ItemKey: fmt.Sprintf("%s#%d/part-%d/model-%d", repo, prNumber, part, modelIndex+1),
+					Bindings: map[string]string{
+						"pr_url": scope.URL, "pr_action": operationReview,
+						"review_model": model, "evidence_part": partLabel,
+					},
+					SourceArtifact: struct {
+						TaskID string `json:"task_id"`
+					}{TaskID: fetchID},
+				},
+				Result: &struct {
+					Outputs map[string]json.RawMessage `json:"runtime_outputs"`
+					Payload *struct {
+						Value json.RawMessage `json:"value"`
+					} `json:"structured_payload"`
+				}{Payload: makePayload(map[string]any{"report": model + " report", "findings": findings, "limitations": []string{}})},
+			})
+		}
+	}
+
+	rawScope, _ := json.Marshal(scope)
+	baseView := reviewSourceView{
+		Version: 1,
+		Tasks: append([]reviewSource{
+			{ID: fetchID, ContractID: "fetch-pr", VerifiedOutputs: true, Result: &struct {
+				Outputs map[string]json.RawMessage `json:"runtime_outputs"`
+				Payload *struct {
+					Value json.RawMessage `json:"value"`
+				} `json:"structured_payload"`
+			}{Outputs: map[string]json.RawMessage{"scope": rawScope}}},
+		}, analyzeTasks...),
+	}
+	gotScope, discovery, err := reviewCandidates(baseView, requested)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(discovery.Candidates) != 300 {
+		t.Fatalf("discovery candidates = %d, want 300", len(discovery.Candidates))
+	}
+
+	ctxOut, err := prepareFindingContext(t.Context(), t.TempDir(), gotScope, changes, discovery.Candidates, "ollama/verifier",
+		func(_ context.Context, _ string, args []string) ([]byte, error) {
+			return []byte(`{"path":"source.go","type":"file","encoding":"base64","size":24,"content":"c3VicHJvY2VzcygpCnByZXNlcnZlKCkK"}`), nil
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ctxOut.Outputs["finding_count"]; got != 300 {
+		t.Fatalf("finding_count = %v, want 300", got)
+	}
+	plan := ctxOut.Outputs["finding_plan"].(findingPlan)
+	if plan.OmittedCount != 240 {
+		t.Fatalf("plan.OmittedCount = %d, want 240", plan.OmittedCount)
+	}
+	if len(plan.Batches) != 15 || len(plan.Batches) > 63 {
+		t.Fatalf("verification batches = %d, want 15 (<= 63)", len(plan.Batches))
+	}
+	batchedIDs := map[string]bool{}
+	for _, batch := range plan.Batches {
+		for id := range batch {
+			batchedIDs[id] = true
+		}
+	}
+	if len(batchedIDs) != 60 {
+		t.Fatalf("batched candidates = %d, want 60", len(batchedIDs))
+	}
+	for _, errorID := range expectedErrorIDs {
+		if !batchedIDs[errorID] {
+			t.Fatalf("part-5 error candidate %s was omitted by verification cap", errorID)
+		}
+	}
+
+	buildCompletionView := func(planOverride findingPlan) (reviewSourceView, reviewSource) {
+		rawCount, _ := json.Marshal(300)
+		rawPlan, _ := json.Marshal(planOverride)
+		collectorID := fmt.Sprint(nextID)
+		view := reviewSourceView{Version: 1, Tasks: append([]reviewSource(nil), baseView.Tasks...)}
+		view.Tasks = append(view.Tasks, reviewSource{
+			ID: collectorID, ContractID: "collect-finding-context", VerifiedOutputs: true,
+			EvidenceFrom: collectorEvidence,
+			Result: &struct {
+				Outputs map[string]json.RawMessage `json:"runtime_outputs"`
+				Payload *struct {
+					Value json.RawMessage `json:"value"`
+				} `json:"structured_payload"`
+			}{Outputs: map[string]json.RawMessage{"finding_count": rawCount, "finding_plan": rawPlan}},
+		})
+		finishEvidence := []string{collectorID}
+		for b := 1; b <= len(planOverride.Batches); b++ {
+			key := fmt.Sprintf("finding-batch-%d", b)
+			batch := planOverride.Batches[key]
+			var decisions []findingDecision
+			for id, planned := range batch {
+				decisions = append(decisions, findingDecision{
+					ID: id, Disposition: "actionable",
+					Title:   "Verified defect " + id,
+					Trigger: "Multi-part review reaches candidate budget",
+					Impact:  "Verification completes within max-evidence-sources",
+					Reason:  "Verified against frozen source",
+					Evidence: []string{planned.ArtifactID},
+				})
+			}
+			verifyID := fmt.Sprint(nextID + b)
+			finishEvidence = append(finishEvidence, verifyID)
+			view.Tasks = append(view.Tasks, reviewSource{
+				ID: verifyID, ContractID: "verify-findings", VerifiedResult: true,
+				EvidenceFrom: []string{collectorID},
+				Binding: &struct {
+					SourceArtifactID string            `json:"source_artifact_id"`
+					ItemKey          string            `json:"item_key"`
+					Bindings         map[string]string `json:"bindings"`
+					SourceArtifact   struct {
+						TaskID string `json:"task_id"`
+					} `json:"source_artifact"`
+				}{
+					SourceArtifactID: planOverride.ManifestID, ItemKey: key,
+					Bindings: map[string]string{"verifier_model": "ollama/verifier", "report_language": "en"},
+					SourceArtifact: struct {
+						TaskID string `json:"task_id"`
+					}{TaskID: collectorID},
+				},
+				Result: &struct {
+					Outputs map[string]json.RawMessage `json:"runtime_outputs"`
+					Payload *struct {
+						Value json.RawMessage `json:"value"`
+					} `json:"structured_payload"`
+				}{Payload: makePayload(map[string]any{"decisions": decisions})},
+			})
+		}
+		current := reviewSource{ID: fmt.Sprint(nextID + len(planOverride.Batches) + 1), ContractID: "finish-finding-review", EvidenceFrom: finishEvidence}
+		view.Tasks = append(view.Tasks, current)
+		return view, current
+	}
+
+	view, current := buildCompletionView(plan)
+	if len(current.EvidenceFrom) != 16 {
+		t.Fatalf("finish EvidenceFrom = %d, want 16", len(current.EvidenceFrom))
+	}
+	res, err := completeFindingReview(view, current, gotScope, discovery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	completion := res.Outputs["review_completion"].(map[string]any)
+	report := completion["report"].(string)
+	if completion["passed"] != true || strings.Count(report, "Verification evidence") != 60 ||
+		!strings.Contains(report, "verified 60 of 300 discovery candidates (240 unverified)") {
+		t.Fatalf("capped completion unexpected: passed=%v, findings=%d, report=%s",
+			completion["passed"], strings.Count(report, "Verification evidence"), report)
+	}
+
+	tamperedPlan := plan
+	tamperedPlan.OmittedCount = 0
+	tamperedView, tamperedCurrent := buildCompletionView(tamperedPlan)
+	if _, err := completeFindingReview(tamperedView, tamperedCurrent, gotScope, discovery); err == nil {
+		t.Fatal("completeFindingReview accepted tampered plan.OmittedCount")
+	}
+
+	unselectedPlan := plan
+	unselectedBatches := make(map[string]map[string]plannedFinding, len(plan.Batches))
+	for k, v := range plan.Batches {
+		copied := make(map[string]plannedFinding, len(v))
+		maps.Copy(copied, v)
+		unselectedBatches[k] = copied
+	}
+	for id, planned := range unselectedBatches["finding-batch-1"] {
+		delete(unselectedBatches["finding-batch-1"], id)
+		unselectedBatches["finding-batch-1"]["2/0"] = planned
+		break
+	}
+	unselectedPlan.Batches = unselectedBatches
+	unselectedView, unselectedCurrent := buildCompletionView(unselectedPlan)
+	if _, err := completeFindingReview(unselectedView, unselectedCurrent, gotScope, discovery); err == nil {
+		t.Fatal("completeFindingReview accepted decisions missing a selected candidate")
+	}
+
+	t.Run("worst-case 16-part 2-model report fits runtime output limit", func(t *testing.T) {
+		worstScope := prScope{
+			Requested: target{Action: operationReview}, URL: "https://github.com/owner/repo/pull/91",
+			HeadSHA: head, BaseSHA: base, EvidenceParts: 16,
+		}
+		var worstDiscovery discoveryResults
+		worstDecisions := map[string]findingDecision{}
+		for i := range 960 {
+			id := fmt.Sprintf("task/%d", i)
+			path := "dir/a  b.go"
+			if i < maxContextFiles {
+				path = fmt.Sprintf("%02d", i) + strings.Repeat("<", 1022)
+			}
+			worstDiscovery.Candidates = append(worstDiscovery.Candidates, reviewCandidate{
+				ID: id, Model: strings.Repeat("<", 160),
+				Item: finding{Path: path, Line: "2147483647", Side: "old", Severity: "error", Summary: strings.Repeat("<", 200)},
+			})
+			worstDiscovery.Limitations = append(worstDiscovery.Limitations, fmt.Sprintf("%03d", i)+strings.Repeat("<", 497))
+			if i < maxVerificationCandidates {
+				worstDecisions[id] = findingDecision{
+					ID: id, Disposition: "actionable", Reason: strings.Repeat("<", 700),
+					Title: id + strings.Repeat("<", 190), Trigger: strings.Repeat("<", 500), Impact: strings.Repeat("<", 500),
+					Evidence: []string{"artifact:sha256:" + strings.Repeat("a", 64)},
+				}
+			}
+		}
+		worstReport, err := renderFindingReview(worstScope, worstDiscovery, worstDecisions)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(worstReport, "Additional discovery limitations omitted from report: 900.") ||
+			!strings.Contains(worstReport, "verified 60 of 960 discovery candidates (900 unverified)") {
+			t.Fatalf("worst-case report missing bounded limitation summary: %s", worstReport)
+		}
+		data, err := json.MarshalIndent(map[string]any{"review_completion": map[string]any{"passed": true, "report": worstReport}}, "", "  ")
+		if err != nil || len(data) >= 256<<10 {
+			t.Fatalf("worst-case native outputs are %d bytes (limit %d): %v", len(data), 256<<10, err)
+		}
+	})
+}

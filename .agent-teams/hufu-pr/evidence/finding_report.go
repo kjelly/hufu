@@ -24,6 +24,8 @@ var reviewLabels = map[string]string{
 	"readiness":     "Readiness from observed GitHub signals",
 }
 
+const maxReportLimitations = 60
+
 func effectiveResponseLanguage(scope prScope) string {
 	if scope.ResponseLanguage == "" {
 		return "en"
@@ -32,7 +34,8 @@ func effectiveResponseLanguage(scope prScope) string {
 }
 
 func renderFindingReview(scope prScope, discovery discoveryResults, decisions map[string]findingDecision) (string, error) {
-	if len(decisions) != len(discovery.Candidates) {
+	selected, omitted := selectVerificationCandidates(discovery.Candidates)
+	if len(decisions) != len(selected) {
 		return "", fmt.Errorf("finding decisions do not cover all review candidates")
 	}
 	labels := reviewLabels
@@ -63,7 +66,7 @@ func renderFindingReview(scope prScope, discovery discoveryResults, decisions ma
 				fmt.Fprintf(&report, "\n## %s\n\n%s\n", reportInline(heading, 220), strings.TrimSpace(part.Report))
 			}
 		}
-		rows, err := groupedReviewFindings(discovery.Candidates, decisions)
+		rows, err := groupedReviewFindings(selected, decisions)
 		if err != nil {
 			return "", err
 		}
@@ -94,24 +97,72 @@ func renderFindingReview(scope prScope, discovery discoveryResults, decisions ma
 	default:
 		fmt.Fprintf(&report, "\n%s\n", discovery.Report)
 	}
-	limits, err := reviewLimitations(scope, discovery)
+	limits, err := boundedReportLimitations(scope, discovery, len(selected), omitted)
 	if err != nil {
 		return "", err
 	}
 	if len(limits) > 0 {
 		fmt.Fprintf(&report, "\n## %s\n\n", reportInline(labels["limitations"], 220))
-		seen := map[string]bool{}
 		for _, limitation := range limits {
-			if !seen[limitation] {
-				seen[limitation] = true
-				fmt.Fprintf(&report, "- %s\n", reportInline(limitation, 440))
-			}
+			fmt.Fprintf(&report, "- %s\n", reportInline(limitation, 440))
 		}
 	}
 	return report.String(), nil
 }
 
+func boundedReportLimitations(scope prScope, discovery discoveryResults, verifiedCount, omittedCount int) ([]string, error) {
+	required, err := scopeReviewLimitations(scope, discovery)
+	if err != nil {
+		return nil, err
+	}
+	if omittedCount > 0 {
+		required = append(required, fmt.Sprintf(
+			"Finding verification budget cap reached: verified %d of %d discovery candidates (%d unverified).",
+			verifiedCount, verifiedCount+omittedCount, omittedCount,
+		))
+	}
+	seen := make(map[string]bool, len(required)+maxReportLimitations)
+	var limits []string
+	for _, item := range required {
+		if !seen[item] {
+			seen[item] = true
+			limits = append(limits, item)
+		}
+	}
+	if scope.Requested.Action != operationReadiness {
+		kept := 0
+		omittedLimits := 0
+		for _, item := range discovery.Limitations {
+			if seen[item] {
+				continue
+			}
+			seen[item] = true
+			if kept < maxReportLimitations {
+				limits = append(limits, item)
+				kept++
+			} else {
+				omittedLimits++
+			}
+		}
+		if omittedLimits > 0 {
+			limits = append(limits, fmt.Sprintf("Additional discovery limitations omitted from report: %d.", omittedLimits))
+		}
+	}
+	return limits, nil
+}
+
 func reviewLimitations(scope prScope, discovery discoveryResults) ([]string, error) {
+	limits, err := scopeReviewLimitations(scope, discovery)
+	if err != nil {
+		return nil, err
+	}
+	if scope.Requested.Action != operationReadiness {
+		limits = append(limits, discovery.Limitations...)
+	}
+	return limits, nil
+}
+
+func scopeReviewLimitations(scope prScope, discovery discoveryResults) ([]string, error) {
 	var limits []string
 	if effectiveResponseLanguage(scope) == "en" {
 		limits = append(limits, scope.Gaps...)
@@ -129,9 +180,6 @@ func reviewLimitations(scope prScope, discovery discoveryResults) ([]string, err
 			}
 			limits = append(limits, label)
 		}
-	}
-	if scope.Requested.Action != operationReadiness {
-		limits = append(limits, discovery.Limitations...)
 	}
 	return limits, nil
 }
