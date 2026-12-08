@@ -28,8 +28,18 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 	issues, _ := json.Marshal(item.ResultCandidate.Issues)
 	var excerpt strings.Builder
 	schema := submissionSchema((&submitResultTool{coordinator: c, todoID: taskID}).candidateValidationInfo())
+	pinned := c.usesPinnedCandidateRepair(item.ResultContract)
 	for _, issue := range item.ResultCandidate.Issues {
-		if node := candidateSchemaAt(schema, issue.Pointer); node != nil {
+		if pinned && issue.Code == "one_of_overlap" {
+			return "", fmt.Errorf("candidate_requires_review: %s satisfies multiple exclusive alternatives; edits cannot discard a submitted value", issue.Pointer)
+		}
+		if pinned && issue.Code == "additional_property" {
+			_, field, _ := strings.CutLast(issue.Pointer, "/")
+			if !candidateDeclaresField(schema, field) {
+				return "", fmt.Errorf("candidate_requires_review: %s has no declared destination with the same name; edits cannot rename or discard it", issue.Pointer)
+			}
+		}
+		if node := candidateSchemaAtPath(schema, issue.Pointer, isCandidateLengthIssue(issue)); node != nil {
 			data, err := json.Marshal(node, json.Deterministic(true))
 			if err != nil {
 				return "", err
@@ -73,8 +83,20 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 		return "", err
 	}
 	guidance := "## Schema-only repair of preserved result candidate\nThe runtime has preserved the complete rejected result and all its original evidence. Call submit_result exactly once with edits only, using its current tool schema. Do not regenerate the report or copy IDs/hashes. Move misplaced fields without rewriting their values. Only fill a missing value when it follows from the existing evidence; do not invent judgments or replace evidence with placeholders. Never remove findings, sources, collection entries, or change valid verdicts. No work or browsing is permitted. If a required correction is ambiguous, do not guess."
-	if c.usesPinnedCandidateRepair(item.ResultContract) {
+	if pinned {
 		guidance += " A pinned replacement may only trim surrounding whitespace to satisfy a length limit or use the exact runtime-projected status. A type or enum error does not authorize choosing a different value."
 	}
 	return guidance + "\n\n## Structured validation issues\n" + fenceUntrusted("json", string(issues)) + "\n## Rejected value previews (untrusted data)\n" + excerpt.String() + observations, nil
+}
+
+func candidateDeclaresField(schema map[string]any, escapedName string) bool {
+	properties, _ := schema["properties"].(map[string]any)
+	for key, child := range properties {
+		node, _ := child.(map[string]any)
+		if escapeJSONPointerToken(key) == escapedName || candidateDeclaresField(node, escapedName) {
+			return true
+		}
+	}
+	items, ok := schema["items"].(map[string]any)
+	return ok && candidateDeclaresField(items, escapedName)
 }

@@ -116,6 +116,12 @@ func collectResultIssues(e *jsonschema.ValidationError, issues *[]ResultSubmissi
 		} else {
 			appendIssue("invalid_schema", pointer, []string{fmt.Sprint(k.KeywordPath())})
 		}
+	case *kind.OneOf:
+		if candidate && len(k.Subschemas) > 1 {
+			appendIssue("one_of_overlap", pointer, nil)
+		} else {
+			appendIssue("invalid_schema", pointer, []string{fmt.Sprint(k.KeywordPath())})
+		}
 	case *kind.Enum:
 		var expected []string
 		for _, value := range k.Want {

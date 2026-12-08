@@ -48,8 +48,9 @@ report the gap without opening files from the local checkout.
   If a conclusion depends on code outside the patch, request up to two
   `context` locations for specific callers, guards, contracts, or tests.
   Each location takes a repository-relative `path`, a `side` of `new` or
-  `old`, and either a known `line` or a unique exact source fragment in
-  `match`. Include a base reference when needed to decide if behavior changed.
+  `old`, and exactly one locator. Use a known `line` or a unique exact source
+  fragment in `match`. For example, `{"path":"internal/example.go","side":"new","line":42}`
+  uses a line locator. Include a base reference when needed to decide if behavior changed.
   For a split review, assess the assigned part only and identify its coverage
   in the report. Use the `@@` hunk headers for line numbering. `Fragment of`
   gives the original hunk range and context, and adjacent changes may be in a
@@ -65,6 +66,22 @@ After the last artifact read, call `submit_result` with `status`, `summary`,
 and `structured_payload`. The accepted call completes the assignment. Supply
 `report`, `findings`, and `limitations` in the payload. Hufu binds the PR scope
 and records the actual files read.
+
+Use this argument shape for an English review with complete evidence and zero
+findings.
+
+```json
+{
+  "status": "success",
+  "summary": "Reviewed the assigned PR evidence.",
+  "structured_payload": {
+    "report": "Reviewed the assigned patch and found no actionable issues.",
+    "findings": [],
+    "limitations": []
+  }
+}
+```
+
 Set `structured_payload.report` to the answer supported by the supplied
 evidence. For a review, keep `report` to a brief statement of coverage and
 verdict. Put each distinct defect and its evidence in `findings` once. For
@@ -97,7 +114,8 @@ For a response language other than `en`, translate each receipt-bound evidence
 gap into `structured_payload.gap_labels`, keyed by its `kind` from
 `scope.evidence_gap_facts`. The English descriptions are in the corresponding
 positions of `scope.evidence_gaps`. Describe the gap and the meaning of the
-counts in the order given. The runtime prints those counts separately.
+counts in the order given. Keep each translated value within 180 characters.
+The runtime prints the counts separately.
 Use `success` for a completed report with empty limitations and
 `completed_with_gaps` when limitations are present. Use `blocked` if the
 evidence cannot be opened.

@@ -243,7 +243,7 @@ func correctResultCandidateValue(document map[string]any, edit resultCandidateEd
 				return nil
 			}
 			if issue.Pointer == edit.Path && issue.Code == "max_length" {
-				return trimResultCandidateString(document, edit, issue, candidateSchemaAt(schema, edit.Path))
+				return trimResultCandidateString(document, edit, issue, candidateSchemaAtPath(schema, edit.Path, true))
 			}
 		}
 	}
@@ -327,7 +327,11 @@ func candidateMoveSourceAllowed(pointer string, issues []ResultSubmissionIssue) 
 		return false
 	}
 	for _, issue := range issues {
-		if issue.Code != "missing_property" && issue.Code != "max_length" && issue.Code != "projected_status" && (issue.Pointer == pointer || strings.HasPrefix(issue.Pointer, pointer+"/")) {
+		switch issue.Code {
+		case "missing_property", "max_length", "projected_status", "one_of_overlap":
+			continue
+		}
+		if issue.Pointer == pointer || strings.HasPrefix(issue.Pointer, pointer+"/") {
 			return true
 		}
 	}
@@ -389,6 +393,10 @@ func candidateMoveParent(document map[string]any, pointer string, issues []Resul
 }
 
 func candidateSchemaAt(schema map[string]any, pointer string) map[string]any {
+	return candidateSchemaAtPath(schema, pointer, false)
+}
+
+func candidateSchemaAtPath(schema map[string]any, pointer string, allowAdditional bool) map[string]any {
 	node := schema
 	for _, token := range fixedCollectionPointerTokens(pointer) {
 		if node["type"] == "array" {
@@ -399,7 +407,13 @@ func candidateSchemaAt(schema map[string]any, pointer string) map[string]any {
 			node, _ = node["items"].(map[string]any)
 		} else {
 			properties, _ := node["properties"].(map[string]any)
-			node, _ = properties[token].(map[string]any)
+			if property, declared := properties[token]; declared {
+				node, _ = property.(map[string]any)
+			} else if allowAdditional {
+				node, _ = node["additionalProperties"].(map[string]any)
+			} else {
+				return nil
+			}
 		}
 		if node == nil {
 			return nil

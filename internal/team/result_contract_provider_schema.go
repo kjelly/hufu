@@ -99,10 +99,10 @@ func projectResultSchema(root map[string]any, guidance bool) map[string]any {
 				}
 				result[key] = shape
 			case "additionalProperties":
-				// Removing patternProperties while retaining a closed object
-				// would reject otherwise valid keys. Leave that object open.
-				if _, ok := value.(bool); ok && schema["patternProperties"] == nil {
-					result[key] = value
+				if shape := projectAdditionalResultProperties(schema, guidance, func(child map[string]any) map[string]any {
+					return project(child, depth+1, visiting)
+				}); shape != nil {
+					result[key] = shape
 				}
 			case "type":
 				if name, ok := value.(string); ok && dynamicSchemaTypes[name] {
@@ -129,6 +129,24 @@ func projectResultSchema(root map[string]any, guidance bool) map[string]any {
 		return nil
 	}
 	return projected
+}
+
+func projectAdditionalResultProperties(schema map[string]any, guidance bool, project func(map[string]any) map[string]any) any {
+	// Leave the projected object open when it omits patternProperties.
+	if schema["patternProperties"] != nil {
+		return nil
+	}
+	switch value := schema["additionalProperties"].(type) {
+	case bool:
+		return value
+	case map[string]any:
+		if guidance {
+			if shape := project(value); shape != nil {
+				return shape
+			}
+		}
+	}
+	return nil
 }
 
 func appendVisibleLogicalGuidance(schema, result map[string]any, depth int, nodes *int) {

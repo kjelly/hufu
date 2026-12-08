@@ -132,6 +132,81 @@ func TestResultCandidateLengthRepairPreservesFinding(t *testing.T) {
 	}
 }
 
+func TestPinnedCandidateDiagnosesUnsupportedEdits(t *testing.T) {
+	t.Parallel()
+	schema := strings.Replace(candidateTestSchema, `"limitations":`, `
+		"location":{"type":"object","additionalProperties":false,
+			"properties":{"line":{"type":"number"},"match":{"type":"string"}},
+			"oneOf":[{"required":["line"]},{"required":["match"]}]},
+		"labels":{"type":"object","additionalProperties":{"type":"string","maxLength":5}},
+		"limitations":`, 1)
+	tests := []struct {
+		name, fields, pointer, code, review, edit string
+	}{
+		{
+			name: "overlapping exclusive alternatives", fields: `"location":{"line":42,"match":"keep"},`,
+			pointer: "/structured_payload/location", code: "one_of_overlap", review: "multiple exclusive alternatives",
+		},
+		{
+			name: "undeclared field has no move destination", fields: `"unknown":"keep",`,
+			pointer: "/structured_payload/unknown", code: "additional_property", review: "no declared destination",
+		},
+		{
+			name: "map value requires rewriting", fields: `"labels":{"gap/name":"abc界界界"},`,
+			pointer: "/structured_payload/labels/gap~1name", code: "max_length", review: "cannot be shortened",
+		},
+		{
+			name: "map value permits lossless trimming", fields: `"labels":{"gap/name":" abc界界 "},"location":{"line":42},`,
+			pointer: "/structured_payload/labels/gap~1name", code: "max_length", edit: `"abc界界"`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			c, item, ctx, journal := resultCandidateFixtureWithSchema(t, schema)
+			raw := `{"status":"success","summary":"audit","structured_payload":{` + tt.fields +
+				`"summary":"review","findings":[{"claim":"keep this finding","verdict":"supported"}]}}`
+			candidate := rejectCandidate(t, c, item, ctx, raw)
+			if len(candidate.Issues) != 1 || candidate.Issues[0].Code != tt.code || candidate.Issues[0].Pointer != tt.pointer {
+				t.Fatalf("candidate issues = %+v", candidate.Issues)
+			}
+			_, err := c.resultCandidateRepairPrompt(context.WithValue(ctx, todoIDKey{}, item.ID), "repair")
+			if tt.review != "" {
+				if err == nil || !strings.Contains(err.Error(), "candidate_requires_review: "+tt.pointer) || !strings.Contains(err.Error(), tt.review) {
+					t.Fatalf("review diagnostic = %v", err)
+				}
+				replayed := ReduceToTodoList(journal.events)
+				if len(replayed) != 1 || replayed[0].ResultCandidate == nil || replayed[0].ResultCandidate.SHA256 != candidate.SHA256 || replayed[0].TypedResult != nil {
+					t.Fatal("review-required candidate was changed or admitted")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			tool := &submitResultTool{coordinator: c, todoID: item.ID, candidate: candidate}
+			patch := `{"edits":[{"operation":"replace","path":"` + tt.pointer + `","value":` + tt.edit + `}]}`
+			response, err := tool.Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: patch})
+			if err != nil || response.IsError {
+				t.Fatalf("safe map trim failed: %s %v", response.Content, err)
+			}
+			replayed := ReduceToTodoList(journal.events)
+			if len(replayed) != 1 || replayed[0].ResultCandidate == nil || !replayed[0].ResultCandidate.Prepared ||
+				replayed[0].ResultCandidate.ParentSHA256 != candidate.SHA256 {
+				t.Fatal("safe map trim did not preserve a replayable candidate")
+			}
+			result := c.GetTaskResult(item.ID)
+			if result == nil || result.StructuredPayload == nil {
+				t.Fatal("safe map trim did not admit a result")
+			}
+			payload := string(result.StructuredPayload.Value)
+			if !strings.Contains(payload, tt.edit) || !strings.Contains(payload, "keep this finding") {
+				t.Fatalf("safe map trim changed the accepted findings or label: %s", payload)
+			}
+		})
+	}
+}
+
 func TestResultCandidateRejectsClaimErasure(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
