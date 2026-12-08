@@ -396,6 +396,9 @@ func TestReadSessionReusesSnapshotAndPromotesOnWrite(t *testing.T) {
 			t.Fatalf("cached snapshot document = %q, %v, %v", body, ok, err)
 		}
 	}
+	if diag, err := secondReader.Diagnose(t.Context()); err != nil || diag.Documents != 1 {
+		t.Fatalf("Diagnose on cached ReadSession store = %+v, %v", diag, err)
+	}
 	if err := secondReader.Close(); err != nil {
 		t.Fatal(err)
 	}

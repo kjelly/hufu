@@ -71,7 +71,7 @@ func (c *Coordinator) historicalRequestLineage(ctx context.Context) ([]RunEvent,
 		return nil, ErrHistoricalResultGrantDrift
 	}
 	if store == nil {
-		store, err = OpenEventStoreReadOnly(scope.Workspace)
+		store, err = openEventStoreRead(ctx, scope.Workspace)
 		if err != nil {
 			return nil, err
 		}

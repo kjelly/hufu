@@ -74,9 +74,10 @@ type Store struct {
 // snapshot across multiple OpenRead calls until an in-process write opens the
 // store or the session closes.
 type sharedSnapshot struct {
-	db      *sql.DB
-	cleanup func() error
-	refs    int
+	db           *sql.DB
+	cleanup      func() error
+	snapshotPath string
+	refs         int
 }
 
 type readSessionState struct {
@@ -420,7 +421,7 @@ func OpenRead(ctx context.Context, workspace string) (*Store, error) {
 			snap := state.snapshot
 			snap.refs++
 			sharedMu.Unlock()
-			return &Store{db: snap.db, path: path, readOnly: true, sharedSnap: snap}, nil
+			return &Store{db: snap.db, path: path, readOnly: true, sharedSnap: snap, snapshotPath: snap.snapshotPath}, nil
 		}
 		if state == nil {
 			sharedMu.Unlock()
@@ -445,8 +446,12 @@ func OpenRead(ctx context.Context, workspace string) (*Store, error) {
 			if state.inflight == done {
 				state.inflight = nil
 			}
+			promoted := errors.Is(err, errSnapshotChanged) && currentHandleLocked(path) != nil
 			sharedMu.Unlock()
 			close(done)
+			if promoted {
+				continue
+			}
 			return nil, err
 		}
 
@@ -462,11 +467,11 @@ func OpenRead(ctx context.Context, workspace string) (*Store, error) {
 			return &Store{db: handle.db, path: path, readOnly: true, shared: handle}, nil
 		}
 		if current := readSessions[path]; current == state && state.snapshot == nil {
-			snap := &sharedSnapshot{db: store.db, cleanup: store.cleanup, refs: 2}
+			snap := &sharedSnapshot{db: store.db, cleanup: store.cleanup, snapshotPath: store.snapshotPath, refs: 2}
 			state.snapshot = snap
 			sharedMu.Unlock()
 			close(done)
-			return &Store{db: snap.db, path: path, readOnly: true, sharedSnap: snap, snapshotPath: store.snapshotPath}, nil
+			return &Store{db: snap.db, path: path, readOnly: true, sharedSnap: snap, snapshotPath: snap.snapshotPath}, nil
 		}
 		if current := readSessions[path]; current == state && state.snapshot != nil {
 			snap := state.snapshot
@@ -474,7 +479,7 @@ func OpenRead(ctx context.Context, workspace string) (*Store, error) {
 			sharedMu.Unlock()
 			close(done)
 			_ = store.Close()
-			return &Store{db: snap.db, path: path, readOnly: true, sharedSnap: snap}, nil
+			return &Store{db: snap.db, path: path, readOnly: true, sharedSnap: snap, snapshotPath: snap.snapshotPath}, nil
 		}
 		sharedMu.Unlock()
 		close(done)

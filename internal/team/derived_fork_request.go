@@ -31,7 +31,7 @@ func ReadDerivedForkState(ctx context.Context, workspace string) (*DerivedForkRe
 	if !derived {
 		return nil, nil
 	}
-	store, err := OpenEventStoreReadOnly(workspace)
+	store, err := openEventStoreRead(ctx, workspace)
 	if err != nil {
 		return nil, err
 	}
@@ -99,7 +99,7 @@ func (c *Coordinator) derivedForkRequestLineage(ctx context.Context) ([]RunEvent
 	store := c.EventStore()
 	if store == nil {
 		var err error
-		store, err = OpenEventStoreReadOnly(c.session.Workspace)
+		store, err = openEventStoreRead(ctx, c.session.Workspace)
 		if err != nil {
 			return nil, err
 		}

@@ -302,3 +302,26 @@ func TestInspectExecutionCompatibilitySnapshotReuse(t *testing.T) {
 		t.Fatalf("post-write InspectExecutionCompatibility missed in-process session write: %#v", updated)
 	}
 }
+
+func TestInspectExecutionCompatibilityNormalizesEmptyBranchTree(t *testing.T) {
+	t.Parallel()
+	workspace := t.TempDir()
+	store, err := runtimestore.Open(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB().ExecContext(t.Context(), `INSERT INTO session_tree_head(id, active_branch) VALUES (1, 'main')`); err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	report, err := InspectExecutionCompatibility(t.Context(), workspace, "")
+	if err != nil {
+		t.Fatalf("InspectExecutionCompatibility on empty-branch session tree failed: %v", err)
+	}
+	if report.Scope != "all" {
+		t.Fatalf("report scope = %q, want all", report.Scope)
+	}
+}

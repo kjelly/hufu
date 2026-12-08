@@ -62,6 +62,7 @@ func InspectExecutionCompatibility(ctx context.Context, workspace, branch string
 	if err != nil {
 		return nil, fmt.Errorf("inspect execution compatibility session tree: %w", err)
 	}
+	tree = normalizeLoadedSessionTree(tree)
 	branchIDs, scope, err := compatibilityBranches(tree, branch)
 	if err != nil {
 		return nil, err

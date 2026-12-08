@@ -231,10 +231,24 @@ func (es *EventStore) servesWorkspace(workspace string) bool {
 // returns an error wrapping os.ErrNotExist. Mutation methods on the returned
 // store fail closed.
 func OpenEventStoreReadOnly(workspace string) (*EventStore, error) {
+	return openEventStoreReadMode(context.Background(), workspace, runtimestore.OpenReadOnly)
+}
+
+// openEventStoreRead reuses an active ReadSession or in-process writable handle
+// when available, avoiding extra full-file snapshots during startup admission
+// while keeping the returned EventStore read-only.
+func openEventStoreRead(ctx context.Context, workspace string) (*EventStore, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return openEventStoreReadMode(ctx, workspace, runtimestore.OpenRead)
+}
+
+func openEventStoreReadMode(ctx context.Context, workspace string, open func(context.Context, string) (*runtimestore.Store, error)) (*EventStore, error) {
 	if strings.TrimSpace(workspace) == "" {
 		return nil, fmt.Errorf("open read-only event store: empty workspace")
 	}
-	store, err := runtimestore.OpenReadOnly(context.Background(), workspace)
+	store, err := open(ctx, workspace)
 	if err != nil {
 		return nil, fmt.Errorf("open read-only event store: %w", err)
 	}

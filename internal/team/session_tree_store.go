@@ -64,6 +64,15 @@ func LoadSessionTreeContext(ctx context.Context, workspace string) (*SessionTree
 	if !exists {
 		return NewSessionTree(), nil
 	}
+	return normalizeLoadedSessionTree(st), nil
+}
+
+// normalizeLoadedSessionTree ensures a stored session tree has at least a
+// "main" branch and a valid ActiveBranch pointing into Branches.
+func normalizeLoadedSessionTree(st *SessionTree) *SessionTree {
+	if st == nil {
+		return NewSessionTree()
+	}
 	if len(st.Branches) == 0 {
 		st.Branches["main"] = &SessionBranch{
 			ID:        "main",
@@ -81,8 +90,7 @@ func LoadSessionTreeContext(ctx context.Context, workspace string) (*SessionTree
 			}
 		}
 	}
-
-	return st, nil
+	return st
 }
 
 // SaveSessionTree writes the session tree to workspace's runtime.sqlite in

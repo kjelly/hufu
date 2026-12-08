@@ -540,12 +540,14 @@ func TestLoadTeamsForSegmentsSnapshotsAtMostOnceAndSeesWrites(t *testing.T) {
 	}))
 	defer server.Close()
 
-	for _, newSession := range []bool{false, true} {
-		name := "resume"
-		if newSession {
-			name = "new_session"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		newSession bool
+	}{
+		{name: "resume"},
+		{name: "new_session", newSession: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			t.Setenv("TMPDIR", t.TempDir())
 			originalOpts := opts
@@ -565,14 +567,15 @@ func TestLoadTeamsForSegmentsSnapshotsAtMostOnceAndSeesWrites(t *testing.T) {
 			}
 
 			workspace := t.TempDir()
+			canonicalWorkspace := canonicalRuntimePath(workspace)
 			store, err := team.NewEventStore(workspace, "prior-run", "prior-session")
 			if err != nil {
 				t.Fatal(err)
 			}
 			if err := store.Append(team.RunEvent{
-				Type:   string(team.EventRunStarted),
-				RunID:  "prior-run",
-				Actor:  "coordinator",
+				Type:    string(team.EventRunStarted),
+				RunID:   "prior-run",
+				Actor:   "coordinator",
 				Payload: []byte(`{"prompt":"prior"}`),
 			}); err != nil {
 				t.Fatal(err)
@@ -605,11 +608,11 @@ func TestLoadTeamsForSegmentsSnapshotsAtMostOnceAndSeesWrites(t *testing.T) {
 				providerURL:   server.URL + "/v1",
 				workspace:     workspace,
 				workspaceMode: "exact",
-				newSession:    newSession,
+				newSession:    tc.newSession,
 				canonicalRun:  true,
 			}
 
-			baseSnapshots := runtimestore.SnapshotCount(workspace)
+			baseSnapshots := runtimestore.SnapshotCount(canonicalWorkspace)
 			warnings := newExecutionCompatibilityWarningState(workspace)
 			loadedTeams, _, err := loadTeamsForSegments(
 				t.Context(),
@@ -623,15 +626,18 @@ func TestLoadTeamsForSegmentsSnapshotsAtMostOnceAndSeesWrites(t *testing.T) {
 			if err != nil {
 				t.Fatalf("loadTeamsForSegments failed: %v", err)
 			}
-			tc := loadedTeams["fixture-team"]
-			if tc == nil || tc.coordinator == nil {
+			tcLoaded := loadedTeams["fixture-team"]
+			if tcLoaded == nil || tcLoaded.coordinator == nil {
 				t.Fatalf("missing loaded team context: %#v", loadedTeams)
+			}
+			if tcLoaded.session.Workspace != canonicalWorkspace {
+				t.Fatalf("session.Workspace = %q, want canonical %q", tcLoaded.session.Workspace, canonicalWorkspace)
 			}
 			if closeErr := closeTeamContexts(loadedTeams); closeErr != nil {
 				t.Fatalf("closeTeamContexts failed: %v", closeErr)
 			}
 
-			if got := runtimestore.SnapshotCount(workspace) - baseSnapshots; got > 1 {
+			if got := runtimestore.SnapshotCount(canonicalWorkspace) - baseSnapshots; got > 1 {
 				t.Fatalf("loadTeamsForSegments took %d snapshots, want <= 1", got)
 			}
 
@@ -639,10 +645,10 @@ func TestLoadTeamsForSegmentsSnapshotsAtMostOnceAndSeesWrites(t *testing.T) {
 			if reloaded == nil {
 				t.Fatal("reloaded session is nil")
 			}
-			if newSession && (len(reloaded.Tasks) != 0 || len(reloaded.Entries) != 0) {
+			if tc.newSession && (len(reloaded.Tasks) != 0 || len(reloaded.Entries) != 0) {
 				t.Fatalf("newSession retained prior checkpoint state: tasks=%d entries=%d", len(reloaded.Tasks), len(reloaded.Entries))
 			}
-			if !newSession && (len(reloaded.Tasks) != 1 || reloaded.Tasks[0].ID != "prior-task" || len(reloaded.Entries) != 1) {
+			if !tc.newSession && (len(reloaded.Tasks) != 1 || reloaded.Tasks[0].ID != "prior-task" || len(reloaded.Entries) != 1) {
 				t.Fatalf("resume lost prior checkpoint state: tasks=%+v entries=%+v", reloaded.Tasks, reloaded.Entries)
 			}
 
@@ -655,4 +661,65 @@ func TestLoadTeamsForSegmentsSnapshotsAtMostOnceAndSeesWrites(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("derived_branch", func(t *testing.T) {
+		f := derivedCLIFixture(t)
+		t.Setenv("TMPDIR", t.TempDir())
+		if _, err := runCLI(t, "session", "fork", "main", "--new-task", "--name", "investigation", "--workspace", f.control, "--json"); err != nil {
+			t.Fatal(err)
+		}
+		teamSearch := filepath.Join(f.subject, ".agent-teams")
+		teamDir := filepath.Join(teamSearch, "dev")
+		if err := os.MkdirAll(teamDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		teamYAML := "name: dev\nworker-model: ollama/fixture-model\ncoordinator-model: ollama/fixture-model\nworkflow:\n  phases: [prepare, verify]\npolicies:\n  allow_phase_skip: true\ndelegation:\n  bind-task-goal-contracts: true\ntasks:\n  - id: prepare\n    agent: worker\n    phase: prepare\n    side_effect: none\n    execution:\n      requires_result: true\n  - id: verify\n    agent: worker\n    phase: verify\n    side_effect: none\n    execution:\n      requires_result: true\n"
+		if err := os.WriteFile(filepath.Join(teamDir, "team.yaml"), []byte(teamYAML), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(teamDir, "worker.md"), []byte("---\nname: worker\nrole: worker\n---\nHandle work.\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(f.subject)
+		registry := team.NewTeamRegistry([]string{teamSearch})
+		if err := registry.Discover(); err != nil {
+			t.Fatal(err)
+		}
+
+		segments := []team.PromptSegment{{Type: team.SegmentSwitchTeam, Name: "dev", Content: "fresh derived task"}}
+		opts = runOptions{
+			providerURL:   server.URL + "/v1",
+			agentTeamName: "dev",
+			intent:        "execute",
+			canonicalRun:  true,
+		}
+		loadCtx := derivedRunContext(t.Context(), segments, registry)
+		canonicalWorkspace := canonicalRuntimePath(f.control)
+		baseSnapshots := runtimestore.SnapshotCount(canonicalWorkspace)
+		warnings := newExecutionCompatibilityWarningState("")
+		loadedTeams, _, err := loadTeamsForSegments(loadCtx, segments, registry, nil, nil, nil, warnings)
+		if err != nil {
+			t.Fatalf("derived branch loadTeamsForSegments failed: %v", err)
+		}
+		tcLoaded := loadedTeams["dev"]
+		if tcLoaded == nil || tcLoaded.coordinator == nil {
+			t.Fatalf("missing derived team context: %#v", loadedTeams)
+		}
+		if tcLoaded.session.Workspace != canonicalWorkspace {
+			t.Fatalf("session.Workspace = %q, want canonical %q", tcLoaded.session.Workspace, canonicalWorkspace)
+		}
+		if closeErr := closeTeamContexts(loadedTeams); closeErr != nil {
+			t.Fatalf("closeTeamContexts failed: %v", closeErr)
+		}
+		if got := runtimestore.SnapshotCount(canonicalWorkspace) - baseSnapshots; got > 1 {
+			t.Fatalf("derived branch loadTeamsForSegments took %d snapshots, want <= 1", got)
+		}
+		entries, err := os.ReadDir(os.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("derived branch load leaked snapshot temp entries: %v", entries)
+		}
+	})
 }

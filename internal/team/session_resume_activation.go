@@ -39,7 +39,7 @@ func ActivateResumePlan(ctx context.Context, workspace string, source *ResumeSou
 	if err != nil {
 		return err
 	}
-	events, err := OpenEventStoreReadOnly(workspace)
+	events, err := openEventStoreRead(ctx, workspace)
 	if err != nil {
 		return err
 	}
