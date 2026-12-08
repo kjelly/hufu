@@ -295,9 +295,8 @@ func trimResultCandidateString(document map[string]any, edit resultCandidateEdit
 	if err != nil || !ok || schema["maxLength"] == nil || len(issue.Expected) != 1 {
 		return fmt.Errorf("length repair requires a bounded string at the rejected field")
 	}
-	trimmed := strings.TrimSpace(text)
-	limit, err := strconv.Atoi(issue.Expected[0])
-	if err != nil || trimmed == text || utf8.RuneCountInString(trimmed) > limit {
+	trimmed, ok := trimmedLengthRepair(text, issue)
+	if !ok {
 		return fmt.Errorf("length repair cannot fit the original content by trimming surrounding whitespace")
 	}
 	value, err := decodeResultContractJSON(edit.Value)
@@ -305,6 +304,22 @@ func trimResultCandidateString(document map[string]any, edit resultCandidateEdit
 		return fmt.Errorf("length repair must preserve the original text except for surrounding whitespace")
 	}
 	return replaceJSONPointer(document, fixedCollectionPointerTokens(edit.Path), trimmed)
+}
+
+// trimmedLengthRepair returns the only length correction a candidate edit can
+// make: the original text without surrounding whitespace, when that fits the
+// rejected limit. Content is never shortened, so any other overlength value
+// needs review rather than a model turn.
+func trimmedLengthRepair(text string, issue ResultSubmissionIssue) (string, bool) {
+	if issue.Code != "max_length" || len(issue.Expected) != 1 {
+		return "", false
+	}
+	limit, err := strconv.Atoi(issue.Expected[0])
+	trimmed := strings.TrimSpace(text)
+	if err != nil || trimmed == text || utf8.RuneCountInString(trimmed) > limit {
+		return "", false
+	}
+	return trimmed, true
 }
 
 func candidateMoveSourceAllowed(pointer string, issues []ResultSubmissionIssue) bool {

@@ -3,6 +3,7 @@ package team
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/kjelly/hufu/internal/utils"
@@ -378,6 +379,28 @@ var failureEventFieldNames = []string{
 	"diagnosis", "exit_code", "stdout", "stderr", "fingerprint", "hint", "summary", "next_action", "failed_step_id", "receipt_id", "failure_type",
 }
 
+// failureEventOptionalFieldNames are omitted from the nested failure_event
+// object when empty. failureEventPayloadMap also writes them at the top level
+// of the same payload, where an empty value is explicit.
+var failureEventOptionalFieldNames = []string{"diagnosis", "next_action", "failed_step_id", "receipt_id", "failure_type"}
+
+// withFlattenedOptionalFailureFields restores the explicit empty values that
+// the nested object cannot carry. Without them, a later event that cleared a
+// failed step or failure type would leave the earlier value in the replayed
+// projection, while the live checkpoint holds the cleared value.
+func withFlattenedOptionalFailureFields(nested, top map[string]json.RawMessage) map[string]json.RawMessage {
+	fields := maps.Clone(nested)
+	for _, name := range failureEventOptionalFieldNames {
+		if _, nestedValue := nested[name]; nestedValue {
+			continue
+		}
+		if raw, explicit := top[name]; explicit {
+			fields[name] = raw
+		}
+	}
+	return fields
+}
+
 // mergeFailureEventJSON applies only fields present in the event payload.
 // This is important for schema evolution: an omitted field is not an explicit
 // empty value and must not erase evidence restored from an earlier event.
@@ -394,7 +417,7 @@ func mergeFailureEventJSON(existing *FailureEventPayload, payload json.RawMessag
 	if nested, ok := top["failure_event"]; ok && string(nested) != "null" && string(nested) != "{}" {
 		var decoded map[string]json.RawMessage
 		if err := json.Unmarshal(nested, &decoded); err == nil && len(decoded) > 0 {
-			fields = decoded
+			fields = withFlattenedOptionalFailureFields(decoded, top)
 			hasExplicitFailure = true
 		}
 	}

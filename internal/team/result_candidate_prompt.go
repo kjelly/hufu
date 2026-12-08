@@ -48,6 +48,15 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 		if err != nil {
 			continue
 		}
+		if issue.Code == "max_length" {
+			// A trim is the only permitted length edit. When it cannot fit,
+			// stop for review instead of asking a model for an impossible edit.
+			if text, ok := v.(string); !ok {
+				return "", fmt.Errorf("candidate_requires_review: %s has a length limit but is not a string", issue.Pointer)
+			} else if _, ok := trimmedLengthRepair(text, issue); !ok {
+				return "", fmt.Errorf("candidate_requires_review: %s still exceeds its length limit after trimming surrounding whitespace; the original claim cannot be shortened without review", issue.Pointer)
+			}
+		}
 		data, err := json.Marshal(v, json.Deterministic(true))
 		if err != nil {
 			return "", err
