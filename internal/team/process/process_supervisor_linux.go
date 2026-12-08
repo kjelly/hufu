@@ -1,6 +1,6 @@
 //go:build linux
 
-package team
+package process
 
 import (
 	"errors"

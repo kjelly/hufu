@@ -57,8 +57,8 @@ func (p *CodexAppServerProcess) Handle() ProcessHandle { return p.handle }
 // codexProcessGroup is implemented by the native supervisor. Its child
 // inherits its own copies of the files passed in ProcessSpec.
 type codexProcessGroup interface {
-	groupExists() (bool, error)
-	waitAfterGroupKill(context.Context) error
+	GroupExists() (bool, error)
+	WaitAfterGroupKill(context.Context) error
 }
 
 // Wait reaps the direct process. The separate stdout reader owns wire EOF
@@ -246,7 +246,7 @@ func (p *CodexAppServerProcess) waitForTreeExit(grace time.Duration) bool {
 	poll := time.NewTicker(10 * time.Millisecond)
 	defer poll.Stop()
 	for {
-		exists, err := group.groupExists()
+		exists, err := group.GroupExists()
 		if err != nil || !exists {
 			return err == nil
 		}
@@ -268,7 +268,7 @@ func (p *CodexAppServerProcess) forceStop(grace time.Duration) error {
 	if group, ok := p.handle.(codexProcessGroup); ok {
 		ctx, cancel := context.WithTimeout(context.Background(), grace)
 		defer cancel()
-		return group.waitAfterGroupKill(ctx)
+		return group.WaitAfterGroupKill(ctx)
 	}
 	return nil
 }

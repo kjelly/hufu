@@ -140,15 +140,6 @@ type TerminalLease struct {
 	ID string `json:"id"`
 }
 
-// ProcessIdentity captures verifiable OS process attributes across restarts
-type ProcessIdentity struct {
-	PID       int    `json:"pid,omitempty"`
-	PGID      int    `json:"pgid,omitempty"`
-	StartTime int64  `json:"start_time,omitempty"`
-	StartStr  string `json:"start_str,omitempty"`
-	ExecPath  string `json:"exec_path,omitempty"`
-}
-
 // TerminalSession is a stateful child-process resource owned by one task.
 type TerminalSession struct {
 	ID          string `json:"id"`
@@ -861,13 +852,6 @@ func waitTerminalDone(ctx context.Context, done <-chan struct{}, timeout time.Du
 	case <-ctx.Done():
 		return false
 	}
-}
-
-func signalProcessGroup(pgid int, signal syscall.Signal) error {
-	if pgid <= 0 {
-		return errors.New("invalid process-group ID")
-	}
-	return syscall.Kill(-pgid, signal)
 }
 
 func signalTerminalLeader(pid int, signal syscall.Signal) error {

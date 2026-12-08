@@ -1,4 +1,5 @@
-package team
+// Package discovery handles team directory discovery and prompt routing segments.
+package discovery
 
 import (
 	"fmt"

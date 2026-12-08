@@ -28,6 +28,18 @@ func startLivenessTestProcess(t *testing.T, pgid int) *exec.Cmd {
 	return cmd
 }
 
+func waitUntil(t *testing.T, timeout time.Duration, condition func() bool) bool {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if condition() {
+			return true
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return condition()
+}
+
 func waitForLivenessTestState(t *testing.T, pid int, want string) {
 	t.Helper()
 	if !waitUntil(t, time.Second, func() bool {

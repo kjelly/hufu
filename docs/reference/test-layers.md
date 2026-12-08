@@ -231,7 +231,7 @@ for validation, cache changes and the outstanding main-push stability check.
 
 ## First parallel batch
 
-Only the seven top-level tests in `internal/team/prompt_test.go`, four in
+Only the seven top-level tests in `internal/team/discovery/prompt_test.go`, four in
 `decision_diversity_test.go`, and three in `decision_explain_test.go` gain
 `t.Parallel()`. Their fixtures are local maps/slices/structs, and the functions
 parse mentions, rank bindings, count diversity, or format explanation records.
