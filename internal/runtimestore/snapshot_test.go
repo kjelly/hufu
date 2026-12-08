@@ -336,3 +336,213 @@ func TestRuntimeSnapshotFailsClosedAndCleansUp(t *testing.T) {
 	}
 	assertNoSnapshot()
 }
+
+func TestReadSessionReusesSnapshotAndPromotesOnWrite(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	emptyWorkspace := t.TempDir()
+	emptySession, err := OpenReadSession(emptyWorkspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenRead(t.Context(), emptyWorkspace); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("OpenRead on empty workspace = %v, want ErrNotFound", err)
+	}
+	if entries := dirNames(t, emptyWorkspace); len(entries) != 0 {
+		t.Fatalf("OpenReadSession/OpenRead created files in empty workspace: %v", entries)
+	}
+	if err := emptySession.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	workspace := t.TempDir()
+	writer, err := Open(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.PutDocument(t.Context(), DocumentSession, []byte(`{"step":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	beforeFiles := runtimeFileContents(t, workspace)
+	baseSnapshots := SnapshotCount(workspace)
+
+	outer, err := OpenReadSession(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inner, err := OpenReadSession(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	heldReader, err := OpenRead(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapDir := filepath.Dir(heldReader.snapshotPath)
+	secondReader, err := OpenRead(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := SnapshotCount(workspace) - baseSnapshots; got != 1 {
+		t.Fatalf("snapshot count inside ReadSession = %d, want 1", got)
+	}
+	for _, r := range []*Store{heldReader, secondReader} {
+		body, ok, err := r.GetDocument(t.Context(), DocumentSession)
+		if err != nil || !ok || string(body) != `{"step":1}` {
+			t.Fatalf("cached snapshot document = %q, %v, %v", body, ok, err)
+		}
+	}
+	if err := secondReader.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if afterFiles := runtimeFileContents(t, workspace); !reflect.DeepEqual(beforeFiles, afterFiles) {
+		t.Fatal("ReadSession reads modified workspace files")
+	}
+
+	// Closing one nested session keeps the shared session active.
+	if err := inner.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := inner.Close(); err != nil {
+		t.Fatal(err)
+	}
+	thirdReader, err := OpenRead(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := SnapshotCount(workspace) - baseSnapshots; got != 1 {
+		t.Fatalf("snapshot count after closing nested ReadSession = %d, want 1", got)
+	}
+	if err := thirdReader.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// An in-process write promotes the session to the shared writable handle.
+	writer, err = Open(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.PutDocument(t.Context(), DocumentSession, []byte(`{"step":2}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Previously borrowed snapshot reader stays readable until closed, then cleans up.
+	if body, ok, err := heldReader.GetDocument(t.Context(), DocumentSession); err != nil || !ok || string(body) != `{"step":1}` {
+		t.Fatalf("held snapshot reader after promotion = %q, %v, %v", body, ok, err)
+	}
+	if err := heldReader.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(snapDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("promoted snapshot dir remained after last reader closed: %v", err)
+	}
+
+	postWriteReader, err := OpenRead(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := SnapshotCount(workspace) - baseSnapshots; got != 1 {
+		t.Fatalf("snapshot count after in-process write = %d, want 1", got)
+	}
+	body, ok, err := postWriteReader.GetDocument(t.Context(), DocumentSession)
+	if err != nil || !ok || string(body) != `{"step":2}` {
+		t.Fatalf("post-write read in session = %q, %v, %v", body, ok, err)
+	}
+	if err := postWriteReader.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := outer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if entries := dirNames(t, os.TempDir()); len(entries) != 0 {
+		t.Fatalf("ReadSession leaked snapshot temp dirs: %v", entries)
+	}
+}
+
+func TestReadSessionConcurrentReadsAndWrite(t *testing.T) {
+	workspace := t.TempDir()
+	writer, err := Open(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.PutDocument(t.Context(), DocumentSession, []byte("0")); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	baseSnapshots := SnapshotCount(workspace)
+	session, err := OpenReadSession(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = session.Close() }()
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 16)
+	for range 4 {
+		wg.Go(func() {
+			for range 15 {
+				r, err := OpenRead(t.Context(), workspace)
+				if err != nil {
+					errs <- err
+					return
+				}
+				if _, _, err := r.GetDocument(t.Context(), DocumentSession); err != nil {
+					_ = r.Close()
+					errs <- err
+					return
+				}
+				if err := r.Close(); err != nil {
+					errs <- err
+					return
+				}
+			}
+		})
+	}
+	wg.Go(func() {
+		for i := 1; i <= 5; i++ {
+			w, err := Open(t.Context(), workspace)
+			if err != nil {
+				errs <- err
+				return
+			}
+			if err := w.PutDocument(t.Context(), DocumentSession, []byte(strconv.Itoa(i))); err != nil {
+				_ = w.Close()
+				errs <- err
+				return
+			}
+			if err := w.Close(); err != nil {
+				errs <- err
+				return
+			}
+		}
+	})
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent ReadSession error: %v", err)
+		}
+	}
+	if got := SnapshotCount(workspace) - baseSnapshots; got > 1 {
+		t.Fatalf("concurrent ReadSession took %d snapshots, want <= 1", got)
+	}
+	r, err := OpenRead(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	body, ok, err := r.GetDocument(t.Context(), DocumentSession)
+	if err != nil || !ok || string(body) != "5" {
+		t.Fatalf("final ReadSession value = %q, %v, %v; want 5", body, ok, err)
+	}
+}

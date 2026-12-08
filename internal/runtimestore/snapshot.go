@@ -8,10 +8,34 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 )
 
-var errSnapshotChanged = errors.New("runtime store changed while capturing its read-only snapshot")
+var (
+	errSnapshotChanged = errors.New("runtime store changed while capturing its read-only snapshot")
+
+	snapshotCountMu sync.Mutex
+	snapshotCounts  = make(map[string]int64)
+)
+
+func recordSnapshotAttempt(path string) {
+	snapshotCountMu.Lock()
+	snapshotCounts[path]++
+	snapshotCountMu.Unlock()
+}
+
+// SnapshotCount returns how many read-only snapshots this process has captured
+// for workspace's runtime.sqlite.
+func SnapshotCount(workspace string) int64 {
+	path, err := resolvePath(workspace)
+	if err != nil {
+		return 0
+	}
+	snapshotCountMu.Lock()
+	defer snapshotCountMu.Unlock()
+	return snapshotCounts[path]
+}
 
 type snapshotFile struct {
 	path string
@@ -37,6 +61,7 @@ func snapshotRuntimeStore(ctx context.Context, path string) (snapshot string, cl
 	if err != nil {
 		return "", nil, err
 	}
+	recordSnapshotAttempt(path)
 	defer func() {
 		if err := release(); err != nil {
 			resultErr = errors.Join(resultErr, err)

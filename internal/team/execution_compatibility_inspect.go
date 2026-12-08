@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,12 +12,19 @@ import (
 	"strings"
 
 	"github.com/kjelly/hufu/internal/executioncompat"
+	"github.com/kjelly/hufu/internal/runtimestore"
 )
 
 // InspectExecutionCompatibility reads a workspace without taking the event
 // store writer lock or changing any workspace file. branch is empty for every
 // branch, otherwise it selects one branch ID or name.
 func InspectExecutionCompatibility(ctx context.Context, workspace, branch string) (*executioncompat.InspectionReport, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if strings.TrimSpace(workspace) == "" {
 		return nil, fmt.Errorf("inspect execution compatibility: workspace is empty")
 	}
@@ -28,9 +36,18 @@ func InspectExecutionCompatibility(ctx context.Context, workspace, branch string
 		return nil, fmt.Errorf("inspect execution compatibility workspace %q is not a directory", workspace)
 	}
 
+	store, err := runtimestore.OpenRead(ctx, workspace)
+	if err != nil && !errors.Is(err, runtimestore.ErrNotFound) {
+		return nil, fmt.Errorf("inspect execution compatibility event store: open event store: %w", err)
+	}
+	if store != nil {
+		defer func() { _ = store.Close() }()
+	}
+
 	var events []RunEvent
 	var raw eventCompatibilityCounts
-	if err := StreamValidatedRunEvents(ctx, workspace, func(event RunEvent) error {
+	snapshot := &RunEventSnapshot{store: store}
+	if err := snapshot.Visit(ctx, func(event RunEvent) error {
 		events = append(events, event)
 		raw.observeEvent(event)
 		return nil
@@ -41,7 +58,7 @@ func InspectExecutionCompatibility(ctx context.Context, workspace, branch string
 		return nil, err
 	}
 
-	tree, err := LoadSessionTree(workspace)
+	tree, err := snapshot.SessionTree(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("inspect execution compatibility session tree: %w", err)
 	}
@@ -49,7 +66,7 @@ func InspectExecutionCompatibility(ctx context.Context, workspace, branch string
 	if err != nil {
 		return nil, err
 	}
-	session, err := loadCompatibilitySession(workspace)
+	session, err := loadCompatibilitySessionFromDocs(storeRuntimeDocs{ctx: ctx, store: store})
 	if err != nil {
 		return nil, err
 	}
@@ -160,8 +177,32 @@ func compatibilityBranches(tree *SessionTree, requested string) ([]string, strin
 	return ids, "all", nil
 }
 
+type storeRuntimeDocs struct {
+	ctx   context.Context
+	store *runtimestore.Store
+}
+
+func (d storeRuntimeDocs) getDocument(name string) ([]byte, bool, error) {
+	if d.store == nil {
+		return nil, false, nil
+	}
+	return d.store.GetDocument(d.ctx, name)
+}
+
+func (d storeRuntimeDocs) putDocument(string, []byte) error {
+	return fmt.Errorf("read-only store runtime docs cannot write")
+}
+
+func (d storeRuntimeDocs) deleteDocument(string) error {
+	return fmt.Errorf("read-only store runtime docs cannot delete")
+}
+
 func loadCompatibilitySession(workspace string) (*SessionData, error) {
-	session, _, err := loadSessionFrom(workspaceDocs(workspace))
+	return loadCompatibilitySessionFromDocs(workspaceDocs(workspace))
+}
+
+func loadCompatibilitySessionFromDocs(docs runtimeDocs) (*SessionData, error) {
+	session, _, err := loadSessionFrom(docs)
 	if err != nil {
 		return nil, fmt.Errorf("inspect execution compatibility session: %w", err)
 	}

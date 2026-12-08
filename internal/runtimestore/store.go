@@ -60,13 +60,38 @@ func ArtifactRoot(workspace string) string {
 
 // Store is an open runtime.sqlite handle.
 type Store struct {
-	db       *sql.DB
-	path     string
-	readOnly bool
-	shared   *sharedHandle
+	db         *sql.DB
+	path       string
+	readOnly   bool
+	shared     *sharedHandle
+	sharedSnap *sharedSnapshot
 	// cleanup removes a private read-only snapshot after its connection closes.
 	cleanup      func() error
 	snapshotPath string
+}
+
+// sharedSnapshot lets an active ReadSession reuse one private read-only
+// snapshot across multiple OpenRead calls until an in-process write opens the
+// store or the session closes.
+type sharedSnapshot struct {
+	db      *sql.DB
+	cleanup func() error
+	refs    int
+}
+
+type readSessionState struct {
+	sessions int
+	snapshot *sharedSnapshot
+	writable *sharedHandle
+	inflight chan struct{}
+}
+
+// ReadSession keeps a process-local read view of one workspace's runtime.sqlite
+// open across multiple OpenRead calls. Callers must Close the session.
+type ReadSession struct {
+	mu     sync.Mutex
+	path   string
+	closed bool
 }
 
 // sharedHandle lets every writable open of one workspace in a process share
@@ -83,9 +108,83 @@ type sharedHandle struct {
 }
 
 var (
-	sharedMu sync.Mutex
-	handles  = make(map[string]*sharedHandle)
+	sharedMu     sync.Mutex
+	handles      = make(map[string]*sharedHandle)
+	readSessions = make(map[string]*readSessionState)
 )
+
+// OpenReadSession scopes a process-local read session for workspace so
+// repeated OpenRead calls share at most one read-only snapshot until an
+// in-process write opens the store, after which reads share that writable
+// connection for the remainder of the session. OpenReadSession never creates
+// or touches workspace files; callers must Close the returned session.
+func OpenReadSession(workspace string) (*ReadSession, error) {
+	path, err := resolvePath(workspace)
+	if err != nil {
+		return nil, err
+	}
+	sharedMu.Lock()
+	defer sharedMu.Unlock()
+	state := readSessions[path]
+	if state == nil {
+		state = &readSessionState{}
+		readSessions[path] = state
+	}
+	state.sessions++
+	if state.writable == nil {
+		if handle := currentHandleLocked(path); handle != nil {
+			handle.refs++
+			state.writable = handle
+		}
+	}
+	return &ReadSession{path: path}, nil
+}
+
+// Close releases this ReadSession reference. When the last session for the
+// workspace closes, any cached read-only snapshot or promoted writable
+// connection reference held by the session is released.
+func (rs *ReadSession) Close() error {
+	if rs == nil {
+		return nil
+	}
+	rs.mu.Lock()
+	if rs.closed {
+		rs.mu.Unlock()
+		return nil
+	}
+	rs.closed = true
+	path := rs.path
+	rs.mu.Unlock()
+
+	var snapToClose *sharedSnapshot
+	sharedMu.Lock()
+	state := readSessions[path]
+	var closeErr error
+	if state != nil {
+		state.sessions--
+		if state.sessions <= 0 {
+			delete(readSessions, path)
+			if state.snapshot != nil {
+				snap := state.snapshot
+				state.snapshot = nil
+				snap.refs--
+				if snap.refs == 0 {
+					snapToClose = snap
+				}
+			}
+			if state.writable != nil {
+				w := state.writable
+				state.writable = nil
+				closeErr = releaseSharedHandleLocked(path, w)
+			}
+		}
+	}
+	sharedMu.Unlock()
+	if snapToClose != nil {
+		closeErr = errors.Join(closeErr, closeSharedSnapshot(snapToClose))
+	}
+	return closeErr
+}
 
 // Open opens workspace's runtime.sqlite for writing, creating and migrating
 // it when missing. Callers must Close the store.
@@ -94,10 +193,17 @@ func Open(ctx context.Context, workspace string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
+	var releasedSnap *sharedSnapshot
+	defer func() {
+		if releasedSnap != nil {
+			_ = closeSharedSnapshot(releasedSnap)
+		}
+	}()
 	sharedMu.Lock()
 	defer sharedMu.Unlock()
 	if handle := currentHandleLocked(path); handle != nil {
 		handle.refs++
+		releasedSnap = promoteReadSessionLocked(path, handle)
 		return &Store{db: handle.db, path: path, shared: handle}, nil
 	}
 	if err := refuseLegacy(workspace, path); err != nil {
@@ -133,7 +239,66 @@ func Open(ctx context.Context, workspace string) (*Store, error) {
 	}
 	handle := &sharedHandle{db: db, refs: 1, file: file}
 	handles[path] = handle
+	releasedSnap = promoteReadSessionLocked(path, handle)
 	return &Store{db: db, path: path, shared: handle}, nil
+}
+
+// promoteReadSessionLocked promotes an active ReadSession to share handle so
+// subsequent OpenRead calls observe in-process writes without re-snapshotting.
+// If the session owned a cached snapshot whose last ref is dropped, it is
+// returned to be closed outside sharedMu. sharedMu must be held.
+func promoteReadSessionLocked(path string, handle *sharedHandle) *sharedSnapshot {
+	state := readSessions[path]
+	if state == nil {
+		return nil
+	}
+	if state.writable != handle {
+		if state.writable != nil {
+			_ = releaseSharedHandleLocked(path, state.writable)
+		}
+		handle.refs++
+		state.writable = handle
+	}
+	snap := state.snapshot
+	if snap == nil {
+		return nil
+	}
+	state.snapshot = nil
+	snap.refs--
+	if snap.refs > 0 {
+		return nil
+	}
+	return snap
+}
+
+func releaseSharedHandleLocked(path string, handle *sharedHandle) error {
+	handle.refs--
+	if handle.refs > 0 {
+		return nil
+	}
+	if handles[path] == handle {
+		delete(handles, path)
+	}
+	if handle.retired {
+		return nil
+	}
+	return handle.db.Close()
+}
+
+func closeSharedSnapshot(snap *sharedSnapshot) error {
+	if snap == nil {
+		return nil
+	}
+	var err error
+	if snap.db != nil {
+		err = snap.db.Close()
+		snap.db = nil
+	}
+	if snap.cleanup != nil {
+		err = errors.Join(err, snap.cleanup())
+		snap.cleanup = nil
+	}
+	return err
 }
 
 // createPrivate makes sure the database file exists with mode 0600 before
@@ -235,21 +400,86 @@ func OpenReadOnly(ctx context.Context, workspace string) (*Store, error) {
 
 // OpenRead opens workspace's runtime.sqlite for reading without creating or
 // changing any source file. It shares this process's writable connection when one is
-// open, so reads see that connection's commits without another connection,
-// and otherwise opens read-only. Writes through the returned store fail.
+// open, so reads see that connection's commits without another connection;
+// otherwise it reuses an active ReadSession's snapshot or captures a fresh
+// read-only snapshot. Writes through the returned store fail.
 func OpenRead(ctx context.Context, workspace string) (*Store, error) {
 	path, err := resolvePath(workspace)
 	if err != nil {
 		return nil, err
 	}
-	sharedMu.Lock()
-	if handle := currentHandleLocked(path); handle != nil {
-		handle.refs++
+	for {
+		sharedMu.Lock()
+		if handle := currentHandleLocked(path); handle != nil {
+			handle.refs++
+			sharedMu.Unlock()
+			return &Store{db: handle.db, path: path, readOnly: true, shared: handle}, nil
+		}
+		state := readSessions[path]
+		if state != nil && state.snapshot != nil {
+			snap := state.snapshot
+			snap.refs++
+			sharedMu.Unlock()
+			return &Store{db: snap.db, path: path, readOnly: true, sharedSnap: snap}, nil
+		}
+		if state == nil {
+			sharedMu.Unlock()
+			return OpenReadOnly(ctx, workspace)
+		}
+		if wait := state.inflight; wait != nil {
+			sharedMu.Unlock()
+			select {
+			case <-wait:
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		done := make(chan struct{})
+		state.inflight = done
 		sharedMu.Unlock()
-		return &Store{db: handle.db, path: path, readOnly: true, shared: handle}, nil
+
+		store, err := OpenReadOnly(ctx, workspace)
+		if err != nil {
+			sharedMu.Lock()
+			if state.inflight == done {
+				state.inflight = nil
+			}
+			sharedMu.Unlock()
+			close(done)
+			return nil, err
+		}
+
+		sharedMu.Lock()
+		if state.inflight == done {
+			state.inflight = nil
+		}
+		if handle := currentHandleLocked(path); handle != nil {
+			handle.refs++
+			sharedMu.Unlock()
+			close(done)
+			_ = store.Close()
+			return &Store{db: handle.db, path: path, readOnly: true, shared: handle}, nil
+		}
+		if current := readSessions[path]; current == state && state.snapshot == nil {
+			snap := &sharedSnapshot{db: store.db, cleanup: store.cleanup, refs: 2}
+			state.snapshot = snap
+			sharedMu.Unlock()
+			close(done)
+			return &Store{db: snap.db, path: path, readOnly: true, sharedSnap: snap, snapshotPath: store.snapshotPath}, nil
+		}
+		if current := readSessions[path]; current == state && state.snapshot != nil {
+			snap := state.snapshot
+			snap.refs++
+			sharedMu.Unlock()
+			close(done)
+			_ = store.Close()
+			return &Store{db: snap.db, path: path, readOnly: true, sharedSnap: snap}, nil
+		}
+		sharedMu.Unlock()
+		close(done)
+		return store, nil
 	}
-	sharedMu.Unlock()
-	return OpenReadOnly(ctx, workspace)
 }
 
 // Exists reports whether workspace has a runtime.sqlite.
@@ -294,10 +524,25 @@ func (s *Store) CheckCurrent() error {
 // ReadOnly reports whether the store was opened read-only.
 func (s *Store) ReadOnly() bool { return s.readOnly }
 
-// Close releases the store. The shared writable connection closes with its
-// last user.
+// Close releases the store. The shared writable connection or cached
+// ReadSession snapshot closes with its last user.
 func (s *Store) Close() error {
 	if s == nil || s.db == nil {
+		return nil
+	}
+	if s.sharedSnap != nil {
+		var snapToClose *sharedSnapshot
+		sharedMu.Lock()
+		snap := s.sharedSnap
+		s.db, s.sharedSnap = nil, nil
+		snap.refs--
+		if snap.refs == 0 {
+			snapToClose = snap
+		}
+		sharedMu.Unlock()
+		if snapToClose != nil {
+			return closeSharedSnapshot(snapToClose)
+		}
 		return nil
 	}
 	if s.shared == nil {
@@ -313,17 +558,7 @@ func (s *Store) Close() error {
 	defer sharedMu.Unlock()
 	handle := s.shared
 	s.db, s.shared = nil, nil
-	handle.refs--
-	if handle.refs > 0 {
-		return nil
-	}
-	if handles[s.path] == handle {
-		delete(handles, s.path)
-	}
-	if handle.retired {
-		return nil
-	}
-	return handle.db.Close()
+	return releaseSharedHandleLocked(s.path, handle)
 }
 
 func resolvePath(workspace string) (string, error) {

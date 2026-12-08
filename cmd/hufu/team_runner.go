@@ -14,6 +14,7 @@ import (
 
 	"github.com/kjelly/hufu/internal/cost"
 	"github.com/kjelly/hufu/internal/readline"
+	"github.com/kjelly/hufu/internal/runtimestore"
 	"github.com/kjelly/hufu/internal/team"
 	"github.com/kjelly/hufu/internal/tools"
 	tuipkg "github.com/kjelly/hufu/internal/tui"
@@ -105,26 +106,43 @@ func loadTeamsForSegments(ctx context.Context, initialSegments []team.PromptSegm
 		}
 		var tc *teamContext
 		var err error
-		if opts.defaultTeam && seg.Name == "default" {
-			tc, err = loadDefaultTeam(ctx, opts.providerURL, opts.providerAPIKey, pathConsent, vars, opts.forcedSkills, opts.planMode, opts.autoSkills)
-		} else {
-			vars, err = promptForMissingTemplateVars(ctx, seg.Name, registry, pr, vars)
-			if err != nil {
-				return nil, vars, errors.Join(err, closeTeamContexts(loadedTeams))
-			}
-			tc, err = loadTeamByName(ctx, seg.Name, registry, opts.providerURL, opts.providerAPIKey, pathConsent, vars, opts.forcedSkills, opts.planMode, opts.autoSkills)
-		}
+		tc, vars, err = loadAndObserveSegmentTeam(ctx, seg.Name, registry, pathConsent, pr, vars, compatibilityWarnings)
 		if err != nil {
-			loadErr := fmt.Errorf("failed to load team %q: %w", seg.Name, err)
-			return nil, vars, errors.Join(loadErr, closeTeamContexts(loadedTeams))
+			return nil, vars, errors.Join(err, closeTeamContexts(loadedTeams))
 		}
-		if opts.stepsMode {
-			tc.coordinator.SetStepConfirmFn(makeStepConfirmFn())
-		}
-		compatibilityWarnings.observeTeam(ctx, tc, vars)
 		loadedTeams[seg.Name] = tc
 	}
 	return loadedTeams, vars, nil
+}
+
+func loadAndObserveSegmentTeam(ctx context.Context, teamName string, registry *team.TeamRegistry, pathConsent *tools.PathConsent, pr *readline.PromptReader, vars map[string]string, compatibilityWarnings *executionCompatibilityWarningState) (*teamContext, map[string]string, error) {
+	var readSessions []*runtimestore.ReadSession
+	defer func() {
+		for _, rs := range readSessions {
+			_ = rs.Close()
+		}
+	}()
+	loadCtx := withTeamLoadReadSessions(ctx, &readSessions)
+
+	var tc *teamContext
+	var err error
+	if opts.defaultTeam && teamName == "default" {
+		tc, err = loadDefaultTeam(loadCtx, opts.providerURL, opts.providerAPIKey, pathConsent, vars, opts.forcedSkills, opts.planMode, opts.autoSkills)
+	} else {
+		vars, err = promptForMissingTemplateVars(loadCtx, teamName, registry, pr, vars)
+		if err != nil {
+			return nil, vars, err
+		}
+		tc, err = loadTeamByName(loadCtx, teamName, registry, opts.providerURL, opts.providerAPIKey, pathConsent, vars, opts.forcedSkills, opts.planMode, opts.autoSkills)
+	}
+	if err != nil {
+		return nil, vars, fmt.Errorf("failed to load team %q: %w", teamName, err)
+	}
+	if opts.stepsMode {
+		tc.coordinator.SetStepConfirmFn(makeStepConfirmFn())
+	}
+	compatibilityWarnings.observeTeam(loadCtx, tc, vars)
+	return tc, vars, nil
 }
 
 func expandSegmentsWithAgents(initialSegments []team.PromptSegment, loadedTeams map[string]*teamContext, registry *team.TeamRegistry) ([]team.PromptSegment, error) {

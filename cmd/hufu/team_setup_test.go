@@ -14,6 +14,8 @@ import (
 
 	"github.com/kjelly/hufu/internal/agent"
 	"github.com/kjelly/hufu/internal/config"
+	"github.com/kjelly/hufu/internal/execution"
+	"github.com/kjelly/hufu/internal/runtimestore"
 	"github.com/kjelly/hufu/internal/team"
 	workspacepkg "github.com/kjelly/hufu/internal/workspace"
 )
@@ -520,4 +522,137 @@ func TestArchiveToMemory_SkipsWhenDisableHistoricalMemory(t *testing.T) {
 
 	// archiveToMemory should return early without attempting store operations when DisableHistoricalMemory is true
 	archiveToMemory(context.Background(), c, oldEntries)
+}
+
+func TestLoadTeamsForSegmentsSnapshotsAtMostOnceAndSeesWrites(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/show":
+			_, _ = fmt.Fprint(w, `{"model_info":{"general.context_length":16384}}`)
+		case "/api/ps":
+			_, _ = fmt.Fprint(w, `{"models":[]}`)
+		case "/v1/models":
+			_, _ = fmt.Fprint(w, `{"data":[{"id":"fixture-model"}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	for _, newSession := range []bool{false, true} {
+		name := "resume"
+		if newSession {
+			name = "new_session"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("TMPDIR", t.TempDir())
+			originalOpts := opts
+			t.Cleanup(func() { opts = originalOpts })
+
+			teamSearch := t.TempDir()
+			teamDir := filepath.Join(teamSearch, "fixture-team")
+			if err := os.MkdirAll(teamDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			teamYAML := "name: fixture-team\nworker-model: ollama/fixture-model\ncoordinator-model: ollama/fixture-model\n"
+			if err := os.WriteFile(filepath.Join(teamDir, "team.yaml"), []byte(teamYAML), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(teamDir, "worker.md"), []byte("---\nname: worker\nrole: worker\n---\nHandle work.\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			workspace := t.TempDir()
+			store, err := team.NewEventStore(workspace, "prior-run", "prior-session")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Append(team.RunEvent{
+				Type:   string(team.EventRunStarted),
+				RunID:  "prior-run",
+				Actor:  "coordinator",
+				Payload: []byte(`{"prompt":"prior"}`),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := team.SaveSessionTree(workspace, team.NewSessionTree()); err != nil {
+				t.Fatal(err)
+			}
+			priorSession := team.NewSession()
+			priorSession.Entries = []team.SessionEntry{{Role: "user", Content: "prior request"}}
+			priorSession.Tasks = []*team.TodoItem{{
+				ID:              "prior-task",
+				Agent:           "worker",
+				Desc:            "completed prior work",
+				Status:          team.TaskDone,
+				ExecutionTarget: execution.ExecutionTarget{Backend: "ollama", Model: "fixture-model"},
+			}}
+			if err := team.SaveSession(workspace, priorSession); err != nil {
+				t.Fatal(err)
+			}
+
+			registry := team.NewTeamRegistry([]string{teamSearch})
+			if err := registry.Discover(); err != nil {
+				t.Fatal(err)
+			}
+
+			opts = runOptions{
+				providerURL:   server.URL + "/v1",
+				workspace:     workspace,
+				workspaceMode: "exact",
+				newSession:    newSession,
+				canonicalRun:  true,
+			}
+
+			baseSnapshots := runtimestore.SnapshotCount(workspace)
+			warnings := newExecutionCompatibilityWarningState(workspace)
+			loadedTeams, _, err := loadTeamsForSegments(
+				t.Context(),
+				[]team.PromptSegment{{Type: team.SegmentSwitchTeam, Name: "fixture-team", Content: "next task"}},
+				registry,
+				nil,
+				nil,
+				nil,
+				warnings,
+			)
+			if err != nil {
+				t.Fatalf("loadTeamsForSegments failed: %v", err)
+			}
+			tc := loadedTeams["fixture-team"]
+			if tc == nil || tc.coordinator == nil {
+				t.Fatalf("missing loaded team context: %#v", loadedTeams)
+			}
+			if closeErr := closeTeamContexts(loadedTeams); closeErr != nil {
+				t.Fatalf("closeTeamContexts failed: %v", closeErr)
+			}
+
+			if got := runtimestore.SnapshotCount(workspace) - baseSnapshots; got > 1 {
+				t.Fatalf("loadTeamsForSegments took %d snapshots, want <= 1", got)
+			}
+
+			reloaded := team.LoadSession(workspace)
+			if reloaded == nil {
+				t.Fatal("reloaded session is nil")
+			}
+			if newSession && (len(reloaded.Tasks) != 0 || len(reloaded.Entries) != 0) {
+				t.Fatalf("newSession retained prior checkpoint state: tasks=%d entries=%d", len(reloaded.Tasks), len(reloaded.Entries))
+			}
+			if !newSession && (len(reloaded.Tasks) != 1 || reloaded.Tasks[0].ID != "prior-task" || len(reloaded.Entries) != 1) {
+				t.Fatalf("resume lost prior checkpoint state: tasks=%+v entries=%+v", reloaded.Tasks, reloaded.Entries)
+			}
+
+			entries, err := os.ReadDir(os.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != 0 {
+				t.Fatalf("team load leaked snapshot temp entries: %v", entries)
+			}
+		})
+	}
 }
