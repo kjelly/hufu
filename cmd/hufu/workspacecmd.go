@@ -986,6 +986,16 @@ func writeWorkspaceGC(writer io.Writer, output string, result workspacepkg.GCRes
 	if _, err := fmt.Fprintf(writer, "gc outcome=%s\nmode=%s\n", result.Outcome, mode); err != nil {
 		return err
 	}
+	if len(result.Failures) > 0 {
+		if _, err := fmt.Fprintf(writer, "failures=%d\n", len(result.Failures)); err != nil {
+			return err
+		}
+		for _, failure := range result.Failures {
+			if _, err := fmt.Fprintf(writer, "failed\t%s\t%s\n", failure.TrashID, singleLine(failure.Error)); err != nil {
+				return err
+			}
+		}
+	}
 	for _, item := range result.Candidates {
 		if _, err := fmt.Fprintf(writer, "candidate\t%s\t%s\t%s\t%s\n", item.TrashID, item.ProjectID, item.TeamName, item.TrashPath); err != nil {
 			return err
@@ -997,6 +1007,10 @@ func writeWorkspaceGC(writer io.Writer, output string, result workspacepkg.GCRes
 		}
 	}
 	return nil
+}
+
+func singleLine(text string) string {
+	return strings.Join(strings.Fields(text), " ")
 }
 
 func workspaceStartPath(deps workspaceCommandDeps, args []string) (string, error) {

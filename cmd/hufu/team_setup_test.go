@@ -464,6 +464,7 @@ func TestLoadDefaultTeamManagedDryRunDoesNotRequirePersistedProjectID(t *testing
 }
 
 func TestLoadDefaultTeam_RejectsStrictWorkspaceWithoutCreatingDirectory(t *testing.T) {
+	t.Setenv("HUFU_STATE_HOME", filepath.Join(t.TempDir(), "state"))
 	projDir := t.TempDir()
 	origWd, err := os.Getwd()
 	if err != nil {
