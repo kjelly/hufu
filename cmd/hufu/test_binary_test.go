@@ -35,7 +35,13 @@ func TestMain(m *testing.M) {
 	if len(os.Args) == 2 && os.Args[1] == providerproxy.ChildArg {
 		os.Exit(providerproxy.RunChild(os.Stdin, os.Stdout))
 	}
+	cleanupState, err := isolateStateRoot()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	code := m.Run()
+	cleanupState()
 	// Every consumer has finished, including parallel tests and their cleanups.
 	if cliTestBinary.root != "" {
 		if err := os.RemoveAll(cliTestBinary.root); err != nil {

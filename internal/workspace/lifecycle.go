@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -146,7 +147,7 @@ func (m *WorkspaceManager) Purge(ctx context.Context, request PurgeRequest) (Pur
 	if err != nil {
 		return PurgeResult{}, err
 	}
-	if err = m.validateTrashWorkspace(project, trash); err != nil {
+	if _, err = m.validateTrashWorkspaceAllowMissing(project, trash, true); err != nil {
 		return PurgeResult{}, err
 	}
 	locks, err := AcquireWorkspaceLocks(m.stateRoot, []string{trash.WorkspaceID})
@@ -163,15 +164,18 @@ func (m *WorkspaceManager) Purge(ctx context.Context, request PurgeRequest) (Pur
 	if err != nil {
 		return PurgeResult{}, err
 	}
-	if err = m.validateTrashWorkspace(project, trash); err != nil {
+	missing, err := m.validateTrashWorkspaceAllowMissing(project, trash, true)
+	if err != nil {
 		return PurgeResult{}, err
 	}
-	if request.Preserve != nil {
+	// A vanished directory has nothing left to preserve or delete: only the
+	// registry record is retired.
+	if request.Preserve != nil && !missing {
 		if err := request.Preserve(ctx, trash); err != nil {
 			return PurgeResult{}, fmt.Errorf("preserve workspace before purge: %w", err)
 		}
 	}
-	item, purgeErr := registry.purgeWorkspaceLocked(ctx, trash)
+	item, purgeErr := registry.purgeWorkspaceLocked(ctx, trash, missing)
 	result := PurgeResult{Outcome: "complete", Items: []LifecycleItem{}}
 	if item.OperationID != "" {
 		result.Items = append(result.Items, item)
@@ -289,13 +293,42 @@ func (m *WorkspaceManager) validateManagedControlRoot(project Project, root, tea
 }
 
 func (m *WorkspaceManager) validateTrashWorkspace(project Project, trash TrashWorkspace) error {
+	_, err := m.validateTrashWorkspaceAllowMissing(project, trash, false)
+	return err
+}
+
+// validateTrashWorkspaceAllowMissing performs the same checks as
+// validateTrashWorkspace. With allowMissing, a trash directory that no longer
+// exists is reported as missing=true after the path-safety checks that do not
+// need the directory (managed trash location and restore destination) pass.
+// Symlinks, non-directories, foreign locations and marker mismatches are never
+// tolerated.
+func (m *WorkspaceManager) validateTrashWorkspaceAllowMissing(project Project, trash TrashWorkspace, allowMissing bool) (missing bool, err error) {
 	if trash.ProjectID != project.ID || trash.State != "trashed" {
-		return fmt.Errorf("%w: trash workspace %s is %s", ErrConflict, trash.TrashID, trash.State)
+		return false, fmt.Errorf("%w: trash workspace %s is %s", ErrConflict, trash.TrashID, trash.State)
 	}
 	info, err := os.Lstat(trash.TrashPath)
-	if err != nil {
-		return fmt.Errorf("inspect trash workspace: %w", err)
+	if errors.Is(err, fs.ErrNotExist) && allowMissing {
+		return true, m.validateMissingTrashWorkspace(project, trash)
 	}
+	if err != nil {
+		return false, fmt.Errorf("inspect trash workspace: %w", err)
+	}
+	return false, m.validateExistingTrashWorkspace(project, trash, info)
+}
+
+func (m *WorkspaceManager) validateMissingTrashWorkspace(project Project, trash TrashWorkspace) error {
+	trashRoot, err := canonicalPath(filepath.Join(m.stateRoot, "trash"))
+	if err != nil {
+		return err
+	}
+	if !filepath.IsAbs(trash.TrashPath) || filepath.Clean(trash.TrashPath) != trash.TrashPath || filepath.Dir(trash.TrashPath) != trashRoot {
+		return fmt.Errorf("%w: trash path %q is not a direct managed trash entry", ErrConflict, trash.TrashPath)
+	}
+	return m.validateRestoreDestination(project, workspaceFromTrash(trash))
+}
+
+func (m *WorkspaceManager) validateExistingTrashWorkspace(project Project, trash TrashWorkspace, info os.FileInfo) error {
 	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 		return fmt.Errorf("%w: trash workspace is not a real directory", ErrConflict)
 	}
@@ -527,7 +560,7 @@ func (r *SQLiteRegistry) completeRestore(ctx context.Context, trash TrashWorkspa
 	return tx.Commit()
 }
 
-func (r *SQLiteRegistry) purgeWorkspaceLocked(ctx context.Context, trash TrashWorkspace) (LifecycleItem, error) {
+func (r *SQLiteRegistry) purgeWorkspaceLocked(ctx context.Context, trash TrashWorkspace, directoryMissing bool) (LifecycleItem, error) {
 	operationID, err := r.idGenerator.New(OperationIDKind)
 	if err != nil {
 		return LifecycleItem{}, err
@@ -555,11 +588,13 @@ func (r *SQLiteRegistry) purgeWorkspaceLocked(ctx context.Context, trash TrashWo
 	if err = r.runLifecycleHook(PurgeStageReserved); err != nil {
 		return item, err
 	}
-	if err = os.RemoveAll(trash.TrashPath); err != nil {
-		return item, fmt.Errorf("purge trash workspace: %w", err)
-	}
-	if err = syncDirectory(filepath.Dir(trash.TrashPath)); err != nil {
-		return item, err
+	if !directoryMissing {
+		if err = os.RemoveAll(trash.TrashPath); err != nil {
+			return item, fmt.Errorf("purge trash workspace: %w", err)
+		}
+		if err = syncDirectory(filepath.Dir(trash.TrashPath)); err != nil {
+			return item, err
+		}
 	}
 	if err = r.runLifecycleHook(PurgeStageRemoved); err != nil {
 		return item, err

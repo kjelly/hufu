@@ -17,7 +17,7 @@ func (m *WorkspaceManager) GC(ctx context.Context, request GCRequest) (GCResult,
 	registry, err := OpenReadOnly(m.stateRoot, m.registryOptions...)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
-			return GCResult{Outcome: "complete", Apply: request.Apply, Candidates: []TrashWorkspace{}, Purged: []LifecycleItem{}}, nil
+			return GCResult{Outcome: "complete", Apply: request.Apply, Candidates: []TrashWorkspace{}, Purged: []LifecycleItem{}, Failures: []GCFailure{}}, nil
 		}
 		return GCResult{}, err
 	}
@@ -34,21 +34,32 @@ func (m *WorkspaceManager) GC(ctx context.Context, request GCRequest) (GCResult,
 		}
 	}
 	sort.Slice(candidates, func(i, j int) bool { return candidates[i].TrashID < candidates[j].TrashID })
-	result := GCResult{Outcome: "complete", Apply: request.Apply, Candidates: candidates, Purged: []LifecycleItem{}}
+	result := GCResult{Outcome: "complete", Apply: request.Apply, Candidates: candidates, Purged: []LifecycleItem{}, Failures: []GCFailure{}}
 	if !request.Apply {
 		return result, nil
 	}
+	var failureErrors []error
+	succeeded := 0
 	for _, candidate := range candidates {
 		purged, purgeErr := m.Purge(ctx, PurgeRequest{TrashID: candidate.TrashID})
 		result.Purged = append(result.Purged, purged.Items...)
-		if purgeErr != nil {
-			if len(result.Purged) > 0 {
-				result.Outcome = "partial"
-			} else {
-				result.Outcome = "failed"
-			}
-			return result, purgeErr
+		if purgeErr == nil {
+			succeeded++
+			continue
+		}
+		result.Failures = append(result.Failures, GCFailure{TrashID: candidate.TrashID, Error: purgeErr.Error()})
+		failureErrors = append(failureErrors, fmt.Errorf("purge %s: %w", candidate.TrashID, purgeErr))
+		if ctx.Err() != nil {
+			break
 		}
 	}
-	return result, nil
+	if len(failureErrors) == 0 {
+		return result, nil
+	}
+	if succeeded > 0 {
+		result.Outcome = "partial"
+	} else {
+		result.Outcome = "failed"
+	}
+	return result, fmt.Errorf("gc: %d of %d trash purges failed: %w", len(result.Failures), len(candidates), errors.Join(failureErrors...))
 }
