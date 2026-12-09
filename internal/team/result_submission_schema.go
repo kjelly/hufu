@@ -83,29 +83,56 @@ func (t *submitResultTool) candidateValidationInfo() fantasy.ToolInfo {
 	advertiseResultEvidenceKeys(guidance, compiled.evidenceKeys)
 	advertiseResultWorksetPaths(guidance, compiled.worksetPaths)
 	payload, _ := info.Parameters["structured_payload"].(map[string]any)
-	copyCandidateStringBounds(payload, guidance)
+	copyCandidateConstraints(payload, guidance)
 	return info
 }
 
 // Keep the provider-portable shape, including omitted runtime-owned fields and
-// keyed collections. The local patch validator also needs authored string limits.
-func copyCandidateStringBounds(target, source map[string]any) {
+// keyed collections. Add local constraints that operate on that same shape:
+// string bounds and exclusive choices based solely on visible field presence.
+func copyCandidateConstraints(target, source map[string]any) {
 	if target == nil || source == nil {
 		return
 	}
-	if limit, ok := source["maxLength"]; ok && target["type"] == "string" {
-		target["maxLength"] = limit
+	if target["type"] == "string" {
+		copyCandidateStringBounds(target, source)
+	}
+	if target["type"] == "object" && target["additionalProperties"] == nil {
+		values, _ := source["additionalProperties"].(map[string]any)
+		bounds := map[string]any{}
+		if values["type"] == "string" {
+			copyCandidateStringBounds(bounds, values)
+		}
+		if len(bounds) > 0 {
+			target["additionalProperties"] = bounds
+		}
 	}
 	properties, _ := target["properties"].(map[string]any)
 	sources, _ := source["properties"].(map[string]any)
+	if choices, ok := source["oneOf"].([]any); ok && len(choices) > 1 && slices.IndexFunc(choices, func(choice any) bool {
+		branch, ok := choice.(map[string]any)
+		return !ok || len(branch) != 1 || !resultGuidanceRequiredVisible(branch["required"], properties)
+	}) < 0 {
+		target["oneOf"] = choices
+	}
 	for name, raw := range properties {
 		child, _ := raw.(map[string]any)
 		other, _ := sources[name].(map[string]any)
-		copyCandidateStringBounds(child, other)
+		copyCandidateConstraints(child, other)
 	}
 	items, _ := target["items"].(map[string]any)
 	sourceItems, _ := source["items"].(map[string]any)
-	copyCandidateStringBounds(items, sourceItems)
+	copyCandidateConstraints(items, sourceItems)
+}
+
+// copyCandidateStringBounds copies both bounds so a trim that empties a
+// value is rejected locally instead of being prepared for canonical admission.
+func copyCandidateStringBounds(target, source map[string]any) {
+	for _, keyword := range []string{"minLength", "maxLength"} {
+		if limit, ok := source[keyword]; ok {
+			target[keyword] = limit
+		}
+	}
 }
 
 func localResultCandidateValidationInfo(c *Coordinator, taskID string) fantasy.ToolInfo {

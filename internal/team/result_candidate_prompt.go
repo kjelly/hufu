@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json/v2"
 	"fmt"
+	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/kjelly/hufu/internal/utils"
@@ -28,8 +31,18 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 	issues, _ := json.Marshal(item.ResultCandidate.Issues)
 	var excerpt strings.Builder
 	schema := submissionSchema((&submitResultTool{coordinator: c, todoID: taskID}).candidateValidationInfo())
+	pinned := c.usesPinnedCandidateRepair(item.ResultContract)
 	for _, issue := range item.ResultCandidate.Issues {
-		if node := candidateSchemaAt(schema, issue.Pointer); node != nil {
+		if pinned && issue.Code == "one_of_overlap" && !candidateOverlapResolvable(schema, value, issue.Pointer, item.ResultCandidate.Issues) {
+			return "", fmt.Errorf("candidate_requires_review: %s satisfies multiple exclusive alternatives; edits cannot discard a submitted value", issue.Pointer)
+		}
+		if pinned && issue.Code == "additional_property" {
+			if !candidateHasMoveDestination(schema, value, issue.Pointer, item.ResultCandidate.Issues) {
+				return "", fmt.Errorf("candidate_requires_review: %s has no declared destination with the same name; edits cannot rename or discard it", issue.Pointer)
+			}
+		}
+		node := candidateSchemaAtPath(schema, issue.Pointer, isCandidateLengthIssue(issue))
+		if node != nil {
 			data, err := json.Marshal(node, json.Deterministic(true))
 			if err != nil {
 				return "", err
@@ -53,8 +66,8 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 			// stop for review instead of asking a model for an impossible edit.
 			if text, ok := v.(string); !ok {
 				return "", fmt.Errorf("candidate_requires_review: %s has a length limit but is not a string", issue.Pointer)
-			} else if _, ok := trimmedLengthRepair(text, issue); !ok {
-				return "", fmt.Errorf("candidate_requires_review: %s still exceeds its length limit after trimming surrounding whitespace; the original claim cannot be shortened without review", issue.Pointer)
+			} else if _, ok := trimmedLengthRepair(text, issue, node); !ok {
+				return "", fmt.Errorf("candidate_requires_review: %s cannot satisfy its length limits by trimming surrounding whitespace; the original claim cannot be shortened without review", issue.Pointer)
 			}
 		}
 		data, err := json.Marshal(v, json.Deterministic(true))
@@ -73,8 +86,113 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 		return "", err
 	}
 	guidance := "## Schema-only repair of preserved result candidate\nThe runtime has preserved the complete rejected result and all its original evidence. Call submit_result exactly once with edits only, using its current tool schema. Do not regenerate the report or copy IDs/hashes. Move misplaced fields without rewriting their values. Only fill a missing value when it follows from the existing evidence; do not invent judgments or replace evidence with placeholders. Never remove findings, sources, collection entries, or change valid verdicts. No work or browsing is permitted. If a required correction is ambiguous, do not guess."
-	if c.usesPinnedCandidateRepair(item.ResultContract) {
+	if pinned {
 		guidance += " A pinned replacement may only trim surrounding whitespace to satisfy a length limit or use the exact runtime-projected status. A type or enum error does not authorize choosing a different value."
 	}
 	return guidance + "\n\n## Structured validation issues\n" + fenceUntrusted("json", string(issues)) + "\n## Rejected value previews (untrusted data)\n" + excerpt.String() + observations, nil
+}
+
+// candidateOverlapResolvable reports whether permitted moves can leave
+// exactly one exclusive alternative satisfied at pointer. Edits never discard a
+// value, so only fields that are themselves invalid and have a declared
+// same-name destination elsewhere can move. Some satisfied alternative must
+// keep all its fields while every other one loses a field outside it.
+func candidateOverlapResolvable(schema map[string]any, document map[string]any, pointer string, issues []ResultSubmissionIssue) bool {
+	choices, _ := candidateSchemaAt(schema, pointer)["oneOf"].([]any)
+	value, err := resolveJSONPointer(document, pointer)
+	object, ok := value.(map[string]any)
+	if err != nil || !ok {
+		return false
+	}
+	var satisfied [][]string
+	for _, choice := range choices {
+		branch, _ := choice.(map[string]any)
+		required, _ := branch["required"].([]any)
+		names := make([]string, 0, len(required))
+		for _, raw := range required {
+			name, _ := raw.(string)
+			if _, exists := object[name]; !exists {
+				names = nil
+				break
+			}
+			names = append(names, name)
+		}
+		if names != nil {
+			satisfied = append(satisfied, names)
+		}
+	}
+	movable := func(name string) bool {
+		field := pointer + "/" + escapeJSONPointerToken(name)
+		return candidateMoveSourceAllowed(field, issues) && candidateHasMoveDestination(schema, document, field, issues)
+	}
+	for kept, keep := range satisfied {
+		resolved := true
+		for other, names := range satisfied {
+			if other != kept && !slices.ContainsFunc(names, func(name string) bool {
+				return !slices.Contains(keep, name) && movable(name)
+			}) {
+				resolved = false
+				break
+			}
+		}
+		if resolved {
+			return true
+		}
+	}
+	return false
+}
+
+// candidateHasMoveDestination reports whether a move could place the
+// undeclared field at pointer under a declared field of the same name. A
+// destination inside an array needs an existing element, and an absent object
+// parent counts only when a missing_property issue lets a move create it.
+func candidateHasMoveDestination(schema map[string]any, document map[string]any, pointer string, issues []ResultSubmissionIssue) bool {
+	source, err := resolveJSONPointer(document, pointer)
+	_, name, _ := strings.CutLast(pointer, "/")
+	if err != nil {
+		return false
+	}
+	var walk func(node map[string]any, value any, present bool, path string) bool
+	walk = func(node map[string]any, value any, present bool, path string) bool {
+		if node["type"] == "array" {
+			items, _ := node["items"].(map[string]any)
+			elements, _ := value.([]any)
+			for index, element := range elements {
+				if items != nil && walk(items, element, true, path+"/"+strconv.Itoa(index)) {
+					return true
+				}
+			}
+			return false
+		}
+		properties, _ := node["properties"].(map[string]any)
+		object, isObject := value.(map[string]any)
+		if present && !isObject || !present && (node["type"] != "object" || !candidateMissingObjectAllowed(path, issues)) {
+			return false
+		}
+		for key, raw := range properties {
+			child, _ := raw.(map[string]any)
+			childPath := path + "/" + escapeJSONPointerToken(key)
+			childValue, exists := object[key]
+			if escapeJSONPointerToken(key) == name && child != nil && !resultPointersOverlap(pointer, childPath) &&
+				(!exists || reflect.DeepEqual(childValue, source)) {
+				return true
+			}
+			if child != nil && walk(child, childValue, exists, childPath) {
+				return true
+			}
+		}
+		return false
+	}
+	return walk(schema, document, true, "")
+}
+
+// candidateMissingObjectAllowed mirrors candidateMoveParent: a move may create
+// an absent object parent only at or below a diagnosed missing property.
+func candidateMissingObjectAllowed(path string, issues []ResultSubmissionIssue) bool {
+	for _, issue := range issues {
+		if issue.Code == "missing_property" && (issue.Pointer == path || strings.HasPrefix(path, issue.Pointer+"/")) {
+			return true
+		}
+	}
+	return false
 }

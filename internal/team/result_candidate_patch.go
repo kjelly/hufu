@@ -243,7 +243,7 @@ func correctResultCandidateValue(document map[string]any, edit resultCandidateEd
 				return nil
 			}
 			if issue.Pointer == edit.Path && issue.Code == "max_length" {
-				return trimResultCandidateString(document, edit, issue, candidateSchemaAt(schema, edit.Path))
+				return trimResultCandidateString(document, edit, issue, candidateSchemaAtPath(schema, edit.Path, true))
 			}
 		}
 	}
@@ -295,9 +295,9 @@ func trimResultCandidateString(document map[string]any, edit resultCandidateEdit
 	if err != nil || !ok || schema["maxLength"] == nil || len(issue.Expected) != 1 {
 		return fmt.Errorf("length repair requires a bounded string at the rejected field")
 	}
-	trimmed, ok := trimmedLengthRepair(text, issue)
+	trimmed, ok := trimmedLengthRepair(text, issue, schema)
 	if !ok {
-		return fmt.Errorf("length repair cannot fit the original content by trimming surrounding whitespace")
+		return fmt.Errorf("length repair cannot fit the original content within its length limits by trimming surrounding whitespace")
 	}
 	value, err := decodeResultContractJSON(edit.Value)
 	if replacement, ok := value.(string); err != nil || !ok || replacement != trimmed {
@@ -308,15 +308,19 @@ func trimResultCandidateString(document map[string]any, edit resultCandidateEdit
 
 // trimmedLengthRepair returns the only length correction a candidate edit can
 // make: the original text without surrounding whitespace, when that fits the
-// rejected limit. Content is never shortened, so any other overlength value
-// needs review rather than a model turn.
-func trimmedLengthRepair(text string, issue ResultSubmissionIssue) (string, bool) {
+// rejected limit and the field's minLength. Content is never shortened, so any
+// other overlength value needs review rather than a model turn.
+func trimmedLengthRepair(text string, issue ResultSubmissionIssue, schema map[string]any) (string, bool) {
 	if issue.Code != "max_length" || len(issue.Expected) != 1 {
 		return "", false
 	}
 	limit, err := strconv.Atoi(issue.Expected[0])
 	trimmed := strings.TrimSpace(text)
-	if err != nil || trimmed == text || utf8.RuneCountInString(trimmed) > limit {
+	length := utf8.RuneCountInString(trimmed)
+	if err != nil || trimmed == text || length > limit {
+		return "", false
+	}
+	if minimum, ok := schemaInt(schema["minLength"]); ok && length < minimum {
 		return "", false
 	}
 	return trimmed, true
@@ -327,7 +331,11 @@ func candidateMoveSourceAllowed(pointer string, issues []ResultSubmissionIssue) 
 		return false
 	}
 	for _, issue := range issues {
-		if issue.Code != "missing_property" && issue.Code != "max_length" && issue.Code != "projected_status" && (issue.Pointer == pointer || strings.HasPrefix(issue.Pointer, pointer+"/")) {
+		switch issue.Code {
+		case "missing_property", "max_length", "projected_status", "one_of_overlap":
+			continue
+		}
+		if issue.Pointer == pointer || strings.HasPrefix(issue.Pointer, pointer+"/") {
 			return true
 		}
 	}
@@ -389,6 +397,10 @@ func candidateMoveParent(document map[string]any, pointer string, issues []Resul
 }
 
 func candidateSchemaAt(schema map[string]any, pointer string) map[string]any {
+	return candidateSchemaAtPath(schema, pointer, false)
+}
+
+func candidateSchemaAtPath(schema map[string]any, pointer string, allowAdditional bool) map[string]any {
 	node := schema
 	for _, token := range fixedCollectionPointerTokens(pointer) {
 		if node["type"] == "array" {
@@ -399,7 +411,13 @@ func candidateSchemaAt(schema map[string]any, pointer string) map[string]any {
 			node, _ = node["items"].(map[string]any)
 		} else {
 			properties, _ := node["properties"].(map[string]any)
-			node, _ = properties[token].(map[string]any)
+			if property, declared := properties[token]; declared {
+				node, _ = property.(map[string]any)
+			} else if allowAdditional {
+				node, _ = node["additionalProperties"].(map[string]any)
+			} else {
+				return nil
+			}
 		}
 		if node == nil {
 			return nil
