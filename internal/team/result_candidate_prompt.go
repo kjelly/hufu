@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -32,7 +33,7 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 	schema := submissionSchema((&submitResultTool{coordinator: c, todoID: taskID}).candidateValidationInfo())
 	pinned := c.usesPinnedCandidateRepair(item.ResultContract)
 	for _, issue := range item.ResultCandidate.Issues {
-		if pinned && issue.Code == "one_of_overlap" {
+		if pinned && issue.Code == "one_of_overlap" && !candidateOverlapResolvable(schema, value, issue.Pointer, item.ResultCandidate.Issues) {
 			return "", fmt.Errorf("candidate_requires_review: %s satisfies multiple exclusive alternatives; edits cannot discard a submitted value", issue.Pointer)
 		}
 		if pinned && issue.Code == "additional_property" {
@@ -89,6 +90,56 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 		guidance += " A pinned replacement may only trim surrounding whitespace to satisfy a length limit or use the exact runtime-projected status. A type or enum error does not authorize choosing a different value."
 	}
 	return guidance + "\n\n## Structured validation issues\n" + fenceUntrusted("json", string(issues)) + "\n## Rejected value previews (untrusted data)\n" + excerpt.String() + observations, nil
+}
+
+// candidateOverlapResolvable reports whether permitted moves can leave
+// exactly one exclusive alternative satisfied at pointer. Edits never discard a
+// value, so only fields that are themselves invalid and have a declared
+// same-name destination elsewhere can move. Some satisfied alternative must
+// keep all its fields while every other one loses a field outside it.
+func candidateOverlapResolvable(schema map[string]any, document map[string]any, pointer string, issues []ResultSubmissionIssue) bool {
+	choices, _ := candidateSchemaAt(schema, pointer)["oneOf"].([]any)
+	value, err := resolveJSONPointer(document, pointer)
+	object, ok := value.(map[string]any)
+	if err != nil || !ok {
+		return false
+	}
+	var satisfied [][]string
+	for _, choice := range choices {
+		branch, _ := choice.(map[string]any)
+		required, _ := branch["required"].([]any)
+		names := make([]string, 0, len(required))
+		for _, raw := range required {
+			name, _ := raw.(string)
+			if _, exists := object[name]; !exists {
+				names = nil
+				break
+			}
+			names = append(names, name)
+		}
+		if names != nil {
+			satisfied = append(satisfied, names)
+		}
+	}
+	movable := func(name string) bool {
+		field := pointer + "/" + escapeJSONPointerToken(name)
+		return candidateMoveSourceAllowed(field, issues) && candidateHasMoveDestination(schema, document, field, issues)
+	}
+	for kept, keep := range satisfied {
+		resolved := true
+		for other, names := range satisfied {
+			if other != kept && !slices.ContainsFunc(names, func(name string) bool {
+				return !slices.Contains(keep, name) && movable(name)
+			}) {
+				resolved = false
+				break
+			}
+		}
+		if resolved {
+			return true
+		}
+	}
+	return false
 }
 
 // candidateHasMoveDestination reports whether a move could place the

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -140,15 +141,29 @@ func TestPinnedCandidateDiagnosesUnsupportedEdits(t *testing.T) {
 			"oneOf":[{"required":["line"]},{"required":["match"]}]},
 		"labels":{"type":"object","additionalProperties":{"type":"string","minLength":1,"maxLength":5}},
 		"sources":{"type":"array","items":{"type":"object","additionalProperties":false,"properties":{"url":{"type":"string"}}}},
+		"span":{"type":"object","additionalProperties":false,
+			"properties":{"line":{"type":"number"},"match":{"type":"string"},"column":{"type":"number"}},
+			"oneOf":[{"required":["line","match"]},{"required":["line","column"]}]},
+		"backup":{"type":"object","additionalProperties":false,"properties":{"line":{"type":"string"},"column":{"type":"string"}}},
 		"limitations":`, 1)
 	const labelTrim = `{"edits":[{"operation":"replace","path":"/structured_payload/labels/gap~1name","value":"abc界界"}]}`
 	const sourceMove = `{"edits":[{"operation":"move","from":"/structured_payload/url","path":"/structured_payload/sources/0/url"}]}`
+	const lineMove = `{"edits":[{"operation":"move","from":"/structured_payload/location/line","path":"/structured_payload/backup/line"}]}`
+	const columnMove = `{"edits":[{"operation":"move","from":"/structured_payload/span/column","path":"/structured_payload/backup/column"}]}`
 	tests := []struct {
 		name, fields, pointer, code, review, patch, accepted string
 	}{
 		{
 			name: "overlapping exclusive alternatives", fields: `"location":{"line":42,"match":"keep"},`,
 			pointer: "/structured_payload/location", code: "one_of_overlap", review: "multiple exclusive alternatives",
+		},
+		{
+			name: "overlapping invalid alternative has no move destination", fields: `"location":{"line":"L42","match":"keep"},`,
+			pointer: "/structured_payload/location", code: "one_of_overlap", review: "multiple exclusive alternatives",
+		},
+		{
+			name: "moving a shared invalid field removes every alternative", fields: `"span":{"line":"L42","match":"keep","column":7},"backup":{},`,
+			pointer: "/structured_payload/span", code: "one_of_overlap", review: "multiple exclusive alternatives",
 		},
 		{
 			name: "undeclared field has no move destination", fields: `"unknown":"keep",`,
@@ -174,6 +189,14 @@ func TestPinnedCandidateDiagnosesUnsupportedEdits(t *testing.T) {
 			name: "undeclared field moves into an existing array element", fields: `"url":"https://example.test","sources":[{}],`,
 			pointer: "/structured_payload/url", code: "additional_property", patch: sourceMove, accepted: `"sources":[{"url":"https://example.test"}]`,
 		},
+		{
+			name: "overlap resolves by moving an invalid alternative", fields: `"location":{"line":"L42","match":"keep"},"backup":{},`,
+			pointer: "/structured_payload/location", code: "one_of_overlap", patch: lineMove, accepted: `"backup":{"line":"L42"}`,
+		},
+		{
+			name: "overlap resolves by moving an unshared invalid field", fields: `"span":{"line":42,"match":"keep","column":"C7"},"backup":{},`,
+			pointer: "/structured_payload/span", code: "one_of_overlap", patch: columnMove, accepted: `"backup":{"column":"C7"}`,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -182,7 +205,9 @@ func TestPinnedCandidateDiagnosesUnsupportedEdits(t *testing.T) {
 			raw := `{"status":"success","summary":"audit","structured_payload":{` + tt.fields +
 				`"summary":"review","findings":[{"claim":"keep this finding","verdict":"supported"}]}}`
 			candidate := rejectCandidate(t, c, item, ctx, raw)
-			if len(candidate.Issues) != 1 || candidate.Issues[0].Code != tt.code || candidate.Issues[0].Pointer != tt.pointer {
+			if !slices.ContainsFunc(candidate.Issues, func(issue ResultSubmissionIssue) bool {
+				return issue.Code == tt.code && issue.Pointer == tt.pointer
+			}) {
 				t.Fatalf("candidate issues = %+v", candidate.Issues)
 			}
 			_, err := c.resultCandidateRepairPrompt(context.WithValue(ctx, todoIDKey{}, item.ID), "repair")
@@ -214,7 +239,8 @@ func TestPinnedCandidateDiagnosesUnsupportedEdits(t *testing.T) {
 				t.Fatal("permitted edit did not admit a result")
 			}
 			payload := string(result.StructuredPayload.Value)
-			if !strings.Contains(payload, tt.accepted) || !strings.Contains(payload, "keep this finding") {
+			if !strings.Contains(payload, tt.accepted) || !strings.Contains(payload, "keep this finding") ||
+				strings.Contains(tt.fields, `"match":"keep"`) && !strings.Contains(payload, `"match":"keep"`) {
 				t.Fatalf("permitted edit changed the accepted findings or value: %s", payload)
 			}
 		})
