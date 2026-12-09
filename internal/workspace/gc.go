@@ -39,12 +39,16 @@ func (m *WorkspaceManager) GC(ctx context.Context, request GCRequest) (GCResult,
 		return result, nil
 	}
 	var failureErrors []error
-	succeeded := 0
+	progressed := 0
 	for _, candidate := range candidates {
 		purged, purgeErr := m.Purge(ctx, PurgeRequest{TrashID: candidate.TrashID})
 		result.Purged = append(result.Purged, purged.Items...)
+		if purgeErr == nil || purged.Outcome == "partial" {
+			// A purge interrupted after it reserved the trash row has durable
+			// progress that doctor can finish, so it still counts as progress.
+			progressed++
+		}
 		if purgeErr == nil {
-			succeeded++
 			continue
 		}
 		result.Failures = append(result.Failures, GCFailure{TrashID: candidate.TrashID, Error: purgeErr.Error()})
@@ -56,7 +60,7 @@ func (m *WorkspaceManager) GC(ctx context.Context, request GCRequest) (GCResult,
 	if len(failureErrors) == 0 {
 		return result, nil
 	}
-	if succeeded > 0 {
+	if progressed > 0 {
 		result.Outcome = "partial"
 	} else {
 		result.Outcome = "failed"

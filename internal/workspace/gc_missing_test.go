@@ -14,7 +14,12 @@ import (
 // trash items sorted by trash ID, which is the order GC processes them.
 func trashedFixture(t *testing.T, teams ...string) (*lifecycleFixture, []LifecycleItem) {
 	t.Helper()
-	fixture := newLifecycleFixture(t, nil)
+	return trashedFixtureWithHook(t, nil, teams...)
+}
+
+func trashedFixtureWithHook(t *testing.T, hook func(LifecycleStage) error, teams ...string) (*lifecycleFixture, []LifecycleItem) {
+	t.Helper()
+	fixture := newLifecycleFixture(t, hook)
 	items := make([]LifecycleItem, 0, len(teams))
 	for _, team := range teams {
 		if _, err := fixture.manager.Resolve(t.Context(), ResolveRequest{StartDir: fixture.subjectRoot, TeamName: team, Mode: ResolveEnsure}); err != nil {
@@ -130,5 +135,41 @@ func TestWorkspaceRestoreStillRejectsMissingTrashDirectory(t *testing.T) {
 	}
 	if _, err := fixture.manager.Restore(t.Context(), RestoreRequest{TrashID: items[0].TrashID}); err == nil {
 		t.Fatal("restore of missing trash directory succeeded")
+	}
+}
+
+func TestWorkspaceGCInterruptedPurgeKeepsPartialOutcomeAndIsRepairable(t *testing.T) {
+	tests := []struct {
+		name  string
+		stage LifecycleStage
+	}{
+		{name: "interrupted after reservation", stage: PurgeStageReserved},
+		{name: "interrupted after directory removal", stage: PurgeStageRemoved},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			interrupt := true
+			hook := func(stage LifecycleStage) error {
+				if interrupt && stage == test.stage {
+					return errors.New("crash")
+				}
+				return nil
+			}
+			fixture, items := trashedFixtureWithHook(t, hook, "alpha", "beta")
+			result, err := fixture.manager.GC(t.Context(), GCRequest{Apply: true, TrashOlderThan: time.Nanosecond})
+			if err == nil || result.Outcome != "partial" || len(result.Failures) != len(items) || len(result.Purged) != len(items) {
+				t.Fatalf("GC = %+v, %v", result, err)
+			}
+			interrupt = false
+			doctor, err := fixture.manager.Doctor(t.Context(), DoctorRequest{StartDir: fixture.subjectRoot, Repair: true})
+			if err != nil || doctor.Outcome != "complete" {
+				t.Fatalf("Doctor = %+v, %v", doctor, err)
+			}
+			for _, item := range items {
+				if trashRecordExists(t, fixture, item.TrashID) || pathExists(item.TrashPath) {
+					t.Fatalf("trash %s still present after doctor repair", item.TrashID)
+				}
+			}
+		})
 	}
 }
