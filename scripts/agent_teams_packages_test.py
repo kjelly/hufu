@@ -78,15 +78,23 @@ def testlayers_list():
     return {"scripts/testlayers go list": team_patterns(re.findall(r'"([^"]*)"', call))}
 
 
+def lint_scopes(tasks):
+    """Return the lint-* tasks that `mise run lint` invokes, in order."""
+    loop = single_line(tasks["lint"]["run"], "for scope in ")
+    return loop.split("for scope in ", 1)[1].split(";", 1)[0].split()
+
+
 def mise_lists():
     tasks = tomllib.loads((ROOT / ".mise.toml").read_text())["tasks"]
+    # Only scopes the aggregate lint task runs count: a lint-* task it does
+    # not invoke leaves its packages out of `mise run lint`.
     lint = [
         pattern
-        for name, task in tasks.items() if name.startswith("lint-")
-        for pattern in team_patterns(shlex.split(task["run"]))
+        for name in lint_scopes(tasks)
+        for pattern in team_patterns(shlex.split(tasks[name]["run"]))
     ]
     return {
-        ".mise.toml lint-* tasks": lint,
+        ".mise.toml lint task (lint-* scopes it runs)": lint,
         ".mise.toml vet task": team_patterns(shlex.split(tasks["vet"]["run"])),
         ".mise.toml test task": team_patterns(shlex.split(tasks["test"]["run"])),
     }
@@ -102,6 +110,25 @@ class AgentTeamsPackageListTest(unittest.TestCase):
                 covered, stale = coverage(patterns, packages)
                 self.assertEqual(stale, [], f"{name} names patterns matching no Go package")
                 self.assertEqual(sorted(packages - covered), [], f"{name} misses .agent-teams packages")
+
+    def test_lint_task_runs_every_lint_scope(self):
+        tasks = tomllib.loads((ROOT / ".mise.toml").read_text())["tasks"]
+        scopes = lint_scopes(tasks)
+        defined = sorted(name for name in tasks if name.startswith("lint-"))
+        self.assertEqual(len(scopes), len(set(scopes)), "mise lint task repeats a scope")
+        self.assertEqual(sorted(scopes), defined, "mise lint task and lint-* tasks differ")
+
+    def test_lint_scopes_parses_the_aggregate_loop(self):
+        cases = [
+            {"name": "listed scopes", "run": "f() {\n  for scope in lint-a lint-b; do\n    x\n  done\n}\n",
+             "scopes": ["lint-a", "lint-b"]},
+            {"name": "single scope", "run": "for scope in lint-a; do x; done", "scopes": ["lint-a"]},
+        ]
+        for case in cases:
+            with self.subTest(case=case["name"]):
+                self.assertEqual(lint_scopes({"lint": {"run": case["run"]}}), case["scopes"])
+        with self.assertRaises(AssertionError):
+            lint_scopes({"lint": {"run": "mise run lint-a"}})
 
     def test_coverage_reports_drift(self):
         packages = {f"{TEAMS}/a/x", f"{TEAMS}/a/x/y", f"{TEAMS}/b"}
