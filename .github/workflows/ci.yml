@@ -45,7 +45,8 @@ jobs:
           version: ${{ env.GOLANGCI_LINT_VERSION }}
           # A cold PR run exhausted 5m while loading and analyzing the full package set.
           # .agent-teams package roots must match go vet, scripts/testlayers and
-          # .mise.toml; scripts/agent_teams_packages_test.py fails on drift.
+          # the .mise.toml lint-*, vet and test tasks; scripts/agent_teams_packages_test.py
+          # fails on drift.
           args: --timeout 10m ./... ./.agent-teams/hufu-dev/diagnostic-pilot/... ./.agent-teams/hufu-dev/review-repair ./.agent-teams/hufu-code-review/reviewprep/... ./.agent-teams/hufu-code-review/reviewgate/... ./.agent-teams/hufu-code-review/reports/review-scope ./.agent-teams/hufu-pr/evidence ./.agent-teams/web-research/tests ./.agent-teams/taiex-forecast/tests
           only-new-issues: true
 

@@ -80,12 +80,16 @@ def testlayers_list():
 
 def mise_lists():
     tasks = tomllib.loads((ROOT / ".mise.toml").read_text())["tasks"]
-    patterns = [
+    lint = [
         pattern
         for name, task in tasks.items() if name.startswith("lint-")
         for pattern in team_patterns(shlex.split(task["run"]))
     ]
-    return {".mise.toml lint-* tasks": patterns}
+    return {
+        ".mise.toml lint-* tasks": lint,
+        ".mise.toml vet task": team_patterns(shlex.split(tasks["vet"]["run"])),
+        ".mise.toml test task": team_patterns(shlex.split(tasks["test"]["run"])),
+    }
 
 
 class AgentTeamsPackageListTest(unittest.TestCase):
