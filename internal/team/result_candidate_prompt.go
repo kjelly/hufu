@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json/v2"
 	"fmt"
+	"reflect"
+	"strconv"
 	"strings"
 
 	"github.com/kjelly/hufu/internal/utils"
@@ -34,12 +36,12 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 			return "", fmt.Errorf("candidate_requires_review: %s satisfies multiple exclusive alternatives; edits cannot discard a submitted value", issue.Pointer)
 		}
 		if pinned && issue.Code == "additional_property" {
-			_, field, _ := strings.CutLast(issue.Pointer, "/")
-			if !candidateDeclaresField(schema, field) {
+			if !candidateHasMoveDestination(schema, value, issue.Pointer, item.ResultCandidate.Issues) {
 				return "", fmt.Errorf("candidate_requires_review: %s has no declared destination with the same name; edits cannot rename or discard it", issue.Pointer)
 			}
 		}
-		if node := candidateSchemaAtPath(schema, issue.Pointer, isCandidateLengthIssue(issue)); node != nil {
+		node := candidateSchemaAtPath(schema, issue.Pointer, isCandidateLengthIssue(issue))
+		if node != nil {
 			data, err := json.Marshal(node, json.Deterministic(true))
 			if err != nil {
 				return "", err
@@ -63,8 +65,8 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 			// stop for review instead of asking a model for an impossible edit.
 			if text, ok := v.(string); !ok {
 				return "", fmt.Errorf("candidate_requires_review: %s has a length limit but is not a string", issue.Pointer)
-			} else if _, ok := trimmedLengthRepair(text, issue); !ok {
-				return "", fmt.Errorf("candidate_requires_review: %s still exceeds its length limit after trimming surrounding whitespace; the original claim cannot be shortened without review", issue.Pointer)
+			} else if _, ok := trimmedLengthRepair(text, issue, node); !ok {
+				return "", fmt.Errorf("candidate_requires_review: %s cannot satisfy its length limits by trimming surrounding whitespace; the original claim cannot be shortened without review", issue.Pointer)
 			}
 		}
 		data, err := json.Marshal(v, json.Deterministic(true))
@@ -89,14 +91,57 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 	return guidance + "\n\n## Structured validation issues\n" + fenceUntrusted("json", string(issues)) + "\n## Rejected value previews (untrusted data)\n" + excerpt.String() + observations, nil
 }
 
-func candidateDeclaresField(schema map[string]any, escapedName string) bool {
-	properties, _ := schema["properties"].(map[string]any)
-	for key, child := range properties {
-		node, _ := child.(map[string]any)
-		if escapeJSONPointerToken(key) == escapedName || candidateDeclaresField(node, escapedName) {
+// candidateHasMoveDestination reports whether a move could place the
+// undeclared field at pointer under a declared field of the same name. A
+// destination inside an array needs an existing element, and an absent object
+// parent counts only when a missing_property issue lets a move create it.
+func candidateHasMoveDestination(schema map[string]any, document map[string]any, pointer string, issues []ResultSubmissionIssue) bool {
+	source, err := resolveJSONPointer(document, pointer)
+	_, name, _ := strings.CutLast(pointer, "/")
+	if err != nil {
+		return false
+	}
+	var walk func(node map[string]any, value any, present bool, path string) bool
+	walk = func(node map[string]any, value any, present bool, path string) bool {
+		if node["type"] == "array" {
+			items, _ := node["items"].(map[string]any)
+			elements, _ := value.([]any)
+			for index, element := range elements {
+				if items != nil && walk(items, element, true, path+"/"+strconv.Itoa(index)) {
+					return true
+				}
+			}
+			return false
+		}
+		properties, _ := node["properties"].(map[string]any)
+		object, isObject := value.(map[string]any)
+		if present && !isObject || !present && (node["type"] != "object" || !candidateMissingObjectAllowed(path, issues)) {
+			return false
+		}
+		for key, raw := range properties {
+			child, _ := raw.(map[string]any)
+			childPath := path + "/" + escapeJSONPointerToken(key)
+			childValue, exists := object[key]
+			if escapeJSONPointerToken(key) == name && child != nil && !resultPointersOverlap(pointer, childPath) &&
+				(!exists || reflect.DeepEqual(childValue, source)) {
+				return true
+			}
+			if child != nil && walk(child, childValue, exists, childPath) {
+				return true
+			}
+		}
+		return false
+	}
+	return walk(schema, document, true, "")
+}
+
+// candidateMissingObjectAllowed mirrors candidateMoveParent: a move may create
+// an absent object parent only at or below a diagnosed missing property.
+func candidateMissingObjectAllowed(path string, issues []ResultSubmissionIssue) bool {
+	for _, issue := range issues {
+		if issue.Code == "missing_property" && (issue.Pointer == path || strings.HasPrefix(path, issue.Pointer+"/")) {
 			return true
 		}
 	}
-	items, ok := schema["items"].(map[string]any)
-	return ok && candidateDeclaresField(items, escapedName)
+	return false
 }

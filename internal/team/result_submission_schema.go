@@ -94,13 +94,17 @@ func copyCandidateConstraints(target, source map[string]any) {
 	if target == nil || source == nil {
 		return
 	}
-	if limit, ok := source["maxLength"]; ok && target["type"] == "string" {
-		target["maxLength"] = limit
+	if target["type"] == "string" {
+		copyCandidateStringBounds(target, source)
 	}
 	if target["type"] == "object" && target["additionalProperties"] == nil {
 		values, _ := source["additionalProperties"].(map[string]any)
-		if limit, ok := values["maxLength"]; ok && values["type"] == "string" {
-			target["additionalProperties"] = map[string]any{"maxLength": limit}
+		bounds := map[string]any{}
+		if values["type"] == "string" {
+			copyCandidateStringBounds(bounds, values)
+		}
+		if len(bounds) > 0 {
+			target["additionalProperties"] = bounds
 		}
 	}
 	properties, _ := target["properties"].(map[string]any)
@@ -119,6 +123,16 @@ func copyCandidateConstraints(target, source map[string]any) {
 	items, _ := target["items"].(map[string]any)
 	sourceItems, _ := source["items"].(map[string]any)
 	copyCandidateConstraints(items, sourceItems)
+}
+
+// copyCandidateStringBounds copies both bounds so a trim that empties a
+// value is rejected locally instead of being prepared for canonical admission.
+func copyCandidateStringBounds(target, source map[string]any) {
+	for _, keyword := range []string{"minLength", "maxLength"} {
+		if limit, ok := source[keyword]; ok {
+			target[keyword] = limit
+		}
+	}
 }
 
 func localResultCandidateValidationInfo(c *Coordinator, taskID string) fantasy.ToolInfo {

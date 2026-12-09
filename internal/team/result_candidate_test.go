@@ -138,10 +138,13 @@ func TestPinnedCandidateDiagnosesUnsupportedEdits(t *testing.T) {
 		"location":{"type":"object","additionalProperties":false,
 			"properties":{"line":{"type":"number"},"match":{"type":"string"}},
 			"oneOf":[{"required":["line"]},{"required":["match"]}]},
-		"labels":{"type":"object","additionalProperties":{"type":"string","maxLength":5}},
+		"labels":{"type":"object","additionalProperties":{"type":"string","minLength":1,"maxLength":5}},
+		"sources":{"type":"array","items":{"type":"object","additionalProperties":false,"properties":{"url":{"type":"string"}}}},
 		"limitations":`, 1)
+	const labelTrim = `{"edits":[{"operation":"replace","path":"/structured_payload/labels/gap~1name","value":"abc界界"}]}`
+	const sourceMove = `{"edits":[{"operation":"move","from":"/structured_payload/url","path":"/structured_payload/sources/0/url"}]}`
 	tests := []struct {
-		name, fields, pointer, code, review, edit string
+		name, fields, pointer, code, review, patch, accepted string
 	}{
 		{
 			name: "overlapping exclusive alternatives", fields: `"location":{"line":42,"match":"keep"},`,
@@ -152,12 +155,24 @@ func TestPinnedCandidateDiagnosesUnsupportedEdits(t *testing.T) {
 			pointer: "/structured_payload/unknown", code: "additional_property", review: "no declared destination",
 		},
 		{
+			name: "move destination is inside an empty array", fields: `"url":"https://example.test","sources":[],`,
+			pointer: "/structured_payload/url", code: "additional_property", review: "no declared destination",
+		},
+		{
 			name: "map value requires rewriting", fields: `"labels":{"gap/name":"abc界界界"},`,
 			pointer: "/structured_payload/labels/gap~1name", code: "max_length", review: "cannot be shortened",
 		},
 		{
+			name: "whitespace-only map value trims below minLength", fields: `"labels":{"gap/name":"       "},`,
+			pointer: "/structured_payload/labels/gap~1name", code: "max_length", review: "cannot be shortened",
+		},
+		{
 			name: "map value permits lossless trimming", fields: `"labels":{"gap/name":" abc界界 "},"location":{"line":42},`,
-			pointer: "/structured_payload/labels/gap~1name", code: "max_length", edit: `"abc界界"`,
+			pointer: "/structured_payload/labels/gap~1name", code: "max_length", patch: labelTrim, accepted: `"abc界界"`,
+		},
+		{
+			name: "undeclared field moves into an existing array element", fields: `"url":"https://example.test","sources":[{}],`,
+			pointer: "/structured_payload/url", code: "additional_property", patch: sourceMove, accepted: `"sources":[{"url":"https://example.test"}]`,
 		},
 	}
 	for _, tt := range tests {
@@ -185,23 +200,22 @@ func TestPinnedCandidateDiagnosesUnsupportedEdits(t *testing.T) {
 				t.Fatal(err)
 			}
 			tool := &submitResultTool{coordinator: c, todoID: item.ID, candidate: candidate}
-			patch := `{"edits":[{"operation":"replace","path":"` + tt.pointer + `","value":` + tt.edit + `}]}`
-			response, err := tool.Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: patch})
+			response, err := tool.Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: tt.patch})
 			if err != nil || response.IsError {
-				t.Fatalf("safe map trim failed: %s %v", response.Content, err)
+				t.Fatalf("permitted edit failed: %s %v", response.Content, err)
 			}
 			replayed := ReduceToTodoList(journal.events)
 			if len(replayed) != 1 || replayed[0].ResultCandidate == nil || !replayed[0].ResultCandidate.Prepared ||
 				replayed[0].ResultCandidate.ParentSHA256 != candidate.SHA256 {
-				t.Fatal("safe map trim did not preserve a replayable candidate")
+				t.Fatal("permitted edit did not preserve a replayable candidate")
 			}
 			result := c.GetTaskResult(item.ID)
 			if result == nil || result.StructuredPayload == nil {
-				t.Fatal("safe map trim did not admit a result")
+				t.Fatal("permitted edit did not admit a result")
 			}
 			payload := string(result.StructuredPayload.Value)
-			if !strings.Contains(payload, tt.edit) || !strings.Contains(payload, "keep this finding") {
-				t.Fatalf("safe map trim changed the accepted findings or label: %s", payload)
+			if !strings.Contains(payload, tt.accepted) || !strings.Contains(payload, "keep this finding") {
+				t.Fatalf("permitted edit changed the accepted findings or value: %s", payload)
 			}
 		})
 	}
