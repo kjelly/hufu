@@ -26,7 +26,9 @@ var reviewLabels = map[string]string{
 	"readiness":     "Readiness from observed GitHub signals",
 }
 
-const maxReportLimitations = 60
+// maxLimitationItemBytes bounds one listed limitation, which can be longer than
+// the other model-provided lines.
+const maxLimitationItemBytes = 4096
 
 func effectiveResponseLanguage(scope prScope) string {
 	if scope.ResponseLanguage == "" {
@@ -218,11 +220,12 @@ func renderFindingReviewReserving(scope prScope, discovery discoveryResults, dec
 	if len(limits) > 0 {
 		fmt.Fprintf(&report, "\n## %s\n\n", reportInline(labels["limitations"], 220))
 		used, dropped := 0, 0
-		for _, limitation := range limits {
-			line := "- " + reportInline(limitation, 440) + "\n"
+		for i, limitation := range limits {
+			line := "- " + reportInline(limitation, maxLimitationItemBytes) + "\n"
 			if used += reportCost(line); used > maxLimitationChars+bonus {
-				dropped++
-				continue
+				// Later lines are over the budget too: they are only counted.
+				dropped = len(limits) - i
+				break
 			}
 			report.WriteString(line)
 		}
@@ -404,7 +407,7 @@ func boundedReportLimitations(scope prScope, discovery discoveryResults, verifie
 			verifiedCount, verifiedCount+omittedCount, omittedCount,
 		))
 	}
-	seen := make(map[string]bool, len(required)+maxReportLimitations)
+	seen := make(map[string]bool, len(required)+len(discovery.Limitations))
 	var limits []string
 	for _, item := range required {
 		if !seen[item] {
@@ -413,22 +416,11 @@ func boundedReportLimitations(scope prScope, discovery discoveryResults, verifie
 		}
 	}
 	if scope.Requested.Action != operationReadiness {
-		kept := 0
-		omittedLimits := 0
 		for _, item := range discovery.Limitations {
-			if seen[item] {
-				continue
-			}
-			seen[item] = true
-			if kept < maxReportLimitations {
+			if !seen[item] {
+				seen[item] = true
 				limits = append(limits, item)
-				kept++
-			} else {
-				omittedLimits++
 			}
-		}
-		if omittedLimits > 0 {
-			limits = append(limits, fmt.Sprintf("Additional discovery limitations omitted from report: %d.", omittedLimits))
 		}
 	}
 	return limits, nil
@@ -653,7 +645,9 @@ const noteReserveChars = 700
 func limitationReserve(limits []string, labels map[string]string, noteReserve int) int {
 	need := 0
 	for _, limitation := range limits {
-		need += reportCost("- " + reportInline(limitation, 440) + "\n")
+		if need += reportCost("- " + reportInline(limitation, maxLimitationItemBytes) + "\n"); need > maxLimitationChars+noteReserve {
+			break
+		}
 	}
 	if need == 0 && noteReserve == 0 {
 		return 0

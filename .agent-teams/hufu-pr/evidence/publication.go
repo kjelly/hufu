@@ -230,7 +230,24 @@ func missingPatchSection(files []string, budget int) string {
 		}
 		return text
 	}
-	low, high := 0, len(files)
+	// A list can never be shorter than its raw lines, so paths past that
+	// length are not worth rendering (the fence logic is the costly part).
+	most, raw := 0, 0
+	for _, line := range lines {
+		if raw += utf8.RuneCountInString(line) + 1; raw > budget {
+			break
+		}
+		most++
+	}
+	// The complete list needs no notice, so it can be shorter than a partial
+	// one; every partial list grows with the paths it keeps.
+	if most == len(files) {
+		if text := section(len(files)); utf8.RuneCountInString(text) <= budget {
+			return text
+		}
+		most--
+	}
+	low, high := 0, most
 	for low < high {
 		middle := (low + high + 1) / 2
 		if utf8.RuneCountInString(section(middle)) <= budget {

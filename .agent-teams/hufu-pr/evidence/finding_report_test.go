@@ -543,3 +543,36 @@ func TestMissingPatchListKeepsEveryPathThatFits(t *testing.T) {
 		t.Errorf("a section that cannot fit its heading should be empty")
 	}
 }
+
+func TestSmallReportListsEveryLimitationInFull(t *testing.T) {
+	t.Parallel()
+	scope := prScope{Requested: target{Action: operationReview}, URL: "https://github.com/octo/project/pull/42",
+		HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40)}
+	var discovery discoveryResults
+	for i := range 63 {
+		discovery.Limitations = append(discovery.Limitations, fmt.Sprintf("short limitation %02d", i))
+	}
+	long := "long limitation " + strings.Repeat("l", 481)
+	discovery.Limitations = append(discovery.Limitations, long)
+	got, err := renderFindingReview(scope, discovery, map[string]findingDecision{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(got, "- short limitation "); n != 63 || !strings.Contains(got, "- "+long+"\n") || strings.Contains(got, "omitted") {
+		t.Errorf("listed %d of 63 short limitations, long one kept=%v in %d characters", n, strings.Contains(got, long), utf8.RuneCountInString(got))
+	}
+}
+
+func TestMissingPatchListFitsExactlyInTheRoomLeft(t *testing.T) {
+	t.Parallel()
+	files := []string{"a.go", "b.go"}
+	full := missingPatchSection(files, 1000)
+	for _, room := range []int{utf8.RuneCountInString(full), utf8.RuneCountInString(full) + 1} {
+		if got := missingPatchSection(files, room); got != full {
+			t.Errorf("room %d: the complete list that fits was reduced to %q", room, got)
+		}
+	}
+	if got := missingPatchSection(files, utf8.RuneCountInString(full)-1); strings.Contains(got, "b.go") {
+		t.Errorf("a list one character too long was not shortened: %q", got)
+	}
+}
