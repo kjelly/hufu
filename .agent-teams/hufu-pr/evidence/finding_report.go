@@ -91,29 +91,54 @@ func excerptCost(text string) int {
 	return reportCost(literalBlock(string(runes[:minTruncatedPartChars]) + "\n[truncated]"))
 }
 
-// renderFindingReview first renders the report reserving room only for the
-// limitations that are known up front. When it has to drop something, the
-// notes naming what was dropped need room too, so it renders again with them
-// reserved.
+// renderFindingReview renders the report that keeps the most content within
+// the body limit. The limits are checked on the whole rendered text, so no
+// rounding in the section budgets can drop content that fits:
+//
+//  1. Everything that was reported is tried first.
+//  2. Otherwise sections get budgets in priority order, with room reserved for
+//     the notes that name what was dropped.
+//  3. Any room the measured result leaves over is then handed back to the
+//     budgets, as long as the whole text still fits.
 func renderFindingReview(scope prScope, discovery discoveryResults, decisions map[string]findingDecision) (string, error) {
 	missing := 0
 	if len(scope.UnavailableFiles) > 0 {
 		missing = reportCost(missingPatchSection(scope.UnavailableFiles))
 	}
-	var text string
-	for _, noteReserve := range []int{0, noteReserveChars} {
-		var err error
-		if text, err = renderFindingReviewReserving(scope, discovery, decisions, noteReserve, missing); err != nil {
+	limit := maxBodyCost - missing
+	const unlimited = 1 << 24
+	text, err := renderFindingReviewReserving(scope, discovery, decisions, 0, missing, unlimited)
+	if err != nil || reportCost(text) <= limit {
+		return text, err
+	}
+	var noteReserve int
+	for _, noteReserve = range []int{0, noteReserveChars} {
+		if text, err = renderFindingReviewReserving(scope, discovery, decisions, noteReserve, missing, 0); err != nil {
 			return "", err
 		}
-		if reportCost(text)+missing <= maxBodyCost {
+		if reportCost(text) <= limit {
 			break
+		}
+	}
+	bonus := 0
+	if cost := reportCost(text); cost <= limit {
+		for step, rounds := limit-cost, 0; step > 8 && rounds < 10; rounds++ {
+			candidate, err := renderFindingReviewReserving(scope, discovery, decisions, noteReserve, missing, bonus+step)
+			if err != nil {
+				return "", err
+			}
+			if next := reportCost(candidate); next <= limit && next >= cost {
+				text, bonus, cost = candidate, bonus+step, next
+				step = limit - next
+			} else {
+				step /= 2
+			}
 		}
 	}
 	return text, nil
 }
 
-func renderFindingReviewReserving(scope prScope, discovery discoveryResults, decisions map[string]findingDecision, noteReserve, missing int) (string, error) {
+func renderFindingReviewReserving(scope prScope, discovery discoveryResults, decisions map[string]findingDecision, noteReserve, missing, bonus int) (string, error) {
 	selected, omitted := selectVerificationCandidates(discovery.Candidates)
 	if len(decisions) != len(selected) {
 		return "", fmt.Errorf("finding decisions do not cover all review candidates")
@@ -133,7 +158,7 @@ func renderFindingReviewReserving(scope prScope, discovery discoveryResults, dec
 	if err != nil {
 		return "", err
 	}
-	available := maxBodyCost - reportCost(report.String()) - limitationReserve(limits, labels, noteReserve) - missing
+	available := maxBodyCost - reportCost(report.String()) - limitationReserve(limits, labels, noteReserve) - missing + bonus
 	var notes []string
 	switch scope.Requested.Action {
 	case operationReview:
@@ -205,18 +230,21 @@ func renderFindingRows(rows map[string][]*reviewReportRow, labels map[string]str
 		for _, row := range rows[section] {
 			kept := false
 			for _, exact := range []bool{true, false} {
-				before, shortened := len(paths.list), paths.shortened
+				before, shortened, blockBefore := len(paths.list), paths.shortened, paths.block
 				paths.exact = exact
 				var text strings.Builder
 				writeReviewFinding(&text, row, labels, &paths)
-				cost := reportCost(text.String()) + paths.blockChars(labels) - paths.blockCharsOf(before, labels)
-				if used+paths.blockCharsOf(before, labels)+cost <= budget {
+				rowCost := reportCost(text.String())
+				if len(paths.list) != before {
+					paths.block = paths.blockCharsOf(len(paths.list), labels)
+				}
+				if used+rowCost+paths.block <= budget {
 					out.WriteString(text.String())
-					used += reportCost(text.String())
+					used += rowCost
 					kept = true
 					break
 				}
-				paths.list, paths.shortened = paths.list[:before], shortened
+				paths.list, paths.shortened, paths.block = paths.list[:before], shortened, blockBefore
 			}
 			if !kept {
 				omitted++
@@ -495,6 +523,7 @@ type reportPaths struct {
 	list      []string
 	shortened int
 	exact     bool
+	block     int // rendered size of the source path section for list
 }
 
 func pathLines(paths []string) string {

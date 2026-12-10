@@ -340,14 +340,14 @@ func TestReportKeepsEverythingThatFitsJustUnderTheLimit(t *testing.T) {
 	for i := range 60 {
 		id := fmt.Sprint(i)
 		discovery.Candidates = append(discovery.Candidates, reviewCandidate{ID: id, Model: "m",
-			Item: finding{Path: fmt.Sprintf("%02d", i) + strings.Repeat("x", 980), Line: "1", Side: "new", Severity: "low", Summary: "s"}})
+			Item: finding{Path: fmt.Sprintf("%02d", i) + strings.Repeat("x", 990), Line: "1", Side: "new", Severity: "low", Summary: "s"}})
 		decisions[id] = findingDecision{ID: id, Disposition: "refuted", Reason: "r"}
 	}
 	got, err := renderFindingReview(scope, discovery, decisions)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := utf8.RuneCountInString(got); n < 64000 || n > 65536 {
+	if n := utf8.RuneCountInString(got); n < 65300 || n > 65536 {
 		t.Fatalf("fixture has %d characters, want a body just under GitHub's limit", n)
 	}
 	if strings.Contains(got, "omitted") || strings.Contains(got, "shortened") || strings.Count(got, "\n[") < 60 {
@@ -371,5 +371,33 @@ func TestSourcePathLinesStayDistinct(t *testing.T) {
 	}
 	if got := escapePath("c%41d"); got != "c%41d" {
 		t.Errorf("an unrelated percent sign changed: %q", got)
+	}
+}
+
+func TestMixedEncodingReportsKeepEveryReportThatFitsTheBody(t *testing.T) {
+	t.Parallel()
+	scope := prScope{Requested: target{Action: operationReview}, EvidenceParts: 8, URL: "https://github.com/octo/project/pull/42",
+		HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40)}
+	var discovery discoveryResults
+	for part := 1; part <= 8; part++ {
+		report := strings.Repeat("plain text. ", 500)
+		if part <= 5 {
+			report = strings.Repeat("<", 6000)
+		}
+		discovery.Parts = append(discovery.Parts, discoveryPart{Key: "p", Part: fmt.Sprint(part), Model: "m", Report: report})
+	}
+	got, err := renderFindingReview(scope, discovery, map[string]findingDecision{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(got, "truncated") {
+		t.Errorf("reports that fit the body in full were truncated:\n%.300s", got)
+	}
+	if n, want := strings.Count(got, strings.Repeat("<", 6000)), 5; n != want {
+		t.Errorf("complete angle-bracket reports = %d, want %d", n, want)
+	}
+	encoded, err := json.Marshal(got)
+	if err != nil || len(encoded) > 250000 || utf8.RuneCountInString(got) > 65536 {
+		t.Errorf("body has %d characters and %d encoded bytes: %v", utf8.RuneCountInString(got), len(encoded), err)
 	}
 }
