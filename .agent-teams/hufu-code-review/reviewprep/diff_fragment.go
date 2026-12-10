@@ -238,8 +238,12 @@ func alignFragmentSource(current, left, right *batch, snapshot *reviewSourceSnap
 	if err != nil || len(data) == 0 || !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
 		return false
 	}
-	if assigned, ok := current.sourceScopes[path]; ok && len(assigned) != 1 {
-		return false
+	parent := tools.ArtifactByteRange{Start: 0, End: int64(len(data))}
+	if assigned, ok := current.sourceScopes[path]; ok {
+		if len(assigned) != 1 {
+			return false
+		}
+		parent = assigned[0]
 	}
 	lineStarts := []int64{0}
 	for index, value := range data {
@@ -255,7 +259,34 @@ func alignFragmentSource(current, left, right *batch, snapshot *reviewSourceSnap
 		}
 		scopes[index] = scope
 	}
-	left.sourceScopes[path], right.sourceScopes[path] = scopes[0], scopes[1]
+	// The children must together keep the whole parent interval, including
+	// unchanged source outside the displayed hunk. Cut it at the displayed
+	// boundary: the left child keeps everything before it, the right child
+	// everything after it.
+	var boundary int64
+	switch {
+	case len(scopes[0]) > 0:
+		boundary = scopes[0][0].End
+	case len(scopes[1]) > 0:
+		boundary = scopes[1][0].Start
+	default:
+		// Neither child displays head source (deleted-line fragments): the
+		// whole parent interval travels with the later child.
+		boundary = parent.Start
+	}
+	if boundary < parent.Start || boundary > parent.End {
+		return false
+	}
+	// A child that ends up with no bytes (for example deleted-line fragments
+	// before the first added byte) keeps an empty, non-nil scope.
+	left.sourceScopes[path] = []tools.ArtifactByteRange{}
+	right.sourceScopes[path] = []tools.ArtifactByteRange{}
+	if boundary > parent.Start {
+		left.sourceScopes[path] = []tools.ArtifactByteRange{{Start: parent.Start, End: boundary}}
+	}
+	if boundary < parent.End {
+		right.sourceScopes[path] = []tools.ArtifactByteRange{{Start: boundary, End: parent.End}}
+	}
 	return true
 }
 

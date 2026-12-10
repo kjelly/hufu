@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -73,8 +74,10 @@ func TestPrepareBoundsOversizedSingleLineDiff(t *testing.T) {
 			if tt.head != "" && !bytes.Equal(rebuilt[path], []byte(tt.head)) {
 				t.Fatal("primary source coverage is not exact")
 			}
-			if covered != int64(len(tt.head)) {
-				t.Fatalf("primary source spans cover %d bytes across items, want %d without overlap", covered, len(tt.head))
+			// Deleted-line fragments keep the parent interval, so a modification
+			// may carry it a second time; additions never overlap.
+			if covered < int64(len(tt.head)) || (tt.before == "" && covered != int64(len(tt.head))) || covered > 2*int64(len(tt.head)) {
+				t.Fatalf("primary source spans cover %d bytes across items, want %d", covered, len(tt.head))
 			}
 		})
 	}
@@ -217,5 +220,48 @@ func TestDiffMidLineCutKeepsRunesAndCoordinates(t *testing.T) {
 	marker := strings.SplitN(current.diff.String(), "\n", 6)[4]
 	if !strings.Contains(marker, "line_origin=+") || !strings.Contains(marker, "new_line=4") || !strings.Contains(marker, "starts_mid_line=true") {
 		t.Fatalf("deep fragment lost original coordinates: %s", marker)
+	}
+}
+
+// A long line inside a larger file must not drop the unchanged source around
+// the displayed hunk from the child worksets.
+func TestOversizedLineKeepsSurroundingSource(t *testing.T) {
+	const path = "testdata/policy_schema.json"
+	var before strings.Builder
+	for i := range 60 {
+		fmt.Fprintf(&before, "unchanged line %02d\n", i)
+	}
+	prefix := before.String()
+	suffix := ""
+	for i := 60; i < 120; i++ {
+		suffix += fmt.Sprintf("unchanged line %02d\n", i)
+	}
+	long := longJSONLine("政a", 17_000)
+	tests := []struct{ name, base, head string }{
+		{"addition", prefix + suffix, prefix + long + "\n" + suffix},
+		{"modification", prefix + "old\n" + suffix, prefix + long + "\n" + suffix},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := newFixtureRepo(t)
+			writeAndCommit(t, repo, path, tt.base, "add schema", "2025-01-02T00:00:00Z")
+			writeAndCommit(t, repo, path, tt.head, "change schema", "2025-01-03T00:00:00Z")
+			config := sourceBudgetFixtureConfig(repo, "out")
+			config.MaxReviewInputTokens = defaultMaxReviewInputTokens
+			config.MaxSourceSnapshotBytes = defaultMaxSourceSnapshotBytes
+			config.MaxDiffBytes = 1 << 20
+			if _, err := Prepare(t.Context(), config); err != nil {
+				t.Fatalf("prepare: %v", err)
+			}
+			manifest := readManifest(t, filepath.Join(repo, "out", "workset-manifest.json"))
+			rebuilt := make(map[string][]byte)
+			for _, entry := range manifest.Items {
+				assertReviewInputBudget(t, repo, entry, config)
+				collectBudgetedPrimary(t, repo, entry, rebuilt)
+			}
+			if !bytes.Equal(rebuilt[path], []byte(tt.head)) {
+				t.Fatalf("primary source coverage lost unchanged lines: got %d of %d bytes", len(rebuilt[path]), len(tt.head))
+			}
+		})
 	}
 }
