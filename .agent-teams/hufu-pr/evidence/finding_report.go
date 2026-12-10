@@ -49,6 +49,7 @@ func renderFindingReview(scope prScope, discovery discoveryResults, decisions ma
 	}
 	var report strings.Builder
 	fmt.Fprintf(&report, "%s\n\n%s `%s` · %s `%s`\n", scope.URL, reportInline(labels["head"], 120), scope.HeadSHA, reportInline(labels["base"], 120), scope.BaseSHA)
+	pathsDropped := 0
 	switch scope.Requested.Action {
 	case operationReview:
 		if len(discovery.Candidates) == 0 {
@@ -70,7 +71,7 @@ func renderFindingReview(scope prScope, discovery discoveryResults, decisions ma
 		if err != nil {
 			return "", err
 		}
-		var paths []string
+		var paths reportPaths
 		for _, section := range []string{"actionable", "low_priority", "inconclusive", "refuted"} {
 			if len(rows[section]) == 0 && section != "actionable" {
 				continue
@@ -83,9 +84,10 @@ func renderFindingReview(scope prScope, discovery discoveryResults, decisions ma
 				writeReviewFinding(&report, row, labels, &paths)
 			}
 		}
-		if len(paths) > 0 {
+		pathsDropped = paths.dropped
+		if len(paths.list) > 0 {
 			fmt.Fprintf(&report, "\n## %s\n\n", reportInline(labels["source_paths"], 220))
-			for index, path := range paths {
+			for index, path := range paths.list {
 				fmt.Fprintf(&report, "%d. ` %s `\n", index+1, path)
 			}
 		}
@@ -100,6 +102,9 @@ func renderFindingReview(scope prScope, discovery discoveryResults, decisions ma
 	limits, err := boundedReportLimitations(scope, discovery, len(selected), omitted)
 	if err != nil {
 		return "", err
+	}
+	if dropped := pathsDropped; dropped > 0 {
+		limits = append(limits, fmt.Sprintf("Exact source paths omitted from report for %d unverified observations (path budget reached).", dropped))
 	}
 	if len(limits) > 0 {
 		fmt.Fprintf(&report, "\n## %s\n\n", reportInline(labels["limitations"], 220))
@@ -257,18 +262,50 @@ func reviewClaimText(value string) string {
 // use reversible percent escapes while internal spaces remain in the code span.
 var sourcePathEscaper = strings.NewReplacer("%", "%25", "`", "%60", "&", "%26", "<", "%3C", ">", "%3E", "\n", "%0A", "\r", "%0D", "\t", "%09")
 
-// boundedExactPath keeps a path that is not a verified claim exact when it fits
-// in a code span, and falls back to the bounded inline form otherwise.
-func boundedExactPath(path string) string {
-	if escaped := sourcePathEscaper.Replace(path); len(escaped) <= 500 {
-		return "` " + escaped + " `"
-	}
-	return reportInline(path, 500)
+// reportPaths collects exact source paths that do not fit inline. Claim paths
+// are always kept; paths of observations that carry no claim share a byte
+// budget so the report stays within its output bound.
+type reportPaths struct {
+	list    []string
+	extra   int
+	dropped int
 }
 
-func writeReviewFinding(report *strings.Builder, row *reviewReportRow, labels map[string]string, paths *[]string) {
+const maxObservationPathBytes = 64 << 10
+
+func (paths *reportPaths) ref(escaped string) string {
+	for index, existing := range paths.list {
+		if escaped == existing {
+			return fmt.Sprintf("`[%d]`", index+1)
+		}
+	}
+	paths.list = append(paths.list, escaped)
+	return fmt.Sprintf("`[%d]`", len(paths.list))
+}
+
+// observationPath keeps the exact path when the shared budget allows and
+// otherwise falls back to the bounded, lossy inline form.
+func observationPath(path string, paths *reportPaths) string {
+	escaped := sourcePathEscaper.Replace(path)
+	if len(escaped) <= 500 {
+		return "` " + escaped + " `"
+	}
+	for _, existing := range paths.list {
+		if escaped == existing {
+			return paths.ref(escaped)
+		}
+	}
+	if paths.extra+len(escaped) > maxObservationPathBytes {
+		paths.dropped++
+		return reportInline(path, 500)
+	}
+	paths.extra += len(escaped)
+	return paths.ref(escaped)
+}
+
+func writeReviewFinding(report *strings.Builder, row *reviewReportRow, labels map[string]string, paths *reportPaths) {
 	item, decision := row.Item, row.Decision
-	path := boundedExactPath(item.Path)
+	path := observationPath(item.Path, paths)
 	if decision.Disposition == "actionable" || decision.Disposition == "low_priority" {
 		path = exactReportPath(item.Path, paths)
 	}
@@ -286,34 +323,28 @@ func writeReviewFinding(report *strings.Builder, row *reviewReportRow, labels ma
 	for _, model := range row.Models {
 		fmt.Fprintf(report, " · %s", reportInline(model, 210))
 	}
-	fmt.Fprintf(report, "\n  %s (%s", reportInline(decision.Reason, 340), reportInline(labels["evidence"], 100))
+	fmt.Fprintf(report, "\n  ↳ %s (%s", reportInline(decision.Reason, 340), reportInline(labels["evidence"], 100))
 	for _, evidence := range row.Evidence {
 		fmt.Fprintf(report, " `%s`", evidence)
 	}
 	report.WriteString(")\n")
 	if decision.Disposition == "actionable" {
-		fmt.Fprintf(report, "  %s · %s\n  %s · %s\n", reportInline(labels["trigger"], 80), reportInline(decision.Trigger, 260),
+		fmt.Fprintf(report, "  ↳ %s · %s\n  ↳ %s · %s\n", reportInline(labels["trigger"], 80), reportInline(decision.Trigger, 260),
 			reportInline(labels["impact"], 80), reportInline(decision.Impact, 260))
 	}
 }
 
 // At most maxContextFiles distinct source paths can support verified claims.
-func exactReportPath(path string, paths *[]string) string {
+func exactReportPath(path string, paths *reportPaths) string {
 	escaped := sourcePathEscaper.Replace(path)
 	if len(escaped) <= 500 {
 		// A padding space at each end preserves paths that start or end in a space.
 		return "` " + escaped + " `"
 	}
-	for index, existing := range *paths {
-		if escaped == existing {
-			return fmt.Sprintf("`[%d]`", index+1)
-		}
-	}
-	*paths = append(*paths, escaped)
-	return fmt.Sprintf("`[%d]`", len(*paths))
+	return paths.ref(escaped)
 }
 
-var reportMarkdown = strings.NewReplacer("@", "&#64;", "\\", "\\\\", "`", "\\`", "*", "\\*", "_", "\\_", "[", "\\[", "]", "\\]", "~", "\\~")
+var reportMarkdown = strings.NewReplacer("@", "&#64;", "#", "\\#", "\\", "\\\\", "`", "\\`", "*", "\\*", "_", "\\_", "[", "\\[", "]", "\\]", "~", "\\~")
 
 // Bound the JSON-encoded presentation, including HTML and Markdown escaping.
 // The discovery and verification results retain the full text for every row.

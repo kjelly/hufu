@@ -38,7 +38,7 @@ func TestFindingReviewKeepsModelTextLiteral(t *testing.T) {
 	if !strings.Contains(got, "## p \\(ollama/first\\)") && !strings.Contains(got, "ollama/first") {
 		t.Errorf("missing part heading:\n%s", got)
 	}
-	if !strings.Contains(got, "````text\n"+raw+"\n````\n") {
+	if !strings.Contains(got, "~~~text\n"+raw+"\n~~~\n") {
 		t.Errorf("model report is not a literal fenced block:\n%s", got)
 	}
 	if strings.Contains(got, "\n    ") {
@@ -71,5 +71,43 @@ func TestFindingRowShowsSeverityExactPathAndInertMentions(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestObservationRowsKeepExactLongPathsAndStayInline(t *testing.T) {
+	t.Parallel()
+	scope := prScope{Requested: target{Action: operationReview}, URL: "https://github.com/octo/project/pull/42",
+		HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40)}
+	long := "dir/a  b/" + strings.Repeat("x", 600) + ".go"
+	discovery := discoveryResults{Candidates: []reviewCandidate{{ID: "1", Model: "m",
+		Item: finding{Path: long, Line: "3", Side: "new", Severity: "low", Summary: "s"}}}}
+	decisions := map[string]findingDecision{"1": {ID: "1", Disposition: "refuted", Reason: "# Heading\n- item", Title: "t", Trigger: "x", Impact: "y"}}
+	got, err := renderFindingReview(scope, discovery, decisions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "1. ` "+long+" `") || !strings.Contains(got, "`[1]`:3") {
+		t.Errorf("long observation path is not exact:\n%s", got)
+	}
+	for _, line := range strings.Split(got, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "# ") {
+			t.Errorf("model reason became a heading: %q", line)
+		}
+	}
+}
+
+func TestLiteralBlockStaysCompactForBacktickHeavyText(t *testing.T) {
+	t.Parallel()
+	text := strings.Repeat("`", 6000)
+	got := literalBlock(text)
+	if len(got) > len(text)+64 {
+		t.Fatalf("literal block expands %d backticks to %d bytes", len(text), len(got))
+	}
+	if !strings.HasPrefix(got, "~~~text\n"+text+"\n~~~") {
+		t.Errorf("unexpected fence: %.20q", got)
+	}
+	mixed := strings.Repeat("`", 5) + "\n" + strings.Repeat("~", 7)
+	if got := literalBlock(mixed); !strings.HasPrefix(got, "``````text\n") {
+		t.Errorf("mixed fence = %.20q", got)
 	}
 }

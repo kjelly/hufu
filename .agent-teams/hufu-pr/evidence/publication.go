@@ -394,11 +394,11 @@ func normalizeNewlines(text string) string {
 	return strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
 }
 
-// backtickFence returns a backtick run longer than any run inside text.
-func backtickFence(text string, minimum int) string {
+// longestRun returns the longest run of char in text.
+func longestRun(text string, char rune) int {
 	longest, run := 0, 0
 	for _, r := range text {
-		if r == '`' {
+		if r == char {
 			run++
 			if run > longest {
 				longest = run
@@ -407,15 +407,28 @@ func backtickFence(text string, minimum int) string {
 			run = 0
 		}
 	}
-	if longest+1 < minimum {
-		return strings.Repeat("`", minimum)
+	return longest
+}
+
+// literalFence returns the shorter of a backtick or tilde fence that no line of
+// text can close. Tilde fences let backtick-heavy text stay compact.
+func literalFence(text string) string {
+	back, tilde := longestRun(text, '`')+1, longestRun(text, '~')+1
+	if back < 3 {
+		back = 3
 	}
-	return strings.Repeat("`", longest+1)
+	if tilde < 3 {
+		tilde = 3
+	}
+	if tilde < back {
+		return strings.Repeat("~", tilde)
+	}
+	return strings.Repeat("`", back)
 }
 
 // literalBlock renders multi-line text as a fenced block, ending with a newline.
 func literalBlock(text string) string {
 	text = strings.TrimSpace(normalizeNewlines(text))
-	fence := backtickFence(text, 3)
+	fence := literalFence(text)
 	return fence + "text\n" + text + "\n" + fence + "\n"
 }
