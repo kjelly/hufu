@@ -101,14 +101,23 @@ func excerptCost(text string) int {
 //  3. Any room the measured result leaves over is then handed back to the
 //     budgets, as long as the whole text still fits.
 func renderFindingReview(scope prScope, discovery discoveryResults, decisions map[string]findingDecision) (string, error) {
+	// The missing-patch section is appended at publication only: it counts
+	// toward GitHub's character limit but not toward the completion's encoded
+	// size, so the two limits are checked separately on the whole text.
 	missing := 0
 	if len(scope.UnavailableFiles) > 0 {
-		missing = reportCost(missingPatchSection(scope.UnavailableFiles))
+		missing = utf8.RuneCountInString(missingPatchSection(scope.UnavailableFiles))
 	}
-	limit := maxBodyCost - missing
+	fits := func(text string) bool {
+		return utf8.RuneCountInString(text)+missing <= maxBodyCost && encodedSize(text) <= maxEncodedBytes
+	}
+	// room is how much more content, in budget units, the text could take.
+	room := func(text string) int {
+		return minInt(maxBodyCost-missing-utf8.RuneCountInString(text), (maxEncodedBytes-encodedSize(text))*maxBodyCost/maxEncodedBytes)
+	}
 	const unlimited = 1 << 24
 	text, err := renderFindingReviewReserving(scope, discovery, decisions, 0, missing, unlimited)
-	if err != nil || reportCost(text) <= limit {
+	if err != nil || fits(text) {
 		return text, err
 	}
 	var noteReserve int
@@ -116,26 +125,36 @@ func renderFindingReview(scope prScope, discovery discoveryResults, decisions ma
 		if text, err = renderFindingReviewReserving(scope, discovery, decisions, noteReserve, missing, 0); err != nil {
 			return "", err
 		}
-		if reportCost(text) <= limit {
+		if fits(text) {
 			break
 		}
 	}
-	bonus := 0
-	if cost := reportCost(text); cost <= limit {
-		for step, rounds := limit-cost, 0; step > 8 && rounds < 10; rounds++ {
-			candidate, err := renderFindingReviewReserving(scope, discovery, decisions, noteReserve, missing, bonus+step)
-			if err != nil {
-				return "", err
-			}
-			if next := reportCost(candidate); next <= limit && next >= cost {
-				text, bonus, cost = candidate, bonus+step, next
-				step = limit - next
-			} else {
-				step /= 2
-			}
+	if !fits(text) {
+		return text, nil
+	}
+	bonus, size := 0, reportCost(text)
+	for step, rounds := room(text), 0; step > 8 && rounds < 10; rounds++ {
+		candidate, err := renderFindingReviewReserving(scope, discovery, decisions, noteReserve, missing, bonus+step)
+		if err != nil {
+			return "", err
+		}
+		if next := reportCost(candidate); fits(candidate) && next >= size {
+			text, bonus, size = candidate, bonus+step, next
+			step = room(text)
+		} else {
+			step /= 2
 		}
 	}
 	return text, nil
+}
+
+// encodedSize is the size of the text as a JSON string in the completion output.
+func encodedSize(text string) int {
+	encoded, err := json.Marshal(text)
+	if err != nil {
+		return len(text) * 6
+	}
+	return len(encoded)
 }
 
 func renderFindingReviewReserving(scope prScope, discovery discoveryResults, decisions map[string]findingDecision, noteReserve, missing, bonus int) (string, error) {

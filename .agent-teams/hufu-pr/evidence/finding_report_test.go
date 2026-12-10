@@ -401,3 +401,29 @@ func TestMixedEncodingReportsKeepEveryReportThatFitsTheBody(t *testing.T) {
 		t.Errorf("body has %d characters and %d encoded bytes: %v", utf8.RuneCountInString(got), len(encoded), err)
 	}
 }
+
+func TestMissingPatchSectionDoesNotCountAgainstCompletionSize(t *testing.T) {
+	t.Parallel()
+	scope := prScope{Requested: target{Action: operationReview}, EvidenceParts: 8, URL: "https://github.com/octo/project/pull/42",
+		HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40)}
+	var discovery discoveryResults
+	for part := 1; part <= 8; part++ {
+		discovery.Parts = append(discovery.Parts, discoveryPart{Key: "p", Part: fmt.Sprint(part), Model: "m", Report: strings.Repeat("<", 5000)})
+	}
+	for i := range 40 {
+		scope.UnavailableFiles = append(scope.UnavailableFiles, fmt.Sprintf("generated/%03d/", i)+strings.Repeat("f", 60))
+	}
+	got, err := renderFindingReview(scope, discovery, map[string]findingDecision{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if size := encodedSize(got); size < 240000 || size > 250000 {
+		t.Fatalf("fixture completion is %d encoded bytes, want just under the limit", size)
+	}
+	if strings.Contains(got, "truncated") || strings.Count(got, strings.Repeat("<", 5000)) != 8 {
+		t.Errorf("reports that fit were truncated:\n%.300s", got)
+	}
+	if n := utf8.RuneCountInString(got + missingPatchSection(scope.UnavailableFiles)); n > 65536 {
+		t.Errorf("published body has %d characters", n)
+	}
+}
