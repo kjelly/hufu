@@ -255,11 +255,20 @@ func reviewClaimText(value string) string {
 
 // Preserve the exact locator in Markdown. Delimiters and HTML characters
 // use reversible percent escapes while internal spaces remain in the code span.
-var sourcePathEscaper = strings.NewReplacer("%", "%25", "`", "%60", "&", "%26", "<", "%3C", ">", "%3E")
+var sourcePathEscaper = strings.NewReplacer("%", "%25", "`", "%60", "&", "%26", "<", "%3C", ">", "%3E", "\n", "%0A", "\r", "%0D", "\t", "%09")
+
+// boundedExactPath keeps a path that is not a verified claim exact when it fits
+// in a code span, and falls back to the bounded inline form otherwise.
+func boundedExactPath(path string) string {
+	if escaped := sourcePathEscaper.Replace(path); len(escaped) <= 500 {
+		return "` " + escaped + " `"
+	}
+	return reportInline(path, 500)
+}
 
 func writeReviewFinding(report *strings.Builder, row *reviewReportRow, labels map[string]string, paths *[]string) {
 	item, decision := row.Item, row.Decision
-	path := reportInline(item.Path, 500)
+	path := boundedExactPath(item.Path)
 	if decision.Disposition == "actionable" || decision.Disposition == "low_priority" {
 		path = exactReportPath(item.Path, paths)
 	}
@@ -273,7 +282,7 @@ func writeReviewFinding(report *strings.Builder, row *reviewReportRow, labels ma
 	if decision.Disposition == "actionable" {
 		title = decision.Title
 	}
-	fmt.Fprintf(report, "- **%s** · %s", reportInline(title, 280), path)
+	fmt.Fprintf(report, "- **%s** · %s · %s", reportInline(title, 280), reportInline(item.Severity, 60), path)
 	for _, model := range row.Models {
 		fmt.Fprintf(report, " · %s", reportInline(model, 210))
 	}
@@ -304,7 +313,7 @@ func exactReportPath(path string, paths *[]string) string {
 	return fmt.Sprintf("`[%d]`", len(*paths))
 }
 
-var reportMarkdown = strings.NewReplacer("\\", "\\\\", "`", "\\`", "*", "\\*", "_", "\\_", "[", "\\[", "]", "\\]", "~", "\\~")
+var reportMarkdown = strings.NewReplacer("@", "&#64;", "\\", "\\\\", "`", "\\`", "*", "\\*", "_", "\\_", "[", "\\[", "]", "\\]", "~", "\\~")
 
 // Bound the JSON-encoded presentation, including HTML and Markdown escaping.
 // The discovery and verification results retain the full text for every row.

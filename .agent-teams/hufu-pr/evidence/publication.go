@@ -413,19 +413,6 @@ func backtickFence(text string, minimum int) string {
 	return strings.Repeat("`", longest+1)
 }
 
-// literalSpan renders text on one line as an inline code span.
-func literalSpan(text string) string {
-	text = strings.TrimSpace(strings.NewReplacer("\n", " ", "\t", " ").Replace(normalizeNewlines(text)))
-	if text == "" {
-		return "(none)"
-	}
-	fence := backtickFence(text, 1)
-	if strings.HasPrefix(text, "`") || strings.HasSuffix(text, "`") {
-		text = " " + text + " "
-	}
-	return fence + text + fence
-}
-
 // literalBlock renders multi-line text as a fenced block, ending with a newline.
 func literalBlock(text string) string {
 	text = strings.TrimSpace(normalizeNewlines(text))

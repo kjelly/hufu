@@ -46,16 +46,30 @@ func TestFindingReviewKeepsModelTextLiteral(t *testing.T) {
 	}
 }
 
-func TestLiteralSpanPreservesSpaces(t *testing.T) {
+func TestFindingRowShowsSeverityExactPathAndInertMentions(t *testing.T) {
 	t.Parallel()
-	for _, test := range []struct{ in, want string }{
-		{"dir/a  b.go", "`dir/a  b.go`"},
-		{"a\nb", "`a b`"},
-		{"`x`", "`` `x` ``"},
-		{"  ", "(none)"},
-	} {
-		if got := literalSpan(test.in); got != test.want {
-			t.Errorf("literalSpan(%q) = %q, want %q", test.in, got, test.want)
-		}
+	for _, disposition := range []string{"actionable", "low_priority", "inconclusive", "refuted"} {
+		t.Run(disposition, func(t *testing.T) {
+			t.Parallel()
+			scope := prScope{Requested: target{Action: operationReview}, URL: "https://github.com/octo/project/pull/42",
+				HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40)}
+			discovery := discoveryResults{Candidates: []reviewCandidate{{ID: "1", Model: "m",
+				Item: finding{Path: "dir/a  b.go", Line: "3", Side: "new", Severity: "high-sev", Summary: "ping @octocat"}}}}
+			decisions := map[string]findingDecision{"1": {ID: "1", Disposition: disposition, Reason: "cc @team", Title: "t @someone", Trigger: "x", Impact: "y"}}
+			got, err := renderFindingReview(scope, discovery, decisions)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []string{"high-sev", "` dir/a  b.go `:3"} {
+				if !strings.Contains(got, want) {
+					t.Errorf("report missing %q:\n%s", want, got)
+				}
+			}
+			for _, bad := range []string{"@octocat", "@team", "@someone"} {
+				if strings.Contains(got, bad) {
+					t.Errorf("report leaves mention %q active:\n%s", bad, got)
+				}
+			}
+		})
 	}
 }
