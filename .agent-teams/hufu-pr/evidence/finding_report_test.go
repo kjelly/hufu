@@ -327,3 +327,49 @@ func TestFindingsAndEveryModelReportShareTheBody(t *testing.T) {
 		}
 	}
 }
+
+func TestReportKeepsEverythingThatFitsJustUnderTheLimit(t *testing.T) {
+	t.Parallel()
+	scope := prScope{Requested: target{Action: operationReview}, EvidenceParts: 32, URL: "https://github.com/octo/project/pull/42",
+		HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40)}
+	var discovery discoveryResults
+	decisions := map[string]findingDecision{}
+	for part := 1; part <= 32; part++ {
+		discovery.Parts = append(discovery.Parts, discoveryPart{Key: "p", Part: fmt.Sprint(part), Model: "m", Report: fmt.Sprintf("short report %d", part)})
+	}
+	for i := range 60 {
+		id := fmt.Sprint(i)
+		discovery.Candidates = append(discovery.Candidates, reviewCandidate{ID: id, Model: "m",
+			Item: finding{Path: fmt.Sprintf("%02d", i) + strings.Repeat("x", 980), Line: "1", Side: "new", Severity: "low", Summary: "s"}})
+		decisions[id] = findingDecision{ID: id, Disposition: "refuted", Reason: "r"}
+	}
+	got, err := renderFindingReview(scope, discovery, decisions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := utf8.RuneCountInString(got); n < 64000 || n > 65536 {
+		t.Fatalf("fixture has %d characters, want a body just under GitHub's limit", n)
+	}
+	if strings.Contains(got, "omitted") || strings.Contains(got, "shortened") || strings.Count(got, "\n[") < 60 {
+		t.Errorf("content that fits the limit was dropped:\n%.300s", got)
+	}
+}
+
+func TestSourcePathLinesStayDistinct(t *testing.T) {
+	t.Parallel()
+	paths := []string{"a\nb", "a%0Ab", "a%250Ab", "a%0ab", "a\rb", "a%0Db", "c%41d", "50%25"}
+	seen := map[string]string{}
+	for _, path := range paths {
+		escaped := escapePath(path)
+		if strings.ContainsAny(escaped, "\r\n") {
+			t.Errorf("escapePath(%q) = %q still has a line break", path, escaped)
+		}
+		if other, duplicate := seen[escaped]; duplicate {
+			t.Errorf("paths %q and %q both render as %q", other, path, escaped)
+		}
+		seen[escaped] = path
+	}
+	if got := escapePath("c%41d"); got != "c%41d" {
+		t.Errorf("an unrelated percent sign changed: %q", got)
+	}
+}

@@ -233,9 +233,8 @@ func missingPatchSection(files []string) string {
 
 func escapeNewlines(paths []string) []string {
 	out := make([]string, len(paths))
-	replacer := strings.NewReplacer("\n", "%0A", "\r", "%0D")
 	for i, path := range paths {
-		out[i] = replacer.Replace(path)
+		out[i] = escapePath(path)
 	}
 	return out
 }

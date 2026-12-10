@@ -43,7 +43,7 @@ func effectiveResponseLanguage(scope prScope) string {
 // the Limitations section instead of failing the publication.
 const (
 	// maxBodyCost leaves a margin under GitHub's 65,536-character limit.
-	maxBodyCost = 65300
+	maxBodyCost = 65500
 	// maxEncodedBytes keeps the JSON-encoded body under the 262,144-byte
 	// runtime output limit with room for the surrounding envelope.
 	maxEncodedBytes       = 250000
@@ -91,7 +91,29 @@ func excerptCost(text string) int {
 	return reportCost(literalBlock(string(runes[:minTruncatedPartChars]) + "\n[truncated]"))
 }
 
+// renderFindingReview first renders the report reserving room only for the
+// limitations that are known up front. When it has to drop something, the
+// notes naming what was dropped need room too, so it renders again with them
+// reserved.
 func renderFindingReview(scope prScope, discovery discoveryResults, decisions map[string]findingDecision) (string, error) {
+	missing := 0
+	if len(scope.UnavailableFiles) > 0 {
+		missing = reportCost(missingPatchSection(scope.UnavailableFiles))
+	}
+	var text string
+	for _, noteReserve := range []int{0, noteReserveChars} {
+		var err error
+		if text, err = renderFindingReviewReserving(scope, discovery, decisions, noteReserve, missing); err != nil {
+			return "", err
+		}
+		if reportCost(text)+missing <= maxBodyCost {
+			break
+		}
+	}
+	return text, nil
+}
+
+func renderFindingReviewReserving(scope prScope, discovery discoveryResults, decisions map[string]findingDecision, noteReserve, missing int) (string, error) {
 	selected, omitted := selectVerificationCandidates(discovery.Candidates)
 	if len(decisions) != len(selected) {
 		return "", fmt.Errorf("finding decisions do not cover all review candidates")
@@ -111,10 +133,7 @@ func renderFindingReview(scope prScope, discovery discoveryResults, decisions ma
 	if err != nil {
 		return "", err
 	}
-	available := maxBodyCost - reportCost(report.String()) - limitationReserve(limits, labels)
-	if len(scope.UnavailableFiles) > 0 {
-		available -= reportCost(missingPatchSection(scope.UnavailableFiles))
-	}
+	available := maxBodyCost - reportCost(report.String()) - limitationReserve(limits, labels, noteReserve) - missing
 	var notes []string
 	switch scope.Requested.Action {
 	case operationReview:
@@ -481,7 +500,7 @@ type reportPaths struct {
 func pathLines(paths []string) string {
 	lines := make([]string, len(paths))
 	for index, path := range paths {
-		lines[index] = fmt.Sprintf("[%d] %s", index+1, strings.NewReplacer("\n", "%0A", "\r", "%0D").Replace(path))
+		lines[index] = fmt.Sprintf("[%d] %s", index+1, escapePath(path))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -572,16 +591,22 @@ func reportInline(value string, limit int) string {
 	return strings.TrimRight(string(runes[:first]), "\\") + "…"
 }
 
-// limitationReserve is the room the Limitations section can take: its notes and
-// listed limitations, up to maxLimitationChars, plus the heading and the line
-// naming what was dropped.
-func limitationReserve(limits []string, labels map[string]string) int {
-	const notes, framing = 600, 300
+// noteReserveChars is the room for the notes that name dropped content.
+const noteReserveChars = 700
+
+// limitationReserve is the room the Limitations section takes: its heading and
+// the listed limitations, up to maxLimitationChars, plus noteReserve for notes
+// about dropped content and the line naming dropped limitations.
+func limitationReserve(limits []string, labels map[string]string, noteReserve int) int {
 	need := 0
 	for _, limitation := range limits {
 		need += reportCost("- " + reportInline(limitation, 440) + "\n")
 	}
-	return minInt(need+notes, maxLimitationChars) + framing
+	if need == 0 && noteReserve == 0 {
+		return 0
+	}
+	heading := reportCost(fmt.Sprintf("\n## %s\n\n", reportInline(labels["limitations"], 220)))
+	return heading + minInt(need+noteReserve, maxLimitationChars+noteReserve/2)
 }
 
 func minInt(a, b int) int {
@@ -589,4 +614,25 @@ func minInt(a, b int) int {
 		return b
 	}
 	return a
+}
+
+// escapePath makes a path safe for one line of a literal block without
+// changing it otherwise: a newline is %0A, a carriage return is %0D, and a
+// percent sign that a reader could mistake for one of those escapes (it is
+// followed by 0A, 0D or 25) is %25. Every other percent sign is kept as is.
+func escapePath(path string) string {
+	var out strings.Builder
+	for i := 0; i < len(path); i++ {
+		switch c := path[i]; {
+		case c == '\n':
+			out.WriteString("%0A")
+		case c == '\r':
+			out.WriteString("%0D")
+		case c == '%' && (strings.HasPrefix(path[i+1:], "0A") || strings.HasPrefix(path[i+1:], "0D") || strings.HasPrefix(path[i+1:], "25")):
+			out.WriteString("%25")
+		default:
+			out.WriteByte(c)
+		}
+	}
+	return out.String()
 }
