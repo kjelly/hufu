@@ -76,7 +76,7 @@ func findReviewBudgetError(err error) *reviewBudgetError {
 	return nil
 }
 
-func oversizedReviewInputError(current *batch, source, inventory []byte, tokens int, config Config) error {
+func oversizedReviewInputError(current *batch, source, inventory []byte, reportBytes, tokens int, config Config) error {
 	var evidence evidenceInventory
 	// Inventory was created by bundleDataWithScopes in this process.
 	if err := json.Unmarshal(inventory, &evidence); err != nil {
@@ -97,6 +97,7 @@ func oversizedReviewInputError(current *batch, source, inventory []byte, tokens 
 		}
 	}
 	fixedSourceBytes := int64(len(source)) - primaryBytes
+	diffBytes := current.diff.Len()
 	summary := "Cannot prepare review worksets: an indivisible evidence item exceeds its input budget."
 	cause := "The remaining source interval and diff fragment cannot be split further within the configured evidence budgets."
 	if fixedSourceBytes > int64(config.MaxSourceSnapshotBytes) {
@@ -105,6 +106,12 @@ func oversizedReviewInputError(current *batch, source, inventory []byte, tokens 
 	} else if estimateReviewInputTokens(len(inventory)) > config.MaxReviewInputTokens {
 		summary = "Cannot prepare review worksets: the dependency inventory alone exceeds the input budget."
 		cause = "The dependency inventory alone exceeds the review input token estimate budget. Splitting primary source or diff hunks cannot reduce the repeated inventory."
+	} else if estimateReviewItemTokens(0, 0, len(inventory))+estimateReviewInputTokens(reportBytes) > config.MaxReviewInputTokens {
+		summary = "Cannot prepare review worksets: the reference report alone exceeds the input budget."
+		cause = "The per-item reference report, inventory and framing exceed the review input token estimate budget before any diff or source content. Splitting the diff cannot reduce this repeated overhead."
+	} else if estimateReviewInputTokens(diffBytes) > config.MaxReviewInputTokens/2 {
+		summary = "Cannot prepare review worksets: the diff fragment cannot be split further."
+		cause = "The remaining diff fragment still dominates the input budget and has no further cut point that keeps UTF-8 runes and original coordinates intact."
 	}
 	fact := func(name string, value int64) reviewDiagnosticFact {
 		return reviewDiagnosticFact{Name: name, Value: strconv.FormatInt(value, 10)}
@@ -119,6 +126,7 @@ func oversizedReviewInputError(current *batch, source, inventory []byte, tokens 
 			fact("source_snapshot_bytes", int64(len(source))), fact("max_source_snapshot_bytes", int64(config.MaxSourceSnapshotBytes)),
 			fact("primary_content_bytes", primaryBytes), fact("related_content_bytes", relatedBytes), fact("related_paths", int64(relatedPaths)),
 			fact("source_metadata_bytes", int64(len(source))-primaryBytes-relatedBytes), fact("fixed_source_bytes", fixedSourceBytes), fact("inventory_bytes", int64(len(inventory))),
+			fact("diff_bytes", int64(diffBytes)), fact("reference_report_bytes", int64(reportBytes)),
 			fact("estimated_input_units", int64(tokens)), fact("max_input_units", int64(config.MaxReviewInputTokens)),
 		}, Suggestions: []string{
 			"Review team maintainers should refine dependency selection or partition metadata while retaining explicit evidence coverage and source identities.",

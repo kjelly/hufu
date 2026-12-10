@@ -27,7 +27,7 @@ func TestReviewBudgetFailureExplainsFixedEvidenceOverhead(t *testing.T) {
 	}
 	current := &batch{paths: []string{"primary.go"}}
 	config := Config{MaxSourceSnapshotBytes: 1000, MaxReviewInputTokens: 16000}
-	failure := oversizedReviewInputError(current, source, inventory, estimateReviewInputTokens(len(source)+len(inventory)), config)
+	failure := oversizedReviewInputError(current, source, inventory, 0, estimateReviewInputTokens(len(source)+len(inventory)), config)
 	var typed *reviewBudgetError
 	if !errors.As(failure, &typed) || typed.diagnosis.CauseStatus != "confirmed" || !strings.Contains(typed.diagnosis.Cause, "without primary content") {
 		t.Fatalf("diagnosis=%#v err=%v", typed, failure)

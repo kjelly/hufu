@@ -84,14 +84,15 @@ func visitBoundReviewBatch(current *batch, artifactRoot, outputDir string, snaps
 	if err != nil {
 		return err
 	}
-	reportTokens := 0
+	reportTokens, reportBytes := 0, 0
 	if verification != nil {
 		entry := &item{Key: key, TouchedPaths: current.paths, Bindings: make(map[string]string)}
 		report, reportErr := itemReferenceReportData(route, entry, *verification)
 		if reportErr != nil {
 			return reportErr
 		}
-		reportTokens = estimateReviewInputTokens(len(report))
+		reportBytes = len(report)
+		reportTokens = estimateReviewInputTokens(reportBytes)
 	}
 	tokens := estimateReviewItemTokens(current.diff.Len(), len(source), len(inventory)) + reportTokens
 	excess := tokens - config.MaxReviewInputTokens
@@ -126,12 +127,15 @@ func visitBoundReviewBatch(current *batch, artifactRoot, outputDir string, snaps
 		left, right = splitReviewBatch(current)
 	}
 	diffTokens := estimateReviewInputTokens(current.diff.Len())
+	// A line that alone nearly fills the item is cut through; smaller lines
+	// are handled by dividing their source first.
+	cutLines := diffTokens > config.MaxReviewInputTokens*3/4
 	if left == nil && len(current.paths) == 1 && diffTokens > config.MaxReviewInputTokens/4 {
 		first, second := splitReviewBatch(current)
 		if first == nil {
-			first, second = splitDiffFragment(current)
+			first, second = splitDiffFragmentAt(current, cutLines)
 		}
-		if first != nil && partitionAlignedHunkSource(current, first, second, snapshot) {
+		if first != nil && (partitionAlignedHunkSource(current, first, second, snapshot) || alignFragmentSource(current, first, second, snapshot)) {
 			left = first
 			right = second
 		}
@@ -142,7 +146,7 @@ func visitBoundReviewBatch(current *batch, artifactRoot, outputDir string, snaps
 	if left == nil && diffTokens > config.MaxReviewInputTokens/2 {
 		left, right = splitReviewBatch(current)
 		if left == nil {
-			left, right = splitDiffFragment(current)
+			left, right = splitDiffFragmentAt(current, cutLines)
 		}
 	}
 	if left == nil {
@@ -158,7 +162,7 @@ func visitBoundReviewBatch(current *batch, artifactRoot, outputDir string, snaps
 		left, right = splitDiffFragment(current)
 	}
 	if left == nil {
-		return oversizedReviewInputError(current, source, inventory, tokens, config)
+		return oversizedReviewInputError(current, source, inventory, reportBytes, tokens, config)
 	}
 	if err := visitBoundReviewBatch(left, artifactRoot, outputDir, snapshot, config, route, verification, next, accept); err != nil {
 		return err
@@ -403,6 +407,12 @@ func absSourceOffset(value int64) int64 {
 // the original patch header and hunk header, and explicitly identify their
 // original patch byte interval; they are evidence, not executable patches.
 func splitDiffFragment(current *batch) (*batch, *batch) {
+	return splitDiffFragmentAt(current, true)
+}
+
+// A cut through one physical line is allowed only when the caller has no
+// better option; line-aligned cuts are always preferred.
+func splitDiffFragmentAt(current *batch, allowMidLine bool) (*batch, *batch) {
 	data := current.diff.Bytes()
 	if len(data) < 256 {
 		return nil, nil
@@ -415,20 +425,37 @@ func splitDiffFragment(current *batch) (*batch, *batch) {
 		}
 	}
 	body := data[headerEnd:]
+	state, stripped, tracked := diffFragmentState{}, body, false
+	if headerEnd > 0 {
+		state, stripped, tracked = parseDiffFragmentMarker(string(data[start:headerEnd]), body)
+	}
+	markerLen := len(body) - len(stripped)
+	body = stripped
 	cut := diffFragmentCut(body)
+	midLine := false
+	if cut == 0 && tracked && allowMidLine {
+		// A single physical line is larger than any line-aligned fragment.
+		cut = diffMidLineCut(body)
+		midLine = cut > 0
+	}
 	if cut == 0 {
 		return nil, nil
 	}
-	leftHeader, rightHeader, splitHunk := splitDiffHunkHeader(string(data[start:headerEnd]), body[:cut])
+	leftHeader, rightHeader, splitHunk := "", "", false
+	if !midLine && markerLen == 0 {
+		leftHeader, rightHeader, splitHunk = splitDiffHunkHeader(string(data[start:headerEnd]), body[:cut])
+	}
 	left, right := cloneReviewBatch(current), cloneReviewBatch(current)
 	for index, target := range []*batch{left, right} {
 		target.diff.Reset()
-		from, to := 0, cut
+		from := 0
+		to := cut
+		fragment := state
 		if index == 1 {
-			// Trusted-static execution can lose the first write in a
-			// multiple assignment inside this loop.
 			from = cut
 			to = len(body)
+			fragment = state.advance(body[:cut])
+			fragment.bodyStart = state.bodyStart + cut
 		}
 		if splitHunk {
 			target.diff.Write(data[:start])
@@ -439,7 +466,13 @@ func splitDiffFragment(current *batch) (*batch, *batch) {
 			}
 		} else {
 			target.diff.Write(data[:headerEnd])
-			fmt.Fprintf(&target.diff, "# review_diff_fragment original_parent_bytes=[%d,%d)\n", headerEnd+from, headerEnd+to)
+			offset := headerEnd + markerLen
+			if tracked {
+				endsMid := !bytes.HasSuffix(body[from:to], []byte("\n"))
+				target.diff.WriteString(fragment.marker(offset+from, offset+to, state.bodyStart+to, endsMid))
+			} else {
+				fmt.Fprintf(&target.diff, "# review_diff_fragment original_parent_bytes=[%d,%d)\n", offset+from, offset+to)
+			}
 		}
 		target.diff.Write(body[from:to])
 		target.lines = bytes.Count(target.diff.Bytes(), []byte("\n"))
