@@ -534,11 +534,8 @@ func pathLines(paths []string) string {
 	return strings.Join(lines, "\n")
 }
 
-// blockChars is the size of the rendered source path section.
-func (paths *reportPaths) blockChars(labels map[string]string) int {
-	return paths.blockCharsOf(len(paths.list), labels)
-}
-
+// blockCharsOf is the size of the rendered source path section for the
+// first count paths.
 func (paths *reportPaths) blockCharsOf(count int, labels map[string]string) int {
 	if count == 0 {
 		return 0
