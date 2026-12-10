@@ -240,54 +240,6 @@ func verifiedPublication(pr target, sources []publicationSource, enabled bool) (
 	return published, nil
 }
 
-func renderReview(scope prScope, passes []reviewPass, reports map[reviewPass]reviewReport) string {
-	var body strings.Builder
-	fmt.Fprintf(&body, "## Code review\n\nSource PR: %s\n\nReviewed head: `%s`  \nReviewed base: `%s`\n", scope.URL, scope.HeadSHA, scope.BaseSHA)
-	for _, pass := range passes {
-		report := reports[pass]
-		if scope.EvidenceParts > 1 {
-			fmt.Fprintf(&body, "\n### Evidence part %s", pass.part)
-			if pass.model != "" {
-				fmt.Fprintf(&body, " (%s)", pass.model)
-			}
-			body.WriteByte('\n')
-		} else if pass.model != "" {
-			fmt.Fprintf(&body, "\n### %s\n", pass.model)
-		}
-		// Headings and item structure come from the renderer; every model-provided
-		// string is emitted as a code span or fenced block so it stays literal even
-		// if it contains Markdown, mentions, or HTML.
-		body.WriteString("\n#### Report\n\n")
-		body.WriteString(literalBlock(report.Report))
-		if len(report.Findings) > 0 {
-			body.WriteString("\n#### Findings\n")
-		}
-		for i, finding := range report.Findings {
-			location := finding.Path
-			if line, valid := sourceLine(finding.Line); valid && line > 0 {
-				location = fmt.Sprintf("%s:%d (%s)", location, line, finding.Side)
-			}
-			evidence := make([]string, 0, len(finding.Evidence))
-			for _, item := range finding.Evidence {
-				evidence = append(evidence, literalSpan(item))
-			}
-			evidenceList := "(none)"
-			if len(evidence) > 0 {
-				evidenceList = strings.Join(evidence, ", ")
-			}
-			fmt.Fprintf(&body, "\n##### Finding %d: %s at %s\n\n**Summary:** %s\n\n%s\n**Evidence:** %s\n",
-				i+1, literalSpan(finding.Severity), literalSpan(location), literalSpan(finding.Summary), literalBlock(finding.Detail), evidenceList)
-		}
-		if len(report.Limitations) > 0 {
-			body.WriteString("\n#### Limitations\n")
-			for _, limitation := range report.Limitations {
-				body.WriteString("\n" + literalBlock(limitation))
-			}
-		}
-	}
-	return utils.RedactSecrets(body.String())
-}
-
 type githubInputCommand func(context.Context, string, []string, io.Reader) ([]byte, error)
 
 type githubPublication struct {
@@ -463,7 +415,7 @@ func backtickFence(text string, minimum int) string {
 
 // literalSpan renders text on one line as an inline code span.
 func literalSpan(text string) string {
-	text = strings.Join(strings.Fields(normalizeNewlines(text)), " ")
+	text = strings.TrimSpace(strings.NewReplacer("\n", " ", "\t", " ").Replace(normalizeNewlines(text)))
 	if text == "" {
 		return "(none)"
 	}

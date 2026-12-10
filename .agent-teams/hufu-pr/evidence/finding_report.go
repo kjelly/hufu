@@ -63,7 +63,7 @@ func renderFindingReview(scope prScope, discovery discoveryResults, decisions ma
 				if part.Model != "" {
 					heading = fmt.Sprintf("%s (%s)", heading, part.Model)
 				}
-				fmt.Fprintf(&report, "\n## %s\n\n%s\n", reportInline(heading, 220), strings.TrimSpace(part.Report))
+				fmt.Fprintf(&report, "\n## %s\n\n%s", reportInline(heading, 220), literalBlock(part.Report))
 			}
 		}
 		rows, err := groupedReviewFindings(selected, decisions)
@@ -95,7 +95,7 @@ func renderFindingReview(scope prScope, discovery discoveryResults, decisions ma
 		}
 		writeReadinessReport(&report, scope, labels["readiness"])
 	default:
-		fmt.Fprintf(&report, "\n%s\n", discovery.Report)
+		fmt.Fprintf(&report, "\n%s", literalBlock(discovery.Report))
 	}
 	limits, err := boundedReportLimitations(scope, discovery, len(selected), omitted)
 	if err != nil {
