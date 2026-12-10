@@ -648,3 +648,19 @@ func TestShortestModelExcerptIsKeptWhenAnIndentedBlockIsCheaper(t *testing.T) {
 		t.Errorf("an excerpt that fits its reserved %d characters was dropped or exceeded it (cut=%v, %d characters)", floor, cut, reportCost(block))
 	}
 }
+
+func TestMissingPatchListKeepsPathsWhenAnIndentedBlockIsCheaper(t *testing.T) {
+	t.Parallel()
+	// The length of the list is not monotonic in the number of paths: once both
+	// fence characters have long runs the list is an indented block, which is
+	// shorter than the fenced list of fewer paths.
+	files := []string{"~~~~~~``````````/~~~~~~", "~~~~~~~~~~", "a", "`~~~~~~", "b~~~~~~~~~~~~~~~~``````~", "aa~~~~~~"}
+	const budget = 135
+	got := missingPatchSection(files, budget)
+	if n := utf8.RuneCountInString(got); n > budget {
+		t.Fatalf("section has %d characters, over its %d budget", n, budget)
+	}
+	if utf8.RuneCountInString(got) != budget {
+		t.Errorf("the longest list that fits %d characters was not published (%d characters):\n%s", budget, utf8.RuneCountInString(got), got)
+	}
+}
