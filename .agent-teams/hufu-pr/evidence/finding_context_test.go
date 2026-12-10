@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
@@ -116,12 +117,14 @@ func TestFindingReportFitsRuntimeOutput(t *testing.T) {
 			Evidence: []string{"artifact:sha256:" + strings.Repeat("a", 64)}}
 	}
 	report, err := renderFindingReview(scope, discovery, decisions)
-	if err != nil || strings.Count(report, "Verification evidence") != 60 {
-		t.Fatalf("truncated whole findings: %v", err)
+	// Rows this large cannot all fit GitHub's body limit: whole rows are kept
+	// until the row budget is spent and the rest are named as omitted.
+	if shown := strings.Count(report, "Verification evidence"); err != nil || shown == 0 || shown >= 60 ||
+		!strings.Contains(report, "Findings omitted from the published body") || utf8.RuneCountInString(report) > maxReportChars {
+		t.Fatalf("whole findings within the publication bound: %v", err)
 	}
-	if !strings.Contains(report, "` dir/a  b.go `:2147483647 (old)") ||
-		!strings.Contains(report, "`[1]`:2147483647 (old)") ||
-		!strings.Contains(report, "1. ` 00"+strings.Repeat("%3C", 1022)+" `") {
+	if !strings.Contains(report, "`[1]`:2147483647 (old)") ||
+		!strings.Contains(report, "[1] 00"+strings.Repeat("<", 1022)) {
 		t.Fatal("report lost an exact path or its anchor")
 	}
 	data, err := json.MarshalIndent(map[string]any{"review_completion": map[string]any{"passed": true, "report": report}}, "", "  ")
@@ -694,8 +697,9 @@ func TestFindingReviewCapsMultiPartCandidatesAboveBatchLimit(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(worstReport, "Additional discovery limitations omitted from report: 900.") ||
-			!strings.Contains(worstReport, "verified 60 of 960 discovery candidates (900 unverified)") {
+		if !strings.Contains(worstReport, "Limitations omitted from the published body") ||
+			!strings.Contains(worstReport, "verified 60 of 960 discovery candidates (900 unverified)") ||
+			utf8.RuneCountInString(worstReport) > maxReportChars {
 			t.Fatalf("worst-case report missing bounded limitation summary: %s", worstReport)
 		}
 		data, err := json.MarshalIndent(map[string]any{"review_completion": map[string]any{"passed": true, "report": worstReport}}, "", "  ")

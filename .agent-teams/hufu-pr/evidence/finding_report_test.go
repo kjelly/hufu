@@ -88,7 +88,7 @@ func TestObservationRowsKeepExactLongPathsAndStayInline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(got, "1. ` "+long+" `") || !strings.Contains(got, "`[1]`:3") {
+	if !strings.Contains(got, "[1] "+long) || !strings.Contains(got, "`[1]`:3") {
 		t.Errorf("long observation path is not exact:\n%s", got)
 	}
 	for _, line := range strings.Split(got, "\n") {
@@ -135,7 +135,7 @@ func TestReviewReportStaysWithinPublicationBound(t *testing.T) {
 	}
 
 	var many discoveryResults
-	for i := range 30 {
+	for i := range 60 {
 		many.Candidates = append(many.Candidates, reviewCandidate{ID: fmt.Sprint(i), Model: "m",
 			Item: finding{Path: fmt.Sprintf("%02d", i) + strings.Repeat("%", 800) + strings.Repeat("x", 9), Line: "1", Side: "new", Severity: "low", Summary: "s"}})
 	}
@@ -147,7 +147,43 @@ func TestReviewReportStaysWithinPublicationBound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := utf8.RuneCountInString(got); n > maxReportChars || !strings.Contains(got, "path budget reached") {
-		t.Errorf("observation paths: %d characters, limitation present = %v", n, strings.Contains(got, "path budget reached"))
+	if n := utf8.RuneCountInString(got); n > maxReportChars || !strings.Contains(got, "size budget reached") {
+		t.Errorf("observation paths: %d characters, limitation present = %v", n, strings.Contains(got, "size budget reached"))
+	}
+}
+
+func TestPublishedBodyFitsGitHubLimitWithReportsRowsAndMissingPatches(t *testing.T) {
+	t.Parallel()
+	scope := prScope{Requested: target{Action: operationReview}, EvidenceParts: 3, URL: "https://github.com/octo/project/pull/42",
+		HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40)}
+	var discovery discoveryResults
+	for part := 1; part <= 3; part++ {
+		for _, model := range []string{"m1", "m2"} {
+			discovery.Parts = append(discovery.Parts, discoveryPart{Key: "p", Part: fmt.Sprint(part), Model: model, Report: strings.Repeat("`~", 3000)})
+		}
+	}
+	decisions := map[string]findingDecision{}
+	for i := range 60 {
+		id := fmt.Sprint(i)
+		discovery.Candidates = append(discovery.Candidates, reviewCandidate{ID: id, Model: strings.Repeat("m", 200),
+			Item: finding{Path: strings.Repeat("p", 500), Line: "7", Side: "old", Severity: "low", Summary: strings.Repeat("s", 280)}})
+		decisions[id] = findingDecision{ID: id, Disposition: "refuted", Reason: strings.Repeat("r", 340)}
+	}
+	body, err := renderFindingReview(scope, discovery, decisions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(body, "## Evidence part 1 (m1)") {
+		t.Errorf("model reports are missing although candidates exist")
+	}
+	for i := range 100 {
+		scope.UnavailableFiles = append(scope.UnavailableFiles, fmt.Sprintf("generated/%03d/", i)+strings.Repeat("f", 200))
+	}
+	body += missingPatchSection(scope.UnavailableFiles)
+	if n := utf8.RuneCountInString(body); n > 65536 {
+		t.Errorf("published body has %d characters, want at most 65536", n)
+	}
+	if !strings.Contains(body, "Paths omitted from this list") {
+		t.Errorf("missing-patch omission is not named")
 	}
 }

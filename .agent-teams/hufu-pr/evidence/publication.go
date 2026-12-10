@@ -198,22 +198,46 @@ func publishReviewAction(ctx context.Context, pr target, enabled bool, workspace
 		if err != nil {
 			return result{}, err
 		}
-		if len(scope.UnavailableFiles) > 0 {
-			var extra strings.Builder
-			extra.WriteString(body)
-			extra.WriteString("\n\n## Missing or incomplete patches\n")
-			for _, path := range scope.UnavailableFiles {
-				extra.WriteString("\n- ")
-				extra.WriteString(utils.RedactSecrets(path))
-			}
-			body = extra.String()
-		}
+		body += missingPatchSection(scope.UnavailableFiles)
 		published, err = publishReview(ctx, scope, body, workspace, run)
 		if err != nil {
 			return result{}, err
 		}
 	}
 	return result{Outputs: map[string]any{"publication": published}}, nil
+}
+
+// missingPatchSection lists the files without a complete patch within
+// maxMissingPatchChars, naming how many paths did not fit.
+func missingPatchSection(files []string) string {
+	if len(files) == 0 {
+		return ""
+	}
+	var kept []string
+	for _, path := range files {
+		next := append(append([]string(nil), kept...), utils.RedactSecrets(path))
+		if utf8.RuneCountInString(literalRaw(strings.Join(escapeNewlines(next), "\n"))) > maxMissingPatchChars-200 {
+			break
+		}
+		kept = next
+	}
+	section := "\n\n## Missing or incomplete patches\n\n"
+	if len(kept) > 0 {
+		section += literalRaw(strings.Join(escapeNewlines(kept), "\n"))
+	}
+	if omitted := len(files) - len(kept); omitted > 0 {
+		section += fmt.Sprintf("\nPaths omitted from this list: %d (size budget reached).\n", omitted)
+	}
+	return section
+}
+
+func escapeNewlines(paths []string) []string {
+	out := make([]string, len(paths))
+	replacer := strings.NewReplacer("\n", "%0A", "\r", "%0D")
+	for i, path := range paths {
+		out[i] = replacer.Replace(path)
+	}
+	return out
 }
 
 func verifyPublicationAction(ctx context.Context, pr target, enabled bool, read publicationSourceReader) (result, error) {
@@ -414,7 +438,11 @@ func longestRun(text string, char rune) int {
 // block, using the cheapest of a backtick fence, a tilde fence, or an indented
 // code block. It ends with a newline.
 func literalBlock(text string) string {
-	text = strings.TrimSpace(normalizeNewlines(text))
+	return literalRaw(strings.TrimSpace(normalizeNewlines(text)))
+}
+
+// literalRaw is literalBlock without trimming, so edge whitespace is kept.
+func literalRaw(text string) string {
 	back, tilde := longestRun(text, '`')+1, longestRun(text, '~')+1
 	if back < 3 {
 		back = 3

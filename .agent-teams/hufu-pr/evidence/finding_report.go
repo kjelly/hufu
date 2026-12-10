@@ -34,35 +34,22 @@ func effectiveResponseLanguage(scope prScope) string {
 	return scope.ResponseLanguage
 }
 
-// reportBudget bounds the optional, model-sized parts of the report so the
-// published body stays under GitHub's limit.
-type reportBudget struct {
-	partChars int // total characters of literal model reports
-	pathBytes int // total escaped bytes of exact observation paths
-}
+// The published body must stay under GitHub's 65,536-character limit for any
+// valid input. Each variable-size component has its own character budget; what
+// does not fit is named in the Limitations section instead of failing the
+// publication. The budgets, the missing-patch section (maxMissingPatchChars)
+// and the headings add up to well under the limit.
+const (
+	maxPartChars          = 6000
+	maxRowChars           = 24000
+	maxPathChars          = 25000
+	maxLimitationChars    = 3000
+	maxMissingPatchChars  = 3000
+	maxReportChars        = 62000
+	minTruncatedPartChars = 200
+)
 
-// maxReportChars leaves headroom under GitHub's 65,536-character body limit for
-// the missing-patch section appended at publication.
-const maxReportChars = 60000
-
-// renderFindingReview renders the report with the largest budget that keeps it
-// under maxReportChars, dropping optional model text and exact observation
-// paths progressively. Dropped content is named in the Limitations section.
 func renderFindingReview(scope prScope, discovery discoveryResults, decisions map[string]findingDecision) (string, error) {
-	var text string
-	for _, budget := range []reportBudget{{40000, 8 << 10}, {12000, 0}, {0, 0}} {
-		var err error
-		if text, err = renderFindingReviewWithin(scope, discovery, decisions, budget); err != nil {
-			return "", err
-		}
-		if utf8.RuneCountInString(text) <= maxReportChars {
-			break
-		}
-	}
-	return text, nil
-}
-
-func renderFindingReviewWithin(scope prScope, discovery discoveryResults, decisions map[string]findingDecision, budget reportBudget) (string, error) {
 	selected, omitted := selectVerificationCandidates(discovery.Candidates)
 	if len(decisions) != len(selected) {
 		return "", fmt.Errorf("finding decisions do not cover all review candidates")
@@ -78,34 +65,16 @@ func renderFindingReviewWithin(scope prScope, discovery discoveryResults, decisi
 	}
 	var report strings.Builder
 	fmt.Fprintf(&report, "%s\n\n%s `%s` · %s `%s`\n", scope.URL, reportInline(labels["head"], 120), scope.HeadSHA, reportInline(labels["base"], 120), scope.BaseSHA)
-	pathsDropped, partsOmitted, partChars := 0, 0, 0
+	var notes []string
 	switch scope.Requested.Action {
 	case operationReview:
-		if len(discovery.Candidates) == 0 {
-			for _, part := range discovery.Parts {
-				if strings.TrimSpace(part.Report) == "" {
-					continue
-				}
-				heading := part.Key
-				if scope.EvidenceParts > 1 {
-					heading = "Evidence part " + part.Part
-				}
-				if part.Model != "" {
-					heading = fmt.Sprintf("%s (%s)", heading, part.Model)
-				}
-				block := literalBlock(part.Report)
-				if partChars += utf8.RuneCountInString(block); partChars > budget.partChars {
-					partsOmitted++
-					block = ""
-				}
-				fmt.Fprintf(&report, "\n## %s\n\n%s", reportInline(heading, 220), block)
-			}
-		}
+		notes = append(notes, writeModelReports(&report, scope, discovery.Parts)...)
 		rows, err := groupedReviewFindings(selected, decisions)
 		if err != nil {
 			return "", err
 		}
-		paths := reportPaths{limit: budget.pathBytes}
+		paths := reportPaths{limit: maxPathChars}
+		rowChars, rowsOmitted := 0, 0
 		for _, section := range []string{"actionable", "low_priority", "inconclusive", "refuted"} {
 			if len(rows[section]) == 0 && section != "actionable" {
 				continue
@@ -115,15 +84,25 @@ func renderFindingReviewWithin(scope prScope, discovery discoveryResults, decisi
 				fmt.Fprintf(&report, "%s\n", reportInline(labels["no_actionable"], 220))
 			}
 			for _, row := range rows[section] {
-				writeReviewFinding(&report, row, labels, &paths)
+				var text strings.Builder
+				writeReviewFinding(&text, row, labels, &paths)
+				if rowChars+utf8.RuneCountInString(text.String()) > maxRowChars {
+					rowsOmitted++
+					continue
+				}
+				rowChars += utf8.RuneCountInString(text.String())
+				report.WriteString(text.String())
 			}
 		}
-		pathsDropped = paths.dropped
+		if rowsOmitted > 0 {
+			notes = append(notes, fmt.Sprintf("Findings omitted from the published body: %d (size budget reached).", rowsOmitted))
+		}
+		if paths.dropped > 0 {
+			notes = append(notes, fmt.Sprintf("Exact source paths shortened in the published body: %d (size budget reached).", paths.dropped))
+		}
 		if len(paths.list) > 0 {
 			fmt.Fprintf(&report, "\n## %s\n\n", reportInline(labels["source_paths"], 220))
-			for index, path := range paths.list {
-				fmt.Fprintf(&report, "%d. ` %s `\n", index+1, path)
-			}
+			report.WriteString(literalRaw(pathLines(paths.list)))
 		}
 	case operationReadiness:
 		if scope.ReadinessSignals == nil || (scope.Readiness != "ready" && scope.Readiness != "blocked" && scope.Readiness != "undetermined") {
@@ -131,25 +110,99 @@ func renderFindingReviewWithin(scope prScope, discovery discoveryResults, decisi
 		}
 		writeReadinessReport(&report, scope, labels["readiness"])
 	default:
-		fmt.Fprintf(&report, "\n%s", literalBlock(discovery.Report))
+		block, truncated := fitLiteral(discovery.Report, maxPartChars)
+		if truncated {
+			notes = append(notes, "The report was truncated in the published body (size budget reached).")
+		}
+		fmt.Fprintf(&report, "\n%s", block)
 	}
 	limits, err := boundedReportLimitations(scope, discovery, len(selected), omitted)
 	if err != nil {
 		return "", err
 	}
-	if partsOmitted > 0 {
-		limits = append(limits, fmt.Sprintf("Model reports omitted from the published body: %d (size budget reached).", partsOmitted))
-	}
-	if dropped := pathsDropped; dropped > 0 {
-		limits = append(limits, fmt.Sprintf("Exact source paths omitted from report for %d unverified observations (path budget reached).", dropped))
-	}
+	limits = append(notes, limits...)
 	if len(limits) > 0 {
 		fmt.Fprintf(&report, "\n## %s\n\n", reportInline(labels["limitations"], 220))
+		used, dropped := 0, 0
 		for _, limitation := range limits {
-			fmt.Fprintf(&report, "- %s\n", reportInline(limitation, 440))
+			line := "- " + reportInline(limitation, 440) + "\n"
+			if used += utf8.RuneCountInString(line); used > maxLimitationChars {
+				dropped++
+				continue
+			}
+			report.WriteString(line)
+		}
+		if dropped > 0 {
+			fmt.Fprintf(&report, "- Limitations omitted from the published body: %d (size budget reached).\n", dropped)
 		}
 	}
 	return report.String(), nil
+}
+
+// writeModelReports shows every model report, sharing maxPartChars equally and
+// truncating a report that does not fit its share.
+func writeModelReports(report *strings.Builder, scope prScope, parts []discoveryPart) []string {
+	var shown []discoveryPart
+	for _, part := range parts {
+		if strings.TrimSpace(part.Report) != "" {
+			shown = append(shown, part)
+		}
+	}
+	truncated, omitted := 0, 0
+	// Each shown part needs room for its heading and a useful excerpt.
+	const perPartOverhead = 260
+	if limit := maxPartChars / (minTruncatedPartChars + perPartOverhead); len(shown) > limit {
+		omitted = len(shown) - limit
+		shown = shown[:limit]
+	}
+	for _, part := range shown {
+		heading := part.Key
+		if scope.EvidenceParts > 1 {
+			heading = "Evidence part " + part.Part
+		}
+		if part.Model != "" {
+			heading = fmt.Sprintf("%s (%s)", heading, part.Model)
+		}
+		heading = reportInline(heading, 220)
+		block, cut := fitLiteral(part.Report, maxPartChars/len(shown)-perPartOverhead)
+		if block == "" {
+			omitted++
+		} else if cut {
+			truncated++
+		}
+		fmt.Fprintf(report, "\n## %s\n\n%s", heading, block)
+	}
+	var notes []string
+	if truncated > 0 {
+		notes = append(notes, fmt.Sprintf("Model reports truncated in the published body: %d (size budget reached).", truncated))
+	}
+	if omitted > 0 {
+		notes = append(notes, fmt.Sprintf("Model reports omitted from the published body: %d (size budget reached).", omitted))
+	}
+	return notes
+}
+
+// fitLiteral renders text as a literal block of at most limit characters,
+// truncating the text when needed. It returns an empty block when even a short
+// excerpt does not fit.
+func fitLiteral(text string, limit int) (string, bool) {
+	if block := literalBlock(text); utf8.RuneCountInString(block) <= limit {
+		return block, false
+	}
+	runes := []rune(strings.TrimSpace(normalizeNewlines(text)))
+	low, high := 0, len(runes)
+	for low < high {
+		middle := (low + high + 1) / 2
+		if utf8.RuneCountInString(literalBlock(string(runes[:middle])+"\n[truncated]")) <= limit {
+			low = middle
+		} else {
+			high = middle - 1
+		}
+	}
+	if low < minTruncatedPartChars && low < len(runes) {
+		return "", true
+	}
+	return literalBlock(string(runes[:low]) + "\n[truncated]"), true
 }
 
 func boundedReportLimitations(scope prScope, discovery discoveryResults, verifiedCount, omittedCount int) ([]string, error) {
@@ -299,52 +352,48 @@ func reviewClaimText(value string) string {
 // use reversible percent escapes while internal spaces remain in the code span.
 var sourcePathEscaper = strings.NewReplacer("%", "%25", "`", "%60", "&", "%26", "<", "%3C", ">", "%3E", "\n", "%0A", "\r", "%0D", "\t", "%09")
 
-// reportPaths collects exact source paths that do not fit inline. Claim paths
-// are always kept; paths of observations that carry no claim share a byte
-// budget so the report stays within its output bound.
+// reportPaths collects exact source paths that do not fit inline. Their
+// rendered block shares one character budget, in report order, so claim paths
+// come first.
 type reportPaths struct {
 	list    []string
-	extra   int
 	dropped int
 	limit   int
 }
 
-func (paths *reportPaths) ref(escaped string) string {
+func pathLines(paths []string) string {
+	lines := make([]string, len(paths))
+	for index, path := range paths {
+		lines[index] = fmt.Sprintf("[%d] %s", index+1, strings.NewReplacer("\n", "%0A", "\r", "%0D").Replace(path))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// locator keeps the exact path inline when it is short, in the shared source
+// path block when the budget allows, and otherwise in a bounded lossy form.
+func (paths *reportPaths) locator(path string) string {
+	escaped := sourcePathEscaper.Replace(path)
+	if len(escaped) <= 500 {
+		// A padding space at each end preserves paths that start or end in a space.
+		return "` " + escaped + " `"
+	}
 	for index, existing := range paths.list {
-		if escaped == existing {
+		if existing == path {
 			return fmt.Sprintf("`[%d]`", index+1)
 		}
 	}
-	paths.list = append(paths.list, escaped)
-	return fmt.Sprintf("`[%d]`", len(paths.list))
-}
-
-// observationPath keeps the exact path when the shared budget allows and
-// otherwise falls back to the bounded, lossy inline form.
-func observationPath(path string, paths *reportPaths) string {
-	escaped := sourcePathEscaper.Replace(path)
-	if len(escaped) <= 500 {
-		return "` " + escaped + " `"
-	}
-	for _, existing := range paths.list {
-		if escaped == existing {
-			return paths.ref(escaped)
-		}
-	}
-	if paths.extra+len(escaped) > paths.limit {
+	candidate := append(append([]string(nil), paths.list...), path)
+	if utf8.RuneCountInString(literalRaw(pathLines(candidate))) > paths.limit {
 		paths.dropped++
 		return reportInline(path, 500)
 	}
-	paths.extra += len(escaped)
-	return paths.ref(escaped)
+	paths.list = candidate
+	return fmt.Sprintf("`[%d]`", len(paths.list))
 }
 
 func writeReviewFinding(report *strings.Builder, row *reviewReportRow, labels map[string]string, paths *reportPaths) {
 	item, decision := row.Item, row.Decision
-	path := observationPath(item.Path, paths)
-	if decision.Disposition == "actionable" || decision.Disposition == "low_priority" {
-		path = exactReportPath(item.Path, paths)
-	}
+	path := paths.locator(item.Path)
 	if line, valid := sourceLine(item.Line); valid && line > 0 {
 		path += fmt.Sprintf(":%d", line)
 	}
@@ -368,16 +417,6 @@ func writeReviewFinding(report *strings.Builder, row *reviewReportRow, labels ma
 		fmt.Fprintf(report, "  ↳ %s · %s\n  ↳ %s · %s\n", reportInline(labels["trigger"], 80), reportInline(decision.Trigger, 260),
 			reportInline(labels["impact"], 80), reportInline(decision.Impact, 260))
 	}
-}
-
-// At most maxContextFiles distinct source paths can support verified claims.
-func exactReportPath(path string, paths *reportPaths) string {
-	escaped := sourcePathEscaper.Replace(path)
-	if len(escaped) <= 500 {
-		// A padding space at each end preserves paths that start or end in a space.
-		return "` " + escaped + " `"
-	}
-	return paths.ref(escaped)
 }
 
 var reportMarkdown = strings.NewReplacer("@", "&#64;", "#", "\\#", "\\", "\\\\", "`", "\\`", "*", "\\*", "_", "\\_", "[", "\\[", "]", "\\]", "~", "\\~")
