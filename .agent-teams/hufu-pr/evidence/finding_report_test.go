@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"math/rand"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -662,5 +664,80 @@ func TestMissingPatchListKeepsPathsWhenAnIndentedBlockIsCheaper(t *testing.T) {
 	}
 	if utf8.RuneCountInString(got) != budget {
 		t.Errorf("the longest list that fits %d characters was not published (%d characters):\n%s", budget, utf8.RuneCountInString(got), got)
+	}
+}
+
+func TestFitLiteralKeepsTheLongestPrefixThatFits(t *testing.T) {
+	t.Parallel()
+	// The rendered cost is not monotonic in the length of the prefix: runs of
+	// both fence characters switch the block to an indented one and back.
+	rng := rand.New(rand.NewSource(5))
+	pieces := []string{"`", "~", "x", "\n", strings.Repeat("`", 10), strings.Repeat("~", 10), strings.Repeat("`", 6), strings.Repeat("~", 6), "word "}
+	checked := 0
+	for range 400 {
+		var b strings.Builder
+		for range 80 + rng.Intn(200) {
+			b.WriteString(pieces[rng.Intn(len(pieces))])
+		}
+		text, limit := b.String(), 150+rng.Intn(500)
+		if reportCost(literalBlock(text)) <= limit {
+			continue
+		}
+		runes := []rune(strings.TrimSpace(normalizeNewlines(text)))
+		best := 0
+		for length := 1; length <= len(runes); length++ {
+			if reportCost(literalBlock(string(runes[:length])+"\n[truncated]")) <= limit {
+				best = length
+			}
+		}
+		want := ""
+		if best >= minTruncatedPartChars {
+			want = literalBlock(string(runes[:best]) + "\n[truncated]")
+		}
+		if got, _ := fitLiteral(text, limit); got != want {
+			t.Fatalf("limit %d: kept %d characters of the block, want the longest prefix that fits (%d characters)", limit, len(got), len(want))
+		}
+		checked++
+	}
+	if checked < 100 {
+		t.Fatalf("only %d cases checked", checked)
+	}
+}
+
+func TestLimitationCannotStartAList(t *testing.T) {
+	t.Parallel()
+	scope := prScope{Requested: target{Action: operationReview}, URL: "https://github.com/octo/project/pull/42",
+		HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40)}
+	marker := regexp.MustCompile(`^(?:[-+*>=]|\d+[.)])`)
+	for _, text := range []string{"- nested", "+ nested", "* nested", "1. nested", "12) nested", "> quote", "---", "===", "1.", "- "} {
+		discovery := discoveryResults{Limitations: []string{text}}
+		got, err := renderFindingReview(scope, discovery, map[string]findingDecision{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, section, found := strings.Cut(got, "## "+reviewLabels["limitations"]+"\n\n")
+		if !found {
+			t.Fatalf("no limitations section for %q:\n%s", text, got)
+		}
+		for _, line := range strings.Split(strings.TrimSpace(section), "\n") {
+			if item, listed := strings.CutPrefix(line, "- "); listed && marker.MatchString(item) {
+				t.Errorf("limitation %q can start a nested Markdown block: %q", text, line)
+			}
+		}
+	}
+}
+
+func TestFitLiteralKeepsTheLongestPrefixOfAMixedFenceExcerpt(t *testing.T) {
+	t.Parallel()
+	// A binary search over the length stops at 232 characters of this text
+	// although 236 fit the limit, because the indented style is cheaper for
+	// some prefixes than the fenced style of shorter ones.
+	text := "word ~~`a\na\nword ~~~~~~~~~~~~~~~~`~~~~~~~~~````````word ~~~~~~~~~word x````````word word `````````~\n\n`````````````````````````~~~~~~~~x`````````````````~~~~~~~~~~~~~~~~````````````````~~~~~~~~`````````xa\n~~~~~~~~~x~a\n\n~~~~~~~~~~~~~~~~~~~xword ~~~~~~~~~\n`a\n\n`````````\n`word `~~~~~~~~~"
+	const limit = 285
+	runes := []rune(strings.TrimSpace(normalizeNewlines(text)))
+	got, cut := fitLiteral(text, limit)
+	want := literalBlock(string(runes[:236]) + "\n[truncated]")
+	if !cut || got != want {
+		t.Errorf("kept the wrong prefix (cut=%v):\n%s\nwant 236 characters:\n%s", cut, got, want)
 	}
 }

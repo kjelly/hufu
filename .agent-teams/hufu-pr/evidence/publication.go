@@ -459,6 +459,14 @@ func literalBlock(text string) string {
 
 // literalRaw is literalBlock without trimming, so edge whitespace is kept.
 func literalRaw(text string) string {
+	if indentedWins(text) {
+		return indentedLiteral(text)
+	}
+	return fencedLiteral(text)
+}
+
+// fenceWidth is the width and character of the cheapest safe fence for text.
+func fenceWidth(text string) (string, int) {
 	back, tilde := longestRun(text, '`')+1, longestRun(text, '~')+1
 	if back < 3 {
 		back = 3
@@ -466,14 +474,25 @@ func literalRaw(text string) string {
 	if tilde < 3 {
 		tilde = 3
 	}
-	fence, width := "`", back
 	if tilde < back {
-		fence, width = "~", tilde
+		return "~", tilde
 	}
-	lines := strings.Count(text, "\n") + 1
-	if width > 8 && 4*lines < 2*width {
-		return "    " + strings.ReplaceAll(text, "\n", "\n    ") + "\n"
-	}
+	return "`", back
+}
+
+// indentedWins reports whether text is rendered as an indented block: a fence
+// longer than eight characters costs more than indenting a few lines.
+func indentedWins(text string) bool {
+	_, width := fenceWidth(text)
+	return width > 8 && 4*(strings.Count(text, "\n")+1) < 2*width
+}
+
+func indentedLiteral(text string) string {
+	return "    " + strings.ReplaceAll(text, "\n", "\n    ") + "\n"
+}
+
+func fencedLiteral(text string) string {
+	fence, width := fenceWidth(text)
 	rule := strings.Repeat(fence, width)
 	return rule + "text\n" + text + "\n" + rule + "\n"
 }

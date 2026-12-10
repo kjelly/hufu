@@ -392,25 +392,35 @@ func fitLiteral(text string, limit int) (string, bool) {
 		return block, false
 	}
 	runes := []rune(strings.TrimSpace(normalizeNewlines(text)))
-	low, high := 0, len(runes)
-	for low < high {
-		middle := (low + high + 1) / 2
-		if reportCost(literalBlock(string(runes[:middle])+"\n[truncated]")) <= limit {
-			low = middle
-		} else {
-			high = middle - 1
+	prefix := func(length int) string { return strings.TrimSpace(string(runes[:length]) + "\n[truncated]") }
+	cost := func(length int) int { return reportCost(literalRaw(prefix(length))) }
+	// The cost of the actual block is not monotonic in the length: a longer
+	// prefix can switch to an indented block, and the switch can go back. The
+	// cost of each style alone is monotonic, so the longest prefix of each style
+	// bounds where the block can fit; the longest candidate that really fits
+	// with its own style is kept.
+	longest := func(styled func(string) string) int {
+		low, high := 0, len(runes)
+		for low < high {
+			middle := (low + high + 1) / 2
+			if reportCost(styled(prefix(middle))) <= limit {
+				low = middle
+			} else {
+				high = middle - 1
+			}
+		}
+		return low
+	}
+	best := longest(literalRaw)
+	for _, candidate := range []int{longest(fencedLiteral), longest(indentedLiteral), minTruncatedPartChars} {
+		if candidate > best && candidate <= len(runes) && cost(candidate) <= limit {
+			best = candidate
 		}
 	}
-	// The rendered cost is not monotonic in the length (a longer prefix can
-	// switch to a cheaper fence style), so the shortest excerpt is tried
-	// directly when the search stopped below it.
-	if low < minTruncatedPartChars && low < len(runes) {
-		if reportCost(literalBlock(string(runes[:minTruncatedPartChars])+"\n[truncated]")) > limit {
-			return "", true
-		}
-		low = minTruncatedPartChars
+	if best < minTruncatedPartChars && best < len(runes) {
+		return "", true
 	}
-	return literalBlock(string(runes[:low]) + "\n[truncated]"), true
+	return literalRaw(prefix(best)), true
 }
 
 func boundedReportLimitations(scope prScope, discovery discoveryResults, verifiedCount, omittedCount int) ([]string, error) {
@@ -629,12 +639,20 @@ func writeReviewFinding(report *strings.Builder, row *reviewReportRow, labels ma
 // link, and a "www." prefix is broken for the same reason.
 var reportMarkdown = strings.NewReplacer("@", "&#64;", "#", "\\#", ":", "\\:", "\\", "\\\\", "`", "\\`", "*", "\\*", "_", "\\_", "[", "\\[", "]", "\\]", "~", "\\~")
 
+// leadingMarker finds the start of a list item or heading underline, which would
+// open a Markdown block when the text follows a "- " bullet.
+var (
+	leadingBullet  = regexp.MustCompile(`^[-+=]`)
+	leadingOrdinal = regexp.MustCompile(`^(\d+)([.)])`)
+)
+
 var wwwPrefix = regexp.MustCompile(`(?i)(www)\.`)
 
 // Bound the JSON-encoded presentation, including HTML and Markdown escaping.
 // The discovery and verification results retain the full text for every row.
 func reportInline(value string, limit int) string {
 	value = wwwPrefix.ReplaceAllString(reportMarkdown.Replace(html.EscapeString(strings.Join(strings.Fields(value), " "))), `${1}\.`)
+	value = leadingOrdinal.ReplaceAllString(leadingBullet.ReplaceAllString(value, `\$0`), `${1}\${2}`)
 	encoded, _ := json.Marshal(value)
 	if len(encoded) <= limit {
 		return value
