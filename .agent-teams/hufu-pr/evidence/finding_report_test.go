@@ -137,7 +137,7 @@ func TestReviewReportStaysWithinPublicationBound(t *testing.T) {
 	var many discoveryResults
 	for i := range 60 {
 		many.Candidates = append(many.Candidates, reviewCandidate{ID: fmt.Sprint(i), Model: "m",
-			Item: finding{Path: fmt.Sprintf("%02d", i) + strings.Repeat("%", 800) + strings.Repeat("x", 9), Line: "1", Side: "new", Severity: "low", Summary: "s"}})
+			Item: finding{Path: fmt.Sprintf("%02d", i) + strings.Repeat("%", 1300) + strings.Repeat("x", 9), Line: "1", Side: "new", Severity: "low", Summary: "s"}})
 	}
 	decisions := map[string]findingDecision{}
 	for _, c := range many.Candidates {
@@ -185,5 +185,60 @@ func TestPublishedBodyFitsGitHubLimitWithReportsRowsAndMissingPatches(t *testing
 	}
 	if !strings.Contains(body, "Paths omitted from this list") {
 		t.Errorf("missing-patch omission is not named")
+	}
+}
+
+func TestReportKeepsEveryRowThatFitsTheBody(t *testing.T) {
+	t.Parallel()
+	scope := prScope{Requested: target{Action: operationReview}, EvidenceParts: 2, URL: "https://github.com/octo/project/pull/42",
+		HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40)}
+	discovery := discoveryResults{Parts: []discoveryPart{
+		{Key: "p", Part: "1", Model: "m1", Report: "short report"},
+		{Key: "p", Part: "2", Model: "m2", Report: strings.Repeat("long report. ", 800)},
+	}}
+	decisions := map[string]findingDecision{}
+	for i := range 60 {
+		id := fmt.Sprint(i)
+		discovery.Candidates = append(discovery.Candidates, reviewCandidate{ID: id, Model: "m",
+			Item: finding{Path: fmt.Sprintf("dir/%02d.go", i), Line: "7", Side: "new", Severity: "high", Summary: "summary"}})
+		decisions[id] = findingDecision{ID: id, Disposition: "actionable", Title: fmt.Sprintf("title %02d ", i) + strings.Repeat("t", 90),
+			Reason: strings.Repeat("r", 150), Trigger: strings.Repeat("g", 150), Impact: strings.Repeat("i", 150)}
+	}
+	got, err := renderFindingReview(scope, discovery, decisions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(got, "↳ Trigger"); n != 60 {
+		t.Errorf("kept %d of 60 findings that fit the body", n)
+	}
+	if !strings.Contains(got, "short report") || !strings.Contains(got, "## Evidence part 2 (m2)") {
+		t.Errorf("model reports are missing")
+	}
+	if n := utf8.RuneCountInString(got); n > maxReportChars {
+		t.Errorf("report has %d characters, want at most %d", n, maxReportChars)
+	}
+}
+
+func TestReportKeepsEveryExactPathThatFitsTheBody(t *testing.T) {
+	t.Parallel()
+	scope := prScope{Requested: target{Action: operationReview}, URL: "https://github.com/octo/project/pull/42",
+		HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40)}
+	var discovery discoveryResults
+	decisions := map[string]findingDecision{}
+	for i := range 45 {
+		id := fmt.Sprint(i)
+		discovery.Candidates = append(discovery.Candidates, reviewCandidate{ID: id, Model: "m",
+			Item: finding{Path: fmt.Sprintf("%02d", i) + strings.Repeat("%", 800) + "  x", Line: "1", Side: "new", Severity: "low", Summary: "s"}})
+		decisions[id] = findingDecision{ID: id, Disposition: "refuted", Reason: "r"}
+	}
+	got, err := renderFindingReview(scope, discovery, decisions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(got, "size budget reached") {
+		t.Errorf("45 exact paths fit the body but were shortened:\n%.400s", got)
+	}
+	if !strings.Contains(got, "[45] 44"+strings.Repeat("%", 800)+"  x") {
+		t.Errorf("last exact path is missing")
 	}
 }
