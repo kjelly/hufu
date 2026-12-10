@@ -113,8 +113,10 @@ func TestLiteralBlockStaysCompactForFenceHeavyText(t *testing.T) {
 		}
 	}
 	mixed := strings.Repeat("`", 5) + "\n" + strings.Repeat("~", 7)
-	if got := literalBlock(mixed); !strings.HasPrefix(got, "``````text\n") {
-		t.Errorf("mixed fence = %.20q", got)
+	// The block is whichever of the fenced and the indented form is shorter.
+	got := literalBlock(mixed)
+	if shortest := min(len(fencedLiteral(mixed)), len(indentedLiteral(mixed))); len(got) != shortest {
+		t.Errorf("mixed block = %.40q (%d bytes), want the shorter form of %d bytes", got, len(got), shortest)
 	}
 }
 
@@ -320,7 +322,8 @@ func TestFindingsAndEveryModelReportShareTheBody(t *testing.T) {
 			if long {
 				want = "<<<<<<<<<<<<<<<<<<<<"
 			}
-			if !strings.Contains(got, fmt.Sprintf("## Evidence part %d (m)\n\n", part)+"```text\n"+want) {
+			heading := fmt.Sprintf("## Evidence part %d (m)\n\n", part)
+			if !strings.Contains(got, heading+"```text\n"+want) && !strings.Contains(got, heading+"    "+want) {
 				t.Errorf("long=%v: part %d has no excerpt", long, part)
 			}
 		}
@@ -349,7 +352,7 @@ func TestReportKeepsEverythingThatFitsJustUnderTheLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := utf8.RuneCountInString(got); n < 65300 || n > 65536 {
+	if n := utf8.RuneCountInString(got); n < 65000 || n > 65536 {
 		t.Fatalf("fixture has %d characters, want a body just under GitHub's limit", n)
 	}
 	if strings.Contains(got, "omitted") || strings.Contains(got, "shortened") || strings.Count(got, "\n[") < 60 {
@@ -739,5 +742,73 @@ func TestFitLiteralKeepsTheLongestPrefixOfAMixedFenceExcerpt(t *testing.T) {
 	want := literalBlock(string(runes[:236]) + "\n[truncated]")
 	if !cut || got != want {
 		t.Errorf("kept the wrong prefix (cut=%v):\n%s\nwant 236 characters:\n%s", cut, got, want)
+	}
+}
+
+func TestLiteralBlockUsesTheShorterForm(t *testing.T) {
+	t.Parallel()
+	// Runs of seven of each fence character give an eight-character fence, which
+	// costs more than indenting a single line.
+	text := strings.Repeat("`", 7) + strings.Repeat("~", 7) + " tail"
+	if got := literalBlock(text); got != indentedLiteral(text) {
+		t.Errorf("literal block = %q, want the shorter indented form %q", got, indentedLiteral(text))
+	}
+	if got := literalBlock("plain\ntext\nover\nfour\nlines"); got != fencedLiteral("plain\ntext\nover\nfour\nlines") {
+		t.Errorf("a plain multi-line text should stay fenced, got %q", got)
+	}
+}
+
+func TestMissingPatchListUsesTheShorterForm(t *testing.T) {
+	t.Parallel()
+	mark := strings.Repeat("`", 7) + strings.Repeat("~", 7)
+	files := []string{mark + "-a.go", mark + "-b.go", mark + "-c.go", mark + "-d.go"}
+	complete := missingPatchSection(files, 1<<20)
+	budget := utf8.RuneCountInString(complete)
+	if budget >= utf8.RuneCountInString("\n\n## Missing or incomplete patches\n\n"+fencedLiteral(strings.Join(files, "\n"))) {
+		t.Fatalf("fixture does not make the indented list shorter")
+	}
+	if got := missingPatchSection(files, budget); got != complete {
+		t.Errorf("the complete list that fits %d characters was shortened:\n%s", budget, got)
+	}
+}
+
+func TestModelReportsKeepEveryReportWhenTheIndentedFormFits(t *testing.T) {
+	t.Parallel()
+	scope := prScope{Requested: target{Action: operationReview, Number: 62}, EvidenceParts: 12, URL: "https://github.com/octo/project/pull/62",
+		HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40)}
+	mark := strings.Repeat("`", 7) + strings.Repeat("~", 7)
+	build := func(length int) discoveryResults {
+		var discovery discoveryResults
+		for part := 1; part <= 12; part++ {
+			discovery.Parts = append(discovery.Parts, discoveryPart{Key: "p", Part: fmt.Sprint(part), Model: "m", Report: mark + strings.Repeat("a", length)})
+		}
+		return discovery
+	}
+	overhead := utf8.RuneCountInString(reviewMarker(62) + "\n\n")
+	low, high := 1, 20000
+	for low < high {
+		middle := (low + high + 1) / 2
+		attempt, err := renderFindingReviewReserving(scope, build(middle), map[string]findingDecision{}, 0, 0, 1<<24, maxBodyChars)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if utf8.RuneCountInString(attempt)+overhead <= maxBodyChars {
+			low = middle
+		} else {
+			high = middle - 1
+		}
+	}
+	full, _ := renderFindingReviewReserving(scope, build(low), map[string]findingDecision{}, 0, 0, 1<<24, maxBodyChars)
+	// Each report grows by one character at a time, so 12 reports leave at most
+	// 11 characters of the limit unused.
+	if n := utf8.RuneCountInString(full) + overhead; n > maxBodyChars || n < maxBodyChars-12 {
+		t.Fatalf("fixture publication has %d characters, want one just under %d", n, maxBodyChars)
+	}
+	got, err := renderFindingReview(scope, build(low), map[string]findingDecision{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != full || strings.Count(got, "\n    "+mark) != 12 {
+		t.Errorf("model reports that fit the limit in the indented form were truncated or fenced (%d of %d characters)", utf8.RuneCountInString(got), utf8.RuneCountInString(full))
 	}
 }
