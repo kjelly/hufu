@@ -166,7 +166,15 @@ func encodedSize(text string) int {
 	return len(encoded)
 }
 
+// renderFindingReviewReserving renders the report as it is published: the
+// publication step trims the completion's report, so surrounding whitespace
+// counts toward neither limit.
 func renderFindingReviewReserving(scope prScope, discovery discoveryResults, decisions map[string]findingDecision, noteReserve, missing, bonus, charLimit int) (string, error) {
+	text, err := renderFindingReviewUntrimmed(scope, discovery, decisions, noteReserve, missing, bonus, charLimit)
+	return strings.TrimSpace(text), err
+}
+
+func renderFindingReviewUntrimmed(scope prScope, discovery discoveryResults, decisions map[string]findingDecision, noteReserve, missing, bonus, charLimit int) (string, error) {
 	selected, omitted := selectVerificationCandidates(discovery.Candidates)
 	if len(decisions) != len(selected) {
 		return "", fmt.Errorf("finding decisions do not cover all review candidates")
@@ -393,8 +401,14 @@ func fitLiteral(text string, limit int) (string, bool) {
 			high = middle - 1
 		}
 	}
+	// The rendered cost is not monotonic in the length (a longer prefix can
+	// switch to a cheaper fence style), so the shortest excerpt is tried
+	// directly when the search stopped below it.
 	if low < minTruncatedPartChars && low < len(runes) {
-		return "", true
+		if reportCost(literalBlock(string(runes[:minTruncatedPartChars])+"\n[truncated]")) > limit {
+			return "", true
+		}
+		low = minTruncatedPartChars
 	}
 	return literalBlock(string(runes[:low]) + "\n[truncated]"), true
 }

@@ -558,7 +558,7 @@ func TestSmallReportListsEveryLimitationInFull(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := strings.Count(got, "- short limitation "); n != 63 || !strings.Contains(got, "- "+long+"\n") || strings.Contains(got, "omitted") {
+	if n := strings.Count(got, "- short limitation "); n != 63 || !strings.HasSuffix(got, "- "+long) || strings.Contains(got, "omitted") {
 		t.Errorf("listed %d of 63 short limitations, long one kept=%v in %d characters", n, strings.Contains(got, long), utf8.RuneCountInString(got))
 	}
 }
@@ -588,9 +588,63 @@ func TestLimitationWithEscapedCharactersIsListedInFull(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := "- " + reportInline(limitation, maxCompletionBytes) + "\n"
+		want := "- " + reportInline(limitation, maxCompletionBytes)
 		if !strings.Contains(got, want) || strings.Contains(got, "…") || strings.Contains(got, "omitted") {
 			t.Errorf("a 497-character limitation of %q was shortened or dropped (%d characters in the report)", char, utf8.RuneCountInString(got))
 		}
+	}
+}
+
+func TestPublishedReportKeepsEverythingThatFitsExactly(t *testing.T) {
+	t.Parallel()
+	scope := prScope{Requested: target{Action: operationReview, Number: 62}, URL: "https://github.com/octo/project/pull/62",
+		HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40)}
+	build := func(length int) discoveryResults {
+		return discoveryResults{Parts: []discoveryPart{{Key: "p", Part: "1", Model: "m", Report: strings.Repeat("a", length)}}}
+	}
+	overhead := utf8.RuneCountInString(reviewMarker(62) + "\n\n")
+	// The publication step trims the report, so the trailing newline is not
+	// published and must not count against the limit.
+	low, high := 1, 70000
+	for low < high {
+		middle := (low + high + 1) / 2
+		got, err := renderFindingReviewReserving(scope, build(middle), map[string]findingDecision{}, 0, 0, 1<<24, maxBodyChars)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if utf8.RuneCountInString(got)+overhead <= maxBodyChars {
+			low = middle
+		} else {
+			high = middle - 1
+		}
+	}
+	full, _ := renderFindingReviewReserving(scope, build(low), map[string]findingDecision{}, 0, 0, 1<<24, maxBodyChars)
+	if n := utf8.RuneCountInString(full) + overhead; n != maxBodyChars {
+		t.Fatalf("fixture publication has %d characters, want exactly %d", n, maxBodyChars)
+	}
+	got, err := renderFindingReview(scope, build(low), map[string]findingDecision{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != full {
+		t.Errorf("a report that fills GitHub's limit exactly was truncated (%d of %d characters)", utf8.RuneCountInString(got), utf8.RuneCountInString(full))
+	}
+	if strings.TrimSpace(got) != got {
+		t.Errorf("the report carries surrounding whitespace that publication removes")
+	}
+}
+
+func TestShortestModelExcerptIsKeptWhenAnIndentedBlockIsCheaper(t *testing.T) {
+	t.Parallel()
+	// Once both fence characters have runs of nine, the literal block is
+	// indented and cheaper, so the rendered cost of a prefix does not grow with
+	// its length and a binary search over the length can stop below the excerpt.
+	text := []byte(strings.Repeat("x", 500))
+	copy(text, strings.Repeat("`", 9))
+	copy(text[180:], strings.Repeat("~", 9))
+	floor := excerptCost(string(text))
+	block, cut := fitLiteral(string(text), floor)
+	if block == "" || !cut || reportCost(block) > floor {
+		t.Errorf("an excerpt that fits its reserved %d characters was dropped or exceeded it (cut=%v, %d characters)", floor, cut, reportCost(block))
 	}
 }
