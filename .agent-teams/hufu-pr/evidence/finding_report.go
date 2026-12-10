@@ -26,9 +26,12 @@ var reviewLabels = map[string]string{
 	"readiness":     "Readiness from observed GitHub signals",
 }
 
-// maxLimitationItemBytes bounds one listed limitation, which can be longer than
-// the other model-provided lines.
-const maxLimitationItemBytes = 4096
+// maxLimitationItemBytes is the encoded size above which one listed limitation
+// is shortened. A limitation that cannot fit in the completion at all is the
+// only one that can reach it; everything smaller is kept whole (HTML and JSON
+// escaping can multiply a character's encoded size by ten) and is subject only
+// to the overall budget.
+const maxLimitationItemBytes = maxCompletionBytes
 
 func effectiveResponseLanguage(scope prScope) string {
 	if scope.ResponseLanguage == "" {

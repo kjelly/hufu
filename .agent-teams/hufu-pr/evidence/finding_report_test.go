@@ -576,3 +576,21 @@ func TestMissingPatchListFitsExactlyInTheRoomLeft(t *testing.T) {
 		t.Errorf("a list one character too long was not shortened: %q", got)
 	}
 }
+
+func TestLimitationWithEscapedCharactersIsListedInFull(t *testing.T) {
+	t.Parallel()
+	scope := prScope{Requested: target{Action: operationReview}, URL: "https://github.com/octo/project/pull/42",
+		HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40)}
+	for _, char := range []string{"&", "<", `"`, "'", "@", `\`, "#"} {
+		limitation := strings.Repeat(char, 497)
+		discovery := discoveryResults{Limitations: []string{limitation}}
+		got, err := renderFindingReview(scope, discovery, map[string]findingDecision{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "- " + reportInline(limitation, maxCompletionBytes) + "\n"
+		if !strings.Contains(got, want) || strings.Contains(got, "…") || strings.Contains(got, "omitted") {
+			t.Errorf("a 497-character limitation of %q was shortened or dropped (%d characters in the report)", char, utf8.RuneCountInString(got))
+		}
+	}
+}
