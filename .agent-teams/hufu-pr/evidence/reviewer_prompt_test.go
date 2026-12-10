@@ -152,6 +152,8 @@ func TestReviewerPromptGapLabelGuidance(t *testing.T) {
 	for _, want := range []string{
 		"omit `structured_payload.labels` and\n`structured_payload.gap_labels` entirely",
 		"at most 180 characters",
+		"exactly one entry per\ndistinct `kind`",
+		"single label that covers all of them",
 		"Omit `gap_labels` when there are no evidence gaps.",
 	} {
 		if !strings.Contains(prompt, want) {

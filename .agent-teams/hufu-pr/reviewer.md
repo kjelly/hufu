@@ -116,10 +116,12 @@ For a response language of `en`, omit `structured_payload.labels` and
 
 For a response language other than `en`, also provide
 `structured_payload.gap_labels` whenever `scope.evidence_gap_facts` is not
-empty. Use one entry per receipt-bound gap, keyed by its `kind` from
-`scope.evidence_gap_facts`. The English descriptions are in the corresponding
-positions of `scope.evidence_gaps`. Write a short translation that names the
-kind of gap and the meaning of its counts in the order given, and no more.
+empty. `gap_labels` is an object keyed by `kind`, so use exactly one entry per
+distinct `kind` in `scope.evidence_gap_facts`. When several facts share a
+`kind`, write a single label that covers all of them; do not repeat the key.
+The English descriptions are in the corresponding positions of
+`scope.evidence_gaps`. Write a short translation that names the kind of gap
+and the meaning of its counts in the order given, and no more.
 Keep each translated value to at most 180 characters; a longer value cannot
 be shortened later and blocks the review. Do not add detail, paths, or
 explanations to a label: put those in `limitations`. The runtime prints the
