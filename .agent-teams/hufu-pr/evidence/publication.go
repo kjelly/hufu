@@ -198,7 +198,9 @@ func publishReviewAction(ctx context.Context, pr target, enabled bool, workspace
 		if err != nil {
 			return result{}, err
 		}
-		body += missingPatchSection(scope.UnavailableFiles)
+		// The section takes whatever room the report leaves in the body.
+		room := maxBodyChars - utf8.RuneCountInString(reviewMarker(pr.Number)+"\n\n") - utf8.RuneCountInString(body)
+		body += missingPatchSection(scope.UnavailableFiles, room)
 		published, err = publishReview(ctx, scope, body, workspace, run)
 		if err != nil {
 			return result{}, err
@@ -207,36 +209,40 @@ func publishReviewAction(ctx context.Context, pr target, enabled bool, workspace
 	return result{Outputs: map[string]any{"publication": published}}, nil
 }
 
-// missingPatchSection lists the files without a complete patch within
-// maxMissingPatchChars, naming how many paths did not fit.
-func missingPatchSection(files []string) string {
+// missingPatchSection lists the files without a complete patch in at most
+// budget characters, keeping as many paths as fit and naming how many did not.
+// It is publication-only text, so only its length in characters matters.
+func missingPatchSection(files []string, budget int) string {
 	if len(files) == 0 {
 		return ""
 	}
-	var kept []string
-	for _, path := range files {
-		next := append(append([]string(nil), kept...), utils.RedactSecrets(path))
-		if reportCost(literalRaw(strings.Join(escapeNewlines(next), "\n"))) > maxMissingPatchChars-200 {
-			break
+	lines := make([]string, len(files))
+	for i, path := range files {
+		lines[i] = escapePath(utils.RedactSecrets(path))
+	}
+	section := func(kept int) string {
+		text := "\n\n## Missing or incomplete patches\n\n"
+		if kept > 0 {
+			text += literalRaw(strings.Join(lines[:kept], "\n"))
 		}
-		kept = next
+		if omitted := len(files) - kept; omitted > 0 {
+			text += fmt.Sprintf("\nPaths omitted from this list: %d (size budget reached).\n", omitted)
+		}
+		return text
 	}
-	section := "\n\n## Missing or incomplete patches\n\n"
-	if len(kept) > 0 {
-		section += literalRaw(strings.Join(escapeNewlines(kept), "\n"))
+	low, high := 0, len(files)
+	for low < high {
+		middle := (low + high + 1) / 2
+		if utf8.RuneCountInString(section(middle)) <= budget {
+			low = middle
+		} else {
+			high = middle - 1
+		}
 	}
-	if omitted := len(files) - len(kept); omitted > 0 {
-		section += fmt.Sprintf("\nPaths omitted from this list: %d (size budget reached).\n", omitted)
+	if text := section(low); utf8.RuneCountInString(text) <= budget {
+		return text
 	}
-	return section
-}
-
-func escapeNewlines(paths []string) []string {
-	out := make([]string, len(paths))
-	for i, path := range paths {
-		out[i] = escapePath(path)
-	}
-	return out
+	return ""
 }
 
 func verifyPublicationAction(ctx context.Context, pr target, enabled bool, read publicationSourceReader) (result, error) {

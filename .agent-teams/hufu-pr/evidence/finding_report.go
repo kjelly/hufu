@@ -107,7 +107,7 @@ func renderFindingReview(scope prScope, discovery discoveryResults, decisions ma
 	// size, so the two limits are checked separately on the whole text.
 	missing := 0
 	if len(scope.UnavailableFiles) > 0 {
-		missing = utf8.RuneCountInString(missingPatchSection(scope.UnavailableFiles))
+		missing = utf8.RuneCountInString(missingPatchSection(scope.UnavailableFiles, maxMissingPatchChars))
 	}
 	// The published body starts with the marker line and a blank line.
 	charLimit := maxBodyChars - utf8.RuneCountInString(reviewMarker(scope.Requested.Number)+"\n\n")
@@ -220,7 +220,7 @@ func renderFindingReviewReserving(scope prScope, discovery discoveryResults, dec
 		used, dropped := 0, 0
 		for _, limitation := range limits {
 			line := "- " + reportInline(limitation, 440) + "\n"
-			if used += reportCost(line); used > maxLimitationChars {
+			if used += reportCost(line); used > maxLimitationChars+bonus {
 				dropped++
 				continue
 			}

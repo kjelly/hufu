@@ -180,7 +180,7 @@ func TestPublishedBodyFitsGitHubLimitWithReportsRowsAndMissingPatches(t *testing
 	if !strings.Contains(body, "## Evidence part 1 (m1)") {
 		t.Errorf("model reports are missing although candidates exist")
 	}
-	body += missingPatchSection(scope.UnavailableFiles)
+	body += missingPatchSection(scope.UnavailableFiles, maxMissingPatchChars)
 	if n := utf8.RuneCountInString(body); n > 65536 {
 		t.Errorf("published body has %d characters, want at most 65536", n)
 	}
@@ -423,7 +423,7 @@ func TestMissingPatchSectionDoesNotCountAgainstCompletionSize(t *testing.T) {
 	if strings.Contains(got, "truncated") || strings.Count(got, strings.Repeat("<", 5000)) != 8 {
 		t.Errorf("reports that fit were truncated:\n%.300s", got)
 	}
-	if n := utf8.RuneCountInString(got + missingPatchSection(scope.UnavailableFiles)); n > 65536 {
+	if n := utf8.RuneCountInString(got + missingPatchSection(scope.UnavailableFiles, maxMissingPatchChars)); n > 65536 {
 		t.Errorf("published body has %d characters", n)
 	}
 }
@@ -435,7 +435,7 @@ func TestReportKeepsEverythingUpToGitHubsExactLimit(t *testing.T) {
 	for i := range 30 {
 		base.UnavailableFiles = append(base.UnavailableFiles, fmt.Sprintf("generated/%03d/", i)+strings.Repeat("f", 60))
 	}
-	overhead := utf8.RuneCountInString(reviewMarker(62)+"\n\n") + utf8.RuneCountInString(missingPatchSection(base.UnavailableFiles))
+	overhead := utf8.RuneCountInString(reviewMarker(62)+"\n\n") + utf8.RuneCountInString(missingPatchSection(base.UnavailableFiles, maxMissingPatchChars))
 	build := func(length int) discoveryResults {
 		var discovery discoveryResults
 		for part := 1; part <= 8; part++ {
@@ -504,5 +504,42 @@ func TestModelTextCannotBecomeALink(t *testing.T) {
 	}
 	if !strings.Contains(body, `https\://example.com/x`) {
 		t.Errorf("the URL text was not kept:\n%s", body)
+	}
+}
+
+func TestEveryLimitationIsListedWhenTheBodyFits(t *testing.T) {
+	t.Parallel()
+	scope := prScope{Requested: target{Action: operationReview}, URL: "https://github.com/octo/project/pull/42",
+		HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40)}
+	var discovery discoveryResults
+	for i := range 10 {
+		discovery.Limitations = append(discovery.Limitations, fmt.Sprintf("limitation %02d ", i)+strings.Repeat("l", 400))
+	}
+	got, err := renderFindingReview(scope, discovery, map[string]findingDecision{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(got, "- limitation "); n != 10 || strings.Contains(got, "omitted") {
+		t.Errorf("listed %d of 10 limitations in a %d-character body:\n%.200s", n, utf8.RuneCountInString(got), got[len(got)-300:])
+	}
+}
+
+func TestMissingPatchListKeepsEveryPathThatFits(t *testing.T) {
+	t.Parallel()
+	files := []string{strings.Repeat("<", 1000) + ".go", strings.Repeat(">", 1000) + ".go"}
+	section := missingPatchSection(files, maxMissingPatchChars)
+	if strings.Contains(section, "omitted") || !strings.Contains(section, files[0]) || !strings.Contains(section, files[1]) {
+		t.Errorf("paths that fit within %d characters were dropped:\n%.200s", maxMissingPatchChars, section)
+	}
+	if n := utf8.RuneCountInString(section); n > maxMissingPatchChars {
+		t.Errorf("section has %d characters", n)
+	}
+	room := utf8.RuneCountInString(section) - 1
+	limited := missingPatchSection(files, room)
+	if n := utf8.RuneCountInString(limited); n > room || !strings.Contains(limited, "Paths omitted from this list: 1") {
+		t.Errorf("a section limited to %d characters has %d and %.80q", room, n, limited)
+	}
+	if missingPatchSection(files, 10) != "" {
+		t.Errorf("a section that cannot fit its heading should be empty")
 	}
 }
