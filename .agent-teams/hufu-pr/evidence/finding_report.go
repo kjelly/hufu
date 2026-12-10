@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"html"
 	"strings"
+	"unicode/utf8"
 )
 
 var reviewLabels = map[string]string{
@@ -33,7 +34,35 @@ func effectiveResponseLanguage(scope prScope) string {
 	return scope.ResponseLanguage
 }
 
+// reportBudget bounds the optional, model-sized parts of the report so the
+// published body stays under GitHub's limit.
+type reportBudget struct {
+	partChars int // total characters of literal model reports
+	pathBytes int // total escaped bytes of exact observation paths
+}
+
+// maxReportChars leaves headroom under GitHub's 65,536-character body limit for
+// the missing-patch section appended at publication.
+const maxReportChars = 60000
+
+// renderFindingReview renders the report with the largest budget that keeps it
+// under maxReportChars, dropping optional model text and exact observation
+// paths progressively. Dropped content is named in the Limitations section.
 func renderFindingReview(scope prScope, discovery discoveryResults, decisions map[string]findingDecision) (string, error) {
+	var text string
+	for _, budget := range []reportBudget{{40000, 8 << 10}, {12000, 0}, {0, 0}} {
+		var err error
+		if text, err = renderFindingReviewWithin(scope, discovery, decisions, budget); err != nil {
+			return "", err
+		}
+		if utf8.RuneCountInString(text) <= maxReportChars {
+			break
+		}
+	}
+	return text, nil
+}
+
+func renderFindingReviewWithin(scope prScope, discovery discoveryResults, decisions map[string]findingDecision, budget reportBudget) (string, error) {
 	selected, omitted := selectVerificationCandidates(discovery.Candidates)
 	if len(decisions) != len(selected) {
 		return "", fmt.Errorf("finding decisions do not cover all review candidates")
@@ -49,7 +78,7 @@ func renderFindingReview(scope prScope, discovery discoveryResults, decisions ma
 	}
 	var report strings.Builder
 	fmt.Fprintf(&report, "%s\n\n%s `%s` · %s `%s`\n", scope.URL, reportInline(labels["head"], 120), scope.HeadSHA, reportInline(labels["base"], 120), scope.BaseSHA)
-	pathsDropped := 0
+	pathsDropped, partsOmitted, partChars := 0, 0, 0
 	switch scope.Requested.Action {
 	case operationReview:
 		if len(discovery.Candidates) == 0 {
@@ -64,14 +93,19 @@ func renderFindingReview(scope prScope, discovery discoveryResults, decisions ma
 				if part.Model != "" {
 					heading = fmt.Sprintf("%s (%s)", heading, part.Model)
 				}
-				fmt.Fprintf(&report, "\n## %s\n\n%s", reportInline(heading, 220), literalBlock(part.Report))
+				block := literalBlock(part.Report)
+				if partChars += utf8.RuneCountInString(block); partChars > budget.partChars {
+					partsOmitted++
+					block = ""
+				}
+				fmt.Fprintf(&report, "\n## %s\n\n%s", reportInline(heading, 220), block)
 			}
 		}
 		rows, err := groupedReviewFindings(selected, decisions)
 		if err != nil {
 			return "", err
 		}
-		var paths reportPaths
+		paths := reportPaths{limit: budget.pathBytes}
 		for _, section := range []string{"actionable", "low_priority", "inconclusive", "refuted"} {
 			if len(rows[section]) == 0 && section != "actionable" {
 				continue
@@ -102,6 +136,9 @@ func renderFindingReview(scope prScope, discovery discoveryResults, decisions ma
 	limits, err := boundedReportLimitations(scope, discovery, len(selected), omitted)
 	if err != nil {
 		return "", err
+	}
+	if partsOmitted > 0 {
+		limits = append(limits, fmt.Sprintf("Model reports omitted from the published body: %d (size budget reached).", partsOmitted))
 	}
 	if dropped := pathsDropped; dropped > 0 {
 		limits = append(limits, fmt.Sprintf("Exact source paths omitted from report for %d unverified observations (path budget reached).", dropped))
@@ -269,9 +306,8 @@ type reportPaths struct {
 	list    []string
 	extra   int
 	dropped int
+	limit   int
 }
-
-const maxObservationPathBytes = 64 << 10
 
 func (paths *reportPaths) ref(escaped string) string {
 	for index, existing := range paths.list {
@@ -295,7 +331,7 @@ func observationPath(path string, paths *reportPaths) string {
 			return paths.ref(escaped)
 		}
 	}
-	if paths.extra+len(escaped) > maxObservationPathBytes {
+	if paths.extra+len(escaped) > paths.limit {
 		paths.dropped++
 		return reportInline(path, 500)
 	}

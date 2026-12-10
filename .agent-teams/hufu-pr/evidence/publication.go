@@ -410,9 +410,11 @@ func longestRun(text string, char rune) int {
 	return longest
 }
 
-// literalFence returns the shorter of a backtick or tilde fence that no line of
-// text can close. Tilde fences let backtick-heavy text stay compact.
-func literalFence(text string) string {
+// literalBlock renders multi-line text so no line of it can end or restyle the
+// block, using the cheapest of a backtick fence, a tilde fence, or an indented
+// code block. It ends with a newline.
+func literalBlock(text string) string {
+	text = strings.TrimSpace(normalizeNewlines(text))
 	back, tilde := longestRun(text, '`')+1, longestRun(text, '~')+1
 	if back < 3 {
 		back = 3
@@ -420,15 +422,14 @@ func literalFence(text string) string {
 	if tilde < 3 {
 		tilde = 3
 	}
+	fence, width := "`", back
 	if tilde < back {
-		return strings.Repeat("~", tilde)
+		fence, width = "~", tilde
 	}
-	return strings.Repeat("`", back)
-}
-
-// literalBlock renders multi-line text as a fenced block, ending with a newline.
-func literalBlock(text string) string {
-	text = strings.TrimSpace(normalizeNewlines(text))
-	fence := literalFence(text)
-	return fence + "text\n" + text + "\n" + fence + "\n"
+	lines := strings.Count(text, "\n") + 1
+	if width > 8 && 4*lines < 2*width {
+		return "    " + strings.ReplaceAll(text, "\n", "\n    ") + "\n"
+	}
+	rule := strings.Repeat(fence, width)
+	return rule + "text\n" + text + "\n" + rule + "\n"
 }

@@ -1,9 +1,11 @@
 package main
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestTranslatedReviewLimitations(t *testing.T) {
@@ -96,18 +98,56 @@ func TestObservationRowsKeepExactLongPathsAndStayInline(t *testing.T) {
 	}
 }
 
-func TestLiteralBlockStaysCompactForBacktickHeavyText(t *testing.T) {
+func TestLiteralBlockStaysCompactForFenceHeavyText(t *testing.T) {
 	t.Parallel()
-	text := strings.Repeat("`", 6000)
-	got := literalBlock(text)
-	if len(got) > len(text)+64 {
-		t.Fatalf("literal block expands %d backticks to %d bytes", len(text), len(got))
-	}
-	if !strings.HasPrefix(got, "~~~text\n"+text+"\n~~~") {
-		t.Errorf("unexpected fence: %.20q", got)
+	for _, text := range []string{
+		strings.Repeat("`", 6000),
+		strings.Repeat("`", 3000) + "\n" + strings.Repeat("~", 3000),
+		strings.Repeat("`~", 3000),
+	} {
+		if got := literalBlock(text); len(got) > len(text)+64 {
+			t.Errorf("literal block expands %d bytes to %d", len(text), len(got))
+		}
 	}
 	mixed := strings.Repeat("`", 5) + "\n" + strings.Repeat("~", 7)
 	if got := literalBlock(mixed); !strings.HasPrefix(got, "``````text\n") {
 		t.Errorf("mixed fence = %.20q", got)
+	}
+}
+
+func TestReviewReportStaysWithinPublicationBound(t *testing.T) {
+	t.Parallel()
+	scope := prScope{Requested: target{Action: operationReview}, EvidenceParts: 3, URL: "https://github.com/octo/project/pull/42",
+		HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40)}
+	report := strings.Repeat("`~", 3000)
+	var discovery discoveryResults
+	for part := 1; part <= 3; part++ {
+		for _, model := range []string{"m1", "m2"} {
+			discovery.Parts = append(discovery.Parts, discoveryPart{Key: "p", Part: fmt.Sprint(part), Model: model, Report: report})
+		}
+	}
+	got, err := renderFindingReview(scope, discovery, map[string]findingDecision{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := utf8.RuneCountInString(got); n > maxReportChars {
+		t.Errorf("report has %d characters, want at most %d", n, maxReportChars)
+	}
+
+	var many discoveryResults
+	for i := range 30 {
+		many.Candidates = append(many.Candidates, reviewCandidate{ID: fmt.Sprint(i), Model: "m",
+			Item: finding{Path: fmt.Sprintf("%02d", i) + strings.Repeat("%", 800) + strings.Repeat("x", 9), Line: "1", Side: "new", Severity: "low", Summary: "s"}})
+	}
+	decisions := map[string]findingDecision{}
+	for _, c := range many.Candidates {
+		decisions[c.ID] = findingDecision{ID: c.ID, Disposition: "refuted", Reason: "r"}
+	}
+	got, err = renderFindingReview(scope, many, decisions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := utf8.RuneCountInString(got); n > maxReportChars || !strings.Contains(got, "path budget reached") {
+		t.Errorf("observation paths: %d characters, limitation present = %v", n, strings.Contains(got, "path budget reached"))
 	}
 }
