@@ -50,7 +50,6 @@ const (
 	maxLimitationChars    = 3000
 	maxMissingPatchChars  = 3000
 	minTruncatedPartChars = 200
-	perPartOverheadChars  = 260
 )
 
 // reportCost measures text against both limits at once: its character count,
@@ -70,6 +69,26 @@ func reportCost(text string) int {
 
 type modelPart struct {
 	heading, text string
+}
+
+// headingCost is the size of the part's heading line.
+func (part modelPart) headingCost() int {
+	return reportCost(fmt.Sprintf("\n## %s\n\n", part.heading))
+}
+
+// floorCost is the least room the part needs: its heading plus either its whole
+// report or an excerpt of minTruncatedPartChars characters and the truncation
+// note, whichever is smaller.
+func (part modelPart) floorCost() int {
+	return part.headingCost() + excerptCost(part.text)
+}
+
+func excerptCost(text string) int {
+	runes := []rune(strings.TrimSpace(normalizeNewlines(text)))
+	if len(runes) <= minTruncatedPartChars {
+		return reportCost(literalBlock(text))
+	}
+	return reportCost(literalBlock(string(runes[:minTruncatedPartChars]) + "\n[truncated]"))
 }
 
 func renderFindingReview(scope prScope, discovery discoveryResults, decisions map[string]findingDecision) (string, error) {
@@ -106,7 +125,7 @@ func renderFindingReview(scope prScope, discovery discoveryResults, decisions ma
 		}
 		floor := 0
 		for _, part := range shown {
-			floor += perPartOverheadChars + minInt(minTruncatedPartChars, reportCost(literalBlock(part.text)))
+			floor += part.floorCost()
 		}
 		rowText, rowNotes := renderFindingRows(rows, labels, available-floor)
 		partText, partNotes := renderModelParts(shown, available-reportCost(rowText))
@@ -214,45 +233,56 @@ func modelParts(scope prScope, parts []discoveryPart, budget int) ([]modelPart, 
 		if part.Model != "" {
 			heading = fmt.Sprintf("%s (%s)", heading, part.Model)
 		}
-		need := perPartOverheadChars + minInt(minTruncatedPartChars, reportCost(literalBlock(part.Report)))
-		if reserved += need; reserved > budget {
+		candidate := modelPart{heading: reportInline(heading, 220), text: part.Report}
+		if reserved += candidate.floorCost(); reserved > budget {
 			omitted++
 			continue
 		}
-		shown = append(shown, modelPart{heading: reportInline(heading, 220), text: part.Report})
+		shown = append(shown, candidate)
 	}
 	return shown, omitted
 }
 
-// renderModelParts shows every model report within budget characters. Reports
-// shorter than their equal share keep their full text and the unused room goes
-// to the longer ones, which are truncated.
+// renderModelParts shows every model report within budget characters. Each
+// report first gets its floor (heading and a short excerpt); the room left is
+// shared equally, except that a report needing less than its share keeps its
+// full text and returns the unused room to the longer ones, which are
+// truncated.
 func renderModelParts(shown []modelPart, budget int) (string, []string) {
-	natural := make([]int, len(shown))
+	excerpt := make([]int, len(shown))
+	need := make([]int, len(shown))
+	spare := budget
 	for i, part := range shown {
-		natural[i] = reportCost(literalBlock(part.text))
+		excerpt[i] = excerptCost(part.text)
+		need[i] = reportCost(literalBlock(part.text)) - excerpt[i]
+		if need[i] < 0 {
+			need[i] = 0
+		}
+		spare -= part.headingCost() + excerpt[i]
 	}
-	limit := make([]int, len(shown))
+	grant := make([]int, len(shown))
+	granted := make([]bool, len(shown))
 	pending := len(shown)
-	remaining := budget - len(shown)*perPartOverheadChars
-	for settled := true; settled && pending > 0; {
+	for settled := true; settled && pending > 0 && spare > 0; {
 		settled = false
 		for i := range shown {
-			if limit[i] == 0 && natural[i] <= remaining/pending {
-				limit[i] = natural[i]
-				remaining -= natural[i]
+			if !granted[i] && need[i] <= spare/pending {
+				grant[i], granted[i] = need[i], true
+				spare -= need[i]
 				pending--
 				settled = true
 			}
 		}
 	}
+	for i := range shown {
+		if !granted[i] && pending > 0 && spare > 0 {
+			grant[i] = spare / pending
+		}
+	}
 	var out strings.Builder
 	truncated, omitted := 0, 0
 	for i, part := range shown {
-		if limit[i] == 0 {
-			limit[i] = remaining / pending
-		}
-		block, cut := fitLiteral(part.text, limit[i])
+		block, cut := fitLiteral(part.text, excerpt[i]+grant[i])
 		if block == "" {
 			omitted++
 		} else if cut {

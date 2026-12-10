@@ -285,3 +285,45 @@ func TestEveryShortModelReportIsShown(t *testing.T) {
 		}
 	}
 }
+
+func TestFindingsAndEveryModelReportShareTheBody(t *testing.T) {
+	t.Parallel()
+	scope := prScope{Requested: target{Action: operationReview}, EvidenceParts: 32, URL: "https://github.com/octo/project/pull/42",
+		HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40)}
+	for _, long := range []bool{false, true} {
+		var discovery discoveryResults
+		decisions := map[string]findingDecision{}
+		for part := 1; part <= 32; part++ {
+			report := fmt.Sprintf("short report %d", part)
+			if long {
+				report = strings.Repeat("<", 6000)
+			}
+			discovery.Parts = append(discovery.Parts, discoveryPart{Key: "p", Part: fmt.Sprint(part), Model: "m", Report: report})
+		}
+		for i := range 60 {
+			id := fmt.Sprint(i)
+			discovery.Candidates = append(discovery.Candidates, reviewCandidate{ID: id, Model: "m",
+				Item: finding{Path: fmt.Sprintf("%02d", i) + strings.Repeat("%", 800), Line: "1", Side: "new", Severity: "low", Summary: "s"}})
+			decisions[id] = findingDecision{ID: id, Disposition: "refuted", Reason: strings.Repeat("r", 40)}
+		}
+		got, err := renderFindingReview(scope, discovery, decisions)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := reportCost(got); n > maxBodyCost {
+			t.Errorf("long=%v: report costs %d, want at most %d", long, n, maxBodyCost)
+		}
+		for part := 1; part <= 32; part++ {
+			want := fmt.Sprintf("short report %d\n", part)
+			if long {
+				want = "<<<<<<<<<<<<<<<<<<<<"
+			}
+			if !strings.Contains(got, fmt.Sprintf("## Evidence part %d (m)\n\n", part)+"```text\n"+want) {
+				t.Errorf("long=%v: part %d has no excerpt", long, part)
+			}
+		}
+		if !long && (strings.Contains(got, "Findings omitted") || strings.Contains(got, "source paths shortened")) {
+			t.Errorf("rows and short reports that fit were dropped:\n%.300s", got)
+		}
+	}
+}
