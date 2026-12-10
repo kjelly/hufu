@@ -131,8 +131,8 @@ func TestReviewReportStaysWithinPublicationBound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := utf8.RuneCountInString(got); n > maxBodyCost {
-		t.Errorf("report has %d characters, want at most %d", n, maxBodyCost)
+	if n := utf8.RuneCountInString(got); n > maxBodyChars {
+		t.Errorf("report has %d characters, want at most %d", n, maxBodyChars)
 	}
 
 	var many discoveryResults
@@ -148,7 +148,7 @@ func TestReviewReportStaysWithinPublicationBound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := utf8.RuneCountInString(got); n > maxBodyCost || !strings.Contains(got, "size budget reached") {
+	if n := utf8.RuneCountInString(got); n > maxBodyChars || !strings.Contains(got, "size budget reached") {
 		t.Errorf("observation paths: %d characters, limitation present = %v", n, strings.Contains(got, "size budget reached"))
 	}
 }
@@ -215,8 +215,8 @@ func TestReportKeepsEveryRowThatFitsTheBody(t *testing.T) {
 	if !strings.Contains(got, "short report") || !strings.Contains(got, "## Evidence part 2 (m2)") {
 		t.Errorf("model reports are missing")
 	}
-	if n := utf8.RuneCountInString(got); n > maxBodyCost {
-		t.Errorf("report has %d characters, want at most %d", n, maxBodyCost)
+	if n := utf8.RuneCountInString(got); n > maxBodyChars {
+		t.Errorf("report has %d characters, want at most %d", n, maxBodyChars)
 	}
 }
 
@@ -259,7 +259,7 @@ func TestReportStaysWithinEncodedOutputLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	encoded, err := json.Marshal(map[string]any{"review_completion": map[string]any{"passed": true, "report": got}})
-	if err != nil || len(encoded) >= 250000+1024 {
+	if err != nil || len(encoded) >= maxCompletionBytes {
 		t.Errorf("encoded completion is %d bytes: %v", len(encoded), err)
 	}
 	if n := utf8.RuneCountInString(got); n > 65536 {
@@ -310,8 +310,8 @@ func TestFindingsAndEveryModelReportShareTheBody(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if n := reportCost(got); n > maxBodyCost {
-			t.Errorf("long=%v: report costs %d, want at most %d", long, n, maxBodyCost)
+		if n := reportCost(got); n > maxBodyChars {
+			t.Errorf("long=%v: report costs %d, want at most %d", long, n, maxBodyChars)
 		}
 		for part := 1; part <= 32; part++ {
 			want := fmt.Sprintf("short report %d\n", part)
@@ -425,5 +425,84 @@ func TestMissingPatchSectionDoesNotCountAgainstCompletionSize(t *testing.T) {
 	}
 	if n := utf8.RuneCountInString(got + missingPatchSection(scope.UnavailableFiles)); n > 65536 {
 		t.Errorf("published body has %d characters", n)
+	}
+}
+
+func TestReportKeepsEverythingUpToGitHubsExactLimit(t *testing.T) {
+	t.Parallel()
+	base := prScope{Requested: target{Action: operationReview, Number: 62}, EvidenceParts: 8, URL: "https://github.com/octo/project/pull/62",
+		HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40)}
+	for i := range 30 {
+		base.UnavailableFiles = append(base.UnavailableFiles, fmt.Sprintf("generated/%03d/", i)+strings.Repeat("f", 60))
+	}
+	overhead := utf8.RuneCountInString(reviewMarker(62)+"\n\n") + utf8.RuneCountInString(missingPatchSection(base.UnavailableFiles))
+	build := func(length int) discoveryResults {
+		var discovery discoveryResults
+		for part := 1; part <= 8; part++ {
+			discovery.Parts = append(discovery.Parts, discoveryPart{Key: "p", Part: fmt.Sprint(part), Model: "m", Report: strings.Repeat("a", length)})
+		}
+		for i := range 60 {
+			discovery.Candidates = append(discovery.Candidates, reviewCandidate{ID: fmt.Sprint(i), Model: "m",
+				Item: finding{Path: fmt.Sprintf("%02d", i) + strings.Repeat("x", 950), Line: "1", Side: "new", Severity: "low", Summary: "s"}})
+		}
+		return discovery
+	}
+	decisions := map[string]findingDecision{}
+	for i := range 60 {
+		decisions[fmt.Sprint(i)] = findingDecision{ID: fmt.Sprint(i), Disposition: "refuted", Reason: "r"}
+	}
+	// Grow the model reports until the whole publication is within a few
+	// characters of GitHub's limit.
+	low, high := 1, 20000
+	for low < high {
+		middle := (low + high + 1) / 2
+		attempt, err := renderFindingReviewReserving(base, build(middle), decisions, 0, 0, 1<<24, maxBodyChars)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if utf8.RuneCountInString(attempt)+overhead <= maxBodyChars {
+			low = middle
+		} else {
+			high = middle - 1
+		}
+	}
+	length := low
+	full, err := renderFindingReviewReserving(base, build(length), decisions, 0, 0, 1<<24, maxBodyChars)
+	if err != nil {
+		t.Fatal(err)
+	}
+	total := utf8.RuneCountInString(full) + overhead
+	if total > maxBodyChars || total < maxBodyChars-70 {
+		t.Fatalf("fixture publication has %d characters, want one just under %d", total, maxBodyChars)
+	}
+	got, err := renderFindingReview(base, build(length), decisions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != full {
+		t.Errorf("content that fits GitHub's limit was dropped (%d of %d characters kept):\n%.300s", utf8.RuneCountInString(got), utf8.RuneCountInString(full), got)
+	}
+}
+
+func TestModelTextCannotBecomeALink(t *testing.T) {
+	t.Parallel()
+	scope := prScope{Requested: target{Action: operationReview}, URL: "https://github.com/octo/project/pull/42",
+		HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40)}
+	text := "see https://example.com/x, http://example.org, WWW.example.net and a@example.com"
+	discovery := discoveryResults{Candidates: []reviewCandidate{{ID: "1", Model: "m",
+		Item: finding{Path: "a.go", Line: "1", Side: "new", Severity: "low", Summary: text}}}}
+	decisions := map[string]findingDecision{"1": {ID: "1", Disposition: "refuted", Reason: text}}
+	got, err := renderFindingReview(scope, discovery, decisions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := strings.TrimPrefix(got, scope.URL) // the report's own PR link is the only link
+	for _, bad := range []string{"https://", "http://", "www.", "WWW.", "@example"} {
+		if strings.Contains(body, bad) {
+			t.Errorf("model text can still become a link through %q:\n%s", bad, body)
+		}
+	}
+	if !strings.Contains(body, `https\://example.com/x`) {
+		t.Errorf("the URL text was not kept:\n%s", body)
 	}
 }

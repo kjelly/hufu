@@ -287,11 +287,17 @@ func destinationForPR(pr target, merged bool, login string) publicationDestinati
 	return publicationDestination{"pr_comment", comments + "?per_page=100", comments, issues + "/comments/"}
 }
 
+// reviewMarker is the first line of a published review; it identifies the
+// review of one PR when a publication is looked up or updated.
+func reviewMarker(number int) string {
+	return fmt.Sprintf("<!-- hufu-pr-review:%d -->", number)
+}
+
 func publishReview(ctx context.Context, scope prScope, body, workspace string, run githubInputCommand) (publication, error) {
 	pr := scope.Requested
 	// The lookup matches the marker without its line ending, because GitHub
 	// can store a body edited in the web UI with CRLF line endings.
-	marker := fmt.Sprintf("<!-- hufu-pr-review:%d -->", pr.Number)
+	marker := reviewMarker(pr.Number)
 	body = marker + "\n\n" + body
 	if utf8.RuneCountInString(body) > 65536 {
 		return publication{}, fmt.Errorf("the review exceeds GitHub's 65536-character body limit")

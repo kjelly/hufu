@@ -120,7 +120,7 @@ func TestFindingReportFitsRuntimeOutput(t *testing.T) {
 	// Rows this large cannot all fit GitHub's body limit: whole rows are kept
 	// until the row budget is spent and the rest are named as omitted.
 	if shown := strings.Count(report, "Verification evidence"); err != nil || shown == 0 || shown >= 60 ||
-		!strings.Contains(report, "Findings omitted from the published body") || utf8.RuneCountInString(report) > maxBodyCost {
+		!strings.Contains(report, "Findings omitted from the published body") || utf8.RuneCountInString(report) > maxBodyChars {
 		t.Fatalf("whole findings within the publication bound: %v", err)
 	}
 	if !strings.Contains(report, "`[1]`:2147483647 (old)") ||
@@ -699,7 +699,7 @@ func TestFindingReviewCapsMultiPartCandidatesAboveBatchLimit(t *testing.T) {
 		}
 		if !strings.Contains(worstReport, "Limitations omitted from the published body") ||
 			!strings.Contains(worstReport, "verified 60 of 960 discovery candidates (900 unverified)") ||
-			utf8.RuneCountInString(worstReport) > maxBodyCost {
+			utf8.RuneCountInString(worstReport) > maxBodyChars {
 			t.Fatalf("worst-case report missing bounded limitation summary: %s", worstReport)
 		}
 		data, err := json.MarshalIndent(map[string]any{"review_completion": map[string]any{"passed": true, "report": worstReport}}, "", "  ")

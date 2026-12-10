@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 )
@@ -42,11 +43,11 @@ func effectiveResponseLanguage(scope prScope) string {
 // publication reserve only the room they need. What does not fit is named in
 // the Limitations section instead of failing the publication.
 const (
-	// maxBodyCost leaves a margin under GitHub's 65,536-character limit.
-	maxBodyCost = 65500
-	// maxEncodedBytes keeps the JSON-encoded body under the 262,144-byte
-	// runtime output limit with room for the surrounding envelope.
-	maxEncodedBytes       = 250000
+	// maxBodyChars is GitHub's limit on an issue body, in characters.
+	maxBodyChars = 65536
+	// maxCompletionBytes is the runtime's limit on the canonical JSON of a
+	// task's outputs (maxRuntimeOutputBytes in the team package).
+	maxCompletionBytes    = 256 * 1024
 	maxLimitationChars    = 3000
 	maxMissingPatchChars  = 3000
 	minTruncatedPartChars = 200
@@ -60,7 +61,7 @@ const (
 func reportCost(text string) int {
 	cost := utf8.RuneCountInString(text)
 	if encoded, err := json.Marshal(text); err == nil {
-		if scaled := (len(encoded)*maxBodyCost + maxEncodedBytes - 1) / maxEncodedBytes; scaled > cost {
+		if scaled := (len(encoded)*maxBodyChars + maxCompletionBytes - 1) / maxCompletionBytes; scaled > cost {
 			return scaled
 		}
 	}
@@ -108,21 +109,23 @@ func renderFindingReview(scope prScope, discovery discoveryResults, decisions ma
 	if len(scope.UnavailableFiles) > 0 {
 		missing = utf8.RuneCountInString(missingPatchSection(scope.UnavailableFiles))
 	}
+	// The published body starts with the marker line and a blank line.
+	charLimit := maxBodyChars - utf8.RuneCountInString(reviewMarker(scope.Requested.Number)+"\n\n")
 	fits := func(text string) bool {
-		return utf8.RuneCountInString(text)+missing <= maxBodyCost && encodedSize(text) <= maxEncodedBytes
+		return utf8.RuneCountInString(text)+missing <= charLimit && encodedSize(text) <= maxCompletionBytes
 	}
 	// room is how much more content, in budget units, the text could take.
 	room := func(text string) int {
-		return minInt(maxBodyCost-missing-utf8.RuneCountInString(text), (maxEncodedBytes-encodedSize(text))*maxBodyCost/maxEncodedBytes)
+		return minInt(charLimit-missing-utf8.RuneCountInString(text), (maxCompletionBytes-encodedSize(text))*maxBodyChars/maxCompletionBytes)
 	}
 	const unlimited = 1 << 24
-	text, err := renderFindingReviewReserving(scope, discovery, decisions, 0, missing, unlimited)
+	text, err := renderFindingReviewReserving(scope, discovery, decisions, 0, missing, unlimited, charLimit)
 	if err != nil || fits(text) {
 		return text, err
 	}
 	var noteReserve int
 	for _, noteReserve = range []int{0, noteReserveChars} {
-		if text, err = renderFindingReviewReserving(scope, discovery, decisions, noteReserve, missing, 0); err != nil {
+		if text, err = renderFindingReviewReserving(scope, discovery, decisions, noteReserve, missing, 0, charLimit); err != nil {
 			return "", err
 		}
 		if fits(text) {
@@ -134,7 +137,7 @@ func renderFindingReview(scope prScope, discovery discoveryResults, decisions ma
 	}
 	bonus, size := 0, reportCost(text)
 	for step, rounds := room(text), 0; step > 8 && rounds < 10; rounds++ {
-		candidate, err := renderFindingReviewReserving(scope, discovery, decisions, noteReserve, missing, bonus+step)
+		candidate, err := renderFindingReviewReserving(scope, discovery, decisions, noteReserve, missing, bonus+step, charLimit)
 		if err != nil {
 			return "", err
 		}
@@ -148,16 +151,17 @@ func renderFindingReview(scope prScope, discovery discoveryResults, decisions ma
 	return text, nil
 }
 
-// encodedSize is the size of the text as a JSON string in the completion output.
+// encodedSize is the size of the task outputs that carry the report, as the
+// runtime counts them: the canonical JSON of the outputs map.
 func encodedSize(text string) int {
-	encoded, err := json.Marshal(text)
+	encoded, err := json.Marshal(map[string]any{"review_completion": map[string]any{"passed": true, "report": text}})
 	if err != nil {
 		return len(text) * 6
 	}
 	return len(encoded)
 }
 
-func renderFindingReviewReserving(scope prScope, discovery discoveryResults, decisions map[string]findingDecision, noteReserve, missing, bonus int) (string, error) {
+func renderFindingReviewReserving(scope prScope, discovery discoveryResults, decisions map[string]findingDecision, noteReserve, missing, bonus, charLimit int) (string, error) {
 	selected, omitted := selectVerificationCandidates(discovery.Candidates)
 	if len(decisions) != len(selected) {
 		return "", fmt.Errorf("finding decisions do not cover all review candidates")
@@ -177,7 +181,7 @@ func renderFindingReviewReserving(scope prScope, discovery discoveryResults, dec
 	if err != nil {
 		return "", err
 	}
-	available := maxBodyCost - reportCost(report.String()) - limitationReserve(limits, labels, noteReserve) - missing + bonus
+	available := charLimit - reportCost(report.String()) - limitationReserve(limits, labels, noteReserve) - missing + bonus
 	var notes []string
 	switch scope.Requested.Action {
 	case operationReview:
@@ -612,12 +616,16 @@ func writeReviewFinding(report *strings.Builder, row *reviewReportRow, labels ma
 	}
 }
 
-var reportMarkdown = strings.NewReplacer("@", "&#64;", "#", "\\#", "\\", "\\\\", "`", "\\`", "*", "\\*", "_", "\\_", "[", "\\[", "]", "\\]", "~", "\\~")
+// A colon is escaped so that GitHub does not turn a bare URL in model text into a
+// link, and a "www." prefix is broken for the same reason.
+var reportMarkdown = strings.NewReplacer("@", "&#64;", "#", "\\#", ":", "\\:", "\\", "\\\\", "`", "\\`", "*", "\\*", "_", "\\_", "[", "\\[", "]", "\\]", "~", "\\~")
+
+var wwwPrefix = regexp.MustCompile(`(?i)(www)\.`)
 
 // Bound the JSON-encoded presentation, including HTML and Markdown escaping.
 // The discovery and verification results retain the full text for every row.
 func reportInline(value string, limit int) string {
-	value = reportMarkdown.Replace(html.EscapeString(strings.Join(strings.Fields(value), " ")))
+	value = wwwPrefix.ReplaceAllString(reportMarkdown.Replace(html.EscapeString(strings.Join(strings.Fields(value), " "))), `${1}\.`)
 	encoded, _ := json.Marshal(value)
 	if len(encoded) <= limit {
 		return value
