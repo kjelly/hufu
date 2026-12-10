@@ -216,7 +216,7 @@ func missingPatchSection(files []string) string {
 	var kept []string
 	for _, path := range files {
 		next := append(append([]string(nil), kept...), utils.RedactSecrets(path))
-		if utf8.RuneCountInString(literalRaw(strings.Join(escapeNewlines(next), "\n"))) > maxMissingPatchChars-200 {
+		if reportCost(literalRaw(strings.Join(escapeNewlines(next), "\n"))) > maxMissingPatchChars-200 {
 			break
 		}
 		kept = next
