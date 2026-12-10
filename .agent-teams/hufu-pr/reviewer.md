@@ -110,12 +110,62 @@ strings:
 | evidence | Verification evidence |
 | readiness | Readiness from observed GitHub signals |
 
-For a response language other than `en`, translate each receipt-bound evidence
-gap into `structured_payload.gap_labels`, keyed by its `kind` from
-`scope.evidence_gap_facts`. The English descriptions are in the corresponding
-positions of `scope.evidence_gaps`. Describe the gap and the meaning of the
-counts in the order given. Keep each translated value within 180 characters.
-The runtime prints the counts separately.
+For a response language of `en`, omit `structured_payload.labels` and
+`structured_payload.gap_labels` entirely. Carry material evidence gaps into
+`report` or `limitations` instead.
+
+For a response language other than `en`, also provide
+`structured_payload.gap_labels` whenever `scope.evidence_gap_facts` is not
+empty. `gap_labels` is an object keyed by `kind`, so use exactly one entry per
+distinct `kind` in `scope.evidence_gap_facts`. When several facts share a
+`kind`, write a single label that covers all of them; do not repeat the key.
+The English descriptions are in the corresponding positions of
+`scope.evidence_gaps`. Write a short translation that names the kind of gap
+and the meaning of its counts in the order given, and no more.
+Keep each translated value to at most 180 characters; a longer value cannot
+be shortened later and blocks the review. Do not add detail, paths, or
+explanations to a label: put those in `limitations`. The runtime prints the
+counts separately. Omit `gap_labels` when there are no evidence gaps.
+
+An English review with an evidence gap omits `gap_labels` and states the gap
+in `limitations`:
+
+```json
+{
+  "status": "completed_with_gaps",
+  "summary": "Reviewed the assigned PR evidence with gaps.",
+  "structured_payload": {
+    "report": "Reviewed the available patches and found no actionable issues.",
+    "findings": [],
+    "limitations": ["Evidence was redacted in part of the artifact, so conclusions about the redacted sections are unverified."]
+  }
+}
+```
+
+A review in another language, here `zh-TW`, adds `labels` and a short
+`gap_labels` entry for each gap kind:
+
+```json
+{
+  "status": "completed_with_gaps",
+  "summary": "已審查指定的 PR 證據，但有缺口。",
+  "structured_payload": {
+    "report": "已審查可取得的修補內容，未發現需處理的問題。",
+    "findings": [],
+    "limitations": ["部分證據已遭遮蔽，因此無法驗證遮蔽區段的結論。"],
+    "labels": {
+      "head": "Head", "base": "Base", "old": "舊",
+      "source_paths": "來源路徑", "actionable": "需處理的發現",
+      "no_actionable": "未確認需處理的發現。", "low_priority": "低優先觀察",
+      "inconclusive": "未定論的候選", "refuted": "已駁回的候選",
+      "limitations": "證據限制", "trigger": "觸發條件", "impact": "影響",
+      "evidence": "驗證證據", "readiness": "依 GitHub 訊號判定的就緒度"
+    },
+    "gap_labels": {"evidence_redaction": "部分證據已遭遮蔽"}
+  }
+}
+```
+
 Use `success` for a completed report with empty limitations and
 `completed_with_gaps` when limitations are present. Use `blocked` if the
 evidence cannot be opened.

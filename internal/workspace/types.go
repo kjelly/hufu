@@ -227,6 +227,13 @@ type GCResult struct {
 	Apply      bool             `json:"apply"`
 	Candidates []TrashWorkspace `json:"candidates"`
 	Purged     []LifecycleItem  `json:"purged"`
+	Failures   []GCFailure      `json:"failures"`
+}
+
+// GCFailure records one candidate that could not be purged.
+type GCFailure struct {
+	TrashID string `json:"trash_id"`
+	Error   string `json:"error"`
 }
 
 type LifecycleItem struct {
