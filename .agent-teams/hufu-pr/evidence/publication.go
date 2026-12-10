@@ -254,21 +254,36 @@ func renderReview(scope prScope, passes []reviewPass, reports map[reviewPass]rev
 		} else if pass.model != "" {
 			fmt.Fprintf(&body, "\n### %s\n", pass.model)
 		}
-		var details strings.Builder
-		details.WriteString(strings.TrimSpace(report.Report))
-		for _, finding := range report.Findings {
+		// Headings and item structure come from the renderer; every model-provided
+		// string is emitted as a code span or fenced block so it stays literal even
+		// if it contains Markdown, mentions, or HTML.
+		body.WriteString("\n#### Report\n\n")
+		body.WriteString(literalBlock(report.Report))
+		if len(report.Findings) > 0 {
+			body.WriteString("\n#### Findings\n")
+		}
+		for i, finding := range report.Findings {
 			location := finding.Path
 			if line, valid := sourceLine(finding.Line); valid && line > 0 {
 				location = fmt.Sprintf("%s:%d (%s)", location, line, finding.Side)
 			}
-			fmt.Fprintf(&details, "\n\n[%s] %s — %s\n%s\nEvidence: %s", finding.Severity, location, finding.Summary, finding.Detail, strings.Join(finding.Evidence, ", "))
+			evidence := make([]string, 0, len(finding.Evidence))
+			for _, item := range finding.Evidence {
+				evidence = append(evidence, literalSpan(item))
+			}
+			evidenceList := "(none)"
+			if len(evidence) > 0 {
+				evidenceList = strings.Join(evidence, ", ")
+			}
+			fmt.Fprintf(&body, "\n##### Finding %d: %s at %s\n\n**Summary:** %s\n\n%s\n**Evidence:** %s\n",
+				i+1, literalSpan(finding.Severity), literalSpan(location), literalSpan(finding.Summary), literalBlock(finding.Detail), evidenceList)
 		}
 		if len(report.Limitations) > 0 {
-			fmt.Fprintf(&details, "\n\nLimitations\n- %s", strings.Join(report.Limitations, "\n- "))
+			body.WriteString("\n#### Limitations\n")
+			for _, limitation := range report.Limitations {
+				body.WriteString("\n" + literalBlock(limitation))
+			}
 		}
-		// Keep model text literal even if it contains Markdown, mentions, or HTML.
-		literal := strings.ReplaceAll(strings.ReplaceAll(details.String(), "\r\n", "\n"), "\r", "\n")
-		fmt.Fprintf(&body, "\n    %s\n", strings.ReplaceAll(literal, "\n", "\n    "))
 	}
 	return utils.RedactSecrets(body.String())
 }
@@ -421,4 +436,47 @@ func writePublication(ctx context.Context, scope prScope, workspace string, dest
 		return publication{}, fmt.Errorf("GitHub did not confirm the review publication URL")
 	}
 	return publication{Published: true, Kind: destination.Kind, URL: created.URL}, nil
+}
+
+func normalizeNewlines(text string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
+}
+
+// backtickFence returns a backtick run longer than any run inside text.
+func backtickFence(text string, minimum int) string {
+	longest, run := 0, 0
+	for _, r := range text {
+		if r == '`' {
+			run++
+			if run > longest {
+				longest = run
+			}
+		} else {
+			run = 0
+		}
+	}
+	if longest+1 < minimum {
+		return strings.Repeat("`", minimum)
+	}
+	return strings.Repeat("`", longest+1)
+}
+
+// literalSpan renders text on one line as an inline code span.
+func literalSpan(text string) string {
+	text = strings.Join(strings.Fields(normalizeNewlines(text)), " ")
+	if text == "" {
+		return "(none)"
+	}
+	fence := backtickFence(text, 1)
+	if strings.HasPrefix(text, "`") || strings.HasSuffix(text, "`") {
+		text = " " + text + " "
+	}
+	return fence + text + fence
+}
+
+// literalBlock renders multi-line text as a fenced block, ending with a newline.
+func literalBlock(text string) string {
+	text = strings.TrimSpace(normalizeNewlines(text))
+	fence := backtickFence(text, 3)
+	return fence + "text\n" + text + "\n" + fence + "\n"
 }

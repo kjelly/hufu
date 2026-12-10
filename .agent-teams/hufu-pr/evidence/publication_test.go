@@ -422,3 +422,41 @@ func TestResolverRejectsPublicationOutsideReviewBeforeGitHub(t *testing.T) {
 		})
 	}
 }
+
+func TestRenderReviewStructuresLiteralModelText(t *testing.T) {
+	t.Parallel()
+	var report reviewReport
+	raw, err := json.Marshal(map[string]any{
+		"report": "Line one\n# not a heading\n@octocat <script>alert(1)</script>\n```fence```",
+		"findings": []map[string]any{
+			{"path": "a.go", "line": 3, "side": "new", "severity": "error", "summary": "**bold** @team", "detail": "multi\nline <b>x</b>\n```\n#### Limitations", "evidence": []string{"patch:a.go", "`tick`"}},
+			{"path": "b.go", "line": 0, "side": "old", "severity": "warning", "summary": "second", "detail": "d2", "evidence": []string{}},
+		},
+		"limitations": []string{"first\n- item", "second"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &report); err != nil {
+		t.Fatal(err)
+	}
+	scope := prScope{URL: "https://github.com/octo/project/pull/42", BaseSHA: strings.Repeat("b", 40), HeadSHA: strings.Repeat("a", 40)}
+	pass := reviewPass{model: "ollama/first"}
+	got := renderReview(scope, []reviewPass{pass}, map[reviewPass]reviewReport{pass: report})
+	for _, want := range []string{
+		"#### Report", "#### Findings", "##### Finding 1: `error` at `a.go:3 (new)`", "##### Finding 2: `warning` at `b.go`",
+		"#### Limitations", "**Summary:** `**bold** @team`", "`patch:a.go`, `` `tick` ``",
+		"Line one\n# not a heading\n@octocat <script>alert(1)</script>", "multi\nline <b>x</b>", "first\n- item", "second",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("rendered review missing %q in:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "\n    ") {
+		t.Errorf("rendered review still indents lines:\n%s", got)
+	}
+	// The report containing a 3-backtick run must be fenced with a longer fence.
+	if !strings.Contains(got, "````text\nLine one") || !strings.Contains(got, "````text\nmulti") {
+		t.Errorf("fences do not outgrow embedded backticks:\n%s", got)
+	}
+}
