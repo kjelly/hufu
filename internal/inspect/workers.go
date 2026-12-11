@@ -84,11 +84,17 @@ type attemptBuilder struct {
 	ordinal       int64
 	lastEventType string
 	lastStatus    team.TaskStatus
-	worldState    string
-	finished      time.Time
-	eventReceipt  *team.ExecutionReceipt
-	fallbackTo    *execution.ExecutionTarget
-	fallbackIndex *int
+	// own* come only from lifecycle events of the attempt's own occurrence.
+	// The hub fields above also absorb a later occurrence that never
+	// dispatched, such as a skip after a retry reset.
+	ownStatus       team.TaskStatus
+	ownFailureClass string
+	superseded      bool
+	worldState      string
+	finished        time.Time
+	eventReceipt    *team.ExecutionReceipt
+	fallbackTo      *execution.ExecutionTarget
+	fallbackIndex   *int
 }
 
 type pendingFallback struct {
@@ -158,12 +164,16 @@ func projectWorkerAttemptsContext(ctx context.Context, todos []*team.TodoItem, e
 	return views, nil
 }
 
-// lifecycleAttempt pairs an attempt's view with the last status its own
-// lifecycle events recorded. The view reports the task's current status for
-// the latest attempt, which a retry reset moves back to pending.
+// lifecycleAttempt pairs an attempt's view with the last status and failure
+// class that lifecycle events of its own occurrence recorded. The view reports
+// the task's current status for the latest attempt, which a retry reset moves
+// back to pending and a later occurrence can end without dispatching.
+// superseded says such a later occurrence exists.
 type lifecycleAttempt struct {
 	view            WorkerAttemptView
 	lifecycleStatus team.TaskStatus
+	failureClass    string
+	superseded      bool
 }
 
 func projectLifecycleAttempts(ctx context.Context, todos []*team.TodoItem, events []IndexedEvent, now time.Time) ([]lifecycleAttempt, error) {
@@ -207,6 +217,10 @@ func projectLifecycleAttempts(ctx context.Context, todos []*team.TodoItem, event
 			if _, ok := createdRun[event.TaskID]; !ok {
 				createdRun[event.TaskID] = event.RunID
 			}
+			var payload lifecyclePayload
+			if b := current[event.TaskID]; b != nil && json.Unmarshal(event.Payload, &payload) == nil {
+				b.recordOwnLifecycle(payload)
+			}
 		case taskLifecycleEvents[event.Type]:
 			var payload lifecyclePayload
 			if json.Unmarshal(event.Payload, &payload) != nil {
@@ -245,6 +259,7 @@ func projectLifecycleAttempts(ctx context.Context, todos []*team.TodoItem, event
 				b.view.Agent = payload.Agent
 			}
 			b.lastEventType, b.lastStatus = event.Type, payload.Status
+			b.recordOwnLifecycle(payload)
 			if isTerminalWorkerStatus(payload.Status) {
 				b.finished = parseEventTime(event.Timestamp)
 			}
@@ -285,7 +300,8 @@ func projectLifecycleAttempts(ctx context.Context, todos []*team.TodoItem, event
 			return nil, err
 		}
 		projected = append(projected, lifecycleAttempt{
-			view: b.finish(byTask[b.view.TaskID], current[b.view.TaskID] == b, now), lifecycleStatus: b.lastStatus,
+			view:            b.finish(byTask[b.view.TaskID], current[b.view.TaskID] == b, now),
+			lifecycleStatus: b.ownStatus, failureClass: b.ownFailureClass, superseded: b.superseded,
 		})
 	}
 	sort.SliceStable(projected, func(i, j int) bool {
@@ -299,6 +315,23 @@ func projectLifecycleAttempts(ctx context.Context, todos []*team.TodoItem, event
 		return false // keep event order for attempts of the same occurrence
 	})
 	return projected, nil
+}
+
+// recordOwnLifecycle keeps the status and failure class of a task event that
+// belongs to the attempt's occurrence, and marks the attempt superseded once
+// the task moves to a later occurrence.
+func (b *attemptBuilder) recordOwnLifecycle(payload lifecyclePayload) {
+	if payload.Attempt > b.view.OccurrenceAttempt && b.view.OccurrenceAttempt > 0 {
+		b.superseded = true
+		return
+	}
+	if b.superseded {
+		return
+	}
+	b.ownStatus = payload.Status
+	if payload.FailureEvent != nil && payload.FailureEvent.FailureClass != "" {
+		b.ownFailureClass = string(payload.FailureEvent.FailureClass)
+	}
 }
 
 func workerEventIdentity(event team.RunEvent) string {

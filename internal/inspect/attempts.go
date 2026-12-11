@@ -56,10 +56,11 @@ func runLifecycleAttempts(ctx context.Context, tasks []*team.TodoItem, events []
 			}
 		}
 		// The worker hub labels the latest attempt with the task's current
-		// status, so a retry reset relabels a failed dispatch as pending.
-		// Here the attempt keeps the outcome its own lifecycle recorded.
-		if !isTerminalWorkerStatus(team.TaskStatus(view.TaskStatus)) && isTerminalWorkerStatus(attempt.lifecycleStatus) {
-			view.TaskStatus = string(attempt.lifecycleStatus)
+		// status and lets a later occurrence that never dispatched (a retry
+		// reset, then a skip) end it. Here the attempt keeps the outcome the
+		// lifecycle of its own occurrence recorded.
+		if isTerminalWorkerStatus(attempt.lifecycleStatus) || attempt.superseded {
+			view.TaskStatus, view.FailureClass = string(attempt.lifecycleStatus), attempt.failureClass
 		}
 		views = append(views, view)
 	}

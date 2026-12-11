@@ -249,6 +249,7 @@ func TestRunLifecycleAttemptsKeepOneOutcomePerDispatch(t *testing.T) {
 		events       []team.RunEvent
 		todoStatus   team.TaskStatus
 		wantStatuses []string
+		wantClasses  []string // checked when set
 		wantSummary  AttemptSummary
 		wantHub      int
 	}{
@@ -258,6 +259,35 @@ func TestRunLifecycleAttemptsKeepOneOutcomePerDispatch(t *testing.T) {
 			events:       []team.RunEvent{start(1, 1), failed, lifecycle("task_created", team.TaskPending, 2, nil)},
 			todoStatus:   team.TaskPending,
 			wantStatuses: []string{"error"},
+			wantSummary:  AttemptSummary{Total: 1, Failed: 1, WithoutReceipt: 1},
+			wantHub:      1,
+		},
+		{
+			// The skip belongs to occurrence 2, which never dispatched.
+			name:         "a failed dispatch stays failed when the requeued occurrence is skipped",
+			events:       []team.RunEvent{start(1, 1), failed, lifecycle("task_created", team.TaskPending, 2, nil), lifecycle("task_skipped", team.TaskSkipped, 2, nil)},
+			todoStatus:   team.TaskSkipped,
+			wantStatuses: []string{"error"},
+			wantClasses:  []string{"execution"},
+			wantSummary:  AttemptSummary{Total: 1, Failed: 1, WithoutReceipt: 1},
+			wantHub:      1,
+		},
+		{
+			name: "a later occurrence's failure does not fail a dispatch that never ended",
+			events: []team.RunEvent{start(1, 1), lifecycle("task_created", team.TaskPending, 2, nil),
+				lifecycle("task_blocked", team.TaskBlocked, 2, map[string]any{"failure_event": map[string]any{"failure_class": "policy"}})},
+			todoStatus:   team.TaskBlocked,
+			wantStatuses: []string{"in_progress"},
+			wantClasses:  []string{""},
+			wantSummary:  AttemptSummary{Total: 1, WithoutReceipt: 1},
+			wantHub:      1,
+		},
+		{
+			name:         "a terminal status with no lifecycle event of its own comes from the task",
+			events:       []team.RunEvent{start(1, 1)},
+			todoStatus:   team.TaskError,
+			wantStatuses: []string{"error"},
+			wantClasses:  []string{""},
 			wantSummary:  AttemptSummary{Total: 1, Failed: 1, WithoutReceipt: 1},
 			wantHub:      1,
 		},
@@ -300,12 +330,15 @@ func TestRunLifecycleAttemptsKeepOneOutcomePerDispatch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			statuses := make([]string, len(views))
+			statuses, classes := make([]string, len(views)), make([]string, len(views))
 			for i, view := range views {
-				statuses[i] = view.TaskStatus
+				statuses[i], classes[i] = view.TaskStatus, view.FailureClass
 			}
 			if !reflect.DeepEqual(statuses, tt.wantStatuses) {
 				t.Fatalf("statuses = %v, want %v", statuses, tt.wantStatuses)
+			}
+			if tt.wantClasses != nil && !reflect.DeepEqual(classes, tt.wantClasses) {
+				t.Fatalf("failure classes = %v, want %v", classes, tt.wantClasses)
 			}
 			if got := summarizeAttempts(tasks, runID, views); got != tt.wantSummary {
 				t.Fatalf("summary = %+v, want %+v", got, tt.wantSummary)
