@@ -77,6 +77,17 @@ type contextReader struct {
 	changes           []changedFile
 	comparisonChecked bool
 	comparisonBaseSHA string
+	comparisonGap     string
+	sourceRequests    int
+	sourceDeadline    time.Time
+	// limits replaces the default source budgets in tests.
+	limits *sourceLimits
+}
+
+type sourceLimits struct {
+	requests   int
+	total      time.Duration
+	retryDelay time.Duration
 }
 
 func candidateSeverityRank(severity string) int {
@@ -213,7 +224,10 @@ func (reader *contextReader) excerpt(ctx context.Context, location codeLocation)
 	case "old":
 		excerpt.SHA = reader.comparisonBase(ctx)
 		if excerpt.SHA == "" {
-			excerpt.Gap = "GitHub did not verify the merge base for the frozen comparison."
+			excerpt.Gap = reader.comparisonGap
+			if excerpt.Gap == "" {
+				excerpt.Gap = comparisonRejectedGap
+			}
 			return excerpt
 		}
 	default:
@@ -232,8 +246,12 @@ func (reader *contextReader) excerpt(ctx context.Context, location codeLocation)
 			excerpt.Gap = "Targeted source request budget exhausted."
 			return excerpt
 		}
-		file = reader.getFile(ctx, key)
-		reader.files[key] = file
+		var retry bool
+		file, retry = reader.getFile(ctx, key)
+		// A later candidate may retry a file that the shared budget cut short.
+		if !retry {
+			reader.files[key] = file
+		}
 	}
 	excerpt.Gap = file.gap
 	if excerpt.Gap != "" {
@@ -263,39 +281,66 @@ func (reader *contextReader) excerpt(ctx context.Context, location codeLocation)
 	return excerpt
 }
 
+const comparisonRejectedGap = "GitHub did not verify the merge base for the frozen comparison."
+
 // GitHub numbers deleted lines from the three-dot comparison base.
 func (reader *contextReader) comparisonBase(ctx context.Context) string {
-	if !reader.comparisonChecked {
-		reader.comparisonChecked = true
-		endpoint := fmt.Sprintf("repos/%s/compare/%s...%s?per_page=1", reader.scope.Requested.Repository, reader.scope.BaseSHA, reader.scope.HeadSHA)
-		requestContext, cancel := context.WithTimeout(ctx, 3*time.Second)
-		defer cancel()
-		raw, err := reader.run(requestContext, reader.workspace, []string{"api", "--hostname", "github.com",
-			"--method", "GET", "--jq", "{base: .base_commit.sha, merge_base: .merge_base_commit.sha}", endpoint})
-		var comparison struct {
-			Base      string `json:"base"`
-			MergeBase string `json:"merge_base"`
-		}
-		if err == nil && json.Unmarshal(raw, &comparison) == nil && comparison.Base == reader.scope.BaseSHA &&
+	if reader.comparisonChecked {
+		return reader.comparisonBaseSHA
+	}
+	endpoint := fmt.Sprintf("repos/%s/compare/%s...%s?per_page=1", reader.scope.Requested.Repository, reader.scope.BaseSHA, reader.scope.HeadSHA)
+	raw, failure := reader.fetchSource(ctx, []string{"api", "--hostname", "github.com",
+		"--method", "GET", "--include", "--jq", "{base: .base_commit.sha, merge_base: .merge_base_commit.sha}", endpoint})
+	switch failure {
+	case sourceOK:
+	case sourceRetriesExhausted:
+		reader.comparisonGap = "GitHub timed out or returned a server error for every allowed merge-base attempt."
+	case sourceBudgetExhausted, sourceCanceled:
+		// The query stays open so that it never records an unfinished attempt as a rejection.
+		reader.comparisonGap = "The source lookup budget ended before GitHub verified the merge base."
+		return ""
+	default:
+		reader.comparisonGap = comparisonRejectedGap
+	}
+	reader.comparisonChecked = true
+	var comparison struct {
+		Base      string `json:"base"`
+		MergeBase string `json:"merge_base"`
+	}
+	if failure == sourceOK {
+		// A comparison of another base, or one without a commit SHA, is rejected without a retry.
+		if json.Unmarshal(raw, &comparison) == nil && comparison.Base == reader.scope.BaseSHA &&
 			gitSHA.MatchString(comparison.MergeBase) {
 			reader.comparisonBaseSHA = comparison.MergeBase
+		} else {
+			reader.comparisonGap = comparisonRejectedGap
 		}
 	}
 	return reader.comparisonBaseSHA
 }
 
-func (reader *contextReader) getFile(ctx context.Context, key contextFileKey) contextFile {
+// getFile reads one file at a pinned commit. The second result reports a
+// lookup that the shared budget or a cancellation ended before its attempts.
+func (reader *contextReader) getFile(ctx context.Context, key contextFileKey) (contextFile, bool) {
 	segments := strings.Split(key.path, "/")
 	for i, segment := range segments {
 		segments[i] = url.PathEscape(segment)
 	}
 	endpoint := fmt.Sprintf("repos/%s/contents/%s?ref=%s", reader.scope.Requested.Repository, strings.Join(segments, "/"), key.sha)
-	requestContext, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	raw, err := reader.run(requestContext, reader.workspace, []string{"api", "--hostname", "github.com", "--method", "GET", endpoint})
-	if err != nil {
-		return contextFile{gap: "GitHub did not return the file at the frozen revision."}
+	raw, failure := reader.fetchSource(ctx, []string{"api", "--hostname", "github.com", "--method", "GET", "--include", endpoint})
+	switch failure {
+	case sourceOK:
+	case sourceRetriesExhausted:
+		return contextFile{gap: "GitHub timed out or returned a server error for every allowed attempt to read the file at the frozen revision."}, false
+	case sourceBudgetExhausted, sourceCanceled:
+		return contextFile{gap: "The source lookup budget ended before GitHub returned the file at the frozen revision."}, true
+	default:
+		return contextFile{gap: "GitHub did not return the file at the frozen revision."}, false
 	}
+	return parseContextFile(raw, key), false
+}
+
+func parseContextFile(raw []byte, key contextFileKey) contextFile {
 	var file struct {
 		Path     string `json:"path"`
 		Type     string `json:"type"`

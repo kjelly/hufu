@@ -100,6 +100,15 @@ verifier gives actionable candidates at the same source location the same
 `title`, `trigger`, and `impact`, the report shows them once with all of
 their discovery models and verification evidence. A missing or inconsistent
 changed line or missing source context leaves a candidate `inconclusive`.
+The candidate evidence states why the change could not be checked. Its
+`gap_kind` is `github_patch_gaps` for a patch that GitHub omitted or
+truncated, `patch_budget` for a patch beyond the evidence budget,
+`patch_redaction` for a patch withheld after credential masking, and
+`no_matching_changed_line` when the patch is available and the line or its
+content differs. The adapter attempts each merge-base and file lookup up to
+three times when GitHub times out or returns a 5xx response. All lookups
+share a budget of 48 requests and 60 seconds. A response for another base
+SHA or path is rejected without a retry.
 The bounded lookups can be exhausted on larger reviews. Hufu renders the
 final report directly from the verified completion result, including
 evidence gaps and unavailable patches, and keeps full discovery and
