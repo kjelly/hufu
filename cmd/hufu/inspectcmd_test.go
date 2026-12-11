@@ -715,3 +715,39 @@ func inspectCommandJSON(t *testing.T, value any) []byte {
 	}
 	return encoded
 }
+
+func TestInspectTextMarksAttemptsWithoutReceipt(t *testing.T) {
+	tests := []struct {
+		name   string
+		render func(*bytes.Buffer) error
+		want   string
+	}{
+		{
+			name: "run summary",
+			render: func(output *bytes.Buffer) error {
+				return renderInspectRunText(output, "main", inspectpkg.RunData{AttemptSummary: inspectpkg.AttemptSummary{Total: 2, Failed: 2, WithoutReceipt: 2}})
+			},
+			want: "Attempts: 2 total, 2 failed, 2 without receipt\n",
+		},
+		{
+			name: "task attempt",
+			render: func(output *bytes.Buffer) error {
+				return renderInspectTaskText(output, "main", inspectpkg.TaskData{Attempts: []inspectpkg.AttemptData{
+					{Attempt: 2, Receipt: inspectpkg.AttemptReceiptUnavailable, Status: "blocked", FailureClass: "execution"},
+				}})
+			},
+			want: "Attempt 2: receipt=unavailable status=blocked failure_class=execution execution_target=unavailable\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var output bytes.Buffer
+			if err := tt.render(&output); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(output.String(), tt.want) {
+				t.Fatalf("output = %q, want it to contain %q", output.String(), tt.want)
+			}
+		})
+	}
+}

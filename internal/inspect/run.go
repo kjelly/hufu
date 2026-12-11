@@ -20,9 +20,12 @@ type TaskSummary struct {
 	Unresolved int `json:"unresolved"`
 }
 
+// AttemptSummary counts the run's dispatch attempts; see summarizeAttempts.
 type AttemptSummary struct {
 	Total  int `json:"total"`
 	Failed int `json:"failed"`
+	// WithoutReceipt is the part of Total known only from lifecycle events.
+	WithoutReceipt int `json:"without_receipt"`
 }
 
 type RunData struct {
@@ -122,6 +125,12 @@ func requestDeliveryDimension(value string, allowed ...string) string {
 }
 
 type AttemptData struct {
+	// Receipt is "recorded" for a receipt-backed attempt and "unavailable"
+	// for one known only from lifecycle events; Status and FailureClass then
+	// carry the lifecycle outcome.
+	Receipt            string `json:"receipt"`
+	Status             string `json:"status,omitempty"`
+	FailureClass       string `json:"failure_class,omitempty"`
 	WorkStopReason     string `json:"work_stop_reason,omitempty"`
 	Attempt            int    `json:"attempt"`
 	ModelExecutionID   string `json:"model_execution_id,omitempty"`
@@ -245,13 +254,18 @@ func projectRunData(ctx context.Context, query InspectQuery, lineage Lineage) (R
 		return RunData{}, selectedRun{}, nil, classifyProjectionError(query.RunID, err)
 	}
 
+	attempts, err := runLifecycleAttempts(ctx, tasks, runIndexedEvents(lineage, query), query.RunID)
+	if err != nil {
+		return RunData{}, selectedRun{}, nil, err
+	}
+
 	data := RunData{
 		HufuBuild:      runBuild(selected.raw, query.RunID),
 		RunID:          query.RunID,
 		Acceptance:     "unavailable",
 		Completion:     "unavailable",
 		TaskSummary:    summarizeTasks(tasks),
-		AttemptSummary: summarizeAttempts(tasks, query.RunID),
+		AttemptSummary: summarizeAttempts(tasks, query.RunID, attempts),
 		EvidenceRefs:   []string{},
 	}
 	if selected.terminal != nil {
@@ -314,7 +328,13 @@ func InspectTask(ctx context.Context, query InspectQuery) (*Envelope, error) {
 	if err != nil {
 		return nil, classifyProjectionError(query.RunID, err)
 	}
-	data := projectTaskWithEvents(matches[0], query, runIndexedEvents(lineage, query))
+	events := runIndexedEvents(lineage, query)
+	data := projectTaskWithEvents(matches[0], query, events)
+	attempts, err := runLifecycleAttempts(ctx, tasks, events, query.RunID)
+	if err != nil {
+		return nil, err
+	}
+	appendReceiptlessAttempts(&data, matches[0], query, attempts)
 	stepEvents, err := team.StructuredStepProjectionEvents(selected.raw, selected.taskEvents)
 	if err != nil {
 		return nil, fmt.Errorf("%w: structured step scope: %v", ErrIntegrity, err)
@@ -457,25 +477,6 @@ func summarizeTasks(tasks []*team.TodoItem) TaskSummary {
 	return TaskSummary{Total: stats.TasksTotal, Done: stats.TasksDone, Unresolved: stats.TasksUnresolved}
 }
 
-func summarizeAttempts(tasks []*team.TodoItem, runID string) AttemptSummary {
-	var summary AttemptSummary
-	for _, item := range tasks {
-		if item == nil {
-			continue
-		}
-		for _, receipt := range item.ExecutionReceipts {
-			if receipt.RunID != runID || receipt.TaskID != item.ID {
-				continue
-			}
-			summary.Total++
-			if receipt.ExitCode != nil && *receipt.ExitCode != 0 {
-				summary.Failed++
-			}
-		}
-	}
-	return summary
-}
-
 func evidenceRefs(manifest *team.EvidenceManifest) []string {
 	refs := appendOpaqueRef(nil, manifest.ManifestHash)
 	for _, ref := range manifest.ArtifactRefs {
@@ -557,6 +558,7 @@ func projectTaskWithEvents(item *team.TodoItem, query InspectQuery, events []Ind
 			continue
 		}
 		attempt := AttemptData{
+			Receipt:            AttemptReceiptRecorded,
 			WorkStopReason:     receipt.WorkStopReason,
 			ToolLoop:           receipt.ToolLoop.Clone(),
 			Recovery:           recovery[attemptReceiptKey(receipt.RunID, receipt.TaskID, receipt.Attempt, receipt.ModelExecutionID)],

@@ -27,7 +27,7 @@ func TestInspectReceiptDoesNotJoinArbitraryTaskID(t *testing.T) {
 	if len(data.Attempts) != 0 || len(data.ArtifactRefs) != 0 {
 		t.Fatalf("task projection joined unrelated receipt: %#v", data)
 	}
-	if summary := summarizeAttempts([]*team.TodoItem{item}, query.RunID); summary.Total != 0 {
+	if summary := summarizeAttempts([]*team.TodoItem{item}, query.RunID, nil); summary.Total != 0 {
 		t.Fatalf("run projection counted unrelated receipt: %#v", summary)
 	}
 	if entries := receiptTraceCandidates(nil, item, query); len(entries) != 0 {
