@@ -101,19 +101,23 @@ func (reader *contextReader) fetchSource(ctx context.Context, args []string) ([]
 		}
 		reader.sourceRequests++
 		// The embedded Go runtime has no min builtin.
-		timeout := sourceRequestTimeout
+		timeout, shortened := sourceRequestTimeout, false
 		if remaining < timeout {
-			timeout = remaining
+			timeout, shortened = remaining, true
 		}
 		request, cancel := context.WithTimeout(ctx, timeout)
 		raw, err := reader.run(request, reader.workspace, args)
 		transient := err != nil && transientSourceError(err, request)
+		// The shared deadline, not GitHub, ended an attempt that had less than its own timeout.
+		cutShort := err != nil && shortened && errors.Is(request.Err(), context.DeadlineExceeded)
 		cancel()
 		switch {
 		case err == nil:
 			return raw, sourceOK
 		case ctx.Err() != nil:
 			return nil, sourceCanceled
+		case cutShort:
+			return nil, sourceBudgetExhausted
 		case !transient:
 			return nil, sourceRejected
 		case attempt == sourceAttempts:

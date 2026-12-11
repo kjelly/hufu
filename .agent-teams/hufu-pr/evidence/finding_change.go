@@ -92,9 +92,6 @@ func missingPatchGap(kind string) string {
 }
 
 func relevantChange(files []changedFile, anchor sourceExcerpt) findingChange {
-	if anchor.Gap != "" {
-		return findingChange{GapKind: gapAnchorSource, Gap: "The anchor source could not be checked against the frozen change."}
-	}
 	old := anchor.Location.Side == "old"
 	missing, compared := "", false
 	for _, file := range files {
@@ -115,6 +112,10 @@ func relevantChange(files []changedFile, anchor sourceExcerpt) findingChange {
 			}
 			continue
 		}
+		// A recorded missing patch is reported even when the anchor source has a gap.
+		if anchor.Gap != "" {
+			continue
+		}
 		compared = true
 		if patch, line := matchingChange(file.Patch, anchor, old); patch != "" {
 			return findingChange{Status: file.Status, Line: line, Patch: patch}
@@ -123,6 +124,8 @@ func relevantChange(files []changedFile, anchor sourceExcerpt) findingChange {
 	switch {
 	case missing != "":
 		return findingChange{GapKind: missing, Gap: missingPatchGap(missing)}
+	case anchor.Gap != "":
+		return findingChange{GapKind: gapAnchorSource, Gap: "The anchor source could not be checked against the frozen change."}
 	case compared:
 		return findingChange{GapKind: gapNoMatchingLine,
 			Gap: "The frozen patch for this file is available, but no changed line in it matches the anchor source and side."}

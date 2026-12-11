@@ -40,6 +40,8 @@ func fixtureServerError(status int) error {
 type sourceStep struct {
 	raw []byte
 	err error
+	// block holds the request until its own deadline ends it.
+	block bool
 }
 
 func fixtureReader(compare, files []sourceStep, limits sourceLimits) (*contextReader, *[2]int) {
@@ -49,13 +51,17 @@ func fixtureReader(compare, files []sourceStep, limits sourceLimits) (*contextRe
 			HeadSHA: fixtureHead, BaseSHA: fixtureBase},
 		files: map[contextFileKey]contextFile{}, limits: &limits,
 	}
-	reader.run = func(_ context.Context, _ string, args []string) ([]byte, error) {
+	reader.run = func(request context.Context, _ string, args []string) ([]byte, error) {
 		script, kind := files, 1
 		if strings.Contains(args[len(args)-1], "/compare/") {
 			script, kind = compare, 0
 		}
 		calls[kind]++
 		step := script[min(calls[kind], len(script))-1]
+		if step.block {
+			<-request.Done()
+			return nil, fmt.Errorf("fixture request: %w", request.Err())
+		}
 		return step.raw, step.err
 	}
 	return reader, calls
@@ -110,6 +116,12 @@ func TestSourceLookupRetriesTransientFailures(t *testing.T) {
 		{name: "file stops at the time budget", files: []sourceStep{badGateway},
 			limits: sourceLimits{requests: 16, total: 30 * time.Millisecond, retryDelay: 40 * time.Millisecond},
 			side:   "new", wantSHA: fixtureHead, wantGap: "source lookup budget ended", wantFiles: 1},
+		{name: "file's last attempt is cut short by the time budget", files: []sourceStep{badGateway, badGateway, {block: true}},
+			limits: sourceLimits{requests: 16, total: 200 * time.Millisecond},
+			side:   "new", wantSHA: fixtureHead, wantGap: "source lookup budget ended", wantFiles: sourceAttempts},
+		{name: "merge base's last attempt is cut short by the time budget", compare: []sourceStep{badGateway, badGateway, {block: true}},
+			files: []sourceStep{file}, limits: sourceLimits{requests: 16, total: 200 * time.Millisecond},
+			side: "old", wantGap: "source lookup budget ended", wantCompares: sourceAttempts},
 		{name: "merge base keeps its gap after every attempt failed", compare: []sourceStep{badGateway, badGateway, badGateway, comparison},
 			files: []sourceStep{file}, limits: wide, side: "old", wantGap: "every allowed merge-base attempt", wantCompares: sourceAttempts},
 	} {
@@ -125,6 +137,10 @@ func TestSourceLookupRetriesTransientFailures(t *testing.T) {
 			}
 			if *calls != [2]int{test.wantCompares, test.wantFiles} {
 				t.Fatalf("requests (compare, file) = %v, want [%d %d]", *calls, test.wantCompares, test.wantFiles)
+			}
+			// A lookup that the shared budget ended is not recorded as a finished query.
+			if strings.Contains(got.Gap, "source lookup budget ended") && (len(reader.files) != 0 || reader.comparisonChecked) {
+				t.Fatalf("budget-ended lookup was cached: %d files, comparison checked %v", len(reader.files), reader.comparisonChecked)
 			}
 			before := calls[0] + calls[1]
 			again := reader.excerpt(t.Context(), location)
@@ -234,6 +250,9 @@ func TestFrozenChangeKeepsPatchGapReason(t *testing.T) {
 		{name: "masked patch that keeps its lines", anchor: fixtureAnchor("masked.txt", "new", "1", "[REDACTED]"), wantLine: 1},
 		{name: "path outside the change", anchor: fixtureAnchor("elsewhere.go", "new", "1", "added()"),
 			wantKind: gapNoAnchorPatch, wantGap: "records no patch for the anchor path"},
+		{name: "withheld anchor source of a patch excluded by masking",
+			anchor:   sourceExcerpt{Location: codeLocation{Path: "key.txt", Side: "new"}, Gap: "Source file withheld because it contains a recognizable credential."},
+			wantKind: gapPatchRedaction, wantGap: "masking a recognizable credential"},
 		{name: "anchor source gap", anchor: sourceExcerpt{Location: codeLocation{Path: "match.go", Side: "new"}, Gap: "missing"},
 			wantKind: gapAnchorSource, wantGap: "anchor source could not be checked"},
 	} {
