@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -173,7 +174,7 @@ func TestReportIsCutOnlyPastALimit(t *testing.T) {
 func TestMissingPatchSectionKeepsEveryPathThatFits(t *testing.T) {
 	t.Parallel()
 	files := []string{"a/" + strings.Repeat("x", 900), "b/" + strings.Repeat("y", 900), "c/" + strings.Repeat("z", 900)}
-	complete := utf8.RuneCountInString(missingPatchSection(files, unbounded))
+	complete := utf8.RuneCountInString(missingPatchSection(files, 1<<30))
 	tests := []struct {
 		name    string
 		budget  int
@@ -184,6 +185,7 @@ func TestMissingPatchSectionKeepsEveryPathThatFits(t *testing.T) {
 		{name: "room to spare", budget: complete + 6, paths: 3},
 		{name: "one character short", budget: complete - 1, paths: 2, omitted: "Paths omitted from this list: 1 "},
 		{name: "no room for the heading", budget: 10, paths: 0},
+		{name: "notice alone", budget: len(missingPatchHeading) + len(missingPatchOmission(3)), paths: 0, omitted: "Paths omitted from this list: 3 "},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -199,5 +201,151 @@ func TestMissingPatchSectionKeepsEveryPathThatFits(t *testing.T) {
 				t.Errorf("a complete section names an omission")
 			}
 		})
+	}
+}
+
+// The notice of nine omitted paths is one character shorter than that of ten,
+// and the path that this character makes room for is listed.
+func TestMissingPatchSectionSizesItsOwnNotice(t *testing.T) {
+	t.Parallel()
+	var files []string
+	for i := range 10 {
+		files = append(files, fmt.Sprintf("dir/%d/", i)+strings.Repeat("f", 100))
+	}
+	line := utf8.RuneCountInString("    " + files[0] + "\n")
+	for kept := 0; kept < len(files); kept++ {
+		budget := len(missingPatchHeading) + kept*line + len(missingPatchOmission(len(files)-kept))
+		for _, test := range []struct{ budget, want int }{{budget, kept}, {budget - 1, kept - 1}} {
+			got := missingPatchSection(files, test.budget)
+			if n := utf8.RuneCountInString(got); n > test.budget || strings.Count(got, "\n    ") != max(test.want, 0) ||
+				(test.want >= 0 && !strings.Contains(got, fmt.Sprintf("omitted from this list: %d ", len(files)-test.want))) {
+				t.Errorf("budget %d: %d characters listing %d paths, want %d:\n%s", test.budget, n, strings.Count(got, "\n    "), test.want, got)
+			}
+		}
+	}
+}
+
+// unescapeSourcePath reverses escapeSourcePath: it decodes every percent sign
+// followed by two hexadecimal digits and keeps any other percent sign.
+func unescapeSourcePath(text string) string {
+	var out strings.Builder
+	for i := 0; i < len(text); i++ {
+		if text[i] == '%' && i+2 < len(text) && isHexDigit(text[i+1]) && isHexDigit(text[i+2]) {
+			value, _ := strconv.ParseUint(text[i+1:i+3], 16, 8)
+			out.WriteByte(byte(value))
+			i += 2
+			continue
+		}
+		out.WriteByte(text[i])
+	}
+	return out.String()
+}
+
+func TestSourcePathEscapesAreMinimalAndReversible(t *testing.T) {
+	t.Parallel()
+	tests := []struct{ path, want string }{
+		{path: "dir/a  b.go", want: "dir/a  b.go"},
+		{path: "100%/" + strings.Repeat("%", 5), want: "100%/" + strings.Repeat("%", 5)},
+		{path: "a%41b", want: "a%2541b"},
+		{path: "a%0Ab", want: "a%250Ab"},
+		{path: "a\nb", want: "a%0Ab"},
+		{path: "a%\nb", want: "a%%0Ab"},
+		{path: "a%%41", want: "a%%2541"},
+		{path: "a%25b", want: "a%2525b"},
+		{path: "x`y<z>&\t\r", want: "x%60y%3Cz%3E%26%09%0D"},
+		{path: "a%4", want: "a%4"},
+		{path: "%zz%1g%G1", want: "%zz%1g%G1"},
+	}
+	seen := map[string]string{}
+	for _, test := range tests {
+		got := escapeSourcePath(test.path)
+		if got != test.want || unescapeSourcePath(got) != test.path {
+			t.Errorf("escapeSourcePath(%q) = %q (decodes to %q), want %q", test.path, got, unescapeSourcePath(got), test.want)
+		}
+		if other, found := seen[got]; found {
+			t.Errorf("paths %q and %q render alike", other, test.path)
+		}
+		seen[got] = test.path
+	}
+}
+
+func TestPercentHeavyPathsArePublishedExactly(t *testing.T) {
+	t.Parallel()
+	scope := budgetScope()
+	var discovery discoveryResults
+	decisions := map[string]findingDecision{}
+	var paths []string
+	for i := range 30 {
+		id := fmt.Sprint(i)
+		paths = append(paths, fmt.Sprintf("path-%02d/", i)+strings.Repeat("%", 800)+".go")
+		discovery.Candidates = append(discovery.Candidates, reviewCandidate{ID: id, Model: "m",
+			Item: finding{Path: paths[i], Line: "3", Side: "new", Severity: "info", Summary: "s"}})
+		decisions[id] = findingDecision{ID: id, Disposition: "inconclusive", Reason: "r"}
+	}
+	got, err := renderFindingReview(scope, discovery, decisions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range paths {
+		if !strings.Contains(got, "` "+path+" `:3") {
+			t.Fatalf("path %.8s is not published exactly", path)
+		}
+	}
+	if strings.Contains(got, "size budget reached") || !reportFits(scope, got) {
+		t.Errorf("the report with 30 exact paths was cut or does not fit: %d characters", utf8.RuneCountInString(got))
+	}
+}
+
+// A long missing-patch list takes the room the report leaves. It does not
+// make the report give up content that fits.
+func TestLongMissingPatchListDoesNotCutTheReport(t *testing.T) {
+	t.Parallel()
+	scope := budgetScope()
+	for i := range 100 {
+		scope.UnavailableFiles = append(scope.UnavailableFiles, fmt.Sprintf("generated/%03d/", i)+strings.Repeat("f", 200))
+	}
+	discovery := discoveryResults{Parts: budgetReports(11, strings.Repeat("x", 5_650))}
+	got, err := renderFindingReview(scope, discovery, map[string]findingDecision{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := publishedBody(scope, got)
+	if n := utf8.RuneCountInString(body); n > maxBodyChars || n < maxBodyChars-250 {
+		t.Errorf("publication has %d characters, want the patch list to fill the body up to %d", n, maxBodyChars)
+	}
+	if strings.Contains(got, "size budget reached") || !strings.Contains(got, "report-10 "+strings.Repeat("x", 5_650)) {
+		t.Errorf("a model report was cut for the missing-patch list")
+	}
+	if !strings.Contains(body, "generated/000/") || !strings.Contains(body, "Paths omitted from this list: ") {
+		t.Errorf("the missing-patch list is not partial with a notice")
+	}
+}
+
+// When the report does not fit, what is left out could not have been added.
+func TestFittedReportLeavesNoRoomForTheNextPiece(t *testing.T) {
+	t.Parallel()
+	scope := budgetScope()
+	discovery, decisions := budgetFindings(60, "refuted")
+	for i := range discovery.Candidates {
+		discovery.Candidates[i].Item.Path += strings.Repeat("<", 300)
+	}
+	discovery.Parts = budgetReports(4, strings.Repeat("x", 6_000))
+	got, err := renderFindingReview(scope, discovery, decisions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := strings.Count(got, "\n- **finding-")
+	if kept == 0 || kept == 60 || !strings.Contains(got, fmt.Sprintf("Findings omitted from the published body: %d ", 60-kept)) {
+		t.Fatalf("published %d of 60 rows", kept)
+	}
+	rows, err := groupedReviewFindings(discovery.Candidates, decisions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var next strings.Builder
+	writeReviewFinding(&next, rows["refuted"][kept], reviewLabels)
+	chars, bytes := reportRoom(scope, got)
+	if chars < 0 || bytes < 0 || chars >= utf8.RuneCountInString(next.String()) {
+		t.Errorf("room for %d characters is left, and the next row has %d", chars, utf8.RuneCountInString(next.String()))
 	}
 }

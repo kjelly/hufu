@@ -198,8 +198,8 @@ func publishReviewAction(ctx context.Context, pr target, enabled bool, workspace
 		if err != nil {
 			return result{}, err
 		}
-		// The report left room for the complete patch inventory, or for at
-		// least maxMissingPatchChars of it when the report itself was cut.
+		// The patch inventory takes the room the report left, which is at
+		// least enough to say how many paths it does not list.
 		room := maxBodyChars - utf8.RuneCountInString(reviewMarker(pr.Number)+"\n\n") - utf8.RuneCountInString(body)
 		body += missingPatchSection(scope.UnavailableFiles, room)
 		published, err = publishReview(ctx, scope, body, workspace, run)
@@ -210,43 +210,52 @@ func publishReviewAction(ctx context.Context, pr target, enabled bool, workspace
 	return result{Outputs: map[string]any{"publication": published}}, nil
 }
 
+const missingPatchHeading = "\n\n## Missing or incomplete patches\n\n"
+
+func missingPatchOmission(count int) string {
+	return fmt.Sprintf("\nPaths omitted from this list: %d (size budget reached).\n", count)
+}
+
 // missingPatchSection lists the files without a complete patch in at most
 // budget characters. The complete list is used when it fits; otherwise it
-// keeps as many paths as fit beside a notice naming how many did not. It is
-// publication-only text, so only its length in characters matters.
+// keeps the most leading paths that fit beside a notice of how many it leaves
+// out. It is publication-only text, so only its length in characters matters.
 func missingPatchSection(files []string, budget int) string {
 	if len(files) == 0 {
 		return ""
 	}
-	const heading = "\n\n## Missing or incomplete patches\n\n"
-	omission := func(count int) string {
-		return fmt.Sprintf("\nPaths omitted from this list: %d (size budget reached).\n", count)
-	}
 	lines := make([]string, len(files))
-	complete := len(heading)
+	// sizes[k] is the length of the heading and the first k lines.
+	sizes := make([]int, len(files)+1)
+	sizes[0] = len(missingPatchHeading)
 	for i, path := range files {
 		lines[i] = "    " + escapePath(utils.RedactSecrets(path)) + "\n"
-		complete += utf8.RuneCountInString(lines[i])
+		sizes[i+1] = sizes[i] + utf8.RuneCountInString(lines[i])
 	}
-	if complete <= budget {
-		return heading + strings.Join(lines, "")
+	if sizes[len(files)] <= budget {
+		return missingPatchHeading + strings.Join(lines, "")
 	}
-	remaining := budget - len(heading) - len(omission(len(files)))
-	if remaining < 0 {
-		return ""
-	}
-	var section strings.Builder
-	section.WriteString(heading)
-	for i, line := range lines {
-		cost := utf8.RuneCountInString(line)
-		if cost > remaining {
-			section.WriteString(omission(len(files) - i))
-			break
+	for kept := len(files) - 1; kept >= 0; kept-- {
+		omission := missingPatchOmission(len(files) - kept)
+		if sizes[kept]+len(omission) <= budget {
+			return missingPatchHeading + strings.Join(lines[:kept], "") + omission
 		}
-		section.WriteString(line)
-		remaining -= cost
 	}
-	return section.String()
+	return ""
+}
+
+// missingPatchReserve is the room a report leaves for the missing-patch list:
+// the complete list when it is short, and otherwise the notice that none of
+// its paths are listed.
+func missingPatchReserve(files []string) int {
+	if len(files) == 0 {
+		return 0
+	}
+	complete := utf8.RuneCountInString(missingPatchSection(files, 1<<30))
+	if notice := len(missingPatchHeading) + len(missingPatchOmission(len(files))); notice < complete {
+		return notice
+	}
+	return complete
 }
 
 func verifyPublicationAction(ctx context.Context, pr target, enabled bool, read publicationSourceReader) (result, error) {

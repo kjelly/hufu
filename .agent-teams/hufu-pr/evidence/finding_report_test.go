@@ -185,7 +185,7 @@ func TestPublishedBodyFitsGitHubLimitWithReportsRowsAndMissingPatches(t *testing
 	if !strings.Contains(body, "## Evidence part 1 (m1)") {
 		t.Errorf("model reports are missing although candidates exist")
 	}
-	body += missingPatchSection(scope.UnavailableFiles, maxMissingPatchChars)
+	body = publishedBody(scope, body)
 	if n := utf8.RuneCountInString(body); n > 65536 {
 		t.Errorf("published body has %d characters, want at most 65536", n)
 	}
@@ -307,7 +307,7 @@ func TestLimitationCannotStartAList(t *testing.T) {
 	}
 }
 
-func TestFindingReviewKeepsPriorityUnderFixedBudgets(t *testing.T) {
+func TestFindingReviewKeepsPriorityWhenItDoesNotFit(t *testing.T) {
 	t.Parallel()
 	scope := prScope{Requested: target{Action: operationReview}}
 	discovery := discoveryResults{
@@ -320,7 +320,7 @@ func TestFindingReviewKeepsPriorityUnderFixedBudgets(t *testing.T) {
 	decisions := map[string]findingDecision{}
 	for i := range 60 {
 		id := fmt.Sprint(i)
-		path := fmt.Sprintf("observation-%02d/", i) + strings.Repeat("%", 810)
+		path := fmt.Sprintf("observation-%02d/", i) + strings.Repeat("<", 810)
 		discovery.Candidates = append(discovery.Candidates, reviewCandidate{ID: id, Model: "m",
 			Item: finding{Path: path, Line: "1", Side: "new", Severity: "low", Summary: id}})
 		decisions[id] = findingDecision{ID: id, Disposition: "refuted", Reason: "observation"}
@@ -334,20 +334,32 @@ func TestFindingReviewKeepsPriorityUnderFixedBudgets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{
-		"` actionable.go `:1", "artifact:sha256:", "observation-00/", "Findings omitted from the published body:",
-		"Model reports truncated in the published body: 1", "short model report", "an evidence gap",
-	} {
+	for _, want := range []string{"` actionable.go `:1", "artifact:sha256:", "observation-00/", "Findings omitted from the published body:", "- an evidence gap\n"} {
 		if !strings.Contains(got, want) {
-			t.Errorf("bounded report is missing %q", want)
+			t.Errorf("fitted report is missing %q", want)
 		}
 	}
 	if strings.Index(got, "actionable.go") > strings.Index(got, "observation-00/") ||
 		strings.Contains(got, "observation-58/") {
 		t.Fatal("findings were not retained in priority order")
 	}
+	// The rows published are the leading ones, and the next one does not fit.
+	kept := strings.Count(got, "\n- **") - strings.Count(got, "\n- **verified finding**")
+	for i := 0; i < kept; i++ {
+		if !strings.Contains(got, fmt.Sprintf("observation-%02d/", i)) {
+			t.Fatalf("observation %d of the %d published is missing", i, kept)
+		}
+	}
+	for name, shown := range map[string]bool{"first report": strings.Contains(got, "## first report"), "second report": strings.Contains(got, "short model report")} {
+		if !shown && !strings.Contains(got, "Model reports omitted from the published body:") {
+			t.Errorf("%s is neither published nor counted as omitted", name)
+		}
+	}
+	if !reportFits(scope, got) {
+		t.Errorf("fitted report has %d characters", utf8.RuneCountInString(got))
+	}
 	if again, err := renderFindingReview(scope, discovery, decisions); err != nil || again != got {
-		t.Fatalf("second render changed the bounded report: %v", err)
+		t.Fatalf("second render changed the fitted report: %v", err)
 	}
 }
 
@@ -380,13 +392,23 @@ func TestRenderedReportSurvivesSecretRedaction(t *testing.T) {
 						Evidence: []string{"artifact:sha256:" + strings.Repeat("a", 64)}},
 					"2": {ID: "2", Disposition: "refuted", Reason: key},
 				}
-				got, err := renderFindingReview(scope, discovery, decisions)
+				sections := 5
 				if name == "truncated report" {
-					// The bounded report cuts the excerpt right after the key.
-					got, err = renderReviewWithin(scope, discovery, decisions, boundedReport)
+					// Earlier long reports take the room, so the excerpt of this
+					// one is published and ends right after the key.
+					var fillers []discoveryPart
+					for i := 0; i < 11; i++ {
+						fillers = append(fillers, discoveryPart{Key: fmt.Sprint("filler ", i), Report: strings.Repeat("f", 6_000)})
+					}
+					discovery.Parts = append(fillers, discovery.Parts...)
+					sections += len(fillers)
 				}
+				got, err := renderFindingReview(scope, discovery, decisions)
 				if err != nil {
 					t.Fatal(err)
+				}
+				if cut := strings.Contains(got, strings.TrimSpace(key)+" [REDACTED]\n    [truncated]") || strings.Contains(got, "[REDACTED]\n[truncated]"); cut != (name == "truncated report") {
+					t.Errorf("excerpt ending in the key published = %v", cut)
 				}
 				encoded, err := json.Marshal(map[string]any{"review_completion": map[string]any{"passed": true, "report": got}})
 				if err != nil {
@@ -411,7 +433,7 @@ func TestRenderedReportSurvivesSecretRedaction(t *testing.T) {
 				if published := utils.RedactSecrets(want); published != want {
 					t.Errorf("publication redaction changed the report:\n%s\n--- became ---\n%s", want, published)
 				}
-				if strings.Count(got, "\n## ") != 5 || !strings.Contains(got, "\n## "+reviewLabels["limitations"]+"\n\n") {
+				if strings.Count(got, "\n## ") != sections || !strings.Contains(got, "\n## "+reviewLabels["limitations"]+"\n\n") {
 					t.Errorf("report sections are not intact:\n%s", got)
 				}
 			})
@@ -476,28 +498,39 @@ func TestModelExcerptFitsItsPartBudget(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			block, cut := modelReportBlock(test.report, maxModelPartChars)
-			if cost := reportCost(block); !cut || cost > maxModelPartChars {
-				t.Fatalf("excerpt cut=%v costs %d, over the %d allowed for one report", cut, cost, maxModelPartChars)
+			block, found := excerptBlock(test.report, func(block string) bool { return reportCost(block) <= maxModelPartChars })
+			if cost := reportCost(block); !found || cost > maxModelPartChars {
+				t.Fatalf("excerpt found=%v costs %d, over the %d allowed for one report", found, cost, maxModelPartChars)
 			}
 			if test.kept > 0 && !strings.Contains(strings.ReplaceAll(block, "\n    ", "\n"), test.report[:test.kept]) {
 				t.Errorf("excerpt does not keep the first %d characters", test.kept)
 			}
+			// Twelve long reports before these leave no room for them whole.
 			scope := prScope{Requested: target{Action: operationReview}}
-			discovery := discoveryResults{Parts: []discoveryPart{
-				{Key: "p", Part: "1", Model: "first", Report: test.report}, {Key: "p", Part: "1", Model: "second", Report: test.report},
-				{Key: "p", Part: "1", Model: "third", Report: "short third report"}}}
-			got, err := renderReviewWithin(scope, discovery, map[string]findingDecision{}, boundedReport)
+			var discovery discoveryResults
+			for i := 0; i < 12; i++ {
+				discovery.Parts = append(discovery.Parts, discoveryPart{Key: fmt.Sprint("filler ", i), Report: strings.Repeat("f", 6_000)})
+			}
+			discovery.Parts = append(discovery.Parts, discoveryPart{Key: "p", Model: "first", Report: test.report},
+				discoveryPart{Key: "p", Model: "second", Report: test.report}, discoveryPart{Key: "p", Model: "third", Report: "short third report"})
+			got, err := renderFindingReview(scope, discovery, map[string]findingDecision{})
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, want := range []string{"(first)", "(second)", "short third report", "Model reports truncated in the published body: 2"} {
+			for _, want := range []string{"short third report", "Model reports truncated in the published body: "} {
 				if !strings.Contains(got, want) {
 					t.Errorf("report is missing %q", want)
 				}
 			}
-			if strings.Contains(got, "Model reports omitted") {
-				t.Errorf("an excerpt crowded out a later model report")
+			// Each is published as its excerpt, or whole where room was left.
+			whole := literalBlock(test.report)
+			for _, heading := range []string{"## p (first)\n\n", "## p (second)\n\n"} {
+				if !strings.Contains(got, heading+block) && !strings.Contains(got, heading+whole) {
+					t.Errorf("report after %q is neither its excerpt nor whole", heading)
+				}
+			}
+			if strings.Contains(got, "Model reports omitted") || !reportFits(scope, got) {
+				t.Errorf("an excerpt crowded out a later model report, or the report does not fit")
 			}
 		})
 	}
