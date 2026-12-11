@@ -3,9 +3,11 @@ package inspect
 import (
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/kjelly/hufu/internal/auditverify"
 	"github.com/kjelly/hufu/internal/team"
 )
 
@@ -451,6 +453,60 @@ func TestRunLifecycleAttemptsKeepOneOutcomePerDispatch(t *testing.T) {
 			}
 			if hub := ProjectWorkerAttempts(tasks, events, time.Time{}); len(hub) != tt.wantHub {
 				t.Fatalf("worker hub attempts = %d, want %d", len(hub), tt.wantHub)
+			}
+		})
+	}
+}
+
+// TestApplyWinningAttemptsRequiresARecordedReceipt covers a dispatch number
+// reused after a failure: the winner is the receipt, never the attempt that
+// has none, even when a legacy receipt carries no model execution ID.
+func TestApplyWinningAttemptsRequiresARecordedReceipt(t *testing.T) {
+	receiptless := AttemptData{Attempt: 1, Receipt: AttemptReceiptUnavailable, Status: "error"}
+	recorded := func(attempt int, modelExecutionID string) AttemptData {
+		return AttemptData{Attempt: attempt, Receipt: AttemptReceiptRecorded, ModelExecutionID: modelExecutionID}
+	}
+	tests := []struct {
+		name     string
+		attempts []AttemptData
+		winning  auditverify.ReceiptRef
+		want     []bool
+	}{
+		{
+			name:     "legacy receipt without a model execution ID",
+			attempts: []AttemptData{receiptless, recorded(1, "")},
+			winning:  auditverify.ReceiptRef{Attempt: 1},
+			want:     []bool{false, true},
+		},
+		{
+			name:     "receipt with a model execution ID",
+			attempts: []AttemptData{receiptless, recorded(1, "mx-1"), recorded(1, "mx-2")},
+			winning:  auditverify.ReceiptRef{Attempt: 1, ModelExecutionID: "mx-2"},
+			want:     []bool{false, false, true},
+		},
+		{
+			name:     "no winner",
+			attempts: []AttemptData{receiptless, recorded(1, "")},
+			winning:  auditverify.ReceiptRef{},
+			want:     []bool{false, false},
+		},
+		{
+			name:     "only an attempt without a receipt",
+			attempts: []AttemptData{receiptless},
+			winning:  auditverify.ReceiptRef{Attempt: 1},
+			want:     []bool{false},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			data := TaskData{TaskID: "1", Attempts: slices.Clone(tt.attempts)}
+			applyWinningAttempts(&data, []auditverify.TaskAttemptHistory{{TaskID: "other"}, {TaskID: "1", Winning: tt.winning}})
+			got := make([]bool, len(data.Attempts))
+			for i, attempt := range data.Attempts {
+				got[i] = attempt.Winning
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("winning = %v, want %v", got, tt.want)
 			}
 		})
 	}

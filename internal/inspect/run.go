@@ -631,7 +631,11 @@ func applyWinningAttempts(data *TaskData, histories []auditverify.TaskAttemptHis
 		}
 		for index := range data.Attempts {
 			attempt := &data.Attempts[index]
-			attempt.Winning = attempt.Attempt == history.Winning.Attempt &&
+			// The winner is a receipt. An attempt without one has no model
+			// execution ID, so it would match a legacy winning receipt that
+			// has none either and shares its dispatch number.
+			attempt.Winning = attempt.Receipt == AttemptReceiptRecorded &&
+				attempt.Attempt == history.Winning.Attempt &&
 				attempt.ModelExecutionID == history.Winning.ModelExecutionID
 		}
 		return
