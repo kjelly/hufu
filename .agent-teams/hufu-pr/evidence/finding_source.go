@@ -163,6 +163,11 @@ func (reader *contextReader) fetchSource(ctx context.Context, args []string) ([]
 		case attempt == sourceAttempts:
 			return nil, sourceRetriesExhausted
 		}
+		// A backoff that outlasts the shared deadline ends the budget at once.
+		if time.Until(reader.sourceDeadline) <= delay {
+			reader.sourceDeadline = time.Now()
+			return nil, sourceBudgetExhausted
+		}
 		wait := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():

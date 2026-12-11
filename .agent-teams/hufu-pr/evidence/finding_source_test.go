@@ -154,6 +154,31 @@ func TestSourceLookupRetriesTransientFailures(t *testing.T) {
 	}
 }
 
+func TestSourceLookupBackoffStaysWithinTimeBudget(t *testing.T) {
+	const budget, backoff = 150 * time.Millisecond, 5 * time.Second
+	for _, side := range []string{"new", "old"} {
+		t.Run(side, func(t *testing.T) {
+			failing := []sourceStep{{err: fixtureServerError(502)}}
+			reader, calls := fixtureReader(failing, failing, sourceLimits{requests: 16, total: budget, retryDelay: backoff})
+			started := time.Now()
+			got := reader.excerpt(t.Context(), codeLocation{Path: "source.go", Side: side, Line: "1"})
+			if elapsed := time.Since(started); elapsed >= backoff/2 {
+				t.Fatalf("lookup with a %v budget returned after %v", budget, elapsed)
+			}
+			if !strings.Contains(got.Gap, "source lookup budget ended") || calls[0]+calls[1] != 1 ||
+				len(reader.files) != 0 || reader.comparisonChecked {
+				t.Fatalf("excerpt %+v after %v requests, %d cached files, comparison checked %v",
+					got, *calls, len(reader.files), reader.comparisonChecked)
+			}
+			// The ended budget stays ended for the next candidate.
+			if again := reader.excerpt(t.Context(), codeLocation{Path: "source.go", Side: side, Line: "1"}); calls[0]+calls[1] != 1 ||
+				!strings.Contains(again.Gap, "source lookup budget ended") {
+				t.Fatalf("repeated excerpt %+v after %v requests", again, *calls)
+			}
+		})
+	}
+}
+
 func TestSourceLookupEndsOnCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	reader, calls := fixtureReader(nil, []sourceStep{{err: fixtureServerError(503)}}, sourceLimits{requests: 16, total: time.Minute})
