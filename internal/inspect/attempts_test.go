@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/kjelly/hufu/internal/auditverify"
+	"github.com/kjelly/hufu/internal/execution"
 	"github.com/kjelly/hufu/internal/team"
 )
 
@@ -265,6 +266,8 @@ func TestRunLifecycleAttemptsKeepOneOutcomePerDispatch(t *testing.T) {
 	}
 	workerReceipt := team.ExecutionReceipt{RunID: runID, TaskID: "1", Attempt: 1, OccurrenceAttempt: 1, ModelExecutionID: "mx-1", ExitCode: new(0)}
 	secondReceipt := team.ExecutionReceipt{RunID: runID, TaskID: "1", Attempt: 1, OccurrenceAttempt: 1, ModelExecutionID: "mx-2", ExitCode: new(0)}
+	priorTarget := execution.ExecutionTarget{Backend: "ollama", Model: "prior-model"}
+	priorModelReceipt := team.ExecutionReceipt{RunID: runID, TaskID: "1", Attempt: 1, OccurrenceAttempt: 1, ModelExecutionID: "mx-prior", ExecutionTarget: priorTarget, ExitCode: new(0)}
 	failed := lifecycle("task_failed", team.TaskError, 1, map[string]any{"failure_event": map[string]any{"failure_class": "execution"}})
 	tests := []struct {
 		name         string
@@ -276,8 +279,10 @@ func TestRunLifecycleAttemptsKeepOneOutcomePerDispatch(t *testing.T) {
 		// wantReceiptless lists the statuses inspect task shows as
 		// receipt "unavailable"; checked when set.
 		wantReceiptless []string
-		wantSummary     AttemptSummary
-		wantHub         int
+		// wantTargets lists every attempt's execution target; checked when set.
+		wantTargets []string
+		wantSummary AttemptSummary
+		wantHub     int
 	}{
 		{
 			// A retry reset emits task_created and moves the task to pending.
@@ -371,6 +376,35 @@ func TestRunLifecycleAttemptsKeepOneOutcomePerDispatch(t *testing.T) {
 			wantHub:         2,
 		},
 		{
+			// The earlier dispatch's receipt names another model. The hub
+			// matches it by dispatch number; the redispatch reports the
+			// target its own task_started recorded.
+			name: "a receiptless redispatch reports its own execution target, not the earlier receipt's",
+			events: []team.RunEvent{
+				lifecycle("task_started", team.TaskInProgress, 1, map[string]any{"dispatch_attempt": 1, "execution_target": priorTarget}),
+				lifecycle("task_paused", team.TaskPaused, 1, map[string]any{"execution_target": priorTarget, "execution_receipts": []team.ExecutionReceipt{priorModelReceipt}}),
+				lifecycle("task_created", team.TaskPending, 1, map[string]any{"reset_for_resume": true, "execution_receipts": []team.ExecutionReceipt{priorModelReceipt}}),
+				lifecycle("task_started", team.TaskInProgress, 1, map[string]any{"dispatch_attempt": 1, "execution_target": primaryTarget(), "execution_receipts": []team.ExecutionReceipt{priorModelReceipt}}),
+			},
+			receipts:        []team.ExecutionReceipt{priorModelReceipt},
+			todoStatus:      team.TaskInProgress,
+			wantStatuses:    []string{"paused", "in_progress"},
+			wantTargets:     []string{priorTarget.String(), primaryTarget().String()},
+			wantReceiptless: []string{"in_progress"},
+			wantSummary:     AttemptSummary{Total: 2, WithoutReceipt: 1},
+			wantHub:         2,
+		},
+		{
+			name:         "an attempt whose events record no target reports none",
+			events:       []team.RunEvent{start(1, 1), failed, start(1, 1), lifecycle("task_completed", team.TaskDone, 1, map[string]any{"execution_receipts": []team.ExecutionReceipt{priorModelReceipt}})},
+			receipts:     []team.ExecutionReceipt{priorModelReceipt},
+			todoStatus:   team.TaskDone,
+			wantStatuses: []string{"error", "done"},
+			wantTargets:  []string{"", ""},
+			wantSummary:  AttemptSummary{Total: 2, Failed: 1, WithoutReceipt: 1},
+			wantHub:      2,
+		},
+		{
 			name: "the redispatch's own receipt covers it and the earlier receipt keeps the first dispatch",
 			events: []team.RunEvent{
 				start(1, 1),
@@ -429,9 +463,12 @@ func TestRunLifecycleAttemptsKeepOneOutcomePerDispatch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			statuses, classes := make([]string, len(views)), make([]string, len(views))
+			statuses, classes, targets := make([]string, len(views)), make([]string, len(views)), make([]string, len(views))
 			for i, attempt := range views {
-				statuses[i], classes[i] = attempt.view.TaskStatus, attempt.view.FailureClass
+				statuses[i], classes[i], targets[i] = attempt.view.TaskStatus, attempt.view.FailureClass, attempt.view.ExecutionTarget
+			}
+			if tt.wantTargets != nil && !reflect.DeepEqual(targets, tt.wantTargets) {
+				t.Fatalf("execution targets = %v, want %v", targets, tt.wantTargets)
 			}
 			if tt.wantReceiptless != nil {
 				var receiptless []string

@@ -63,6 +63,9 @@ func runLifecycleAttempts(ctx context.Context, tasks []*team.TodoItem, events []
 		if ended {
 			attempt.view.TaskStatus, attempt.view.FailureClass = string(attempt.lifecycleStatus), attempt.failureClass
 		}
+		// Likewise the hub takes the target from any receipt with the
+		// attempt's dispatch number, which can be an earlier dispatch's.
+		attempt.view.ExecutionTarget = attempt.target
 		out = append(out, attempt)
 	}
 	return out, nil

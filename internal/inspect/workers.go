@@ -91,6 +91,7 @@ type attemptBuilder struct {
 	// absorb events (a skip after a retry reset) that these ignore.
 	ownStatus       team.TaskStatus
 	ownFailureClass string
+	ownTarget       string
 	started         bool
 	closed          bool
 	// priorReceipts are receipts the task already had when the attempt
@@ -117,6 +118,8 @@ type lifecyclePayload struct {
 	Attempt          int                    `json:"attempt"`
 	DispatchAttempt  *int                   `json:"dispatch_attempt"`
 	ExecutionReceipt *team.ExecutionReceipt `json:"execution_receipt"`
+	// ExecutionTarget is the target the task is bound to as of the event.
+	ExecutionTarget execution.ExecutionTarget `json:"execution_target"`
 	// ExecutionReceipts is the task's receipt list as of the event.
 	ExecutionReceipts []team.ExecutionReceipt `json:"execution_receipts"`
 	FailureEvent      *struct {
@@ -184,8 +187,12 @@ type lifecycleAttempt struct {
 	lifecycleStatus team.TaskStatus
 	failureClass    string
 	closed          bool
-	priorReceipts   map[string]bool
-	ownReceipts     map[string]bool
+	// target is the execution target the dispatch itself recorded. The view's
+	// target can come from a receipt of an earlier dispatch that used the
+	// same dispatch number.
+	target        string
+	priorReceipts map[string]bool
+	ownReceipts   map[string]bool
 }
 
 func projectLifecycleAttempts(ctx context.Context, todos []*team.TodoItem, events []IndexedEvent, now time.Time) ([]lifecycleAttempt, error) {
@@ -311,7 +318,7 @@ func projectLifecycleAttempts(ctx context.Context, todos []*team.TodoItem, event
 		}
 		projected = append(projected, lifecycleAttempt{
 			view:            b.finish(byTask[b.view.TaskID], current[b.view.TaskID] == b, now),
-			lifecycleStatus: b.ownStatus, failureClass: b.ownFailureClass, closed: b.closed,
+			lifecycleStatus: b.ownStatus, failureClass: b.ownFailureClass, closed: b.closed, target: b.dispatchTarget(),
 			priorReceipts: b.priorReceipts, ownReceipts: b.ownReceipts,
 		})
 	}
@@ -347,9 +354,22 @@ func (b *attemptBuilder) recordOwnLifecycle(payload lifecyclePayload) {
 	}
 	b.started = true
 	b.ownStatus = payload.Status
+	if !payload.ExecutionTarget.IsZero() {
+		b.ownTarget = payload.ExecutionTarget.String()
+	}
 	if payload.FailureEvent != nil && payload.FailureEvent.FailureClass != "" {
 		b.ownFailureClass = string(payload.FailureEvent.FailureClass)
 	}
+}
+
+// dispatchTarget is the execution target the attempt's own events recorded:
+// the fallback target it was dispatched to, otherwise the target its task
+// events carried while it was open.
+func (b *attemptBuilder) dispatchTarget() string {
+	if b.fallbackTo != nil {
+		return b.fallbackTo.String()
+	}
+	return b.ownTarget
 }
 
 // noteReceipt files a receipt seen in the attempt's events. The event that

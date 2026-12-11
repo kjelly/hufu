@@ -353,6 +353,10 @@ event 中最先出現它的那次 dispatch；dispatch 開始時就已存在的 r
 資訊時，receipt 屬於最後一個相符的 attempt。所以同一個 dispatch 編號重複使用時（失敗後重新
 dispatch、resume reset 後重新 dispatch），另一次 dispatch 仍是無 receipt 的 attempt。
 
+無 receipt 的 attempt 只回報它自己那次 dispatch 的 event 記錄的 execution target（fallback 的目標，
+否則為 task event 當時的 `execution_target`），不會沿用同號的較早 dispatch 的 receipt；`winning`
+只會標在有 receipt 的 attempt 上。
+
 ### 6.2 `inspect task`
 
 顯示該 run/branch/task 的：
