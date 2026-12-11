@@ -25,7 +25,7 @@ const (
 // lifecycle events with the worker hub's projection, so both agree on what an
 // attempt is. It is run scoped: a derived branch still reports the attempts of
 // a run it inherited, which the worker hub hides behind the fork boundary.
-func runLifecycleAttempts(ctx context.Context, tasks []*team.TodoItem, events []IndexedEvent, runID string) ([]WorkerAttemptView, error) {
+func runLifecycleAttempts(ctx context.Context, tasks []*team.TodoItem, events []IndexedEvent, runID string) ([]lifecycleAttempt, error) {
 	if ctx == nil {
 		// Status callers may run without a command context.
 		ctx = context.Background()
@@ -41,42 +41,44 @@ func runLifecycleAttempts(ctx context.Context, tasks []*team.TodoItem, events []
 		return nil, err
 	}
 	attempts = slices.DeleteFunc(attempts, func(attempt lifecycleAttempt) bool { return attempt.view.InvocationRunID != runID })
-	views := make([]WorkerAttemptView, 0, len(attempts))
+	out := make([]lifecycleAttempt, 0, len(attempts))
 	for index, attempt := range attempts {
-		view := attempt.view
+		ended := attempt.closed || isTerminalWorkerStatus(attempt.lifecycleStatus)
 		// A request_agent child run over the runtime transport starts twice
 		// with one dispatch identity: when it is delegated and when its
 		// executor admits it. The worker hub keeps both rows because a receipt
 		// cannot be credited to either; the second start of a dispatch that
 		// was still open is the same attempt here, as it is in the receipts.
-		if index+1 < len(attempts) && !isTerminalWorkerStatus(attempt.lifecycleStatus) {
+		// A start after the dispatch ended or the task was reset is a new one.
+		if index+1 < len(attempts) && !ended {
 			next := attempts[index+1].view
-			if next.TaskID == view.TaskID && next.Attempt == view.Attempt && next.OccurrenceAttempt == view.OccurrenceAttempt {
+			if next.TaskID == attempt.view.TaskID && next.Attempt == attempt.view.Attempt && next.OccurrenceAttempt == attempt.view.OccurrenceAttempt {
 				continue
 			}
 		}
 		// The worker hub labels the latest attempt with the task's current
-		// status and lets a later occurrence that never dispatched (a retry
-		// reset, then a skip) end it. Here the attempt keeps the outcome the
-		// lifecycle of its own occurrence recorded.
-		if isTerminalWorkerStatus(attempt.lifecycleStatus) || attempt.superseded {
-			view.TaskStatus, view.FailureClass = string(attempt.lifecycleStatus), attempt.failureClass
+		// status, which a reset moves back to pending and a later occurrence
+		// can end without dispatching. Here an attempt that ended keeps the
+		// outcome its own dispatch recorded.
+		if ended {
+			attempt.view.TaskStatus, attempt.view.FailureClass = string(attempt.lifecycleStatus), attempt.failureClass
 		}
-		views = append(views, view)
+		out = append(out, attempt)
 	}
-	return views, nil
+	return out, nil
 }
 
 // receiptlessAttempts returns the lifecycle attempts of item in the run that
 // no persisted execution receipt covers, in dispatch order. A receipt covers
-// one attempt: when a dispatch number is reused after an attempt ended, the
-// receipt belongs to the latest attempt it matches and the earlier one stays
-// receiptless.
-func receiptlessAttempts(item *team.TodoItem, runID string, views []WorkerAttemptView) []WorkerAttemptView {
-	var own []WorkerAttemptView
-	for _, view := range views {
-		if view.TaskID == item.ID && view.InvocationRunID == runID {
-			own = append(own, view)
+// one attempt with its dispatch number: the one whose events first carried
+// it, otherwise the latest one that did not start with the receipt already
+// recorded. So a dispatch number reused after a reset or a failure leaves the
+// other dispatch receiptless.
+func receiptlessAttempts(item *team.TodoItem, runID string, attempts []lifecycleAttempt) []WorkerAttemptView {
+	var own []lifecycleAttempt
+	for _, attempt := range attempts {
+		if attempt.view.TaskID == item.ID && attempt.view.InvocationRunID == runID {
+			own = append(own, attempt)
 		}
 	}
 	covered := make([]bool, len(own))
@@ -84,18 +86,27 @@ func receiptlessAttempts(item *team.TodoItem, runID string, views []WorkerAttemp
 		if receipt.RunID != runID || receipt.TaskID != item.ID {
 			continue
 		}
-		for index := len(own) - 1; index >= 0; index-- {
-			if !covered[index] && receipt.Attempt == own[index].Attempt &&
-				(receipt.OccurrenceAttempt == 0 || receipt.OccurrenceAttempt == own[index].OccurrenceAttempt) {
-				covered[index] = true
-				break
+		key := attemptReceiptKey(receipt.RunID, receipt.TaskID, receipt.Attempt, receipt.ModelExecutionID)
+		matches := func(attempt lifecycleAttempt) bool {
+			return receipt.Attempt == attempt.view.Attempt &&
+				(receipt.OccurrenceAttempt == 0 || receipt.OccurrenceAttempt == attempt.view.OccurrenceAttempt)
+		}
+		// One dispatch can record several receipts (judge candidates), so
+		// the attempt that recorded this one may already be covered.
+		owner := slices.IndexFunc(own, func(attempt lifecycleAttempt) bool { return attempt.ownReceipts[key] && matches(attempt) })
+		for index := len(own) - 1; owner < 0 && index >= 0; index-- {
+			if !covered[index] && !own[index].priorReceipts[key] && matches(own[index]) {
+				owner = index
 			}
+		}
+		if owner >= 0 {
+			covered[owner] = true
 		}
 	}
 	var out []WorkerAttemptView
-	for index, view := range own {
+	for index, attempt := range own {
 		if !covered[index] {
-			out = append(out, view)
+			out = append(out, attempt.view)
 		}
 	}
 	return out
@@ -105,7 +116,7 @@ func receiptlessAttempts(item *team.TodoItem, runID string, views []WorkerAttemp
 // every lifecycle attempt without one. A receipt fails on a non-zero exit
 // code; an attempt without a receipt fails when its lifecycle ended in error
 // or blocked.
-func summarizeAttempts(tasks []*team.TodoItem, runID string, views []WorkerAttemptView) AttemptSummary {
+func summarizeAttempts(tasks []*team.TodoItem, runID string, attempts []lifecycleAttempt) AttemptSummary {
 	var summary AttemptSummary
 	for _, item := range tasks {
 		if item == nil {
@@ -120,7 +131,7 @@ func summarizeAttempts(tasks []*team.TodoItem, runID string, views []WorkerAttem
 				summary.Failed++
 			}
 		}
-		for _, view := range receiptlessAttempts(item, runID, views) {
+		for _, view := range receiptlessAttempts(item, runID, attempts) {
 			summary.Total++
 			summary.WithoutReceipt++
 			if isFailedWorkerStatus(team.TaskStatus(view.TaskStatus)) {
@@ -134,8 +145,8 @@ func summarizeAttempts(tasks []*team.TodoItem, runID string, views []WorkerAttem
 // appendReceiptlessAttempts adds the task's attempts that have no receipt to
 // its receipt-backed ones. Receipt fields stay empty for them: the lifecycle
 // status and failure class are the evidence that exists.
-func appendReceiptlessAttempts(data *TaskData, item *team.TodoItem, query InspectQuery, views []WorkerAttemptView) {
-	for _, view := range receiptlessAttempts(item, query.RunID, views) {
+func appendReceiptlessAttempts(data *TaskData, item *team.TodoItem, query InspectQuery, attempts []lifecycleAttempt) {
+	for _, view := range receiptlessAttempts(item, query.RunID, attempts) {
 		if query.Attempt > 0 && view.Attempt != query.Attempt {
 			continue
 		}

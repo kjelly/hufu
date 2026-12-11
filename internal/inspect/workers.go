@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"sort"
 	"strconv"
 	"strings"
@@ -84,17 +85,24 @@ type attemptBuilder struct {
 	ordinal       int64
 	lastEventType string
 	lastStatus    team.TaskStatus
-	// own* come only from lifecycle events of the attempt's own occurrence.
-	// The hub fields above also absorb a later occurrence that never
-	// dispatched, such as a skip after a retry reset.
+	// The fields below serve the run and task projections. They come only
+	// from the attempt's own dispatch: closed is set once the task is reset or
+	// moves to a later occurrence, after which the hub fields above still
+	// absorb events (a skip after a retry reset) that these ignore.
 	ownStatus       team.TaskStatus
 	ownFailureClass string
-	superseded      bool
-	worldState      string
-	finished        time.Time
-	eventReceipt    *team.ExecutionReceipt
-	fallbackTo      *execution.ExecutionTarget
-	fallbackIndex   *int
+	started         bool
+	closed          bool
+	// priorReceipts are receipts the task already had when the attempt
+	// started; ownReceipts first appeared in its own events. Keys are
+	// attemptReceiptKey values.
+	priorReceipts map[string]bool
+	ownReceipts   map[string]bool
+	worldState    string
+	finished      time.Time
+	eventReceipt  *team.ExecutionReceipt
+	fallbackTo    *execution.ExecutionTarget
+	fallbackIndex *int
 }
 
 type pendingFallback struct {
@@ -109,7 +117,9 @@ type lifecyclePayload struct {
 	Attempt          int                    `json:"attempt"`
 	DispatchAttempt  *int                   `json:"dispatch_attempt"`
 	ExecutionReceipt *team.ExecutionReceipt `json:"execution_receipt"`
-	FailureEvent     *struct {
+	// ExecutionReceipts is the task's receipt list as of the event.
+	ExecutionReceipts []team.ExecutionReceipt `json:"execution_receipts"`
+	FailureEvent      *struct {
 		FailureClass team.TaskFailureClass `json:"failure_class"`
 	} `json:"failure_event"`
 }
@@ -164,16 +174,18 @@ func projectWorkerAttemptsContext(ctx context.Context, todos []*team.TodoItem, e
 	return views, nil
 }
 
-// lifecycleAttempt pairs an attempt's view with the last status and failure
-// class that lifecycle events of its own occurrence recorded. The view reports
-// the task's current status for the latest attempt, which a retry reset moves
-// back to pending and a later occurrence can end without dispatching.
-// superseded says such a later occurrence exists.
+// lifecycleAttempt pairs an attempt's view with what its own dispatch
+// recorded: the last status and failure class before the task was reset or
+// moved to a later occurrence (closed), and which receipts the task already
+// had when it started or gained while it ran. The view instead reports the
+// task's current status for the latest attempt.
 type lifecycleAttempt struct {
 	view            WorkerAttemptView
 	lifecycleStatus team.TaskStatus
 	failureClass    string
-	superseded      bool
+	closed          bool
+	priorReceipts   map[string]bool
+	ownReceipts     map[string]bool
 }
 
 func projectLifecycleAttempts(ctx context.Context, todos []*team.TodoItem, events []IndexedEvent, now time.Time) ([]lifecycleAttempt, error) {
@@ -217,7 +229,7 @@ func projectLifecycleAttempts(ctx context.Context, todos []*team.TodoItem, event
 			if _, ok := createdRun[event.TaskID]; !ok {
 				createdRun[event.TaskID] = event.RunID
 			}
-			current[event.TaskID].recordTaskCreated(event.Payload)
+			current[event.TaskID].recordTaskCreated()
 		case taskLifecycleEvents[event.Type]:
 			var payload lifecyclePayload
 			if json.Unmarshal(event.Payload, &payload) != nil {
@@ -243,6 +255,7 @@ func projectLifecycleAttempts(ctx context.Context, todos []*team.TodoItem, event
 					b.fallbackTo, b.fallbackIndex = fallback.to, fallback.index
 					delete(pending, event.TaskID)
 				}
+				b.inheritReceipts(current[event.TaskID])
 				b.view.FallbackCount = dispatchFallbacks[event.TaskID]
 				b.view.RetryCount = max(dispatchAttempt-1-b.view.FallbackCount, 0)
 				current[event.TaskID] = b
@@ -298,7 +311,8 @@ func projectLifecycleAttempts(ctx context.Context, todos []*team.TodoItem, event
 		}
 		projected = append(projected, lifecycleAttempt{
 			view:            b.finish(byTask[b.view.TaskID], current[b.view.TaskID] == b, now),
-			lifecycleStatus: b.ownStatus, failureClass: b.ownFailureClass, superseded: b.superseded,
+			lifecycleStatus: b.ownStatus, failureClass: b.ownFailureClass, closed: b.closed,
+			priorReceipts: b.priorReceipts, ownReceipts: b.ownReceipts,
 		})
 	}
 	sort.SliceStable(projected, func(i, j int) bool {
@@ -314,29 +328,67 @@ func projectLifecycleAttempts(ctx context.Context, todos []*team.TodoItem, event
 	return projected, nil
 }
 
-// recordOwnLifecycle keeps the status and failure class of a task event that
-// belongs to the attempt's occurrence, and marks the attempt superseded once
-// the task moves to a later occurrence.
+// recordOwnLifecycle keeps the status, failure class and receipts of a task
+// event that belongs to the attempt's dispatch. An event of a later occurrence
+// closes the attempt instead.
 func (b *attemptBuilder) recordOwnLifecycle(payload lifecyclePayload) {
 	if payload.Attempt > b.view.OccurrenceAttempt && b.view.OccurrenceAttempt > 0 {
-		b.superseded = true
+		b.closed = true
+	}
+	if b.closed {
 		return
 	}
-	if b.superseded {
-		return
+	receipts := payload.ExecutionReceipts
+	if payload.ExecutionReceipt != nil {
+		receipts = append(receipts[:len(receipts):len(receipts)], *payload.ExecutionReceipt)
 	}
+	for _, receipt := range receipts {
+		b.noteReceipt(receipt)
+	}
+	b.started = true
 	b.ownStatus = payload.Status
 	if payload.FailureEvent != nil && payload.FailureEvent.FailureClass != "" {
 		b.ownFailureClass = string(payload.FailureEvent.FailureClass)
 	}
 }
 
-// recordTaskCreated applies a task_created event, which a retry reset emits
-// for the next occurrence, to the attempt open for that task, if any.
-func (b *attemptBuilder) recordTaskCreated(raw json.RawMessage) {
-	var payload lifecyclePayload
-	if b != nil && json.Unmarshal(raw, &payload) == nil {
-		b.recordOwnLifecycle(payload)
+// noteReceipt files a receipt seen in the attempt's events. The event that
+// starts the attempt still carries the receipts of earlier dispatches, so
+// those are prior; a receipt that first appears later is the attempt's own.
+func (b *attemptBuilder) noteReceipt(receipt team.ExecutionReceipt) {
+	key := attemptReceiptKey(receipt.RunID, receipt.TaskID, receipt.Attempt, receipt.ModelExecutionID)
+	switch {
+	case b.closed || b.priorReceipts[key]:
+	case !b.started:
+		if b.priorReceipts == nil {
+			b.priorReceipts = make(map[string]bool)
+		}
+		b.priorReceipts[key] = true
+	default:
+		if b.ownReceipts == nil {
+			b.ownReceipts = make(map[string]bool)
+		}
+		b.ownReceipts[key] = true
+	}
+}
+
+// inheritReceipts marks every receipt the task's previous attempt knew as
+// prior to this one.
+func (b *attemptBuilder) inheritReceipts(previous *attemptBuilder) {
+	if previous == nil {
+		return
+	}
+	b.priorReceipts = make(map[string]bool, len(previous.priorReceipts)+len(previous.ownReceipts))
+	maps.Copy(b.priorReceipts, previous.priorReceipts)
+	maps.Copy(b.priorReceipts, previous.ownReceipts)
+}
+
+// recordTaskCreated applies a task_created event to the attempt open for that
+// task, if any. After a dispatch started, task_created is a reset (for retry
+// or for resume): the dispatch is over and the next start is a new attempt.
+func (b *attemptBuilder) recordTaskCreated() {
+	if b != nil {
+		b.closed = true
 	}
 }
 
@@ -366,6 +418,7 @@ func projectCollectionEvent(builder *attemptBuilder, event team.RunEvent) {
 		return
 	}
 	builder.eventReceipt = &receipt
+	builder.noteReceipt(receipt)
 }
 
 func (b *attemptBuilder) finish(todo *team.TodoItem, latest bool, now time.Time) WorkerAttemptView {

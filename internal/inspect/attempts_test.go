@@ -175,13 +175,13 @@ func TestSummarizeAttemptsCountsReceiptsAndReceiptlessLifecycleAttempts(t *testi
 	receipt := func(run string, attempt, occurrence int, code *int) team.ExecutionReceipt {
 		return team.ExecutionReceipt{RunID: run, TaskID: "1", Attempt: attempt, OccurrenceAttempt: occurrence, ExitCode: code}
 	}
-	view := func(run string, attempt, occurrence int, status team.TaskStatus) WorkerAttemptView {
-		return WorkerAttemptView{InvocationRunID: run, TaskID: "1", Attempt: attempt, OccurrenceAttempt: occurrence, TaskStatus: string(status)}
+	view := func(run string, attempt, occurrence int, status team.TaskStatus) lifecycleAttempt {
+		return lifecycleAttempt{view: WorkerAttemptView{InvocationRunID: run, TaskID: "1", Attempt: attempt, OccurrenceAttempt: occurrence, TaskStatus: string(status)}}
 	}
 	tests := []struct {
 		name     string
 		receipts []team.ExecutionReceipt
-		views    []WorkerAttemptView
+		views    []lifecycleAttempt
 		want     AttemptSummary
 	}{
 		{name: "no evidence"},
@@ -193,48 +193,48 @@ func TestSummarizeAttemptsCountsReceiptsAndReceiptlessLifecycleAttempts(t *testi
 		{
 			name:     "a receipt and its lifecycle attempt are one attempt",
 			receipts: []team.ExecutionReceipt{receipt(runID, 1, 1, exit(1))},
-			views:    []WorkerAttemptView{view(runID, 1, 1, team.TaskError)},
+			views:    []lifecycleAttempt{view(runID, 1, 1, team.TaskError)},
 			want:     AttemptSummary{Total: 1, Failed: 1},
 		},
 		{
 			name:     "a receiptless retry adds to a receipt-backed attempt",
 			receipts: []team.ExecutionReceipt{receipt(runID, 1, 1, exit(0))},
-			views:    []WorkerAttemptView{view(runID, 1, 1, team.TaskInProgress), view(runID, 2, 1, team.TaskBlocked)},
+			views:    []lifecycleAttempt{view(runID, 1, 1, team.TaskInProgress), view(runID, 2, 1, team.TaskBlocked)},
 			want:     AttemptSummary{Total: 2, Failed: 1, WithoutReceipt: 1},
 		},
 		{
 			name:  "a running attempt is counted but not failed",
-			views: []WorkerAttemptView{view(runID, 1, 1, team.TaskInProgress)},
+			views: []lifecycleAttempt{view(runID, 1, 1, team.TaskInProgress)},
 			want:  AttemptSummary{Total: 1, WithoutReceipt: 1},
 		},
 		{
 			name:     "a later occurrence is not covered by an earlier occurrence's receipt",
 			receipts: []team.ExecutionReceipt{receipt(runID, 1, 1, exit(0))},
-			views:    []WorkerAttemptView{view(runID, 1, 1, team.TaskDone), view(runID, 1, 2, team.TaskError)},
+			views:    []lifecycleAttempt{view(runID, 1, 1, team.TaskDone), view(runID, 1, 2, team.TaskError)},
 			want:     AttemptSummary{Total: 2, Failed: 1, WithoutReceipt: 1},
 		},
 		{
 			name:     "a receipt covers only the latest attempt that reused its dispatch number",
 			receipts: []team.ExecutionReceipt{receipt(runID, 1, 1, exit(0))},
-			views:    []WorkerAttemptView{view(runID, 1, 1, team.TaskError), view(runID, 1, 1, team.TaskDone)},
+			views:    []lifecycleAttempt{view(runID, 1, 1, team.TaskError), view(runID, 1, 1, team.TaskDone)},
 			want:     AttemptSummary{Total: 2, Failed: 1, WithoutReceipt: 1},
 		},
 		{
 			name:     "two receipts cover two attempts with the same dispatch number",
 			receipts: []team.ExecutionReceipt{receipt(runID, 1, 1, exit(1)), receipt(runID, 1, 1, exit(0))},
-			views:    []WorkerAttemptView{view(runID, 1, 1, team.TaskError), view(runID, 1, 1, team.TaskDone)},
+			views:    []lifecycleAttempt{view(runID, 1, 1, team.TaskError), view(runID, 1, 1, team.TaskDone)},
 			want:     AttemptSummary{Total: 2, Failed: 1},
 		},
 		{
 			name:     "a receipt without an occurrence covers one attempt, not every occurrence",
 			receipts: []team.ExecutionReceipt{receipt(runID, 1, 0, exit(0))},
-			views:    []WorkerAttemptView{view(runID, 1, 1, team.TaskError), view(runID, 1, 2, team.TaskDone)},
+			views:    []lifecycleAttempt{view(runID, 1, 1, team.TaskError), view(runID, 1, 2, team.TaskDone)},
 			want:     AttemptSummary{Total: 2, Failed: 1, WithoutReceipt: 1},
 		},
 		{
 			name:     "other runs are excluded",
 			receipts: []team.ExecutionReceipt{receipt("run-0", 1, 1, exit(1))},
-			views:    []WorkerAttemptView{view("run-0", 2, 1, team.TaskError)},
+			views:    []lifecycleAttempt{view("run-0", 2, 1, team.TaskError)},
 		},
 	}
 	for _, tt := range tests {
@@ -261,6 +261,8 @@ func TestRunLifecycleAttemptsKeepOneOutcomePerDispatch(t *testing.T) {
 	start := func(dispatch, occurrence int) team.RunEvent {
 		return lifecycle("task_started", team.TaskInProgress, occurrence, map[string]any{"dispatch_attempt": dispatch})
 	}
+	workerReceipt := team.ExecutionReceipt{RunID: runID, TaskID: "1", Attempt: 1, OccurrenceAttempt: 1, ModelExecutionID: "mx-1", ExitCode: new(0)}
+	secondReceipt := team.ExecutionReceipt{RunID: runID, TaskID: "1", Attempt: 1, OccurrenceAttempt: 1, ModelExecutionID: "mx-2", ExitCode: new(0)}
 	failed := lifecycle("task_failed", team.TaskError, 1, map[string]any{"failure_event": map[string]any{"failure_class": "execution"}})
 	tests := []struct {
 		name         string
@@ -269,8 +271,11 @@ func TestRunLifecycleAttemptsKeepOneOutcomePerDispatch(t *testing.T) {
 		todoStatus   team.TaskStatus
 		wantStatuses []string
 		wantClasses  []string // checked when set
-		wantSummary  AttemptSummary
-		wantHub      int
+		// wantReceiptless lists the statuses inspect task shows as
+		// receipt "unavailable"; checked when set.
+		wantReceiptless []string
+		wantSummary     AttemptSummary
+		wantHub         int
 	}{
 		{
 			// A retry reset emits task_created and moves the task to pending.
@@ -346,6 +351,61 @@ func TestRunLifecycleAttemptsKeepOneOutcomePerDispatch(t *testing.T) {
 			wantHub:      2,
 		},
 		{
+			// An isolated worker's dispatch recorded a receipt, the task was
+			// reset for resume in the same occurrence, and the new dispatch,
+			// whose events still carry the old receipt, is running.
+			name: "a redispatch after a resume reset is a new attempt the earlier receipt does not cover",
+			events: []team.RunEvent{
+				start(1, 1),
+				lifecycle("task_paused", team.TaskPaused, 1, map[string]any{"execution_receipts": []team.ExecutionReceipt{workerReceipt}}),
+				lifecycle("task_created", team.TaskPending, 1, map[string]any{"reset_for_resume": true, "execution_receipts": []team.ExecutionReceipt{workerReceipt}}),
+				lifecycle("task_started", team.TaskInProgress, 1, map[string]any{"dispatch_attempt": 1, "execution_receipt": workerReceipt, "execution_receipts": []team.ExecutionReceipt{workerReceipt}}),
+			},
+			receipts:        []team.ExecutionReceipt{workerReceipt},
+			todoStatus:      team.TaskInProgress,
+			wantStatuses:    []string{"paused", "in_progress"},
+			wantReceiptless: []string{"in_progress"},
+			wantSummary:     AttemptSummary{Total: 2, WithoutReceipt: 1},
+			wantHub:         2,
+		},
+		{
+			name: "the redispatch's own receipt covers it and the earlier receipt keeps the first dispatch",
+			events: []team.RunEvent{
+				start(1, 1),
+				lifecycle("task_paused", team.TaskPaused, 1, map[string]any{"execution_receipts": []team.ExecutionReceipt{workerReceipt}}),
+				lifecycle("task_created", team.TaskPending, 1, map[string]any{"reset_for_resume": true}),
+				lifecycle("task_started", team.TaskInProgress, 1, map[string]any{"dispatch_attempt": 1, "execution_receipts": []team.ExecutionReceipt{workerReceipt}}),
+				lifecycle("task_completed", team.TaskDone, 1, map[string]any{"execution_receipts": []team.ExecutionReceipt{workerReceipt, secondReceipt}}),
+			},
+			receipts:     []team.ExecutionReceipt{workerReceipt, secondReceipt},
+			todoStatus:   team.TaskDone,
+			wantStatuses: []string{"paused", "done"},
+			wantSummary:  AttemptSummary{Total: 2},
+			wantHub:      2,
+		},
+		{
+			name:            "a failed dispatch stays failed after a resume reset in the same occurrence",
+			events:          []team.RunEvent{start(1, 1), failed, lifecycle("task_created", team.TaskPending, 1, map[string]any{"reset_for_resume": true})},
+			todoStatus:      team.TaskPending,
+			wantStatuses:    []string{"error"},
+			wantReceiptless: []string{"error"},
+			wantSummary:     AttemptSummary{Total: 1, Failed: 1, WithoutReceipt: 1},
+			wantHub:         1,
+		},
+		{
+			name: "two receipts recorded by one dispatch do not cover an earlier failed one",
+			events: []team.RunEvent{
+				start(1, 1), failed, start(1, 1),
+				lifecycle("task_completed", team.TaskDone, 1, map[string]any{"execution_receipts": []team.ExecutionReceipt{workerReceipt, secondReceipt}}),
+			},
+			receipts:        []team.ExecutionReceipt{workerReceipt, secondReceipt},
+			todoStatus:      team.TaskDone,
+			wantStatuses:    []string{"error", "done"},
+			wantReceiptless: []string{"error"},
+			wantSummary:     AttemptSummary{Total: 3, Failed: 1, WithoutReceipt: 1},
+			wantHub:         2,
+		},
+		{
 			name:         "a receipt for a child started twice covers its one attempt",
 			events:       []team.RunEvent{start(1, 1), start(1, 1), lifecycle("task_completed", team.TaskDone, 1, nil)},
 			receipts:     []team.ExecutionReceipt{{RunID: runID, TaskID: "1", Attempt: 1, OccurrenceAttempt: 1, ExitCode: new(0)}},
@@ -368,8 +428,17 @@ func TestRunLifecycleAttemptsKeepOneOutcomePerDispatch(t *testing.T) {
 				t.Fatal(err)
 			}
 			statuses, classes := make([]string, len(views)), make([]string, len(views))
-			for i, view := range views {
-				statuses[i], classes[i] = view.TaskStatus, view.FailureClass
+			for i, attempt := range views {
+				statuses[i], classes[i] = attempt.view.TaskStatus, attempt.view.FailureClass
+			}
+			if tt.wantReceiptless != nil {
+				var receiptless []string
+				for _, view := range receiptlessAttempts(tasks[0], runID, views) {
+					receiptless = append(receiptless, view.TaskStatus)
+				}
+				if !reflect.DeepEqual(receiptless, tt.wantReceiptless) {
+					t.Fatalf("receiptless statuses = %v, want %v", receiptless, tt.wantReceiptless)
+				}
 			}
 			if !reflect.DeepEqual(statuses, tt.wantStatuses) {
 				t.Fatalf("statuses = %v, want %v", statuses, tt.wantStatuses)
