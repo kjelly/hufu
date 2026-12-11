@@ -217,10 +217,7 @@ func projectLifecycleAttempts(ctx context.Context, todos []*team.TodoItem, event
 			if _, ok := createdRun[event.TaskID]; !ok {
 				createdRun[event.TaskID] = event.RunID
 			}
-			var payload lifecyclePayload
-			if b := current[event.TaskID]; b != nil && json.Unmarshal(event.Payload, &payload) == nil {
-				b.recordOwnLifecycle(payload)
-			}
+			current[event.TaskID].recordTaskCreated(event.Payload)
 		case taskLifecycleEvents[event.Type]:
 			var payload lifecyclePayload
 			if json.Unmarshal(event.Payload, &payload) != nil {
@@ -331,6 +328,15 @@ func (b *attemptBuilder) recordOwnLifecycle(payload lifecyclePayload) {
 	b.ownStatus = payload.Status
 	if payload.FailureEvent != nil && payload.FailureEvent.FailureClass != "" {
 		b.ownFailureClass = string(payload.FailureEvent.FailureClass)
+	}
+}
+
+// recordTaskCreated applies a task_created event, which a retry reset emits
+// for the next occurrence, to the attempt open for that task, if any.
+func (b *attemptBuilder) recordTaskCreated(raw json.RawMessage) {
+	var payload lifecyclePayload
+	if b != nil && json.Unmarshal(raw, &payload) == nil {
+		b.recordOwnLifecycle(payload)
 	}
 }
 
