@@ -268,8 +268,9 @@ func TestFetchPullRequestEvidence(t *testing.T) {
 			}
 			changes := assertFrozenChangesArtifact(t, workspace, got)
 			if changes.BaseSHA != scope.BaseSHA || changes.HeadSHA != scope.HeadSHA ||
-				len(changes.Files) != 1 || changes.Files[0].Path != "a.go" {
-				t.Fatalf("frozen changes included incomplete patches or lost snapshot identity: %+v", changes)
+				len(changes.Files) != 2 || changes.Files[0].Path != "a.go" || changes.Files[0].PatchGap != "" ||
+				changes.Files[1] != (changedFile{Path: "truncated.go", Status: "modified", PatchGap: gapGitHubPatch}) {
+				t.Fatalf("frozen changes included incomplete patches, lost a gap reason or lost snapshot identity: %+v", changes)
 			}
 			ref := got.Artifacts[0]
 			data, err := os.ReadFile(filepath.Join(workspace, ref.Path))

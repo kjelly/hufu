@@ -134,6 +134,8 @@ type changedFile struct {
 	Additions    int    `json:"additions"`
 	Deletions    int    `json:"deletions"`
 	Patch        string `json:"patch,omitempty"`
+	// PatchGap is the evidence gap kind that left a frozen file without a patch.
+	PatchGap string `json:"patch_gap,omitempty"`
 }
 
 type evidenceGap struct {
@@ -480,13 +482,17 @@ func renderDiff(scope *prScope, pages [][]changedFile, budget int, redact func(s
 		redacted := entry.file
 		redacted.Patch = redact(redacted.Patch)
 		patchCost := len(redacted.Patch) + 1 - len(missingPatch)
+		var patchGap string
 		switch {
 		case !completePatch(entry.file):
 			githubGaps++
+			patchGap = gapGitHubPatch
 		case redacted.Patch != entry.file.Patch && !completePatch(redacted):
 			redactionGaps++
+			patchGap = gapPatchRedaction
 		case patchCost > remaining:
 			budgetGaps++
+			patchGap = gapPatchBudget
 		default:
 			if redacted.Patch != entry.file.Patch {
 				redactedPatches++
@@ -501,16 +507,21 @@ func renderDiff(scope *prScope, pages [][]changedFile, budget int, redact func(s
 			continue
 		}
 		files = append(files, reviewFile{entry.path, entry.header, missingPatch})
+		// The frozen change keeps why this file has no patch for line checks.
+		changes = append(changes, changedFile{
+			Path: entry.path, PreviousPath: redact(entry.file.PreviousPath),
+			Status: redact(entry.file.Status), PatchGap: patchGap,
+		})
 		scope.UnavailableFiles = append(scope.UnavailableFiles, entry.path)
 	}
 	if githubGaps > 0 {
-		addEvidenceGap(scope, "github_patch_gaps", fmt.Sprintf("GitHub omitted or truncated %d file patches. The affected paths are listed in unavailable_files.", githubGaps), githubGaps)
+		addEvidenceGap(scope, gapGitHubPatch, fmt.Sprintf("GitHub omitted or truncated %d file patches. The affected paths are listed in unavailable_files.", githubGaps), githubGaps)
 	}
 	if budgetGaps > 0 {
-		addEvidenceGap(scope, "patch_budget", fmt.Sprintf("%d complete file patches exceeded the review evidence budget. The affected paths are listed in unavailable_files.", budgetGaps), budgetGaps)
+		addEvidenceGap(scope, gapPatchBudget, fmt.Sprintf("%d complete file patches exceeded the review evidence budget. The affected paths are listed in unavailable_files.", budgetGaps), budgetGaps)
 	}
 	if redactionGaps > 0 || redactedPatches > 0 {
-		addEvidenceGap(scope, "patch_redaction", fmt.Sprintf("Recognizable credentials were masked in %d patches. Redaction invalidated the line ranges of %d patches, which are listed in unavailable_files.", redactedPatches, redactionGaps), redactedPatches, redactionGaps)
+		addEvidenceGap(scope, gapPatchRedaction, fmt.Sprintf("Recognizable credentials were masked in %d patches. Redaction invalidated the line ranges of %d patches, which are listed in unavailable_files.", redactedPatches, redactionGaps), redactedPatches, redactionGaps)
 	}
 	return files, changes, nil
 }
@@ -759,8 +770,11 @@ func runGitHubInput(ctx context.Context, workspace string, args []string, stdin 
 	if logRequest {
 		cmd.Stdout = &logs
 	}
+	var diagnostics statusOutput
+	cmd.Stderr = &diagnostics
 	if err := processutil.RunContextCommand(cmd, 500*time.Millisecond); err != nil {
-		return nil, fmt.Errorf("GitHub CLI request failed; verify gh installation, GitHub authentication and PR access: %w", err)
+		err = fmt.Errorf("GitHub CLI request failed; verify gh installation, GitHub authentication and PR access: %w", err)
+		return nil, githubRequestError(err, diagnostics.httpStatus())
 	}
 	if logRequest {
 		return logs.excerpt(), nil

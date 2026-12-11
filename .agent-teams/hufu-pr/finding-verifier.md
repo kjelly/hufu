@@ -33,7 +33,10 @@ Use these exact dispositions:
 Explain the decisive guard, behavior, or missing context in `reason`, with the
 relevant source path and line when available. Do not invent source or test
 results. Use `inconclusive` for a source or change gap, including a missing
-link between the frozen change and the observed problem. Each `actionable`
+link between the frozen change and the observed problem. Name the gap that
+the artifact reports in `reason`: a missing patch (`gap_kind` of
+`github_patch_gaps`, `patch_budget`, or `patch_redaction`) differs from an
+available patch that does not match the anchor (`no_matching_changed_line`). Each `actionable`
 decision also includes `title` (the verified claim), `trigger` (the concrete
 failing condition), and `impact` (the observable consequence). Use concise,
 specific wording so independently discovered instances of the same verified

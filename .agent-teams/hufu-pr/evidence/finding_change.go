@@ -64,13 +64,39 @@ type findingChange struct {
 	Line   int    `json:"line,omitempty"`
 	Patch  string `json:"patch,omitempty"`
 	Gap    string `json:"gap,omitempty"`
+	// GapKind tells a missing patch apart from a patch that does not match.
+	GapKind string `json:"gap_kind,omitempty"`
+}
+
+const (
+	gapGitHubPatch    = "github_patch_gaps"
+	gapPatchBudget    = "patch_budget"
+	gapPatchRedaction = "patch_redaction"
+	gapPatchMissing   = "patch_unavailable"
+	gapAnchorSource   = "anchor_source"
+	gapNoAnchorPatch  = "no_patch_for_anchor"
+	gapNoMatchingLine = "no_matching_changed_line"
+)
+
+func missingPatchGap(kind string) string {
+	switch kind {
+	case gapGitHubPatch:
+		return "GitHub omitted or truncated this file's patch, so the anchor could not be checked against the frozen change."
+	case gapPatchBudget:
+		return "This file's complete patch exceeded the review evidence budget, so the anchor could not be checked against the frozen change."
+	case gapPatchRedaction:
+		return "This file's patch was withheld because masking a recognizable credential invalidated its line ranges, so the anchor could not be checked against the frozen change."
+	default:
+		return "The frozen change has no usable patch for this file, so the anchor could not be checked against it."
+	}
 }
 
 func relevantChange(files []changedFile, anchor sourceExcerpt) findingChange {
 	if anchor.Gap != "" {
-		return findingChange{Gap: "The anchor source could not be checked against the frozen change."}
+		return findingChange{GapKind: gapAnchorSource, Gap: "The anchor source could not be checked against the frozen change."}
 	}
 	old := anchor.Location.Side == "old"
+	missing, compared := "", false
 	for _, file := range files {
 		// GitHub reports a renamed file under its new name with a previous path.
 		path := file.Path
@@ -80,11 +106,29 @@ func relevantChange(files []changedFile, anchor sourceExcerpt) findingChange {
 		if path != anchor.Location.Path || (old && file.Status == "added") || (!old && file.Status == "removed") {
 			continue
 		}
+		if file.Patch == "" {
+			if missing == "" {
+				missing = file.PatchGap
+				if missing == "" {
+					missing = gapPatchMissing
+				}
+			}
+			continue
+		}
+		compared = true
 		if patch, line := matchingChange(file.Patch, anchor, old); patch != "" {
 			return findingChange{Status: file.Status, Line: line, Patch: patch}
 		}
 	}
-	return findingChange{Gap: "No changed line in the frozen patch matches the anchor source and side."}
+	switch {
+	case missing != "":
+		return findingChange{GapKind: missing, Gap: missingPatchGap(missing)}
+	case compared:
+		return findingChange{GapKind: gapNoMatchingLine,
+			Gap: "The frozen patch for this file is available, but no changed line in it matches the anchor source and side."}
+	default:
+		return findingChange{GapKind: gapNoAnchorPatch, Gap: "The frozen change records no patch for the anchor path and side."}
+	}
 }
 
 var changeHunkHeader = regexp.MustCompile(`^@@ -([0-9]+)(?:,[0-9]+)? \+([0-9]+)(?:,[0-9]+)? @@`)
