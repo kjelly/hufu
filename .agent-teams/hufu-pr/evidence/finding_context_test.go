@@ -123,8 +123,7 @@ func TestFindingReportFitsRuntimeOutput(t *testing.T) {
 		!strings.Contains(report, "Findings omitted from the published body") || utf8.RuneCountInString(report) > maxBodyChars {
 		t.Fatalf("whole findings within the publication bound: %v", err)
 	}
-	if !strings.Contains(report, "`[1]`:2147483647 (old)") ||
-		!strings.Contains(report, "[1] 00"+strings.Repeat("<", 1022)) {
+	if !strings.Contains(report, "` 00"+strings.Repeat("%3C", 1022)+" `:2147483647 (old)") {
 		t.Fatal("report lost an exact path or its anchor")
 	}
 	data, err := json.MarshalIndent(map[string]any{"review_completion": map[string]any{"passed": true, "report": report}}, "", "  ")

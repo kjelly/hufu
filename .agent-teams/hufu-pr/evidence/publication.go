@@ -198,8 +198,11 @@ func publishReviewAction(ctx context.Context, pr target, enabled bool, workspace
 		if err != nil {
 			return result{}, err
 		}
-		// The section takes whatever room the report leaves in the body.
+		// Keep the patch inventory in its own fixed publication allowance.
 		room := maxBodyChars - utf8.RuneCountInString(reviewMarker(pr.Number)+"\n\n") - utf8.RuneCountInString(body)
+		if room > maxMissingPatchChars {
+			room = maxMissingPatchChars
+		}
 		body += missingPatchSection(scope.UnavailableFiles, room)
 		published, err = publishReview(ctx, scope, body, workspace, run)
 		if err != nil {
@@ -216,38 +219,27 @@ func missingPatchSection(files []string, budget int) string {
 	if len(files) == 0 {
 		return ""
 	}
-	lines := make([]string, len(files))
+	const heading = "\n\n## Missing or incomplete patches\n\n"
+	omission := func(count int) string {
+		return fmt.Sprintf("\nPaths omitted from this list: %d (size budget reached).\n", count)
+	}
+	remaining := budget - len(heading) - len(omission(len(files)))
+	if remaining < 0 {
+		return ""
+	}
+	var section strings.Builder
+	section.WriteString(heading)
 	for i, path := range files {
-		lines[i] = escapePath(utils.RedactSecrets(path))
-	}
-	section := func(kept int) string {
-		text := "\n\n## Missing or incomplete patches\n\n"
-		if kept > 0 {
-			text += literalRaw(strings.Join(lines[:kept], "\n"))
-		}
-		if omitted := len(files) - kept; omitted > 0 {
-			text += fmt.Sprintf("\nPaths omitted from this list: %d (size budget reached).\n", omitted)
-		}
-		return text
-	}
-	// A list can never be shorter than its raw lines, so paths past that
-	// length are not worth rendering (the fence logic is the costly part).
-	most, raw := 0, 0
-	for _, line := range lines {
-		if raw += utf8.RuneCountInString(line) + 1; raw > budget {
+		line := "    " + escapePath(utils.RedactSecrets(path)) + "\n"
+		cost := utf8.RuneCountInString(line)
+		if cost > remaining {
+			section.WriteString(omission(len(files) - i))
 			break
 		}
-		most++
+		section.WriteString(line)
+		remaining -= cost
 	}
-	// The rendered length is not monotonic in the number of paths (a longer
-	// list can switch to a cheaper indented block, and the complete list needs
-	// no notice), so the longest list that fits is searched from the top.
-	for kept := most; kept >= 0; kept-- {
-		if text := section(kept); utf8.RuneCountInString(text) <= budget {
-			return text
-		}
-	}
-	return ""
+	return section.String()
 }
 
 func verifyPublicationAction(ctx context.Context, pr target, enabled bool, read publicationSourceReader) (result, error) {
