@@ -68,18 +68,33 @@ func runLifecycleAttempts(ctx context.Context, tasks []*team.TodoItem, events []
 }
 
 // receiptlessAttempts returns the lifecycle attempts of item in the run that
-// no persisted execution receipt covers, in dispatch order.
+// no persisted execution receipt covers, in dispatch order. A receipt covers
+// one attempt: when a dispatch number is reused after an attempt ended, the
+// receipt belongs to the latest attempt it matches and the earlier one stays
+// receiptless.
 func receiptlessAttempts(item *team.TodoItem, runID string, views []WorkerAttemptView) []WorkerAttemptView {
-	var out []WorkerAttemptView
+	var own []WorkerAttemptView
 	for _, view := range views {
-		if view.TaskID != item.ID || view.InvocationRunID != runID {
+		if view.TaskID == item.ID && view.InvocationRunID == runID {
+			own = append(own, view)
+		}
+	}
+	covered := make([]bool, len(own))
+	for _, receipt := range item.ExecutionReceipts {
+		if receipt.RunID != runID || receipt.TaskID != item.ID {
 			continue
 		}
-		covered := slices.ContainsFunc(item.ExecutionReceipts, func(receipt team.ExecutionReceipt) bool {
-			return receipt.RunID == runID && receipt.TaskID == item.ID && receipt.Attempt == view.Attempt &&
-				(receipt.OccurrenceAttempt == 0 || receipt.OccurrenceAttempt == view.OccurrenceAttempt)
-		})
-		if !covered {
+		for index := len(own) - 1; index >= 0; index-- {
+			if !covered[index] && receipt.Attempt == own[index].Attempt &&
+				(receipt.OccurrenceAttempt == 0 || receipt.OccurrenceAttempt == own[index].OccurrenceAttempt) {
+				covered[index] = true
+				break
+			}
+		}
+	}
+	var out []WorkerAttemptView
+	for index, view := range own {
+		if !covered[index] {
 			out = append(out, view)
 		}
 	}

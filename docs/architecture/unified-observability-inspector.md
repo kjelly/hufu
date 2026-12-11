@@ -344,6 +344,8 @@ retry reset 回 `pending`，或下一個 occurrence 沒有 dispatch 就被 skip�
 的最新一列則顯示 task 目前的狀態。經 runtime transport 執行的 `request_agent` child 會以同一個 dispatch identity
 記錄兩個 `task_started`（委派時與 executor 接手時）；`inspect run`／`inspect task` 把仍未結束的
 dispatch 的重複 start 視為同一個 attempt，與 receipt 的計數一致，`status --workers` 則保留兩列。
+一個 receipt 只對應一個 attempt：某次 dispatch 結束後同一個 dispatch 編號又被使用時，receipt 屬於
+最後一個相符的 attempt，較早的那次仍是無 receipt 的 attempt。
 
 ### 6.2 `inspect task`
 
