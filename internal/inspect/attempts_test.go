@@ -265,6 +265,9 @@ func TestRunLifecycleAttemptsKeepOneOutcomePerDispatch(t *testing.T) {
 		return lifecycle("task_started", team.TaskInProgress, occurrence, map[string]any{"dispatch_attempt": dispatch})
 	}
 	workerReceipt := team.ExecutionReceipt{RunID: runID, TaskID: "1", Attempt: 1, OccurrenceAttempt: 1, ModelExecutionID: "mx-1", ExitCode: new(0)}
+	// replacedReceipt is a later version of workerReceipt: same identity.
+	replacedReceipt := workerReceipt
+	replacedReceipt.WorkStopReason = "completed"
 	secondReceipt := team.ExecutionReceipt{RunID: runID, TaskID: "1", Attempt: 1, OccurrenceAttempt: 1, ModelExecutionID: "mx-2", ExitCode: new(0)}
 	priorTarget := execution.ExecutionTarget{Backend: "ollama", Model: "prior-model"}
 	priorModelReceipt := team.ExecutionReceipt{RunID: runID, TaskID: "1", Attempt: 1, OccurrenceAttempt: 1, ModelExecutionID: "mx-prior", ExecutionTarget: priorTarget, ExitCode: new(0)}
@@ -418,6 +421,41 @@ func TestRunLifecycleAttemptsKeepOneOutcomePerDispatch(t *testing.T) {
 			wantStatuses: []string{"paused", "done"},
 			wantSummary:  AttemptSummary{Total: 2},
 			wantHub:      2,
+		},
+		{
+			// The redispatch runs the same model execution, so its receipt
+			// replaces the paused dispatch's under one identity. The retained
+			// receipt is the version the redispatch recorded.
+			name: "a redispatch that replaces the receipt under the same identity owns the retained one",
+			events: []team.RunEvent{
+				start(1, 1),
+				lifecycle("task_paused", team.TaskPaused, 1, map[string]any{"execution_receipts": []team.ExecutionReceipt{workerReceipt}}),
+				lifecycle("task_created", team.TaskPending, 1, map[string]any{"reset_for_resume": true, "execution_receipts": []team.ExecutionReceipt{workerReceipt}}),
+				lifecycle("task_started", team.TaskInProgress, 1, map[string]any{"dispatch_attempt": 1, "execution_receipt": workerReceipt, "execution_receipts": []team.ExecutionReceipt{workerReceipt}}),
+				lifecycle("task_completed", team.TaskDone, 1, map[string]any{"execution_receipt": replacedReceipt, "execution_receipts": []team.ExecutionReceipt{replacedReceipt}}),
+			},
+			receipts:        []team.ExecutionReceipt{replacedReceipt},
+			todoStatus:      team.TaskDone,
+			wantStatuses:    []string{"paused", "done"},
+			wantReceiptless: []string{"paused"},
+			wantSummary:     AttemptSummary{Total: 2, WithoutReceipt: 1},
+			wantHub:         2,
+		},
+		{
+			// Later events of one dispatch carry richer snapshots of its
+			// receipt; that does not hand the receipt to anyone else.
+			name: "a dispatch that updates its own receipt keeps it",
+			events: []team.RunEvent{
+				start(1, 1), failed, start(1, 1),
+				lifecycle("task_verifying", team.TaskVerifying, 1, map[string]any{"execution_receipts": []team.ExecutionReceipt{workerReceipt}}),
+				lifecycle("task_completed", team.TaskDone, 1, map[string]any{"execution_receipts": []team.ExecutionReceipt{replacedReceipt}}),
+			},
+			receipts:        []team.ExecutionReceipt{replacedReceipt},
+			todoStatus:      team.TaskDone,
+			wantStatuses:    []string{"error", "done"},
+			wantReceiptless: []string{"error"},
+			wantSummary:     AttemptSummary{Total: 2, Failed: 1, WithoutReceipt: 1},
+			wantHub:         2,
 		},
 		{
 			name:            "a failed dispatch stays failed after a resume reset in the same occurrence",

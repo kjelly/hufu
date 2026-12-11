@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/kjelly/hufu/internal/agent"
+	"github.com/kjelly/hufu/internal/auditverify"
 	"github.com/kjelly/hufu/internal/execution"
 	"github.com/kjelly/hufu/internal/team"
 )
@@ -94,10 +95,12 @@ type attemptBuilder struct {
 	ownTarget       string
 	started         bool
 	closed          bool
-	// priorReceipts are receipts the task already had when the attempt
-	// started; ownReceipts first appeared in its own events. Keys are
-	// attemptReceiptKey values.
-	priorReceipts map[string]bool
+	// Receipts by attemptReceiptKey. priorReceipts holds the version of each
+	// receipt the task already had when the attempt started and seenReceipts
+	// the latest version in its events so far. ownReceipts are the ones the
+	// attempt recorded: new, or a version that replaced a prior one.
+	priorReceipts map[string]string
+	seenReceipts  map[string]string
 	ownReceipts   map[string]bool
 	worldState    string
 	finished      time.Time
@@ -190,8 +193,11 @@ type lifecycleAttempt struct {
 	// target is the execution target the dispatch itself recorded. The view's
 	// target can come from a receipt of an earlier dispatch that used the
 	// same dispatch number.
-	target        string
-	priorReceipts map[string]bool
+	target string
+	// priorReceipts maps each receipt the task already had when the attempt
+	// started to its version, and ownReceipts marks those the attempt itself
+	// recorded; see attemptBuilder.
+	priorReceipts map[string]string
 	ownReceipts   map[string]bool
 }
 
@@ -372,35 +378,45 @@ func (b *attemptBuilder) dispatchTarget() string {
 	return b.ownTarget
 }
 
-// noteReceipt files a receipt seen in the attempt's events. The event that
-// starts the attempt still carries the receipts of earlier dispatches, so
-// those are prior; a receipt that first appears later is the attempt's own.
+// noteReceipt files a receipt version seen in the attempt's events. The
+// event that starts the attempt still carries the receipts of earlier
+// dispatches, so those are prior. A receipt that appears later, or whose
+// version changed since the start, was recorded by this attempt: a redispatch
+// of the same model execution replaces the earlier dispatch's receipt under
+// the same identity.
 func (b *attemptBuilder) noteReceipt(receipt team.ExecutionReceipt) {
-	key := attemptReceiptKey(receipt.RunID, receipt.TaskID, receipt.Attempt, receipt.ModelExecutionID)
-	switch {
-	case b.closed || b.priorReceipts[key]:
-	case !b.started:
-		if b.priorReceipts == nil {
-			b.priorReceipts = make(map[string]bool)
-		}
-		b.priorReceipts[key] = true
-	default:
-		if b.ownReceipts == nil {
-			b.ownReceipts = make(map[string]bool)
-		}
+	if b.closed {
+		return
+	}
+	key, version := attemptReceiptKey(receipt.RunID, receipt.TaskID, receipt.Attempt, receipt.ModelExecutionID), receiptVersion(receipt)
+	if b.seenReceipts == nil {
+		b.priorReceipts, b.seenReceipts, b.ownReceipts = make(map[string]string), make(map[string]string), make(map[string]bool)
+	}
+	b.seenReceipts[key] = version
+	if !b.started {
+		b.priorReceipts[key] = version
+	} else if prior, ok := b.priorReceipts[key]; !ok || prior != version {
 		b.ownReceipts[key] = true
 	}
 }
 
-// inheritReceipts marks every receipt the task's previous attempt knew as
-// prior to this one.
+// receiptVersion identifies one recorded state of a receipt. An unhashable
+// receipt has the empty version, which never counts as a change.
+func receiptVersion(receipt team.ExecutionReceipt) string {
+	version, err := auditverify.HashExecutionReceipt(receipt)
+	if err != nil {
+		return ""
+	}
+	return version
+}
+
+// inheritReceipts starts the attempt from the receipt versions the task's
+// previous attempt last saw.
 func (b *attemptBuilder) inheritReceipts(previous *attemptBuilder) {
-	if previous == nil {
+	if previous == nil || previous.seenReceipts == nil {
 		return
 	}
-	b.priorReceipts = make(map[string]bool, len(previous.priorReceipts)+len(previous.ownReceipts))
-	maps.Copy(b.priorReceipts, previous.priorReceipts)
-	maps.Copy(b.priorReceipts, previous.ownReceipts)
+	b.priorReceipts, b.seenReceipts, b.ownReceipts = maps.Clone(previous.seenReceipts), maps.Clone(previous.seenReceipts), make(map[string]bool)
 }
 
 // recordTaskCreated applies a task_created event to the attempt open for that

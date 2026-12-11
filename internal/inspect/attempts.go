@@ -73,10 +73,10 @@ func runLifecycleAttempts(ctx context.Context, tasks []*team.TodoItem, events []
 
 // receiptlessAttempts returns the lifecycle attempts of item in the run that
 // no persisted execution receipt covers, in dispatch order. A receipt covers
-// one attempt with its dispatch number: the one whose events first carried
-// it, otherwise the latest one that did not start with the receipt already
-// recorded. So a dispatch number reused after a reset or a failure leaves the
-// other dispatch receiptless.
+// one attempt with its dispatch number: the last one whose events recorded
+// it, otherwise the latest one that did not start with it already recorded. So a dispatch number reused after a reset or a failure
+// leaves the other dispatch receiptless, including an earlier dispatch whose
+// receipt a redispatch of the same model execution replaced.
 func receiptlessAttempts(item *team.TodoItem, runID string, attempts []lifecycleAttempt) []WorkerAttemptView {
 	var own []lifecycleAttempt
 	for _, attempt := range attempts {
@@ -96,9 +96,15 @@ func receiptlessAttempts(item *team.TodoItem, runID string, attempts []lifecycle
 		}
 		// One dispatch can record several receipts (judge candidates), so
 		// the attempt that recorded this one may already be covered.
-		owner := slices.IndexFunc(own, func(attempt lifecycleAttempt) bool { return attempt.ownReceipts[key] && matches(attempt) })
+		owner := -1
+		for index, attempt := range own {
+			if attempt.ownReceipts[key] && matches(attempt) {
+				owner = index
+			}
+		}
 		for index := len(own) - 1; owner < 0 && index >= 0; index-- {
-			if !covered[index] && !own[index].priorReceipts[key] && matches(own[index]) {
+			_, prior := own[index].priorReceipts[key]
+			if !covered[index] && !prior && matches(own[index]) {
 				owner = index
 			}
 		}

@@ -349,7 +349,9 @@ dispatch 之後的 `task_created`）之後，原本的 dispatch 視為結束並�
 `task_started` 是新的 attempt，即使 dispatch 編號相同。
 
 一個 receipt 只對應一個 attempt。task event 的 payload 帶有當時的 receipt 清單，因此 receipt 屬於
-event 中最先出現它的那次 dispatch；dispatch 開始時就已存在的 receipt 不會算給它。event 沒有這項
+event 中最後記錄它的那次 dispatch：dispatch 開始時就已存在、之後也沒有變動的 receipt 不會算給它；
+重新 dispatch 同一個 model execution 而以相同 identity 取代了先前的 receipt 時，保留下來的 receipt
+屬於重新 dispatch 的那次，較早的 dispatch 成為無 receipt 的 attempt。event 沒有這項
 資訊時，receipt 屬於最後一個相符的 attempt。所以同一個 dispatch 編號重複使用時（失敗後重新
 dispatch、resume reset 後重新 dispatch），另一次 dispatch 仍是無 receipt 的 attempt。
 
