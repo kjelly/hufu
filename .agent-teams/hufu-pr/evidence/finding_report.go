@@ -347,11 +347,19 @@ func reviewClaimText(value string) string {
 var sourcePathEscapes = map[byte]string{'`': "%60", '&': "%26", '<': "%3C", '>': "%3E", '\n': "%0A", '\r': "%0D", '\t': "%09"}
 
 func escapeSourcePath(path string) string {
+	sealed := map[int]bool{}
+	for _, pattern := range []*regexp.Regexp{pathSecretKey, pathAuthorization} {
+		for _, match := range pattern.FindAllStringSubmatchIndex(path, -1) {
+			sealed[match[2]] = true
+		}
+	}
 	var out strings.Builder
 	for i := 0; i < len(path); i++ {
 		c := path[i]
 		if escaped, found := sourcePathEscapes[c]; found {
 			out.WriteString(escaped)
+		} else if sealed[i] {
+			fmt.Fprintf(&out, "%%%02X", c)
 		} else if c == '%' && i+2 < len(path) && isHexDigit(path[i+1]) && isHexDigit(path[i+2]) {
 			out.WriteString("%25")
 		} else {
@@ -361,27 +369,24 @@ func escapeSourcePath(path string) string {
 	return out.String()
 }
 
+// Secret redaction reads what follows a credential key as its value. In the
+// rendered path that can be text the path itself does not have there: the
+// escape of a tab or line break, or the closing delimiter of the code span.
+// These patterns find the ":" or "=" of such a key in the unescaped path, the
+// first after a key name and the second in an authorization header, so that it
+// is percent-escaped and redaction leaves the locator as it is.
+var (
+	pathSecretKey     = regexp.MustCompile(`(?i)(?:password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)[a-z0-9_.-]*"?\s*([:=])(?:\s*$|[ ]*[\t\n\r])`)
+	pathAuthorization = regexp.MustCompile(`(?i)authorization\s*(:)\s*(?:bearer|basic)\s*$`)
+)
+
 func isHexDigit(c byte) bool {
 	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
 }
 
-// sealPathEnd percent-escapes the ":" or "=" of a credential key that ends an
-// escaped path. Secret redaction would otherwise read the closing delimiter of
-// the code span as the value of that key.
-func sealPathEnd(path string) string {
-	if !danglingSecretKey.MatchString(path) {
-		return path
-	}
-	at := strings.LastIndexAny(path, ":=")
-	if path[at] == ':' {
-		return path[:at] + "%3A" + path[at+1:]
-	}
-	return path[:at] + "%3D" + path[at+1:]
-}
-
 func writeReviewFinding(report *strings.Builder, row *reviewReportRow, labels map[string]string) {
 	item, decision := row.Item, row.Decision
-	path := "` " + sealPathEnd(escapeSourcePath(item.Path)) + " `"
+	path := "` " + escapeSourcePath(item.Path) + " `"
 	if line, valid := sourceLine(item.Line); valid && line > 0 {
 		path += fmt.Sprintf(":%d", line)
 	}

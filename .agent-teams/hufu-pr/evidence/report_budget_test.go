@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/kjelly/hufu/internal/utils"
 )
 
 // publishedBody builds the body publishReviewAction sends for a rendered report.
@@ -407,5 +409,54 @@ func TestWholeReportsUseTheBlockStyleThatFits(t *testing.T) {
 	}
 	if !exact || !styleMattered {
 		t.Errorf("the cases reach the limit exactly = %v and depend on the block style = %v", exact, styleMattered)
+	}
+}
+
+// A path can end in a credential key, alone or before white space. The
+// published locator decodes to the path and is left alone by both redactions.
+func TestPathWithCredentialKeySurvivesRedaction(t *testing.T) {
+	t.Parallel()
+	scope := budgetScope()
+	keys := []string{"token:", "password =", "api_key=", `"access_key":`, "DB_PASSWORD=", "Authorization: Bearer", "client_secret :"}
+	tails := []string{"", " ", "\t", "\n", "\r\n", " \t ", "\t,x", " \n]", "\t\tdir/file.go ", "%09"}
+	for _, key := range keys {
+		for _, tail := range tails {
+			path := "docs/" + key + tail
+			// The path reaches the renderer as earlier redaction left it.
+			if utils.RedactSecrets(path) != path {
+				continue
+			}
+			discovery := discoveryResults{Candidates: []reviewCandidate{{ID: "1", Model: "m",
+				Item: finding{Path: path, Line: "3", Side: "new", Severity: "info", Summary: "s"}}}}
+			decisions := map[string]findingDecision{"1": {ID: "1", Disposition: "inconclusive", Reason: "r"}}
+			got, err := renderFindingReview(scope, discovery, decisions)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, rest, _ := strings.Cut(got, " · ` ")
+			locator, _, found := strings.Cut(rest, " `:3 · m\n")
+			if !found || unescapeSourcePath(locator) != path {
+				t.Errorf("path %q is published as %q, which decodes to %q", path, locator, unescapeSourcePath(locator))
+			}
+			encoded, err := json.Marshal(map[string]any{"review_completion": map[string]any{"passed": true, "report": got}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			canonical, err := utils.RedactJSON(encoded)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var output struct {
+				ReviewCompletion struct {
+					Report string `json:"report"`
+				} `json:"review_completion"`
+			}
+			if err := json.Unmarshal(canonical, &output); err != nil {
+				t.Fatal(err)
+			}
+			if output.ReviewCompletion.Report != got || utils.RedactSecrets(strings.TrimSpace(got)) != strings.TrimSpace(got) {
+				t.Errorf("redaction changed the locator of path %q: %q", path, locator)
+			}
+		}
 	}
 }
