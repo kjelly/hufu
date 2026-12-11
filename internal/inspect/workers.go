@@ -147,6 +147,26 @@ func ProjectWorkerAttempts(todos []*team.TodoItem, events []IndexedEvent, now ti
 }
 
 func projectWorkerAttemptsContext(ctx context.Context, todos []*team.TodoItem, events []IndexedEvent, now time.Time) ([]WorkerAttemptView, error) {
+	attempts, err := projectLifecycleAttempts(ctx, todos, events, now)
+	if err != nil {
+		return nil, err
+	}
+	views := make([]WorkerAttemptView, len(attempts))
+	for i, attempt := range attempts {
+		views[i] = attempt.view
+	}
+	return views, nil
+}
+
+// lifecycleAttempt pairs an attempt's view with the last status its own
+// lifecycle events recorded. The view reports the task's current status for
+// the latest attempt, which a retry reset moves back to pending.
+type lifecycleAttempt struct {
+	view            WorkerAttemptView
+	lifecycleStatus team.TaskStatus
+}
+
+func projectLifecycleAttempts(ctx context.Context, todos []*team.TodoItem, events []IndexedEvent, now time.Time) ([]lifecycleAttempt, error) {
 	byTask := make(map[string]*team.TodoItem, len(todos))
 	for _, item := range todos {
 		if item != nil {
@@ -259,23 +279,26 @@ func projectWorkerAttemptsContext(ctx context.Context, todos []*team.TodoItem, e
 		}
 	}
 
-	views := make([]WorkerAttemptView, 0, len(attempts))
+	projected := make([]lifecycleAttempt, 0, len(attempts))
 	for _, b := range attempts {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		views = append(views, b.finish(byTask[b.view.TaskID], current[b.view.TaskID] == b, now))
+		projected = append(projected, lifecycleAttempt{
+			view: b.finish(byTask[b.view.TaskID], current[b.view.TaskID] == b, now), lifecycleStatus: b.lastStatus,
+		})
 	}
-	sort.SliceStable(views, func(i, j int) bool {
-		if views[i].TaskID != views[j].TaskID {
-			return taskIDLess(views[i].TaskID, views[j].TaskID)
+	sort.SliceStable(projected, func(i, j int) bool {
+		left, right := projected[i].view, projected[j].view
+		if left.TaskID != right.TaskID {
+			return taskIDLess(left.TaskID, right.TaskID)
 		}
-		if views[i].OccurrenceAttempt != views[j].OccurrenceAttempt {
-			return views[i].OccurrenceAttempt < views[j].OccurrenceAttempt
+		if left.OccurrenceAttempt != right.OccurrenceAttempt {
+			return left.OccurrenceAttempt < right.OccurrenceAttempt
 		}
 		return false // keep event order for attempts of the same occurrence
 	})
-	return views, nil
+	return projected, nil
 }
 
 func workerEventIdentity(event team.RunEvent) string {

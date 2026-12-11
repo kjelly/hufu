@@ -338,6 +338,12 @@ event 標記它的開始。execution receipt 則是 executor 在 attempt 產生�
 仍會列出該 run 的 attempt；`status --workers` 只顯示 fork 邊界之後的 attempt，parent 的
 attempt 保留為歷史證據。只有 receipt、沒有 `dispatch_attempt` event 的舊資料仍照 receipt 計數。
 
+`inspect run`／`inspect task` 回報的是 attempt 自己的 lifecycle 結果：task 在失敗後被 retry reset
+回 `pending` 時，那次 dispatch 仍是 `error` 並計入 `failed`；`status --workers` 的最新一列則顯示
+task 目前的狀態。經 runtime transport 執行的 `request_agent` child 會以同一個 dispatch identity
+記錄兩個 `task_started`（委派時與 executor 接手時）；`inspect run`／`inspect task` 把仍未結束的
+dispatch 的重複 start 視為同一個 attempt，與 receipt 的計數一致，`status --workers` 則保留兩列。
+
 ### 6.2 `inspect task`
 
 顯示該 run/branch/task 的：

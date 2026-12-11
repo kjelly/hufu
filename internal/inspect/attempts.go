@@ -36,11 +36,34 @@ func runLifecycleAttempts(ctx context.Context, tasks []*team.TodoItem, events []
 			scoped = append(scoped, indexed)
 		}
 	}
-	views, err := projectWorkerAttemptsContext(ctx, tasks, scoped, time.Time{})
+	attempts, err := projectLifecycleAttempts(ctx, tasks, scoped, time.Time{})
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(views, func(view WorkerAttemptView) bool { return view.InvocationRunID != runID }), nil
+	attempts = slices.DeleteFunc(attempts, func(attempt lifecycleAttempt) bool { return attempt.view.InvocationRunID != runID })
+	views := make([]WorkerAttemptView, 0, len(attempts))
+	for index, attempt := range attempts {
+		view := attempt.view
+		// A request_agent child run over the runtime transport starts twice
+		// with one dispatch identity: when it is delegated and when its
+		// executor admits it. The worker hub keeps both rows because a receipt
+		// cannot be credited to either; the second start of a dispatch that
+		// was still open is the same attempt here, as it is in the receipts.
+		if index+1 < len(attempts) && !isTerminalWorkerStatus(attempt.lifecycleStatus) {
+			next := attempts[index+1].view
+			if next.TaskID == view.TaskID && next.Attempt == view.Attempt && next.OccurrenceAttempt == view.OccurrenceAttempt {
+				continue
+			}
+		}
+		// The worker hub labels the latest attempt with the task's current
+		// status, so a retry reset relabels a failed dispatch as pending.
+		// Here the attempt keeps the outcome its own lifecycle recorded.
+		if !isTerminalWorkerStatus(team.TaskStatus(view.TaskStatus)) && isTerminalWorkerStatus(attempt.lifecycleStatus) {
+			view.TaskStatus = string(attempt.lifecycleStatus)
+		}
+		views = append(views, view)
+	}
+	return views, nil
 }
 
 // receiptlessAttempts returns the lifecycle attempts of item in the run that

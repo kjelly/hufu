@@ -228,3 +228,91 @@ func TestSummarizeAttemptsCountsReceiptsAndReceiptlessLifecycleAttempts(t *testi
 		})
 	}
 }
+
+// TestRunLifecycleAttemptsKeepOneOutcomePerDispatch covers dispatches whose
+// events alone decide the count and outcome, before any receipt exists.
+func TestRunLifecycleAttemptsKeepOneOutcomePerDispatch(t *testing.T) {
+	const runID = "run-1"
+	lifecycle := func(kind string, status team.TaskStatus, occurrence int, extra map[string]any) team.RunEvent {
+		payload := map[string]any{"id": "1", "agent": "worker", "status": status, "attempt": occurrence}
+		for key, value := range extra {
+			payload[key] = value
+		}
+		return team.RunEvent{Type: kind, RunID: runID, TaskID: "1", Payload: jsonBytes(t, payload)}
+	}
+	start := func(dispatch, occurrence int) team.RunEvent {
+		return lifecycle("task_started", team.TaskInProgress, occurrence, map[string]any{"dispatch_attempt": dispatch})
+	}
+	failed := lifecycle("task_failed", team.TaskError, 1, map[string]any{"failure_event": map[string]any{"failure_class": "execution"}})
+	tests := []struct {
+		name         string
+		events       []team.RunEvent
+		todoStatus   team.TaskStatus
+		wantStatuses []string
+		wantSummary  AttemptSummary
+		wantHub      int
+	}{
+		{
+			// A retry reset emits task_created and moves the task to pending.
+			name:         "a failed dispatch stays failed after the task is requeued",
+			events:       []team.RunEvent{start(1, 1), failed, lifecycle("task_created", team.TaskPending, 2, nil)},
+			todoStatus:   team.TaskPending,
+			wantStatuses: []string{"error"},
+			wantSummary:  AttemptSummary{Total: 1, Failed: 1, WithoutReceipt: 1},
+			wantHub:      1,
+		},
+		{
+			name:         "the requeued occurrence's dispatch is a second attempt",
+			events:       []team.RunEvent{start(1, 1), failed, lifecycle("task_created", team.TaskPending, 2, nil), start(1, 2)},
+			todoStatus:   team.TaskInProgress,
+			wantStatuses: []string{"error", "in_progress"},
+			wantSummary:  AttemptSummary{Total: 2, Failed: 1, WithoutReceipt: 2},
+			wantHub:      2,
+		},
+		{
+			// request_agent starts its child when delegating it, and the
+			// runtime transport starts it again with the same identity.
+			name:         "a repeated start of the open dispatch is one attempt",
+			events:       []team.RunEvent{start(1, 1), start(1, 1)},
+			todoStatus:   team.TaskInProgress,
+			wantStatuses: []string{"in_progress"},
+			wantSummary:  AttemptSummary{Total: 1, WithoutReceipt: 1},
+			wantHub:      2, // the hub keeps both starts as ambiguous rows
+		},
+		{
+			name:         "the same dispatch number after a terminal outcome is a new attempt",
+			events:       []team.RunEvent{start(1, 1), failed, start(1, 1)},
+			todoStatus:   team.TaskInProgress,
+			wantStatuses: []string{"error", "in_progress"},
+			wantSummary:  AttemptSummary{Total: 2, Failed: 1, WithoutReceipt: 2},
+			wantHub:      2,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			events := make([]IndexedEvent, len(tt.events))
+			for i, event := range tt.events {
+				event.ID = "evt-" + string(rune('a'+i))
+				events[i] = IndexedEvent{Ordinal: int64(i + 1), Event: event}
+			}
+			tasks := []*team.TodoItem{{ID: "1", Status: tt.todoStatus}}
+			views, err := runLifecycleAttempts(t.Context(), tasks, events, runID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			statuses := make([]string, len(views))
+			for i, view := range views {
+				statuses[i] = view.TaskStatus
+			}
+			if !reflect.DeepEqual(statuses, tt.wantStatuses) {
+				t.Fatalf("statuses = %v, want %v", statuses, tt.wantStatuses)
+			}
+			if got := summarizeAttempts(tasks, runID, views); got != tt.wantSummary {
+				t.Fatalf("summary = %+v, want %+v", got, tt.wantSummary)
+			}
+			if hub := ProjectWorkerAttempts(tasks, events, time.Time{}); len(hub) != tt.wantHub {
+				t.Fatalf("worker hub attempts = %d, want %d", len(hub), tt.wantHub)
+			}
+		})
+	}
+}
