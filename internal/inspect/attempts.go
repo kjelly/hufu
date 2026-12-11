@@ -46,11 +46,13 @@ func runLifecycleAttempts(ctx context.Context, tasks []*team.TodoItem, events []
 		ended := attempt.closed || isTerminalWorkerStatus(attempt.lifecycleStatus)
 		// A request_agent child run over the runtime transport starts twice
 		// with one dispatch identity: when it is delegated and when its
-		// executor admits it. The worker hub keeps both rows because a receipt
-		// cannot be credited to either; the second start of a dispatch that
-		// was still open is the same attempt here, as it is in the receipts.
-		// A start after the dispatch ended or the task was reset is a new one.
-		if index+1 < len(attempts) && !ended {
+		// executor admits it, an in_progress to in_progress commit. The
+		// worker hub keeps both rows because a receipt cannot be credited to
+		// either; here the second start of a dispatch that was still in
+		// progress is the same attempt, as it is in the receipts. A start
+		// from any other status (after a reset, a failure, or an approved
+		// plan) launches a separate execution and is a new attempt.
+		if index+1 < len(attempts) && !attempt.closed && attempt.lifecycleStatus == team.TaskInProgress {
 			next := attempts[index+1].view
 			if next.TaskID == attempt.view.TaskID && next.Attempt == attempt.view.Attempt && next.OccurrenceAttempt == attempt.view.OccurrenceAttempt {
 				continue

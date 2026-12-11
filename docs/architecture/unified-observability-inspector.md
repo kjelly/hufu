@@ -342,8 +342,11 @@ attempt 保留為歷史證據。只有 receipt、沒有 `dispatch_attempt` event
 retry reset 回 `pending`，或下一個 occurrence 沒有 dispatch 就被 skip／block 時，那次 dispatch 仍是
 `error` 並計入 `failed`，後一個 occurrence 的狀態與 failure class 不會套到它身上；`status --workers`
 的最新一列則顯示 task 目前的狀態。經 runtime transport 執行的 `request_agent` child 會以同一個 dispatch identity
-記錄兩個 `task_started`（委派時與 executor 接手時）；`inspect run`／`inspect task` 把仍未結束的
-dispatch 的重複 start 視為同一個 attempt，與 receipt 的計數一致，`status --workers` 則保留兩列。
+記錄兩個 `task_started`（委派時與 executor 接手時，是 `in_progress` 到 `in_progress` 的 commit）；
+`inspect run`／`inspect task` 把仍在 `in_progress` 的 dispatch 的重複 start 視為同一個 attempt，
+與 receipt 的計數一致，`status --workers` 則保留兩列。從其他狀態開始的 start（reset、失敗、
+暫停之後，或 plan-first 的計畫核准後開始執行）是另一次執行，算新的 attempt。
+
 task 被 reset（`reset_for_retry` 或同一個 occurrence 內的 `reset_for_resume`，兩者都記錄為
 dispatch 之後的 `task_created`）之後，原本的 dispatch 視為結束並保留它自己最後的狀態，之後的
 `task_started` 是新的 attempt，即使 dispatch 編號相同。

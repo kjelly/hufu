@@ -483,6 +483,47 @@ func TestRunLifecycleAttemptsKeepOneOutcomePerDispatch(t *testing.T) {
 			wantHub:         2,
 		},
 		{
+			// Plan first: the planning dispatch ends planned, and approval
+			// launches the work as a separate execution with the same
+			// dispatch number and model execution, so its receipt replaces
+			// the planning one.
+			name: "execution after an approved plan is a second attempt that owns the replaced receipt",
+			events: []team.RunEvent{
+				start(1, 1),
+				lifecycle("task_planned", team.TaskPlanned, 1, map[string]any{"execution_receipts": []team.ExecutionReceipt{workerReceipt}}),
+				lifecycle("task_started", team.TaskInProgress, 1, map[string]any{"dispatch_attempt": 1, "execution_receipts": []team.ExecutionReceipt{workerReceipt}}),
+				lifecycle("task_completed", team.TaskDone, 1, map[string]any{"execution_receipts": []team.ExecutionReceipt{replacedReceipt}}),
+			},
+			receipts:        []team.ExecutionReceipt{replacedReceipt},
+			todoStatus:      team.TaskDone,
+			wantStatuses:    []string{"planned", "done"},
+			wantReceiptless: []string{"planned"},
+			wantSummary:     AttemptSummary{Total: 2, WithoutReceipt: 1},
+			wantHub:         2,
+		},
+		{
+			name: "execution after an approved plan is a second attempt while it is still running",
+			events: []team.RunEvent{
+				start(1, 1),
+				lifecycle("task_planned", team.TaskPlanned, 1, map[string]any{"execution_receipts": []team.ExecutionReceipt{workerReceipt}}),
+				lifecycle("task_started", team.TaskInProgress, 1, map[string]any{"dispatch_attempt": 1, "execution_receipts": []team.ExecutionReceipt{workerReceipt}}),
+			},
+			receipts:        []team.ExecutionReceipt{workerReceipt},
+			todoStatus:      team.TaskInProgress,
+			wantStatuses:    []string{"planned", "in_progress"},
+			wantReceiptless: []string{"in_progress"},
+			wantSummary:     AttemptSummary{Total: 2, WithoutReceipt: 1},
+			wantHub:         2,
+		},
+		{
+			name:         "a start after the dispatch paused is a new attempt",
+			events:       []team.RunEvent{start(1, 1), lifecycle("task_paused", team.TaskPaused, 1, nil), start(1, 1)},
+			todoStatus:   team.TaskInProgress,
+			wantStatuses: []string{"paused", "in_progress"},
+			wantSummary:  AttemptSummary{Total: 2, WithoutReceipt: 2},
+			wantHub:      2,
+		},
+		{
 			name:            "a failed dispatch stays failed after a resume reset in the same occurrence",
 			events:          []team.RunEvent{start(1, 1), failed, lifecycle("task_created", team.TaskPending, 1, map[string]any{"reset_for_resume": true})},
 			todoStatus:      team.TaskPending,
