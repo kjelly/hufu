@@ -160,6 +160,10 @@ func fakePRLookupCheckout(t *testing.T, remotes []string) (string, string) {
 	}
 	const fake = `#!/bin/sh
 printf '%s\n' "$*" >> "$PR_LOOKUP_LOG"
+# Source lookups pass --include, so the status line and headers precede the body.
+case "$*" in
+  'api --hostname github.com --method GET --include '*) printf 'HTTP/2.0 200 OK\nContent-Type: application/json\r\n\r\n' ;;
+esac
 case "$*" in
   'pr view 62 --repo github.com/'*)
     repo=${5#github.com/}
@@ -172,23 +176,23 @@ case "$*" in
       printf '%s\n' '[[{"filename":"source.go","status":"modified","additions":1,"patch":"@@ -1 +1,2 @@\n+subprocess()\n preserve()"},{"filename":"old guard.go","status":"removed","deletions":1,"patch":"@@ -1 +0,0 @@\n-if quote != \"\" { return }"},{"filename":"mismatch.go","status":"added","additions":1,"patch":"@@ -0,0 +1 @@\n+package example"}]]'
     fi
     ;;
-  'api --hostname github.com --method GET repos/kjelly/hufu/contents/source-'*'.go?ref=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')
-    path=${6#repos/kjelly/hufu/contents/}
+  'api --hostname github.com --method GET --include repos/kjelly/hufu/contents/source-'*'.go?ref=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')
+    path=${7#repos/kjelly/hufu/contents/}
     path=${path%%\?*}
     line='// review code review code review code review code review code review code review code review code '
     body=$(awk -v l="$line" 'BEGIN{for(i=0;i<180;i++) printf "%s\n", l}' | base64 | tr -d '\n')
     printf '{"type":"file","path":"%s","encoding":"base64","size":18000,"content":"%s"}\n' "$path" "$body"
     ;;
-  'api --hostname github.com --method GET repos/kjelly/hufu/contents/source.go?ref=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')
+  'api --hostname github.com --method GET --include repos/kjelly/hufu/contents/source.go?ref=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')
     printf '%s\n' '{"type":"file","path":"source.go","encoding":"base64","size":24,"content":"c3VicHJvY2VzcygpCnByZXNlcnZlKCkK"}'
     ;;
-  'api --hostname github.com --method GET repos/kjelly/hufu/contents/mismatch.go?ref=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')
+  'api --hostname github.com --method GET --include repos/kjelly/hufu/contents/mismatch.go?ref=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')
     printf '%s\n' '{"type":"file","path":"mismatch.go","encoding":"base64","size":13,"content":"c3VicHJvY2VzcygpCg=="}'
     ;;
-  'api --hostname github.com --method GET --jq '*'/compare/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa...bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb?per_page=1')
+  'api --hostname github.com --method GET --include --jq '*'/compare/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa...bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb?per_page=1')
     printf '%s\n' '{"base":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","merge_base":"cccccccccccccccccccccccccccccccccccccccc"}'
     ;;
-  'api --hostname github.com --method GET repos/kjelly/hufu/contents/old%20guard.go?ref=cccccccccccccccccccccccccccccccccccccccc')
+  'api --hostname github.com --method GET --include repos/kjelly/hufu/contents/old%20guard.go?ref=cccccccccccccccccccccccccccccccccccccccc')
     printf '%s\n' '{"type":"file","path":"old guard.go","encoding":"base64","size":26,"content":"aWYgcXVvdGUgIT0gIiIgeyByZXR1cm4gfQo="}'
     ;;
   'api --hostname github.com user')

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -33,7 +34,37 @@ const (
 	sourceCanceled
 )
 
-var githubHTTPStatus = regexp.MustCompile(`\(HTTP ([0-9]{3})\)`)
+// The GitHub CLI reports a JSON error as "message (HTTP nnn)" and any other
+// failed response as a bare "gh: HTTP nnn".
+var githubHTTPStatus = regexp.MustCompile(`(?m)(?:\(HTTP ([0-9]{3})\)|^gh: HTTP ([0-9]{3}))\s*$`)
+
+// With --include the GitHub CLI writes the status line before it reads the
+// body, so the status survives a body that is not JSON.
+var githubStatusLine = regexp.MustCompile(`^HTTP/[0-9.]+ ([0-9]{3})\b`)
+
+var responseHeaderEnd = []byte("\r\n\r\n")
+
+// responseStatus reads the HTTP status from output that starts with a status line.
+func responseStatus(output []byte) int {
+	match := githubStatusLine.FindSubmatch(output)
+	if match == nil {
+		return 0
+	}
+	status, _ := strconv.Atoi(string(match[1]))
+	return status
+}
+
+// responseBody drops the status line and headers that --include puts before the body.
+func responseBody(output []byte) ([]byte, bool) {
+	if responseStatus(output) == 0 {
+		return output, true
+	}
+	end := bytes.Index(output, responseHeaderEnd)
+	if end < 0 {
+		return nil, false
+	}
+	return output[end+len(responseHeaderEnd):], true
+}
 
 // errGitHubServerError marks a request that GitHub answered with a 5xx status.
 // It is a plain sentinel because the embedded Go runtime cannot match a
@@ -59,7 +90,11 @@ func (o *statusOutput) httpStatus() int {
 	if match == nil {
 		return 0
 	}
-	status, _ := strconv.Atoi(string(match[1]))
+	code := match[1]
+	if len(code) == 0 {
+		code = match[2]
+	}
+	status, _ := strconv.Atoi(string(code))
 	return status
 }
 
@@ -86,6 +121,7 @@ func (reader *contextReader) sourceLimits() (int, time.Duration, time.Duration) 
 
 // fetchSource runs one read-only GitHub query. It retries timeouts and 5xx
 // responses within the per-query attempts and the reader's shared budgets.
+// Callers pass --include so that a 5xx response is recognized whatever its body.
 func (reader *contextReader) fetchSource(ctx context.Context, args []string) ([]byte, sourceFailure) {
 	maxRequests, total, delay := reader.sourceLimits()
 	if reader.sourceDeadline.IsZero() {
@@ -113,7 +149,11 @@ func (reader *contextReader) fetchSource(ctx context.Context, args []string) ([]
 		cancel()
 		switch {
 		case err == nil:
-			return raw, sourceOK
+			body, ok := responseBody(raw)
+			if !ok {
+				return nil, sourceRejected
+			}
+			return body, sourceOK
 		case ctx.Err() != nil:
 			return nil, sourceCanceled
 		case cutShort:

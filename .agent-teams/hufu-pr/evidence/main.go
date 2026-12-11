@@ -774,7 +774,12 @@ func runGitHubInput(ctx context.Context, workspace string, args []string, stdin 
 	cmd.Stderr = &diagnostics
 	if err := processutil.RunContextCommand(cmd, 500*time.Millisecond); err != nil {
 		err = fmt.Errorf("GitHub CLI request failed; verify gh installation, GitHub authentication and PR access: %w", err)
-		return nil, githubRequestError(err, diagnostics.httpStatus())
+		// A status line from --include is exact. The diagnostics cover requests without it.
+		status := responseStatus(stdout.data.Bytes())
+		if status == 0 {
+			status = diagnostics.httpStatus()
+		}
+		return nil, githubRequestError(err, status)
 	}
 	if logRequest {
 		return logs.excerpt(), nil

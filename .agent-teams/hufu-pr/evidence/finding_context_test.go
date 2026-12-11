@@ -36,7 +36,7 @@ func TestTargetedFindingSource(t *testing.T) {
 	if reader.excerpt(t.Context(), codeLocation{Path: "../outside.go", Side: "new"}).Gap == "" {
 		t.Fatal("traversal path was accepted")
 	}
-	want := [][]string{{"api", "--hostname", "github.com", "--method", "GET", "repos/owner/repo/contents/old%20file.go?ref=" + base}}
+	want := [][]string{{"api", "--hostname", "github.com", "--method", "GET", "--include", "repos/owner/repo/contents/old%20file.go?ref=" + base}}
 	if !reflect.DeepEqual(calls, want) {
 		t.Fatalf("lookup calls: %v, want %v", calls, want)
 	}

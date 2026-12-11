@@ -290,7 +290,7 @@ func (reader *contextReader) comparisonBase(ctx context.Context) string {
 	}
 	endpoint := fmt.Sprintf("repos/%s/compare/%s...%s?per_page=1", reader.scope.Requested.Repository, reader.scope.BaseSHA, reader.scope.HeadSHA)
 	raw, failure := reader.fetchSource(ctx, []string{"api", "--hostname", "github.com",
-		"--method", "GET", "--jq", "{base: .base_commit.sha, merge_base: .merge_base_commit.sha}", endpoint})
+		"--method", "GET", "--include", "--jq", "{base: .base_commit.sha, merge_base: .merge_base_commit.sha}", endpoint})
 	switch failure {
 	case sourceOK:
 	case sourceRetriesExhausted:
@@ -327,7 +327,7 @@ func (reader *contextReader) getFile(ctx context.Context, key contextFileKey) (c
 		segments[i] = url.PathEscape(segment)
 	}
 	endpoint := fmt.Sprintf("repos/%s/contents/%s?ref=%s", reader.scope.Requested.Repository, strings.Join(segments, "/"), key.sha)
-	raw, failure := reader.fetchSource(ctx, []string{"api", "--hostname", "github.com", "--method", "GET", endpoint})
+	raw, failure := reader.fetchSource(ctx, []string{"api", "--hostname", "github.com", "--method", "GET", "--include", endpoint})
 	switch failure {
 	case sourceOK:
 	case sourceRetriesExhausted:

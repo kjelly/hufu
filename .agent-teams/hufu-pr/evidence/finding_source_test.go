@@ -183,6 +183,9 @@ func TestGitHubStatusFromDiagnostics(t *testing.T) {
 		{name: "service unavailable", output: "gh: Service Unavailable (HTTP 503)\n", status: 503, transient: true},
 		{name: "not found", output: "gh: Not Found (HTTP 404)\n", status: 404},
 		{name: "no status", output: "gh: authentication required\n"},
+		{name: "bad gateway without a JSON body", output: "gh: HTTP 502\n", status: 502, transient: true},
+		{name: "client error without a JSON body", output: "gh: HTTP 404\n", status: 404},
+		{name: "message that quotes another status", output: "gh: upstream said HTTP 502 (HTTP 422)\n", status: 422},
 		{name: "status past the kept prefix", output: strings.Repeat("x", maxStatusOutputBytes) + "(HTTP 502)"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -334,6 +337,91 @@ func TestMissingPatchLeavesCandidateIncomplete(t *testing.T) {
 			}
 			if source.Candidate.ID != test.id || source.Change.GapKind != test.kind || (source.Change.Gap == "") != test.complete {
 				t.Fatalf("candidate evidence change = %+v, want gap kind %q", source.Change, test.kind)
+			}
+		})
+	}
+}
+
+// fakeSourceGH answers source lookups like the GitHub CLI with --include.
+// Each query kind fails its first scripted requests with the given status.
+const fakeSourceGH = `#!/bin/sh
+for last; do :; done
+case "$last" in */compare/*) kind=compare ;; *) kind=file ;; esac
+count=$(($(cat "$FAKE_GH/$kind.count" 2>/dev/null || echo 0) + 1))
+echo "$count" > "$FAKE_GH/$kind.count"
+if [ "$count" -le "$(cat "$FAKE_GH/$kind.failures" 2>/dev/null || echo 0)" ]; then
+  printf 'HTTP/2.0 %s\nContent-Type: text/html\r\n\r\n' "$(cat "$FAKE_GH/$kind.status")"
+  cat "$FAKE_GH/$kind.stderr" >&2
+  exit 1
+fi
+printf 'HTTP/2.0 200 OK\nContent-Type: application/json\r\nX-Fixture: 1\r\n\r\n'
+cat "$FAKE_GH/$kind.body"
+`
+
+func TestSourceLookupReadsStatusFromGitHubCLI(t *testing.T) {
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(fakeSourceGH), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	type failure struct {
+		count          int
+		status, stderr string
+	}
+	for _, test := range []struct {
+		name         string
+		side         string
+		compare      failure
+		file         failure
+		wantSHA      string
+		wantGap      string
+		wantCompares int
+		wantFiles    int
+	}{
+		{name: "file read retries a bad gateway without a JSON body", side: "new",
+			file:    failure{count: 1, status: "502 Bad Gateway", stderr: "gh: HTTP 502\n"},
+			wantSHA: fixtureHead, wantFiles: 2},
+		{name: "merge base retries a bad gateway that the jq filter cannot parse", side: "old",
+			compare: failure{count: 2, status: "502 Bad Gateway", stderr: "invalid character '<' looking for beginning of value\n"},
+			wantSHA: fixtureMergeBase, wantCompares: 3, wantFiles: 1},
+		{name: "file read retries a server error with a JSON body", side: "new",
+			file:    failure{count: 1, status: "503 Service Unavailable", stderr: "gh: Service Unavailable (HTTP 503)\n"},
+			wantSHA: fixtureHead, wantFiles: 2},
+		{name: "file read rejects a client error without a retry", side: "new",
+			file:    failure{count: 3, status: "404 Not Found", stderr: "gh: Not Found (HTTP 404)\n"},
+			wantSHA: fixtureHead, wantGap: "GitHub did not return the file at the frozen revision.", wantFiles: 1},
+		{name: "merge base rejects a client error that the jq filter cannot parse", side: "old",
+			compare: failure{count: 3, status: "404 Not Found", stderr: "invalid character '<' looking for beginning of value\n"},
+			wantGap: comparisonRejectedGap, wantCompares: 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			state := t.TempDir()
+			t.Setenv("FAKE_GH", state)
+			for name, content := range map[string]string{
+				"compare.body":     string(fixtureComparison(fixtureBase, fixtureMergeBase)) + "\n",
+				"file.body":        string(fixtureFileResponse("source.go", "line 1\nline 2\n")),
+				"compare.failures": fmt.Sprint(test.compare.count), "compare.status": test.compare.status, "compare.stderr": test.compare.stderr,
+				"file.failures": fmt.Sprint(test.file.count), "file.status": test.file.status, "file.stderr": test.file.stderr,
+			} {
+				if err := os.WriteFile(filepath.Join(state, name), []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reader := &contextReader{
+				scope: prScope{Requested: target{Action: operationReview, Repository: "owner/repo", Number: 7},
+					HeadSHA: fixtureHead, BaseSHA: fixtureBase},
+				workspace: t.TempDir(), run: runGitHub, files: map[contextFileKey]contextFile{},
+				limits: &sourceLimits{requests: 16, total: time.Minute},
+			}
+			got := reader.excerpt(t.Context(), codeLocation{Path: "source.go", Side: test.side, Line: "2"})
+			if got.SHA != test.wantSHA || got.Gap != test.wantGap || (test.wantGap == "" && got.Text != "line 1\nline 2") {
+				t.Fatalf("excerpt = %+v, want SHA %q and gap %q", got, test.wantSHA, test.wantGap)
+			}
+			for kind, want := range map[string]int{"compare": test.wantCompares, "file": test.wantFiles} {
+				raw, _ := os.ReadFile(filepath.Join(state, kind+".count"))
+				if count := strings.TrimSpace(string(raw)); count != fmt.Sprint(want) && (count != "" || want != 0) {
+					t.Fatalf("%s requests = %q, want %d", kind, count, want)
+				}
 			}
 		})
 	}
