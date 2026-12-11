@@ -447,14 +447,20 @@ func projectCollectionEvent(builder *attemptBuilder, event team.RunEvent) {
 	}
 	receipt := payload.Receipt
 	checkpoint := receipt.ResultCollection
-	if checkpoint == nil || checkpoint.FanoutLeaf || receipt.Attempt != builder.view.Attempt || receipt.TaskID != event.TaskID || receipt.RunID != builder.view.InvocationRunID {
+	if checkpoint == nil || receipt.Attempt != builder.view.Attempt || receipt.TaskID != event.TaskID || receipt.RunID != builder.view.InvocationRunID {
+		return
+	}
+	// The attempt recorded this receipt whether or not the hub shows it: a
+	// fanout leaf's checkpoint is its own receipt on the task, not the
+	// attempt's collection state.
+	builder.noteReceipt(receipt)
+	if checkpoint.FanoutLeaf {
 		return
 	}
 	if prior := builder.eventReceipt; prior != nil && prior.ResultCollection != nil && prior.ResultCollection.Revision >= checkpoint.Revision {
 		return
 	}
 	builder.eventReceipt = &receipt
-	builder.noteReceipt(receipt)
 }
 
 func (b *attemptBuilder) finish(todo *team.TodoItem, latest bool, now time.Time) WorkerAttemptView {

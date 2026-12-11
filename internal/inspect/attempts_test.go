@@ -268,6 +268,12 @@ func TestRunLifecycleAttemptsKeepOneOutcomePerDispatch(t *testing.T) {
 	// replacedReceipt is a later version of workerReceipt: same identity.
 	replacedReceipt := workerReceipt
 	replacedReceipt.WorkStopReason = "completed"
+	leafReceipt := func(modelExecutionID string) team.ExecutionReceipt {
+		return team.ExecutionReceipt{
+			RunID: runID, TaskID: "1", Attempt: 1, OccurrenceAttempt: 1, ModelExecutionID: modelExecutionID, ExitCode: new(0),
+			ResultCollection: &team.ResultCollectionCheckpoint{FanoutLeaf: true, State: team.ResultCollectionCommitted},
+		}
+	}
 	secondReceipt := team.ExecutionReceipt{RunID: runID, TaskID: "1", Attempt: 1, OccurrenceAttempt: 1, ModelExecutionID: "mx-2", ExitCode: new(0)}
 	priorTarget := execution.ExecutionTarget{Backend: "ollama", Model: "prior-model"}
 	priorModelReceipt := team.ExecutionReceipt{RunID: runID, TaskID: "1", Attempt: 1, OccurrenceAttempt: 1, ModelExecutionID: "mx-prior", ExecutionTarget: priorTarget, ExitCode: new(0)}
@@ -455,6 +461,25 @@ func TestRunLifecycleAttemptsKeepOneOutcomePerDispatch(t *testing.T) {
 			wantStatuses:    []string{"error", "done"},
 			wantReceiptless: []string{"error"},
 			wantSummary:     AttemptSummary{Total: 2, Failed: 1, WithoutReceipt: 1},
+			wantHub:         2,
+		},
+		{
+			// The redispatch fans out: each leaf checkpoints its own receipt
+			// on the task. Both belong to the redispatch, so neither covers
+			// the earlier dispatch that was reset without a receipt.
+			name: "fanout leaf receipts of a redispatch do not cover the earlier receiptless dispatch",
+			events: []team.RunEvent{
+				start(1, 1),
+				lifecycle("task_created", team.TaskPending, 1, map[string]any{"reset_for_resume": true}),
+				start(1, 1),
+				lifecycle(string(team.EventTaskResultCollectionCheckpointed), "", 1, map[string]any{"execution_receipt": leafReceipt("mx-leaf-1")}),
+				lifecycle(string(team.EventTaskResultCollectionCheckpointed), "", 1, map[string]any{"execution_receipt": leafReceipt("mx-leaf-2")}),
+			},
+			receipts:        []team.ExecutionReceipt{leafReceipt("mx-leaf-1"), leafReceipt("mx-leaf-2")},
+			todoStatus:      team.TaskInProgress,
+			wantStatuses:    []string{"in_progress", "in_progress"},
+			wantReceiptless: []string{"in_progress"},
+			wantSummary:     AttemptSummary{Total: 3, WithoutReceipt: 1},
 			wantHub:         2,
 		},
 		{
