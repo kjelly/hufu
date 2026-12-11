@@ -96,6 +96,12 @@ func reportRoom(scope prScope, report string) (chars, bytes int) {
 	return chars, maxCompletionBytes - len(encoded)
 }
 
+// encodedText is text as a JSON string, the form the runtime output limit counts.
+func encodedText(text string) []byte {
+	encoded, _ := json.Marshal(text)
+	return encoded
+}
+
 func reportFits(scope prScope, report string) bool {
 	chars, bytes := reportRoom(scope, report)
 	return chars >= 0 && bytes >= 0
@@ -106,19 +112,53 @@ func reportFits(scope prScope, report string) bool {
 // it would publish: limitations up to maxLimitationChars, finding rows in
 // priority order up to the first that does not fit, an excerpt of each model
 // report (the whole report when it is short), whole model reports in place of
-// excerpts, then the remaining limitations.
+// excerpts, then the remaining limitations. A whole model report is tried in
+// each block style, because the fence that reads best can be the larger one.
 func fitReport(scope prScope, draft reportDraft) string {
 	plan := reportPlan{rows: len(draft.rows), limits: len(draft.limits),
 		blocks: make([]string, len(draft.parts)), cut: make([]bool, len(draft.parts))}
-	whole := make([]string, len(draft.parts))
-	for i, part := range draft.parts {
-		whole[i] = literalRaw(sealSecretKey(part.text))
-		plan.blocks[i] = whole[i]
-	}
-	if reportFits(scope, draft.assemble(plan)) {
-		return draft.assemble(plan)
-	}
 	fits := func() bool { return reportFits(scope, draft.assemble(plan)) }
+	// whole[i] lists the styles of part i: the preferred one, then the other.
+	whole := make([][]string, len(draft.parts))
+	for i, part := range draft.parts {
+		text := sealSecretKey(part.text)
+		whole[i] = []string{literalRaw(text)}
+		for _, block := range []string{fencedLiteral(text), indentedLiteral(text)} {
+			if block != whole[i][0] {
+				whole[i] = append(whole[i], block)
+			}
+		}
+	}
+	// The complete report: in the preferred styles, else in the styles with
+	// the fewest encoded bytes, else in those with the fewest characters.
+	for _, smaller := range []func(a, b string) bool{
+		func(a, b string) bool { return false },
+		func(a, b string) bool { return len(encodedText(a)) < len(encodedText(b)) },
+		func(a, b string) bool { return utf8.RuneCountInString(a) < utf8.RuneCountInString(b) },
+	} {
+		for i, styles := range whole {
+			plan.blocks[i] = styles[0]
+			for _, block := range styles[1:] {
+				if smaller(block, plan.blocks[i]) {
+					plan.blocks[i] = block
+				}
+			}
+		}
+		if fits() {
+			return draft.assemble(plan)
+		}
+	}
+	// place publishes part i whole in the first style that fits.
+	place := func(i int, limit int) bool {
+		kept, cut := plan.blocks[i], plan.cut[i]
+		for _, block := range whole[i] {
+			if plan.blocks[i], plan.cut[i] = block, false; reportCost(block) <= limit && fits() {
+				return true
+			}
+		}
+		plan.blocks[i], plan.cut[i] = kept, cut
+		return false
+	}
 	plan = reportPlan{blocks: make([]string, len(draft.parts)), cut: make([]bool, len(draft.parts))}
 	for cost := 0; plan.limits < len(draft.limits); plan.limits++ {
 		cost += reportCost(draft.limits[plan.limits])
@@ -137,19 +177,15 @@ func fitReport(scope prScope, draft reportDraft) string {
 		}
 	}
 	for i, part := range draft.parts {
-		if reportCost(whole[i]) <= maxModelPartChars {
-			plan.blocks[i] = whole[i]
-			if fits() {
-				continue
-			}
+		if place(i, maxModelPartChars) {
+			continue
 		}
 		// Measure the room an excerpt has beside its heading and notice. The
 		// one-character block stands in for it: one character, two encoded bytes.
 		plan.blocks[i], plan.cut[i] = "\n", true
 		chars, bytes := reportRoom(scope, draft.assemble(plan))
 		excerpt, found := excerptBlock(part.text, func(block string) bool {
-			encoded, _ := json.Marshal(block)
-			return reportCost(block) <= maxModelPartChars && utf8.RuneCountInString(block)-1 <= chars && len(encoded)-4 <= bytes
+			return reportCost(block) <= maxModelPartChars && utf8.RuneCountInString(block)-1 <= chars && len(encodedText(block))-4 <= bytes
 		})
 		plan.blocks[i] = excerpt
 		if !found || !fits() {
@@ -157,13 +193,8 @@ func fitReport(scope prScope, draft reportDraft) string {
 		}
 	}
 	for i := range draft.parts {
-		if !plan.cut[i] {
-			continue
-		}
-		excerpt := plan.blocks[i]
-		plan.blocks[i], plan.cut[i] = whole[i], false
-		if !fits() {
-			plan.blocks[i], plan.cut[i] = excerpt, true
+		if plan.cut[i] {
+			place(i, 1<<30)
 		}
 	}
 	listed := plan.limits

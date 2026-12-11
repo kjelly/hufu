@@ -349,3 +349,63 @@ func TestFittedReportLeavesNoRoomForTheNextPiece(t *testing.T) {
 		t.Errorf("room for %d characters is left, and the next row has %d", chars, utf8.RuneCountInString(next.String()))
 	}
 }
+
+// A fence and an indented block of the same length differ in encoded bytes.
+// Near the runtime output limit, the reports stay whole whenever either style
+// of the complete report fits.
+func TestWholeReportsUseTheBlockStyleThatFits(t *testing.T) {
+	t.Parallel()
+	scope := budgetScope()
+	header, err := renderFindingReview(scope, discoveryResults{}, map[string]findingDecision{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	build := func(fill, tail int) []discoveryPart {
+		var parts []discoveryPart
+		for part := 1; part <= 9; part++ {
+			text := "<\n<\n" + strings.Repeat("<", 4_800)
+			if part == 9 {
+				text = "<\n<\n" + strings.Repeat("<", fill) + strings.Repeat("x", tail)
+			}
+			parts = append(parts, discoveryPart{Key: "p", Part: fmt.Sprint(part), Model: "m", Report: text})
+		}
+		return parts
+	}
+	complete := func(parts []discoveryPart, render func(string) string) string {
+		draft := reportDraft{header: header, parts: modelReportParts(scope, parts)}
+		plan := reportPlan{cut: make([]bool, len(parts))}
+		for _, part := range draft.parts {
+			plan.blocks = append(plan.blocks, render(part.text))
+		}
+		return draft.assemble(plan)
+	}
+	// Find the last report size at which the indented complete report is at the limit.
+	fill, over := 0, 8_000
+	for fill+1 < over {
+		if middle := (fill + over) / 2; completionBytes(t, complete(build(middle, 0), indentedLiteral)) <= maxCompletionBytes {
+			fill = middle
+		} else {
+			over = middle
+		}
+	}
+	exact, styleMattered := false, false
+	for size := fill - 1; size <= fill; size++ {
+		for tail := 0; tail < 6; tail++ {
+			parts := build(size, tail)
+			indented, fenced := complete(parts, indentedLiteral), complete(parts, fencedLiteral)
+			got, err := renderFindingReview(scope, discoveryResults{Parts: parts}, map[string]findingDecision{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			fits := reportFits(scope, indented) || reportFits(scope, fenced)
+			if whole := !strings.Contains(got, "size budget reached"); whole != fits || !reportFits(scope, got) {
+				t.Errorf("fill %d+%d: reports whole = %v, a complete style fits = %v, published %d bytes", size, tail, whole, fits, completionBytes(t, got))
+			}
+			exact = exact || (fits && completionBytes(t, got) == maxCompletionBytes)
+			styleMattered = styleMattered || reportFits(scope, indented) != reportFits(scope, fenced)
+		}
+	}
+	if !exact || !styleMattered {
+		t.Errorf("the cases reach the limit exactly = %v and depend on the block style = %v", exact, styleMattered)
+	}
+}
