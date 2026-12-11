@@ -32,8 +32,10 @@ func effectiveResponseLanguage(scope prScope) string {
 	return scope.ResponseLanguage
 }
 
-// Fixed section allowances leave room for the header, publication marker,
-// omission notices, and JSON output envelope. Unspent space stays unused.
+// A report that fits GitHub's body limit and the runtime output limit complete
+// is published complete. Only a report that does not is cut to the fixed
+// section allowances, which leave room for the header, publication marker,
+// omission notices, missing-patch list, and JSON output envelope.
 const (
 	maxBodyChars       = 65_536
 	maxCompletionBytes = 256 * 1024 // canonical runtime action outputs
@@ -45,6 +47,35 @@ const (
 	maxModelPartChars    = 3_000
 	modelExcerptRunes    = 1_000
 )
+
+// reportBudget is the allowance of each section, in reportCost units.
+type reportBudget struct {
+	findings, modelReports, modelPart, limitations int
+}
+
+const unbounded = 1 << 30
+
+var (
+	completeReport = reportBudget{findings: unbounded, modelReports: unbounded, modelPart: unbounded, limitations: unbounded}
+	boundedReport  = reportBudget{findings: maxFindingChars, modelReports: maxModelReportChars, modelPart: maxModelPartChars, limitations: maxLimitationChars}
+)
+
+// reportFits reports whether the report can be published as it is: with its
+// marker and the missing-patch list, or maxMissingPatchChars of a longer list,
+// it is within GitHub's body limit, and its completion output is within the
+// runtime output limit.
+func reportFits(scope prScope, report string) bool {
+	body := reviewMarker(scope.Requested.Number) + "\n\n" + strings.TrimSpace(report)
+	patches := utf8.RuneCountInString(missingPatchSection(scope.UnavailableFiles, unbounded))
+	if patches > maxMissingPatchChars {
+		patches = maxMissingPatchChars
+	}
+	if utf8.RuneCountInString(body)+patches > maxBodyChars {
+		return false
+	}
+	encoded, err := json.MarshalIndent(map[string]any{"review_completion": map[string]any{"passed": true, "report": report}}, "", "  ")
+	return err == nil && len(encoded) <= maxCompletionBytes
+}
 
 // reportCost measures text against both limits at once: its character count,
 // or its JSON-encoded size scaled to the same budget, whichever is larger.
@@ -62,6 +93,14 @@ func reportCost(text string) int {
 }
 
 func renderFindingReview(scope prScope, discovery discoveryResults, decisions map[string]findingDecision) (string, error) {
+	report, err := renderReviewWithin(scope, discovery, decisions, completeReport)
+	if err != nil || reportFits(scope, report) {
+		return report, err
+	}
+	return renderReviewWithin(scope, discovery, decisions, boundedReport)
+}
+
+func renderReviewWithin(scope prScope, discovery discoveryResults, decisions map[string]findingDecision, budget reportBudget) (string, error) {
 	selected, omitted := selectVerificationCandidates(discovery.Candidates)
 	if len(decisions) != len(selected) {
 		return "", fmt.Errorf("finding decisions do not cover all review candidates")
@@ -88,28 +127,28 @@ func renderFindingReview(scope prScope, discovery discoveryResults, decisions ma
 		if err != nil {
 			return "", err
 		}
-		if count := writeFindingRows(&report, rows, labels); count > 0 {
+		if count := writeFindingRows(&report, rows, labels, budget.findings); count > 0 {
 			notes = append(notes, fmt.Sprintf("Findings omitted from the published body: %d (size budget reached).", count))
 		}
-		notes = append(notes, writeModelReports(&report, scope, discovery.Parts)...)
+		notes = append(notes, writeModelReports(&report, scope, discovery.Parts, budget)...)
 	case operationReadiness:
 		if scope.ReadinessSignals == nil || (scope.Readiness != "ready" && scope.Readiness != "blocked" && scope.Readiness != "undetermined") {
 			return "", fmt.Errorf("missing verified PR readiness signals")
 		}
 		writeReadinessReport(&report, scope, labels["readiness"])
 	default:
-		block, shortened := modelReportBlock(discovery.Report)
+		block, shortened := modelReportBlock(discovery.Report, budget.modelPart)
 		if shortened {
 			notes = append(notes, "The report was truncated in the published body (size budget reached).")
 		}
 		fmt.Fprintf(&report, "\n%s", block)
 	}
-	writeLimitations(&report, labels["limitations"], limits, notes)
+	writeLimitations(&report, labels["limitations"], limits, notes, budget.limitations)
 	return report.String(), nil
 }
 
-func writeFindingRows(report *strings.Builder, rows map[string][]*reviewReportRow, labels map[string]string) int {
-	remaining, omitted := maxFindingChars, 0
+func writeFindingRows(report *strings.Builder, rows map[string][]*reviewReportRow, labels map[string]string, remaining int) int {
+	omitted := 0
 	for _, section := range []string{"actionable", "low_priority", "inconclusive", "refuted"} {
 		heading := fmt.Sprintf("\n## %s\n\n", reportInline(labels[section], 220))
 		if section == "actionable" && len(rows[section]) == 0 {
@@ -139,8 +178,8 @@ func writeFindingRows(report *strings.Builder, rows map[string][]*reviewReportRo
 	return omitted
 }
 
-func writeModelReports(report *strings.Builder, scope prScope, parts []discoveryPart) []string {
-	remaining, shortened, omitted := maxModelReportChars, 0, 0
+func writeModelReports(report *strings.Builder, scope prScope, parts []discoveryPart, budget reportBudget) []string {
+	remaining, shortened, omitted := budget.modelReports, 0, 0
 	for _, part := range parts {
 		if strings.TrimSpace(part.Report) == "" {
 			continue
@@ -152,7 +191,7 @@ func writeModelReports(report *strings.Builder, scope prScope, parts []discovery
 		if part.Model != "" {
 			heading = fmt.Sprintf("%s (%s)", heading, part.Model)
 		}
-		block, cut := modelReportBlock(part.Report)
+		block, cut := modelReportBlock(part.Report, budget.modelPart)
 		entry := fmt.Sprintf("\n## %s\n\n%s", reportInline(heading, 220), block)
 		cost := reportCost(entry)
 		if cost > remaining {
@@ -176,12 +215,12 @@ func writeModelReports(report *strings.Builder, scope prScope, parts []discovery
 	return notes
 }
 
-// modelReportBlock renders one model report within maxModelPartChars. A report
+// modelReportBlock renders one model report within limit. A report
 // that costs more is cut to its longest prefix of at most modelExcerptRunes
 // whose rendered block still fits, in whichever block style keeps more of it.
-func modelReportBlock(text string) (string, bool) {
+func modelReportBlock(text string, limit int) (string, bool) {
 	text = strings.TrimSpace(normalizeNewlines(text))
-	if block := literalRaw(sealSecretKey(text)); reportCost(block) <= maxModelPartChars {
+	if block := literalRaw(sealSecretKey(text)); reportCost(block) <= limit {
 		return block, false
 	}
 	runes := []rune(text)
@@ -193,7 +232,7 @@ func modelReportBlock(text string) (string, bool) {
 		// A sealed prefix can cost more than a longer one, so every length is tried.
 		for length := len(runes); length > kept; length-- {
 			block := render(sealSecretKey(string(runes[:length])) + "\n[truncated]")
-			if reportCost(block) <= maxModelPartChars {
+			if reportCost(block) <= limit {
 				best, kept = block, length
 				break
 			}
@@ -218,7 +257,7 @@ func sealSecretKey(text string) string {
 	return text
 }
 
-func writeLimitations(report *strings.Builder, label string, limits, notes []string) {
+func writeLimitations(report *strings.Builder, label string, limits, notes []string, remaining int) {
 	if len(limits)+len(notes) == 0 {
 		return
 	}
@@ -228,7 +267,6 @@ func writeLimitations(report *strings.Builder, label string, limits, notes []str
 	}
 	// The item limit is above the encoded size of any limitation the report
 	// schema accepts (500 characters), so only the section allowance drops one.
-	remaining := maxLimitationChars
 	for i, limitation := range limits {
 		line := "- " + reportInline(limitation, 5_200) + "\n"
 		cost := reportCost(line)

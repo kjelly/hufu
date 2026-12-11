@@ -381,6 +381,10 @@ func TestRenderedReportSurvivesSecretRedaction(t *testing.T) {
 					"2": {ID: "2", Disposition: "refuted", Reason: key},
 				}
 				got, err := renderFindingReview(scope, discovery, decisions)
+				if name == "truncated report" {
+					// The bounded report cuts the excerpt right after the key.
+					got, err = renderReviewWithin(scope, discovery, decisions, boundedReport)
+				}
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -472,7 +476,7 @@ func TestModelExcerptFitsItsPartBudget(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			block, cut := modelReportBlock(test.report)
+			block, cut := modelReportBlock(test.report, maxModelPartChars)
 			if cost := reportCost(block); !cut || cost > maxModelPartChars {
 				t.Fatalf("excerpt cut=%v costs %d, over the %d allowed for one report", cut, cost, maxModelPartChars)
 			}
@@ -483,7 +487,7 @@ func TestModelExcerptFitsItsPartBudget(t *testing.T) {
 			discovery := discoveryResults{Parts: []discoveryPart{
 				{Key: "p", Part: "1", Model: "first", Report: test.report}, {Key: "p", Part: "1", Model: "second", Report: test.report},
 				{Key: "p", Part: "1", Model: "third", Report: "short third report"}}}
-			got, err := renderFindingReview(scope, discovery, map[string]findingDecision{})
+			got, err := renderReviewWithin(scope, discovery, map[string]findingDecision{}, boundedReport)
 			if err != nil {
 				t.Fatal(err)
 			}
