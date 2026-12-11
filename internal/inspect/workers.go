@@ -6,12 +6,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/kjelly/hufu/internal/agent"
+	"github.com/kjelly/hufu/internal/auditverify"
 	"github.com/kjelly/hufu/internal/execution"
 	"github.com/kjelly/hufu/internal/team"
 )
@@ -84,6 +86,22 @@ type attemptBuilder struct {
 	ordinal       int64
 	lastEventType string
 	lastStatus    team.TaskStatus
+	// The fields below serve the run and task projections. They come only
+	// from the attempt's own dispatch: closed is set once the task is reset or
+	// moves to a later occurrence, after which the hub fields above still
+	// absorb events (a skip after a retry reset) that these ignore.
+	ownStatus       team.TaskStatus
+	ownFailureClass string
+	ownTarget       string
+	started         bool
+	closed          bool
+	// Receipts by attemptReceiptKey. priorReceipts holds the version of each
+	// receipt the task already had when the attempt started and seenReceipts
+	// the latest version in its events so far. ownReceipts are the ones the
+	// attempt recorded: new, or a version that replaced a prior one.
+	priorReceipts map[string]string
+	seenReceipts  map[string]string
+	ownReceipts   map[string]bool
 	worldState    string
 	finished      time.Time
 	eventReceipt  *team.ExecutionReceipt
@@ -103,7 +121,11 @@ type lifecyclePayload struct {
 	Attempt          int                    `json:"attempt"`
 	DispatchAttempt  *int                   `json:"dispatch_attempt"`
 	ExecutionReceipt *team.ExecutionReceipt `json:"execution_receipt"`
-	FailureEvent     *struct {
+	// ExecutionTarget is the target the task is bound to as of the event.
+	ExecutionTarget execution.ExecutionTarget `json:"execution_target"`
+	// ExecutionReceipts is the task's receipt list as of the event.
+	ExecutionReceipts []team.ExecutionReceipt `json:"execution_receipts"`
+	FailureEvent      *struct {
 		FailureClass team.TaskFailureClass `json:"failure_class"`
 	} `json:"failure_event"`
 }
@@ -147,6 +169,39 @@ func ProjectWorkerAttempts(todos []*team.TodoItem, events []IndexedEvent, now ti
 }
 
 func projectWorkerAttemptsContext(ctx context.Context, todos []*team.TodoItem, events []IndexedEvent, now time.Time) ([]WorkerAttemptView, error) {
+	attempts, err := projectLifecycleAttempts(ctx, todos, events, now)
+	if err != nil {
+		return nil, err
+	}
+	views := make([]WorkerAttemptView, len(attempts))
+	for i, attempt := range attempts {
+		views[i] = attempt.view
+	}
+	return views, nil
+}
+
+// lifecycleAttempt pairs an attempt's view with what its own dispatch
+// recorded: the last status and failure class before the task was reset or
+// moved to a later occurrence (closed), and which receipts the task already
+// had when it started or gained while it ran. The view instead reports the
+// task's current status for the latest attempt.
+type lifecycleAttempt struct {
+	view            WorkerAttemptView
+	lifecycleStatus team.TaskStatus
+	failureClass    string
+	closed          bool
+	// target is the execution target the dispatch itself recorded. The view's
+	// target can come from a receipt of an earlier dispatch that used the
+	// same dispatch number.
+	target string
+	// priorReceipts maps each receipt the task already had when the attempt
+	// started to its version, and ownReceipts marks those the attempt itself
+	// recorded; see attemptBuilder.
+	priorReceipts map[string]string
+	ownReceipts   map[string]bool
+}
+
+func projectLifecycleAttempts(ctx context.Context, todos []*team.TodoItem, events []IndexedEvent, now time.Time) ([]lifecycleAttempt, error) {
 	byTask := make(map[string]*team.TodoItem, len(todos))
 	for _, item := range todos {
 		if item != nil {
@@ -187,6 +242,7 @@ func projectWorkerAttemptsContext(ctx context.Context, todos []*team.TodoItem, e
 			if _, ok := createdRun[event.TaskID]; !ok {
 				createdRun[event.TaskID] = event.RunID
 			}
+			current[event.TaskID].recordTaskCreated()
 		case taskLifecycleEvents[event.Type]:
 			var payload lifecyclePayload
 			if json.Unmarshal(event.Payload, &payload) != nil {
@@ -212,6 +268,7 @@ func projectWorkerAttemptsContext(ctx context.Context, todos []*team.TodoItem, e
 					b.fallbackTo, b.fallbackIndex = fallback.to, fallback.index
 					delete(pending, event.TaskID)
 				}
+				b.inheritReceipts(current[event.TaskID])
 				b.view.FallbackCount = dispatchFallbacks[event.TaskID]
 				b.view.RetryCount = max(dispatchAttempt-1-b.view.FallbackCount, 0)
 				current[event.TaskID] = b
@@ -225,6 +282,7 @@ func projectWorkerAttemptsContext(ctx context.Context, todos []*team.TodoItem, e
 				b.view.Agent = payload.Agent
 			}
 			b.lastEventType, b.lastStatus = event.Type, payload.Status
+			b.recordOwnLifecycle(payload)
 			if isTerminalWorkerStatus(payload.Status) {
 				b.finished = parseEventTime(event.Timestamp)
 			}
@@ -259,23 +317,115 @@ func projectWorkerAttemptsContext(ctx context.Context, todos []*team.TodoItem, e
 		}
 	}
 
-	views := make([]WorkerAttemptView, 0, len(attempts))
+	projected := make([]lifecycleAttempt, 0, len(attempts))
 	for _, b := range attempts {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		views = append(views, b.finish(byTask[b.view.TaskID], current[b.view.TaskID] == b, now))
+		projected = append(projected, lifecycleAttempt{
+			view:            b.finish(byTask[b.view.TaskID], current[b.view.TaskID] == b, now),
+			lifecycleStatus: b.ownStatus, failureClass: b.ownFailureClass, closed: b.closed, target: b.dispatchTarget(),
+			priorReceipts: b.priorReceipts, ownReceipts: b.ownReceipts,
+		})
 	}
-	sort.SliceStable(views, func(i, j int) bool {
-		if views[i].TaskID != views[j].TaskID {
-			return taskIDLess(views[i].TaskID, views[j].TaskID)
+	sort.SliceStable(projected, func(i, j int) bool {
+		left, right := projected[i].view, projected[j].view
+		if left.TaskID != right.TaskID {
+			return taskIDLess(left.TaskID, right.TaskID)
 		}
-		if views[i].OccurrenceAttempt != views[j].OccurrenceAttempt {
-			return views[i].OccurrenceAttempt < views[j].OccurrenceAttempt
+		if left.OccurrenceAttempt != right.OccurrenceAttempt {
+			return left.OccurrenceAttempt < right.OccurrenceAttempt
 		}
 		return false // keep event order for attempts of the same occurrence
 	})
-	return views, nil
+	return projected, nil
+}
+
+// recordOwnLifecycle keeps the status, failure class and receipts of a task
+// event that belongs to the attempt's dispatch. An event of a later occurrence
+// closes the attempt instead.
+func (b *attemptBuilder) recordOwnLifecycle(payload lifecyclePayload) {
+	if payload.Attempt > b.view.OccurrenceAttempt && b.view.OccurrenceAttempt > 0 {
+		b.closed = true
+	}
+	if b.closed {
+		return
+	}
+	receipts := payload.ExecutionReceipts
+	if payload.ExecutionReceipt != nil {
+		receipts = append(receipts[:len(receipts):len(receipts)], *payload.ExecutionReceipt)
+	}
+	for _, receipt := range receipts {
+		b.noteReceipt(receipt)
+	}
+	b.started = true
+	b.ownStatus = payload.Status
+	if !payload.ExecutionTarget.IsZero() {
+		b.ownTarget = payload.ExecutionTarget.String()
+	}
+	if payload.FailureEvent != nil && payload.FailureEvent.FailureClass != "" {
+		b.ownFailureClass = string(payload.FailureEvent.FailureClass)
+	}
+}
+
+// dispatchTarget is the execution target the attempt's own events recorded:
+// the fallback target it was dispatched to, otherwise the target its task
+// events carried while it was open.
+func (b *attemptBuilder) dispatchTarget() string {
+	if b.fallbackTo != nil {
+		return b.fallbackTo.String()
+	}
+	return b.ownTarget
+}
+
+// noteReceipt files a receipt version seen in the attempt's events. The
+// event that starts the attempt still carries the receipts of earlier
+// dispatches, so those are prior. A receipt that appears later, or whose
+// version changed since the start, was recorded by this attempt: a redispatch
+// of the same model execution replaces the earlier dispatch's receipt under
+// the same identity.
+func (b *attemptBuilder) noteReceipt(receipt team.ExecutionReceipt) {
+	if b.closed {
+		return
+	}
+	key, version := attemptReceiptKey(receipt.RunID, receipt.TaskID, receipt.Attempt, receipt.ModelExecutionID), receiptVersion(receipt)
+	if b.seenReceipts == nil {
+		b.priorReceipts, b.seenReceipts, b.ownReceipts = make(map[string]string), make(map[string]string), make(map[string]bool)
+	}
+	b.seenReceipts[key] = version
+	if !b.started {
+		b.priorReceipts[key] = version
+	} else if prior, ok := b.priorReceipts[key]; !ok || prior != version {
+		b.ownReceipts[key] = true
+	}
+}
+
+// receiptVersion identifies one recorded state of a receipt. An unhashable
+// receipt has the empty version, which never counts as a change.
+func receiptVersion(receipt team.ExecutionReceipt) string {
+	version, err := auditverify.HashExecutionReceipt(receipt)
+	if err != nil {
+		return ""
+	}
+	return version
+}
+
+// inheritReceipts starts the attempt from the receipt versions the task's
+// previous attempt last saw.
+func (b *attemptBuilder) inheritReceipts(previous *attemptBuilder) {
+	if previous == nil || previous.seenReceipts == nil {
+		return
+	}
+	b.priorReceipts, b.seenReceipts, b.ownReceipts = maps.Clone(previous.seenReceipts), maps.Clone(previous.seenReceipts), make(map[string]bool)
+}
+
+// recordTaskCreated applies a task_created event to the attempt open for that
+// task, if any. After a dispatch started, task_created is a reset (for retry
+// or for resume): the dispatch is over and the next start is a new attempt.
+func (b *attemptBuilder) recordTaskCreated() {
+	if b != nil {
+		b.closed = true
+	}
 }
 
 func workerEventIdentity(event team.RunEvent) string {
@@ -297,7 +447,14 @@ func projectCollectionEvent(builder *attemptBuilder, event team.RunEvent) {
 	}
 	receipt := payload.Receipt
 	checkpoint := receipt.ResultCollection
-	if checkpoint == nil || checkpoint.FanoutLeaf || receipt.Attempt != builder.view.Attempt || receipt.TaskID != event.TaskID || receipt.RunID != builder.view.InvocationRunID {
+	if checkpoint == nil || receipt.Attempt != builder.view.Attempt || receipt.TaskID != event.TaskID || receipt.RunID != builder.view.InvocationRunID {
+		return
+	}
+	// The attempt recorded this receipt whether or not the hub shows it: a
+	// fanout leaf's checkpoint is its own receipt on the task, not the
+	// attempt's collection state.
+	builder.noteReceipt(receipt)
+	if checkpoint.FanoutLeaf {
 		return
 	}
 	if prior := builder.eventReceipt; prior != nil && prior.ResultCollection != nil && prior.ResultCollection.Revision >= checkpoint.Revision {

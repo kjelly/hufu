@@ -313,6 +313,55 @@ completion state、task summary、attempt summary、evidence manifest reference�
 integrity diagnostics。run 本身即使 outcome 是 failed/partial，也不代表 inspect
 命令失敗；只要資料成功讀取，命令 exit 0。
 
+#### 6.1.1 Attempt 的語意
+
+attempt 是 task 的一次 dispatch：runtime 以帶有 `dispatch_attempt` 的 `task_started`
+event 標記它的開始。execution receipt 則是 executor 在 attempt 產生結果後才寫入的證據，
+兩者不是同一件事：
+
+- worker attempt 不論成敗都會寫 receipt。
+- native action（structured／catalog action）只在成功時寫 receipt；provider 失敗的
+  attempt 只留下 lifecycle event 與 `action_failed`，執行中的 attempt 也還沒有 receipt。
+
+各 projection 都以同一個 lifecycle projection（`ProjectWorkerAttempts`）認定 attempt，
+缺 receipt 時標示為不可得，而不是當成 0：
+
+| Projection | Attempt 的來源 |
+|---|---|
+| `inspect run` 的 `attempt_summary` | `total` = 該 run 的 receipt 數 + 沒有 receipt 的 lifecycle attempt 數；`without_receipt` 為後者；`failed` = exit code 非 0 的 receipt + lifecycle 結束於 `error`／`blocked` 的無 receipt attempt |
+| `inspect task` 的 `attempts` | 每個 receipt 一筆（`receipt: "recorded"`），再加上無 receipt 的 lifecycle attempt（`receipt: "unavailable"`，只有 `status`、`failure_class`、execution target；exit code、verification、model execution identity 不可得） |
+| `status --workers` | 目前 branch 的 lifecycle attempt；retry 是同一 task 的下一個 `dispatch_attempt` |
+| `inspect trace` | 該 run 的原始 event（`task_started`、`action_started`／`action_failed`、`task_failed`／`task_blocked`）與 receipt entry |
+| `inspect replay` | 比對持久化的 session projection 與從 event 重建的結果；receipt 清單是比對欄位，attempt 數不另外持久化 |
+
+`inspect run`／`inspect task` 以 run 為範圍，因此在 derived branch 上查詢繼承自 parent 的 run
+仍會列出該 run 的 attempt；`status --workers` 只顯示 fork 邊界之後的 attempt，parent 的
+attempt 保留為歷史證據。只有 receipt、沒有 `dispatch_attempt` event 的舊資料仍照 receipt 計數。
+
+`inspect run`／`inspect task` 回報的是 attempt 自己那個 occurrence 的 lifecycle 結果：task 在失敗後被
+retry reset 回 `pending`，或下一個 occurrence 沒有 dispatch 就被 skip／block 時，那次 dispatch 仍是
+`error` 並計入 `failed`，後一個 occurrence 的狀態與 failure class 不會套到它身上；`status --workers`
+的最新一列則顯示 task 目前的狀態。經 runtime transport 執行的 `request_agent` child 會以同一個 dispatch identity
+記錄兩個 `task_started`（委派時與 executor 接手時，是 `in_progress` 到 `in_progress` 的 commit）；
+`inspect run`／`inspect task` 把仍在 `in_progress` 的 dispatch 的重複 start 視為同一個 attempt，
+與 receipt 的計數一致，`status --workers` 則保留兩列。從其他狀態開始的 start（reset、失敗、
+暫停之後，或 plan-first 的計畫核准後開始執行）是另一次執行，算新的 attempt。
+
+task 被 reset（`reset_for_retry` 或同一個 occurrence 內的 `reset_for_resume`，兩者都記錄為
+dispatch 之後的 `task_created`）之後，原本的 dispatch 視為結束並保留它自己最後的狀態，之後的
+`task_started` 是新的 attempt，即使 dispatch 編號相同。
+
+一個 receipt 只對應一個 attempt。task event 的 payload 帶有當時的 receipt 清單，因此 receipt 屬於
+event 中最後記錄它的那次 dispatch：dispatch 開始時就已存在、之後也沒有變動的 receipt 不會算給它；
+重新 dispatch 同一個 model execution 而以相同 identity 取代了先前的 receipt 時，保留下來的 receipt
+屬於重新 dispatch 的那次，較早的 dispatch 成為無 receipt 的 attempt。event 沒有這項
+資訊時，receipt 屬於最後一個相符的 attempt。所以同一個 dispatch 編號重複使用時（失敗後重新
+dispatch、resume reset 後重新 dispatch），另一次 dispatch 仍是無 receipt 的 attempt。
+
+無 receipt 的 attempt 只回報它自己那次 dispatch 的 event 記錄的 execution target（fallback 的目標，
+否則為 task event 當時的 `execution_target`），不會沿用同號的較早 dispatch 的 receipt；`winning`
+只會標在有 receipt 的 attempt 上。
+
 ### 6.2 `inspect task`
 
 顯示該 run/branch/task 的：

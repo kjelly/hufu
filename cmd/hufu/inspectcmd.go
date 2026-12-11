@@ -571,6 +571,13 @@ func renderInspectTaskText(writer io.Writer, branchID string, data inspectpkg.Ta
 		return err
 	}
 	for _, attempt := range data.Attempts {
+		if attempt.Receipt == inspectpkg.AttemptReceiptUnavailable {
+			if _, err := fmt.Fprintf(writer, "Attempt %d: receipt=unavailable status=%s failure_class=%s execution_target=%s\n",
+				attempt.Attempt, valueOrUnavailable(attempt.Status), valueOrUnavailable(attempt.FailureClass), valueOrUnavailable(attempt.ExecutionTarget)); err != nil {
+				return err
+			}
+			continue
+		}
 		if _, err := fmt.Fprintf(writer, "Attempt %d: model_execution_id=%s producer=%s execution_target=%s backend=%s exit_code=%s verification=%s winning=%t\n",
 			attempt.Attempt, valueOrUnavailable(attempt.ModelExecutionID), valueOrUnavailable(attempt.ProducerID),
 			valueOrUnavailable(attempt.ExecutionTarget), valueOrUnavailable(attempt.Backend), optionalInt(attempt.ExitCode), attempt.VerificationStatus, attempt.Winning); err != nil {
@@ -727,10 +734,10 @@ func renderInspectRunText(writer io.Writer, branchID string, data inspectpkg.Run
 	if err := renderInspectBuild(writer, data.HufuBuild); err != nil {
 		return err
 	}
-	_, err := fmt.Fprintf(writer, "Run: %s\nBranch: %s\nOutcome: %s\nAcceptance: %s\nCompletion: %s\nTasks: %d total, %d done, %d unresolved\nAttempts: %d total, %d failed\nEvidence refs: %s\n",
+	_, err := fmt.Fprintf(writer, "Run: %s\nBranch: %s\nOutcome: %s\nAcceptance: %s\nCompletion: %s\nTasks: %d total, %d done, %d unresolved\nAttempts: %d total, %d failed, %d without receipt\nEvidence refs: %s\n",
 		data.RunID, branchID, valueOrUnavailable(data.Outcome), data.Acceptance, data.Completion,
 		data.TaskSummary.Total, data.TaskSummary.Done, data.TaskSummary.Unresolved,
-		data.AttemptSummary.Total, data.AttemptSummary.Failed, refsOrNone(data.EvidenceRefs))
+		data.AttemptSummary.Total, data.AttemptSummary.Failed, data.AttemptSummary.WithoutReceipt, refsOrNone(data.EvidenceRefs))
 	if err != nil {
 		return err
 	}
