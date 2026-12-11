@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/kjelly/hufu/internal/utils"
 )
 
 func TestTranslatedReviewLimitations(t *testing.T) {
@@ -271,6 +273,12 @@ func TestSmallReportListsEveryLimitationInFull(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Escaping makes an ampersand ten encoded bytes; the item is still complete.
+	encoded := discoveryResults{Limitations: []string{"encoded limitation " + strings.Repeat("&", 478)}}
+	if body, err := renderFindingReview(scope, encoded, map[string]findingDecision{}); err != nil ||
+		!strings.Contains(body, "- encoded limitation "+strings.Repeat("&amp;", 478)+"\n") {
+		t.Errorf("a limitation of 497 characters was shortened: %v", err)
+	}
 	if n := strings.Count(got, "- short limitation "); n != 63 || !strings.HasSuffix(strings.TrimSpace(got), "- "+long) || strings.Contains(got, "omitted") {
 		t.Errorf("listed %d of 63 short limitations, long one kept=%v in %d characters", n, strings.Contains(got, long), utf8.RuneCountInString(got))
 	}
@@ -340,5 +348,169 @@ func TestFindingReviewKeepsPriorityUnderFixedBudgets(t *testing.T) {
 	}
 	if again, err := renderFindingReview(scope, discovery, decisions); err != nil || again != got {
 		t.Fatalf("second render changed the bounded report: %v", err)
+	}
+}
+
+// The report is redacted as a canonical action output and again before it is
+// published. Neither pass may change the Markdown written around model text.
+func TestRenderedReportSurvivesSecretRedaction(t *testing.T) {
+	t.Parallel()
+	scope := prScope{Requested: target{Action: operationReview}, URL: "https://github.com/octo/project/pull/42",
+		HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40)}
+	for _, key := range []string{"token:", "token: ", "password =", "api_key:", "client_secret=", "Authorization: Bearer", `"access_key":`, "DB_PASSWORD="} {
+		reports := map[string]string{
+			"short report":     "one\ntwo\nthree\nfour\n" + key,
+			"single line":      key,
+			"truncated report": strings.Repeat("x", modelExcerptRunes-len(key)) + key + strings.Repeat("y", 5_000),
+			"fence characters": strings.Repeat("`~\n", 40) + key,
+		}
+		for name, report := range reports {
+			t.Run(key+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				discovery := discoveryResults{
+					Parts: []discoveryPart{{Key: "p", Model: "model " + key, Report: report}, {Key: "q", Model: "second", Report: report}},
+					Candidates: []reviewCandidate{
+						{ID: "1", Model: "m " + key, Item: finding{Path: "dir/" + key, Line: "3", Side: "new", Severity: "error", Summary: "summary " + key}},
+						{ID: "2", Model: "m", Item: finding{Path: "dir/" + key + " ", Side: "old", Severity: "info", Summary: key}},
+					},
+					Limitations: []string{"limitation " + key, key},
+				}
+				decisions := map[string]findingDecision{
+					"1": {ID: "1", Disposition: "actionable", Reason: "reason " + key, Title: "title " + key, Trigger: "trigger " + key, Impact: "impact " + key,
+						Evidence: []string{"artifact:sha256:" + strings.Repeat("a", 64)}},
+					"2": {ID: "2", Disposition: "refuted", Reason: key},
+				}
+				got, err := renderFindingReview(scope, discovery, decisions)
+				if err != nil {
+					t.Fatal(err)
+				}
+				encoded, err := json.Marshal(map[string]any{"review_completion": map[string]any{"passed": true, "report": got}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				canonical, err := utils.RedactJSON(encoded)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var output struct {
+					ReviewCompletion struct {
+						Report string `json:"report"`
+					} `json:"review_completion"`
+				}
+				if err := json.Unmarshal(canonical, &output); err != nil {
+					t.Fatal(err)
+				}
+				if output.ReviewCompletion.Report != got {
+					t.Errorf("canonical output redaction changed the report:\n%s\n--- became ---\n%s", got, output.ReviewCompletion.Report)
+				}
+				want := strings.TrimSpace(got)
+				if published := utils.RedactSecrets(want); published != want {
+					t.Errorf("publication redaction changed the report:\n%s\n--- became ---\n%s", want, published)
+				}
+				if strings.Count(got, "\n## ") != 5 || !strings.Contains(got, "\n## "+reviewLabels["limitations"]+"\n\n") {
+					t.Errorf("report sections are not intact:\n%s", got)
+				}
+			})
+		}
+	}
+}
+
+func TestMergedFindingKeepsEachModelSeverity(t *testing.T) {
+	t.Parallel()
+	scope := prScope{Requested: target{Action: operationReview}}
+	tests := []struct {
+		name       string
+		severities [2]string
+		want       []string
+		unwanted   string
+	}{
+		{name: "lower first", severities: [2]string{"info", "error"}, want: []string{"** · error · ", " · first (info) · second (error)\n"}},
+		{name: "higher first", severities: [2]string{"error", "info"}, want: []string{"** · error · ", " · first (error) · second (info)\n"}},
+		{name: "agreement", severities: [2]string{"warning", "warning"}, want: []string{"** · warning · ", " · first · second\n"}, unwanted: "(warning)"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			var discovery discoveryResults
+			decisions := map[string]findingDecision{}
+			for i, model := range []string{"first", "second"} {
+				id := fmt.Sprint(i)
+				discovery.Candidates = append(discovery.Candidates, reviewCandidate{ID: id, Model: model,
+					Item: finding{Path: "a.go", Line: "1", Side: "new", Severity: test.severities[i], Summary: "s"}})
+				decisions[id] = findingDecision{ID: id, Disposition: "actionable", Reason: "r", Title: "same claim", Trigger: "t", Impact: "i"}
+			}
+			got, err := renderFindingReview(scope, discovery, decisions)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Count(got, "same claim") != 1 {
+				t.Fatalf("the shared claim was not merged into one row:\n%s", got)
+			}
+			for _, want := range test.want {
+				if !strings.Contains(got, want) {
+					t.Errorf("merged row is missing %q:\n%s", want, got)
+				}
+			}
+			if test.unwanted != "" && strings.Contains(got, test.unwanted) {
+				t.Errorf("merged row repeats an agreed severity:\n%s", got)
+			}
+		})
+	}
+}
+
+func TestModelExcerptFitsItsPartBudget(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name, report string
+		kept         int
+	}{
+		{name: "newline dense", report: strings.Repeat("a\n", 2_001), kept: modelExcerptRunes},
+		{name: "fence and newline dense", report: strings.Repeat("`~\n", 1_400), kept: 0},
+		{name: "encoded bytes", report: strings.Repeat("<", 6_000), kept: modelExcerptRunes},
+		{name: "plain", report: strings.Repeat("x", 6_000), kept: modelExcerptRunes},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			block, cut := modelReportBlock(test.report)
+			if cost := reportCost(block); !cut || cost > maxModelPartChars {
+				t.Fatalf("excerpt cut=%v costs %d, over the %d allowed for one report", cut, cost, maxModelPartChars)
+			}
+			if test.kept > 0 && !strings.Contains(strings.ReplaceAll(block, "\n    ", "\n"), test.report[:test.kept]) {
+				t.Errorf("excerpt does not keep the first %d characters", test.kept)
+			}
+			scope := prScope{Requested: target{Action: operationReview}}
+			discovery := discoveryResults{Parts: []discoveryPart{
+				{Key: "p", Part: "1", Model: "first", Report: test.report}, {Key: "p", Part: "1", Model: "second", Report: test.report},
+				{Key: "p", Part: "1", Model: "third", Report: "short third report"}}}
+			got, err := renderFindingReview(scope, discovery, map[string]findingDecision{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []string{"(first)", "(second)", "short third report", "Model reports truncated in the published body: 2"} {
+				if !strings.Contains(got, want) {
+					t.Errorf("report is missing %q", want)
+				}
+			}
+			if strings.Contains(got, "Model reports omitted") {
+				t.Errorf("an excerpt crowded out a later model report")
+			}
+		})
+	}
+}
+
+func TestInlineTextKeepsReadableCharacters(t *testing.T) {
+	t.Parallel()
+	tests := []struct{ in, want string }{
+		{in: `it's "quoted"`, want: `it's "quoted"`},
+		{in: "a < b && c > d", want: "a &lt; b &amp;&amp; c &gt; d"},
+		{in: "x = 1", want: `x \= 1`},
+		{in: "=== rule", want: `\=\=\= rule`},
+		{in: "&#64;", want: `&amp;\#64;`},
+	}
+	for _, test := range tests {
+		if got := reportInline(test.in, 500); got != test.want {
+			t.Errorf("reportInline(%q) = %q, want %q", test.in, got, test.want)
+		}
 	}
 }

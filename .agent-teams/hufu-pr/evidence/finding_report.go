@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"html"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -177,17 +176,46 @@ func writeModelReports(report *strings.Builder, scope prScope, parts []discovery
 	return notes
 }
 
+// modelReportBlock renders one model report within maxModelPartChars. A report
+// that costs more is cut to its longest prefix of at most modelExcerptRunes
+// whose rendered block still fits, in whichever block style keeps more of it.
 func modelReportBlock(text string) (string, bool) {
-	block := literalBlock(text)
-	if reportCost(block) <= maxModelPartChars {
+	text = strings.TrimSpace(normalizeNewlines(text))
+	if block := literalRaw(sealSecretKey(text)); reportCost(block) <= maxModelPartChars {
 		return block, false
 	}
-	runes := []rune(strings.TrimSpace(normalizeNewlines(text)))
+	runes := []rune(text)
 	if len(runes) > modelExcerptRunes {
 		runes = runes[:modelExcerptRunes]
 	}
-	excerpt := string(runes)
-	return indentedLiteral(excerpt + "\n[truncated]"), true
+	best, kept := "", -1
+	for _, render := range []func(string) string{indentedLiteral, fencedLiteral} {
+		// A sealed prefix can cost more than a longer one, so every length is tried.
+		for length := len(runes); length > kept; length-- {
+			block := render(sealSecretKey(string(runes[:length])) + "\n[truncated]")
+			if reportCost(block) <= maxModelPartChars {
+				best, kept = block, length
+				break
+			}
+		}
+	}
+	return best, true
+}
+
+// The report passes through secret redaction after it is rendered. Redaction
+// reads the text after a credential key as its value, even on the next line, so
+// model text that ends in such a key would have the closing fence or the next
+// heading replaced. danglingSecretKey mirrors the key patterns of
+// utils.RedactSecrets at the end of a text.
+var danglingSecretKey = regexp.MustCompile(`(?i)(?:(?:password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)[a-z0-9_.-]*"?\s*[:=]|authorization\s*:\s*(?:bearer|basic))\s*$`)
+
+// sealSecretKey gives a credential key at the end of literal text the value
+// redaction would write there, so that nothing after the text is taken for it.
+func sealSecretKey(text string) string {
+	if danglingSecretKey.MatchString(text) {
+		return strings.TrimRight(text, " \t\n") + " [REDACTED]"
+	}
+	return text
 }
 
 func writeLimitations(report *strings.Builder, label string, limits, notes []string) {
@@ -198,9 +226,11 @@ func writeLimitations(report *strings.Builder, label string, limits, notes []str
 	for _, note := range notes {
 		fmt.Fprintf(report, "- %s\n", note)
 	}
+	// The item limit is above the encoded size of any limitation the report
+	// schema accepts (500 characters), so only the section allowance drops one.
 	remaining := maxLimitationChars
 	for i, limitation := range limits {
-		line := "- " + reportInline(limitation, 1_200) + "\n"
+		line := "- " + reportInline(limitation, 5_200) + "\n"
 		cost := reportCost(line)
 		if cost > remaining {
 			fmt.Fprintf(report, "- Limitations omitted from the published body: %d (size budget reached).\n", len(limits)-i)
@@ -288,13 +318,38 @@ func writeReadinessReport(report *strings.Builder, scope prScope, label string) 
 type reviewReportRow struct {
 	Item     finding
 	Decision findingDecision
-	Models   []string
+	Sources  []findingSource
 	Evidence []string
 }
 
-func (row *reviewReportRow) hasModel(model string) bool {
-	for _, existing := range row.Models {
-		if existing == model {
+// findingSource is one model that reported a finding and the severity it gave.
+type findingSource struct {
+	Model, Severity string
+}
+
+// addSource records the model and severity of one merged candidate. The row
+// shows the highest severity any model gave, whatever order the models ran in.
+func (row *reviewReportRow) addSource(model, severity string) {
+	if severityRank[severity] > severityRank[row.Item.Severity] {
+		row.Item.Severity = severity
+	}
+	source := findingSource{Model: model, Severity: severity}
+	for _, existing := range row.Sources {
+		if existing == source {
+			return
+		}
+	}
+	if model != "" {
+		row.Sources = append(row.Sources, source)
+	}
+}
+
+var severityRank = map[string]int{"info": 1, "warning": 2, "error": 3}
+
+// severitiesDiffer reports whether the models behind a row disagree on severity.
+func (row *reviewReportRow) severitiesDiffer() bool {
+	for _, source := range row.Sources {
+		if source.Severity != row.Item.Severity {
 			return true
 		}
 	}
@@ -331,9 +386,7 @@ func groupedReviewFindings(candidates []reviewCandidate, decisions map[string]fi
 		} else {
 			rows[decision.Disposition] = append(rows[decision.Disposition], row)
 		}
-		if candidate.Model != "" && !row.hasModel(candidate.Model) {
-			row.Models = append(row.Models, candidate.Model)
-		}
+		row.addSource(candidate.Model, candidate.Item.Severity)
 		row.Evidence = append(row.Evidence, decision.Evidence...)
 	}
 	return rows, nil
@@ -347,11 +400,23 @@ func reviewClaimText(value string) string {
 // use reversible percent escapes while internal spaces remain in the code span.
 var sourcePathEscaper = strings.NewReplacer("%", "%25", "`", "%60", "&", "%26", "<", "%3C", ">", "%3E", "\n", "%0A", "\r", "%0D", "\t", "%09")
 
-// reportPaths collects exact source paths that do not fit inline; they are
-// rendered once in a literal block that the rows refer to by number.
+// sealPathEnd percent-escapes the ":" or "=" of a credential key that ends an
+// escaped path. Secret redaction would otherwise read the closing delimiter of
+// the code span as the value of that key.
+func sealPathEnd(path string) string {
+	if !danglingSecretKey.MatchString(path) {
+		return path
+	}
+	at := strings.LastIndexAny(path, ":=")
+	if path[at] == ':' {
+		return path[:at] + "%3A" + path[at+1:]
+	}
+	return path[:at] + "%3D" + path[at+1:]
+}
+
 func writeReviewFinding(report *strings.Builder, row *reviewReportRow, labels map[string]string) {
 	item, decision := row.Item, row.Decision
-	path := "` " + sourcePathEscaper.Replace(item.Path) + " `"
+	path := "` " + sealPathEnd(sourcePathEscaper.Replace(item.Path)) + " `"
 	if line, valid := sourceLine(item.Line); valid && line > 0 {
 		path += fmt.Sprintf(":%d", line)
 	}
@@ -363,8 +428,12 @@ func writeReviewFinding(report *strings.Builder, row *reviewReportRow, labels ma
 		title = decision.Title
 	}
 	fmt.Fprintf(report, "- **%s** · %s · %s", reportInline(title, 280), reportInline(item.Severity, 60), path)
-	for _, model := range row.Models {
-		fmt.Fprintf(report, " · %s", reportInline(model, 210))
+	differ := row.severitiesDiffer()
+	for _, source := range row.Sources {
+		fmt.Fprintf(report, " · %s", reportInline(source.Model, 210))
+		if differ {
+			fmt.Fprintf(report, " (%s)", reportInline(source.Severity, 60))
+		}
 	}
 	fmt.Fprintf(report, "\n  ↳ %s (%s", reportInline(decision.Reason, 340), reportInline(labels["evidence"], 100))
 	for _, evidence := range row.Evidence {
@@ -378,13 +447,16 @@ func writeReviewFinding(report *strings.Builder, row *reviewReportRow, labels ma
 }
 
 // A colon is escaped so that GitHub does not turn a bare URL in model text into a
-// link, and a "www." prefix is broken for the same reason.
-var reportMarkdown = strings.NewReplacer("@", "&#64;", "#", "\\#", ":", "\\:", "\\", "\\\\", "`", "\\`", "*", "\\*", "_", "\\_", "[", "\\[", "]", "\\]", "~", "\\~")
+// link, and a "www." prefix is broken for the same reason. The escaped colon and
+// equals sign also keep secret redaction from reading the Markdown that follows
+// inline text as the value of a credential key at its end. Quotes stay as they
+// are: an HTML entity for them would be broken by the escaped "#".
+var reportMarkdown = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", "@", "&#64;", "#", "\\#", ":", "\\:", "=", "\\=", "\\", "\\\\", "`", "\\`", "*", "\\*", "_", "\\_", "[", "\\[", "]", "\\]", "~", "\\~")
 
 // leadingMarker finds the start of a list item or heading underline, which would
 // open a Markdown block when the text follows a "- " bullet.
 var (
-	leadingBullet  = regexp.MustCompile(`^[-+=]`)
+	leadingBullet  = regexp.MustCompile(`^[-+]`)
 	leadingOrdinal = regexp.MustCompile(`^(\d+)([.)])`)
 )
 
@@ -393,7 +465,7 @@ var wwwPrefix = regexp.MustCompile(`(?i)(www)\.`)
 // Bound the JSON-encoded presentation, including HTML and Markdown escaping.
 // The discovery and verification results retain the full text for every row.
 func reportInline(value string, limit int) string {
-	value = wwwPrefix.ReplaceAllString(reportMarkdown.Replace(html.EscapeString(strings.Join(strings.Fields(value), " "))), `${1}\.`)
+	value = wwwPrefix.ReplaceAllString(reportMarkdown.Replace(strings.Join(strings.Fields(value), " ")), `${1}\.`)
 	value = leadingOrdinal.ReplaceAllString(leadingBullet.ReplaceAllString(value, `\$0`), `${1}\${2}`)
 	encoded, _ := json.Marshal(value)
 	if len(encoded) <= limit {
