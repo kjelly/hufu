@@ -198,17 +198,7 @@ func publishReviewAction(ctx context.Context, pr target, enabled bool, workspace
 		if err != nil {
 			return result{}, err
 		}
-		if len(scope.UnavailableFiles) > 0 {
-			var extra strings.Builder
-			extra.WriteString(body)
-			extra.WriteString("\n\n## Missing or incomplete patches\n")
-			for _, path := range scope.UnavailableFiles {
-				extra.WriteString("\n- ")
-				extra.WriteString(utils.RedactSecrets(path))
-			}
-			body = extra.String()
-		}
-		published, err = publishReview(ctx, scope, body, workspace, run)
+		published, err = publishReview(ctx, scope, body+missingPatchesSection(scope), workspace, run)
 		if err != nil {
 			return result{}, err
 		}
@@ -238,6 +228,21 @@ func verifiedPublication(pr target, sources []publicationSource, enabled bool) (
 		return nil, fmt.Errorf("the GitHub publication result does not match the request for PR #%d", pr.Number)
 	}
 	return published, nil
+}
+
+// missingPatchesSection lists the files whose patches the review could not
+// read. Publication appends it after the finding review report.
+func missingPatchesSection(scope prScope) string {
+	if len(scope.UnavailableFiles) == 0 {
+		return ""
+	}
+	var section strings.Builder
+	section.WriteString("\n\n## Missing or incomplete patches\n")
+	for _, path := range scope.UnavailableFiles {
+		section.WriteString("\n- ")
+		section.WriteString(utils.RedactSecrets(path))
+	}
+	return section.String()
 }
 
 type githubInputCommand func(context.Context, string, []string, io.Reader) ([]byte, error)

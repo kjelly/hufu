@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 )
@@ -38,12 +39,13 @@ func effectiveResponseLanguage(scope prScope) string {
 // GitHub's 65536-character body limit.
 const maxStructuredReviewRunes = 65536 - 64
 
-// renderFindingReview renders the structured report. When it would not fit in
-// a GitHub comment, it renders the previous plain layout instead, so a report
-// that was publishable before stays publishable.
+// renderFindingReview renders the structured report. When it and the missing
+// patches section publication appends would not fit in a GitHub comment, it
+// renders the previous plain layout instead, so a report that was publishable
+// before stays publishable.
 func renderFindingReview(scope prScope, discovery discoveryResults, decisions map[string]findingDecision) (string, error) {
 	text, err := renderFindingReviewLayout(scope, discovery, decisions, true)
-	if err != nil || utf8.RuneCountInString(text) <= maxStructuredReviewRunes {
+	if err != nil || utf8.RuneCountInString(text+missingPatchesSection(scope)) <= maxStructuredReviewRunes {
 		return text, err
 	}
 	return renderFindingReviewLayout(scope, discovery, decisions, false)
@@ -334,10 +336,23 @@ func exactReportPath(path string, paths *[]string) string {
 
 var reportMarkdown = strings.NewReplacer("@", "&#64;", "\\", "\\\\", "`", "\\`", "*", "\\*", "_", "\\_", "[", "\\[", "]", "\\]", "~", "\\~")
 
+// A heading, list marker, ordered list number or setext underline at the start
+// of a value would start a Markdown block where the value begins a line. Only
+// the leading character is escaped: escaping every "#" would break the HTML
+// entities html.EscapeString produces.
+var reportBlockStart = regexp.MustCompile(`^(?:[-+=#]|[0-9]+[.)])`)
+
+func escapeBlockStart(value string) string {
+	if marker := reportBlockStart.FindString(value); marker != "" {
+		return marker[:len(marker)-1] + "\\" + marker[len(marker)-1:] + value[len(marker):]
+	}
+	return value
+}
+
 // Bound the JSON-encoded presentation, including HTML and Markdown escaping.
 // The discovery and verification results retain the full text for every row.
 func reportInline(value string, limit int) string {
-	value = reportMarkdown.Replace(html.EscapeString(strings.Join(strings.Fields(value), " ")))
+	value = escapeBlockStart(reportMarkdown.Replace(html.EscapeString(strings.Join(strings.Fields(value), " "))))
 	encoded, _ := json.Marshal(value)
 	if len(encoded) <= limit {
 		return value
