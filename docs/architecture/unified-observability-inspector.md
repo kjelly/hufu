@@ -313,6 +313,26 @@ completion state、task summary、attempt summary、evidence manifest reference�
 integrity diagnostics。run 本身即使 outcome 是 failed/partial，也不代表 inspect
 命令失敗；只要資料成功讀取，命令 exit 0。
 
+#### 6.1.1 Attempt 的語意
+
+dispatch 是 task 的一次派送：runtime 以帶有 `dispatch_attempt` 的 `task_started`
+event 標記它的開始。execution receipt 是 executor 在派送產生結果後才寫入的證據。
+native action（structured／catalog action）只在成功時寫 receipt，provider 失敗的派送
+只留下 lifecycle event；執行中的派送也還沒有 receipt。所以兩者分開回報，不互相對應：
+
+| Projection | 回報內容 |
+|---|---|
+| `inspect run` 的 `attempt_summary` | `total`／`failed`：該 run 的 receipt 數與 exit code 非 0 的 receipt 數（語意不變）。`lifecycle.total`／`lifecycle.failed`：以 worker hub 的 projection（`ProjectWorkerAttempts`）投影該 run 的 event 得到的派送數，與其中狀態為 `error`／`blocked` 的數量 |
+| `inspect task` | `attempts`：每個 receipt 一筆（不變）。`dispatches`：同一個 projection 中這個 task 的派送，含 `attempt`、`status`、`failure_class` |
+| `status --workers` | 目前 branch 的派送，與上面的 `lifecycle`／`dispatches` 出自同一個 projection |
+| `inspect trace`、`inspect replay` | 不變：trace 列出原始 event，replay 比對持久化的 session projection |
+
+receipt 與派送不做配對，所以 `total` 與 `lifecycle.total` 可以不同：只有 receipt 的
+舊資料 `lifecycle` 為 0，失敗的 native action 則 `total` 為 0。`lifecycle` 沿用 worker
+hub 的既有行為（例如經 runtime transport 的 `request_agent` child 會出現兩列）。
+`inspect run` 只投影該 run 自己的 event，所以 derived branch 繼承的 run 仍回報它的派送，
+而該 branch 的 `status --workers` 從 fork 之後開始計。
+
 ### 6.2 `inspect task`
 
 顯示該 run/branch/task 的：

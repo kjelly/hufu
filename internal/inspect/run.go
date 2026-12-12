@@ -20,9 +20,13 @@ type TaskSummary struct {
 	Unresolved int `json:"unresolved"`
 }
 
+// AttemptSummary counts the run's execution receipts in Total and Failed.
+// Lifecycle counts its dispatches as the worker hub projects them from
+// lifecycle events, so a dispatch that ended without a receipt still shows.
 type AttemptSummary struct {
-	Total  int `json:"total"`
-	Failed int `json:"failed"`
+	Total     int                     `json:"total"`
+	Failed    int                     `json:"failed"`
+	Lifecycle LifecycleAttemptSummary `json:"lifecycle"`
 }
 
 type RunData struct {
@@ -175,6 +179,7 @@ type TaskData struct {
 	ExecutionTarget   string                        `json:"execution_target,omitempty"`
 	ExecutionTopology []string                      `json:"execution_topology"`
 	Attempts          []AttemptData                 `json:"attempts"`
+	Dispatches        []DispatchData                `json:"dispatches,omitempty"`
 	RetryDisposition  string                        `json:"retry_disposition,omitempty"`
 	FailureClass      string                        `json:"failure_class,omitempty"`
 	ReasonCode        string                        `json:"reason_code,omitempty"`
@@ -245,13 +250,20 @@ func projectRunData(ctx context.Context, query InspectQuery, lineage Lineage) (R
 		return RunData{}, selectedRun{}, nil, classifyProjectionError(query.RunID, err)
 	}
 
+	dispatches, err := runDispatches(ctx, tasks, lineage, query)
+	if err != nil {
+		return RunData{}, selectedRun{}, nil, err
+	}
+	attemptSummary := summarizeAttempts(tasks, query.RunID)
+	attemptSummary.Lifecycle = summarizeDispatches(dispatches)
+
 	data := RunData{
 		HufuBuild:      runBuild(selected.raw, query.RunID),
 		RunID:          query.RunID,
 		Acceptance:     "unavailable",
 		Completion:     "unavailable",
 		TaskSummary:    summarizeTasks(tasks),
-		AttemptSummary: summarizeAttempts(tasks, query.RunID),
+		AttemptSummary: attemptSummary,
 		EvidenceRefs:   []string{},
 	}
 	if selected.terminal != nil {
@@ -315,6 +327,11 @@ func InspectTask(ctx context.Context, query InspectQuery) (*Envelope, error) {
 		return nil, classifyProjectionError(query.RunID, err)
 	}
 	data := projectTaskWithEvents(matches[0], query, runIndexedEvents(lineage, query))
+	dispatches, err := runDispatches(ctx, tasks, lineage, query)
+	if err != nil {
+		return nil, err
+	}
+	data.Dispatches = taskDispatches(dispatches, query)
 	stepEvents, err := team.StructuredStepProjectionEvents(selected.raw, selected.taskEvents)
 	if err != nil {
 		return nil, fmt.Errorf("%w: structured step scope: %v", ErrIntegrity, err)
@@ -337,7 +354,7 @@ func InspectTask(ctx context.Context, query InspectQuery) (*Envelope, error) {
 		data.StructuredSteps = slices.DeleteFunc(data.StructuredSteps, func(step team.StructuredStepMetadata) bool { return step.Attempt > 0 && step.Attempt != query.Attempt })
 	}
 
-	if query.Attempt > 0 && len(data.Attempts) == 0 {
+	if query.Attempt > 0 && len(data.Attempts) == 0 && len(data.Dispatches) == 0 {
 		return nil, fmt.Errorf("%w: attempt %d for task %q in run %q", ErrNotFound, query.Attempt, query.TaskID, query.RunID)
 	}
 	if explanation != nil {

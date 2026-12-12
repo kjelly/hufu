@@ -3,6 +3,8 @@ package team
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -188,5 +190,48 @@ func TestStaticActionAdmissionFailurePersistsTerminalOccurrence(t *testing.T) {
 	}
 	if !foundFailure {
 		t.Fatal("admission rejection has no canonical task_failed event")
+	}
+}
+
+// A failed native action leaves its attempts in lifecycle events only: the
+// execution receipt is written on success. Inspect projections count attempts
+// from both sources, so this pins the shape their offline fixture replays.
+func TestFailedCatalogActionRetryRecordsDispatchAttemptsWithoutReceipts(t *testing.T) {
+	t.Parallel()
+	provider := &recordingActionProvider{err: errors.New("prepare failed")}
+	c, events := newDynamicCatalogCoordinator(t, dynamicCatalogSession(t, provider, true))
+	c.sessionData = NewSession()
+	c.SetSessionData(c.sessionData)
+	binding := &CatalogActionBinding{ActionID: "collect", EntryHash: "sha256:entry", CatalogHash: "sha256:catalog", ArgumentsHash: runInputHash([]byte(`{"service":"api"}`)), InvocationID: "tai_test"}
+	task, item := addCatalogActionTodo(c, catalogActionTask(binding))
+	wantStatuses := []TaskStatus{TaskError, TaskBlocked}
+	for index, want := range wantStatuses {
+		if _, err := c.executeRuntimeAction(t.Context(), task, item.ID); err == nil {
+			t.Fatalf("execution %d succeeded, want provider failure", index+1)
+		}
+		current := c.todoItemByID(item.ID)
+		if current.Status != want || len(current.ExecutionReceipts) != 0 {
+			t.Fatalf("execution %d: status=%s receipts=%d, want %s and no receipt", index+1, current.Status, len(current.ExecutionReceipts), want)
+		}
+	}
+	var dispatchAttempts []int
+	for _, event := range mustReadEvents(t, events) {
+		if event.Type != string(EventTaskStarted) || event.TaskID != item.ID {
+			continue
+		}
+		var payload map[string]json.RawMessage
+		if err := json.Unmarshal(event.Payload, &payload); err != nil {
+			t.Fatal(err)
+		}
+		if raw, ok := payload[taskStartedDispatchAttemptKey]; ok {
+			var attempt int
+			if err := json.Unmarshal(raw, &attempt); err != nil {
+				t.Fatal(err)
+			}
+			dispatchAttempts = append(dispatchAttempts, attempt)
+		}
+	}
+	if !slices.Equal(dispatchAttempts, []int{1, 2}) {
+		t.Fatalf("dispatch attempts = %v, want [1 2]", dispatchAttempts)
 	}
 }

@@ -589,6 +589,11 @@ func renderInspectTaskText(writer io.Writer, branchID string, data inspectpkg.Ta
 			}
 		}
 	}
+	for _, dispatch := range data.Dispatches {
+		if _, err := fmt.Fprintf(writer, "Dispatch %d: status=%s failure_class=%s\n", dispatch.Attempt, dispatch.Status, valueOrUnavailable(dispatch.FailureClass)); err != nil {
+			return err
+		}
+	}
 	for _, replan := range data.Replans {
 		verdict := "repeats the failed strategy"
 		if replan.MateriallyDifferent {
@@ -727,10 +732,10 @@ func renderInspectRunText(writer io.Writer, branchID string, data inspectpkg.Run
 	if err := renderInspectBuild(writer, data.HufuBuild); err != nil {
 		return err
 	}
-	_, err := fmt.Fprintf(writer, "Run: %s\nBranch: %s\nOutcome: %s\nAcceptance: %s\nCompletion: %s\nTasks: %d total, %d done, %d unresolved\nAttempts: %d total, %d failed\nEvidence refs: %s\n",
+	_, err := fmt.Fprintf(writer, "Run: %s\nBranch: %s\nOutcome: %s\nAcceptance: %s\nCompletion: %s\nTasks: %d total, %d done, %d unresolved\nAttempts: %d with receipt, %d failed; %d dispatched, %d failed\nEvidence refs: %s\n",
 		data.RunID, branchID, valueOrUnavailable(data.Outcome), data.Acceptance, data.Completion,
 		data.TaskSummary.Total, data.TaskSummary.Done, data.TaskSummary.Unresolved,
-		data.AttemptSummary.Total, data.AttemptSummary.Failed, refsOrNone(data.EvidenceRefs))
+		data.AttemptSummary.Total, data.AttemptSummary.Failed, data.AttemptSummary.Lifecycle.Total, data.AttemptSummary.Lifecycle.Failed, refsOrNone(data.EvidenceRefs))
 	if err != nil {
 		return err
 	}

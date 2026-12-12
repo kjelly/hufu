@@ -715,3 +715,41 @@ func inspectCommandJSON(t *testing.T, value any) []byte {
 	}
 	return encoded
 }
+
+func TestInspectTextShowsReceiptsBesideDispatches(t *testing.T) {
+	tests := []struct {
+		name   string
+		render func(*bytes.Buffer) error
+		want   string
+	}{
+		{
+			name: "run summary",
+			render: func(output *bytes.Buffer) error {
+				return renderInspectRunText(output, "main", inspectpkg.RunData{AttemptSummary: inspectpkg.AttemptSummary{
+					Lifecycle: inspectpkg.LifecycleAttemptSummary{Total: 2, Failed: 2},
+				}})
+			},
+			want: "Attempts: 0 with receipt, 0 failed; 2 dispatched, 2 failed\n",
+		},
+		{
+			name: "task dispatch",
+			render: func(output *bytes.Buffer) error {
+				return renderInspectTaskText(output, "main", inspectpkg.TaskData{Dispatches: []inspectpkg.DispatchData{
+					{Attempt: 2, OccurrenceAttempt: 1, Status: "blocked", FailureClass: "execution"},
+				}})
+			},
+			want: "Dispatch 2: status=blocked failure_class=execution\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var output bytes.Buffer
+			if err := tt.render(&output); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(output.String(), tt.want) {
+				t.Fatalf("output = %q, want it to contain %q", output.String(), tt.want)
+			}
+		})
+	}
+}
