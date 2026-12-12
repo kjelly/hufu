@@ -198,64 +198,22 @@ func publishReviewAction(ctx context.Context, pr target, enabled bool, workspace
 		if err != nil {
 			return result{}, err
 		}
-		// The patch inventory takes the room the report left, which is at
-		// least enough to say how many paths it does not list.
-		room := maxBodyChars - utf8.RuneCountInString(reviewMarker(pr.Number)+"\n\n") - utf8.RuneCountInString(body)
-		body += missingPatchSection(scope.UnavailableFiles, room)
+		if len(scope.UnavailableFiles) > 0 {
+			var extra strings.Builder
+			extra.WriteString(body)
+			extra.WriteString("\n\n## Missing or incomplete patches\n")
+			for _, path := range scope.UnavailableFiles {
+				extra.WriteString("\n- ")
+				extra.WriteString(utils.RedactSecrets(path))
+			}
+			body = extra.String()
+		}
 		published, err = publishReview(ctx, scope, body, workspace, run)
 		if err != nil {
 			return result{}, err
 		}
 	}
 	return result{Outputs: map[string]any{"publication": published}}, nil
-}
-
-const missingPatchHeading = "\n\n## Missing or incomplete patches\n\n"
-
-func missingPatchOmission(count int) string {
-	return fmt.Sprintf("\nPaths omitted from this list: %d (size budget reached).\n", count)
-}
-
-// missingPatchSection lists the files without a complete patch in at most
-// budget characters. The complete list is used when it fits; otherwise it
-// keeps the most leading paths that fit beside a notice of how many it leaves
-// out. It is publication-only text, so only its length in characters matters.
-func missingPatchSection(files []string, budget int) string {
-	if len(files) == 0 {
-		return ""
-	}
-	lines := make([]string, len(files))
-	// sizes[k] is the length of the heading and the first k lines.
-	sizes := make([]int, len(files)+1)
-	sizes[0] = len(missingPatchHeading)
-	for i, path := range files {
-		lines[i] = "    " + escapePath(utils.RedactSecrets(path)) + "\n"
-		sizes[i+1] = sizes[i] + utf8.RuneCountInString(lines[i])
-	}
-	if sizes[len(files)] <= budget {
-		return missingPatchHeading + strings.Join(lines, "")
-	}
-	for kept := len(files) - 1; kept >= 0; kept-- {
-		omission := missingPatchOmission(len(files) - kept)
-		if sizes[kept]+len(omission) <= budget {
-			return missingPatchHeading + strings.Join(lines[:kept], "") + omission
-		}
-	}
-	return ""
-}
-
-// missingPatchReserve is the room a report leaves for the missing-patch list:
-// the complete list when it is short, and otherwise the notice that none of
-// its paths are listed.
-func missingPatchReserve(files []string) int {
-	if len(files) == 0 {
-		return 0
-	}
-	complete := utf8.RuneCountInString(missingPatchSection(files, 1<<30))
-	if notice := len(missingPatchHeading) + len(missingPatchOmission(len(files))); notice < complete {
-		return notice
-	}
-	return complete
 }
 
 func verifyPublicationAction(ctx context.Context, pr target, enabled bool, read publicationSourceReader) (result, error) {
@@ -306,17 +264,11 @@ func destinationForPR(pr target, merged bool, login string) publicationDestinati
 	return publicationDestination{"pr_comment", comments + "?per_page=100", comments, issues + "/comments/"}
 }
 
-// reviewMarker is the first line of a published review; it identifies the
-// review of one PR when a publication is looked up or updated.
-func reviewMarker(number int) string {
-	return fmt.Sprintf("<!-- hufu-pr-review:%d -->", number)
-}
-
 func publishReview(ctx context.Context, scope prScope, body, workspace string, run githubInputCommand) (publication, error) {
 	pr := scope.Requested
 	// The lookup matches the marker without its line ending, because GitHub
 	// can store a body edited in the web UI with CRLF line endings.
-	marker := reviewMarker(pr.Number)
+	marker := fmt.Sprintf("<!-- hufu-pr-review:%d -->", pr.Number)
 	body = marker + "\n\n" + body
 	if utf8.RuneCountInString(body) > 65536 {
 		return publication{}, fmt.Errorf("the review exceeds GitHub's 65536-character body limit")
@@ -442,11 +394,11 @@ func normalizeNewlines(text string) string {
 	return strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
 }
 
-// longestRun returns the longest run of char in text.
-func longestRun(text string, char rune) int {
+// backtickFence returns a backtick run longer than any run inside text.
+func backtickFence(text string, minimum int) string {
 	longest, run := 0, 0
 	for _, r := range text {
-		if r == char {
+		if r == '`' {
 			run++
 			if run > longest {
 				longest = run
@@ -455,46 +407,15 @@ func longestRun(text string, char rune) int {
 			run = 0
 		}
 	}
-	return longest
+	if longest+1 < minimum {
+		return strings.Repeat("`", minimum)
+	}
+	return strings.Repeat("`", longest+1)
 }
 
-// literalBlock renders multi-line text so no line of it can end or restyle the
-// block, using the cheapest of a backtick fence, a tilde fence, or an indented
-// code block. It ends with a newline.
+// literalBlock renders multi-line text as a fenced block, ending with a newline.
 func literalBlock(text string) string {
-	return literalRaw(strings.TrimSpace(normalizeNewlines(text)))
-}
-
-// literalRaw is literalBlock without trimming, so edge whitespace is kept.
-func literalRaw(text string) string {
-	fenced, indented := fencedLiteral(text), indentedLiteral(text)
-	if reportCost(indented) < reportCost(fenced) {
-		return indented
-	}
-	return fenced
-}
-
-// fenceWidth is the width and character of the cheapest safe fence for text.
-func fenceWidth(text string) (string, int) {
-	back, tilde := longestRun(text, '`')+1, longestRun(text, '~')+1
-	if back < 3 {
-		back = 3
-	}
-	if tilde < 3 {
-		tilde = 3
-	}
-	if tilde < back {
-		return "~", tilde
-	}
-	return "`", back
-}
-
-func indentedLiteral(text string) string {
-	return "    " + strings.ReplaceAll(text, "\n", "\n    ") + "\n"
-}
-
-func fencedLiteral(text string) string {
-	fence, width := fenceWidth(text)
-	rule := strings.Repeat(fence, width)
-	return rule + "text\n" + text + "\n" + rule + "\n"
+	text = strings.TrimSpace(normalizeNewlines(text))
+	fence := backtickFence(text, 3)
+	return fence + "text\n" + text + "\n" + fence + "\n"
 }
