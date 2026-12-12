@@ -383,6 +383,12 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 							Summary string `json:"summary"`
 						} `json:"finding"`
 					} `json:"candidate"`
+					Excerpts []struct {
+						Location struct {
+							Path string `json:"path"`
+						} `json:"location"`
+						Gap string `json:"gap"`
+					} `json:"excerpts"`
 				}
 				err = json.NewDecoder(reader).Decode(&content)
 				_ = reader.Close()
@@ -410,9 +416,14 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 				}
 				if sourceExhausted {
 					// Without source evidence the verifier can only keep the candidate open.
+					// Its reason is the diagnostic the frozen-source artifact recorded, not a fixture string.
+					const diagnostic = "every allowed attempt to read the file at the frozen revision"
+					if len(content.Excerpts) == 0 || !strings.Contains(content.Excerpts[0].Gap, diagnostic) || content.Excerpts[0].Location.Path != content.Candidate.Finding.Path {
+						return nil, fmt.Errorf("finding context for %s lacks the source retry exhaustion gap: %+v", content.Candidate.ID, content.Excerpts)
+					}
 					decision = map[string]any{
 						"id": content.Candidate.ID, "disposition": "inconclusive",
-						"reason": "Source lookup failed after bounded retries.", "evidence": []string{vref.ID},
+						"reason": content.Excerpts[0].Gap + " (" + content.Excerpts[0].Location.Path + ")", "evidence": []string{vref.ID},
 					}
 				}
 				decisions = append(decisions, decision)
@@ -841,9 +852,15 @@ func verifyPRReviewDelivery(t *testing.T, scenario, report string, evidence map[
 		}
 		verifyPRReviewSources(t, report)
 	case "source exhausted":
+		// Candidates exist only for the files the primary and secondary fixtures reviewed.
+		for _, path := range []string{"source-0.go", "source-2.go"} {
+			if !strings.Contains(report, path) {
+				t.Errorf("report omitted exhausted source file %s", path)
+			}
+		}
 		// No candidate is promoted without its frozen source, and every candidate stays visible.
 		if !strings.Contains(report, "## Actionable findings\n\nNo actionable findings confirmed.") || !strings.Contains(report, "## Inconclusive candidates") ||
-			!strings.Contains(report, "Source lookup failed after bounded retries.") {
+			!strings.Contains(report, "every allowed attempt to read the file at the frozen revision") {
 			t.Errorf("exhausted source lookup did not leave candidates inconclusive: %.800q", report)
 		}
 	case "large unavailable inventory":
