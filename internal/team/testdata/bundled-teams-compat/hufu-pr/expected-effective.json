@@ -225,8 +225,7 @@
       "id": "finish-finding-review",
       "agent": "reviewer",
       "phase": "EXECUTE",
-      "side_effect": "none",
-      "optional": true
+      "side_effect": "none"
     },
     {
       "id": "publish-pr-review",
