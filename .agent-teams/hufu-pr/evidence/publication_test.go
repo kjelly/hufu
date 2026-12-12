@@ -127,23 +127,6 @@ func TestPublishReviewRoutesByCurrentPRState(t *testing.T) {
 	}
 }
 
-func TestRenderPublishedReviewPreservesFindings(t *testing.T) {
-	t.Parallel()
-	var first reviewReport
-	if err := json.Unmarshal([]byte(`{"report":"Observed behavior.","findings":[{"path":"old.go","line":12,"side":"old","severity":"warning","summary":"Missing fallback","detail":"Empty input skips the fallback.","evidence":["patch:old.go"]}],"limitations":["No logs"]}`), &first); err != nil {
-		t.Fatal(err)
-	}
-	scope := prScope{URL: "https://github.com/octo/project/pull/42", BaseSHA: strings.Repeat("b", 40), HeadSHA: strings.Repeat("a", 40)}
-	models := []string{"ollama/first", "ollama/second"}
-	passes := []reviewPass{{model: models[0]}, {model: models[1]}}
-	got := renderReview(scope, passes, map[reviewPass]reviewReport{passes[0]: first, passes[1]: {Report: "Reviewed another path."}})
-	for _, text := range []string{scope.URL, scope.HeadSHA, scope.BaseSHA, "### ollama/first", "### ollama/second", "old.go:12 (old)", "Empty input skips the fallback.", "patch:old.go", "No logs", "Reviewed another path."} {
-		if !strings.Contains(got, text) {
-			t.Errorf("published review missing %q", text)
-		}
-	}
-}
-
 // reviewSources builds a verified fetch-pr source and one verified analyze-pr
 // source per review model for the same PR snapshot.
 func reviewSources(t *testing.T, pr target, models []string, parts int) []publicationSource {

@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 var reviewLabels = map[string]string{
@@ -33,7 +35,23 @@ func effectiveResponseLanguage(scope prScope) string {
 	return scope.ResponseLanguage
 }
 
+// maxStructuredReviewRunes leaves room for the marker publishReview adds before
+// GitHub's 65536-character body limit.
+const maxStructuredReviewRunes = 65536 - 64
+
+// renderFindingReview renders the structured report. When it and the missing
+// patches section publication appends would not fit in a GitHub comment, it
+// renders the previous plain layout instead, so a report that was publishable
+// before stays publishable.
 func renderFindingReview(scope prScope, discovery discoveryResults, decisions map[string]findingDecision) (string, error) {
+	text, err := renderFindingReviewLayout(scope, discovery, decisions, true)
+	if err != nil || utf8.RuneCountInString(text+missingPatchesSection(scope)) <= maxStructuredReviewRunes {
+		return text, err
+	}
+	return renderFindingReviewLayout(scope, discovery, decisions, false)
+}
+
+func renderFindingReviewLayout(scope prScope, discovery discoveryResults, decisions map[string]findingDecision, structured bool) (string, error) {
 	selected, omitted := selectVerificationCandidates(discovery.Candidates)
 	if len(decisions) != len(selected) {
 		return "", fmt.Errorf("finding decisions do not cover all review candidates")
@@ -63,7 +81,11 @@ func renderFindingReview(scope prScope, discovery discoveryResults, decisions ma
 				if part.Model != "" {
 					heading = fmt.Sprintf("%s (%s)", heading, part.Model)
 				}
-				fmt.Fprintf(&report, "\n## %s\n\n%s\n", reportInline(heading, 220), strings.TrimSpace(part.Report))
+				if structured {
+					fmt.Fprintf(&report, "\n## %s\n\n%s", reportInline(heading, 220), literalBlock(part.Report))
+				} else {
+					fmt.Fprintf(&report, "\n## %s\n\n%s\n", reportInline(heading, 220), strings.TrimSpace(part.Report))
+				}
 			}
 		}
 		rows, err := groupedReviewFindings(selected, decisions)
@@ -80,7 +102,7 @@ func renderFindingReview(scope prScope, discovery discoveryResults, decisions ma
 				fmt.Fprintf(&report, "%s\n", reportInline(labels["no_actionable"], 220))
 			}
 			for _, row := range rows[section] {
-				writeReviewFinding(&report, row, labels, &paths)
+				writeReviewFinding(&report, row, labels, &paths, structured)
 			}
 		}
 		if len(paths) > 0 {
@@ -95,7 +117,11 @@ func renderFindingReview(scope prScope, discovery discoveryResults, decisions ma
 		}
 		writeReadinessReport(&report, scope, labels["readiness"])
 	default:
-		fmt.Fprintf(&report, "\n%s\n", discovery.Report)
+		if structured {
+			fmt.Fprintf(&report, "\n%s", literalBlock(discovery.Report))
+		} else {
+			fmt.Fprintf(&report, "\n%s\n", discovery.Report)
+		}
 	}
 	limits, err := boundedReportLimitations(scope, discovery, len(selected), omitted)
 	if err != nil {
@@ -257,7 +283,7 @@ func reviewClaimText(value string) string {
 // use reversible percent escapes while internal spaces remain in the code span.
 var sourcePathEscaper = strings.NewReplacer("%", "%25", "`", "%60", "&", "%26", "<", "%3C", ">", "%3E")
 
-func writeReviewFinding(report *strings.Builder, row *reviewReportRow, labels map[string]string, paths *[]string) {
+func writeReviewFinding(report *strings.Builder, row *reviewReportRow, labels map[string]string, paths *[]string, structured bool) {
 	item, decision := row.Item, row.Decision
 	path := reportInline(item.Path, 500)
 	if decision.Disposition == "actionable" || decision.Disposition == "low_priority" {
@@ -273,7 +299,11 @@ func writeReviewFinding(report *strings.Builder, row *reviewReportRow, labels ma
 	if decision.Disposition == "actionable" {
 		title = decision.Title
 	}
-	fmt.Fprintf(report, "- **%s** · %s", reportInline(title, 280), path)
+	if structured {
+		fmt.Fprintf(report, "- **%s** · %s · %s", reportInline(title, 280), reportInline(item.Severity, 60), path)
+	} else {
+		fmt.Fprintf(report, "- **%s** · %s", reportInline(title, 280), path)
+	}
 	for _, model := range row.Models {
 		fmt.Fprintf(report, " · %s", reportInline(model, 210))
 	}
@@ -304,12 +334,25 @@ func exactReportPath(path string, paths *[]string) string {
 	return fmt.Sprintf("`[%d]`", len(*paths))
 }
 
-var reportMarkdown = strings.NewReplacer("\\", "\\\\", "`", "\\`", "*", "\\*", "_", "\\_", "[", "\\[", "]", "\\]", "~", "\\~")
+var reportMarkdown = strings.NewReplacer("@", "&#64;", "\\", "\\\\", "`", "\\`", "*", "\\*", "_", "\\_", "[", "\\[", "]", "\\]", "~", "\\~")
+
+// A heading, list marker, ordered list number or setext underline at the start
+// of a value would start a Markdown block where the value begins a line. Only
+// the leading character is escaped: escaping every "#" would break the HTML
+// entities html.EscapeString produces.
+var reportBlockStart = regexp.MustCompile(`^(?:[-+=#]|[0-9]+[.)])`)
+
+func escapeBlockStart(value string) string {
+	if marker := reportBlockStart.FindString(value); marker != "" {
+		return marker[:len(marker)-1] + "\\" + marker[len(marker)-1:] + value[len(marker):]
+	}
+	return value
+}
 
 // Bound the JSON-encoded presentation, including HTML and Markdown escaping.
 // The discovery and verification results retain the full text for every row.
 func reportInline(value string, limit int) string {
-	value = reportMarkdown.Replace(html.EscapeString(strings.Join(strings.Fields(value), " ")))
+	value = escapeBlockStart(reportMarkdown.Replace(html.EscapeString(strings.Join(strings.Fields(value), " "))))
 	encoded, _ := json.Marshal(value)
 	if len(encoded) <= limit {
 		return value

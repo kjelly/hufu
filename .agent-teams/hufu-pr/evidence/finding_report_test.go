@@ -2,7 +2,10 @@ package main
 
 import (
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/kjelly/hufu/internal/utils"
 )
 
 func TestTranslatedReviewLimitations(t *testing.T) {
@@ -21,5 +24,143 @@ func TestTranslatedReviewLimitations(t *testing.T) {
 	delete(labels, "github_patch_gaps")
 	if _, err := reviewLimitations(scope, discoveryResults{GapLabels: labels}); err == nil {
 		t.Fatal("missing translation passed")
+	}
+}
+
+func TestFindingReviewKeepsModelTextLiteral(t *testing.T) {
+	t.Parallel()
+	scope := prScope{Requested: target{Action: operationReview}, URL: "https://github.com/octo/project/pull/42",
+		HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40)}
+	raw := "Line one\n# not a heading\n@octocat <script>alert(1)</script>\n```fence```"
+	discovery := discoveryResults{Parts: []discoveryPart{{Key: "p", Model: "ollama/first", Report: raw}}}
+	got, err := renderFindingReview(scope, discovery, map[string]findingDecision{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "## p \\(ollama/first\\)") && !strings.Contains(got, "ollama/first") {
+		t.Errorf("missing part heading:\n%s", got)
+	}
+	if !strings.Contains(got, "\n\n    "+strings.ReplaceAll(raw, "\n", "\n    ")+"\n") {
+		t.Errorf("model report is not a literal indented block:\n%s", got)
+	}
+}
+
+// Publication redacts the whole report, and the shared redactor takes the next
+// token after an empty credential key as its value, even across lines.
+func TestFindingReviewKeepsStructureWhenModelTextEndsWithCredentialKey(t *testing.T) {
+	t.Parallel()
+	scope := prScope{Requested: target{Action: operationReview}, URL: "https://github.com/octo/project/pull/42",
+		HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40)}
+	discovery := discoveryResults{Parts: []discoveryPart{{Key: "p", Model: "m", Report: "Summary\ntoken:"}},
+		Limitations: []string{"limit one"}}
+	got, err := renderFindingReview(scope, discovery, map[string]findingDecision{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	published := utils.RedactSecrets(strings.TrimSpace(got))
+	for _, want := range []string{"\n    Summary\n    token:\n", "\n## Evidence limitations\n\n- limit one"} {
+		if !strings.Contains(published, want) {
+			t.Errorf("published report lacks %q:\n%s", want, published)
+		}
+	}
+}
+
+func TestFindingRowShowsSeverityAndInertMentions(t *testing.T) {
+	t.Parallel()
+	for _, disposition := range []string{"actionable", "low_priority", "inconclusive", "refuted"} {
+		t.Run(disposition, func(t *testing.T) {
+			t.Parallel()
+			scope := prScope{Requested: target{Action: operationReview}, URL: "https://github.com/octo/project/pull/42",
+				HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40)}
+			discovery := discoveryResults{Candidates: []reviewCandidate{{ID: "1", Model: "m",
+				Item: finding{Path: "dir/a  b.go", Line: "3", Side: "new", Severity: "high-sev", Summary: "ping @octocat"}}}}
+			decisions := map[string]findingDecision{"1": {ID: "1", Disposition: disposition, Reason: "cc @team", Title: "t @someone", Trigger: "x", Impact: "y"}}
+			got, err := renderFindingReview(scope, discovery, decisions)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(got, "high-sev") {
+				t.Errorf("report missing the severity:\n%s", got)
+			}
+			for _, bad := range []string{"@octocat", "@team", "@someone"} {
+				if strings.Contains(got, bad) {
+					t.Errorf("report leaves mention %q active:\n%s", bad, got)
+				}
+			}
+		})
+	}
+}
+
+func TestFindingReviewFallsBackToPlainLayoutWhenTooLarge(t *testing.T) {
+	t.Parallel()
+	scope := prScope{Requested: target{Action: operationReview}, URL: "https://github.com/octo/project/pull/42",
+		HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40)}
+	nearLimit := strings.Repeat("x", maxStructuredReviewRunes-2000)
+	tests := []struct {
+		name        string
+		report      string
+		unavailable []string
+		structured  bool
+	}{
+		{name: "fits", report: "short report", structured: true},
+		{name: "too large", report: strings.Repeat("x", maxStructuredReviewRunes), structured: false},
+		{name: "fits without missing patches", report: nearLimit, structured: true},
+		{name: "too large with missing patches", report: nearLimit, unavailable: []string{strings.Repeat("p", 3000)}, structured: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			scope := scope
+			scope.UnavailableFiles = tt.unavailable
+			discovery := discoveryResults{Parts: []discoveryPart{{Key: "p", Model: "m", Report: tt.report}}}
+			got, err := renderFindingReview(scope, discovery, map[string]findingDecision{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if structured := strings.Contains(got, "\n\n    "+tt.report+"\n"); structured != tt.structured {
+				t.Errorf("structured layout = %t, want %t", structured, tt.structured)
+			}
+			if !strings.Contains(got, tt.report) {
+				t.Error("report text is missing")
+			}
+		})
+	}
+}
+
+func TestFindingReviewKeepsLineStartMarkersLiteral(t *testing.T) {
+	t.Parallel()
+	scope := prScope{Requested: target{Action: operationReview}, URL: "https://github.com/octo/project/pull/42",
+		HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40)}
+	tests := []struct {
+		name string
+		text string
+		want string
+	}{
+		{name: "heading", text: "## heading", want: "\\## heading"},
+		{name: "bullet", text: "- item", want: "\\- item"},
+		{name: "plus bullet", text: "+ item", want: "\\+ item"},
+		{name: "ordered", text: "12. item", want: "12\\. item"},
+		{name: "ordered paren", text: "3) item", want: "3\\) item"},
+		{name: "setext", text: "===", want: "\\==="},
+		{name: "entity kept", text: "it's #1", want: "it&#39;s #1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			discovery := discoveryResults{
+				Candidates:  []reviewCandidate{{ID: "1", Model: "m", Item: finding{Path: "a.go", Line: "3", Side: "new", Severity: "low", Summary: "s"}}},
+				Limitations: []string{tt.text},
+			}
+			decisions := map[string]findingDecision{"1": {ID: "1", Disposition: "inconclusive", Reason: tt.text}}
+			got, err := renderFindingReview(scope, discovery, decisions)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, line := range []string{"\n  " + tt.want + " (", "\n- " + tt.want + "\n"} {
+				if !strings.Contains(got, line) {
+					t.Errorf("report missing %q:\n%s", line, got)
+				}
+			}
+		})
 	}
 }

@@ -198,17 +198,7 @@ func publishReviewAction(ctx context.Context, pr target, enabled bool, workspace
 		if err != nil {
 			return result{}, err
 		}
-		if len(scope.UnavailableFiles) > 0 {
-			var extra strings.Builder
-			extra.WriteString(body)
-			extra.WriteString("\n\n## Missing or incomplete patches\n")
-			for _, path := range scope.UnavailableFiles {
-				extra.WriteString("\n- ")
-				extra.WriteString(utils.RedactSecrets(path))
-			}
-			body = extra.String()
-		}
-		published, err = publishReview(ctx, scope, body, workspace, run)
+		published, err = publishReview(ctx, scope, body+missingPatchesSection(scope), workspace, run)
 		if err != nil {
 			return result{}, err
 		}
@@ -240,37 +230,19 @@ func verifiedPublication(pr target, sources []publicationSource, enabled bool) (
 	return published, nil
 }
 
-func renderReview(scope prScope, passes []reviewPass, reports map[reviewPass]reviewReport) string {
-	var body strings.Builder
-	fmt.Fprintf(&body, "## Code review\n\nSource PR: %s\n\nReviewed head: `%s`  \nReviewed base: `%s`\n", scope.URL, scope.HeadSHA, scope.BaseSHA)
-	for _, pass := range passes {
-		report := reports[pass]
-		if scope.EvidenceParts > 1 {
-			fmt.Fprintf(&body, "\n### Evidence part %s", pass.part)
-			if pass.model != "" {
-				fmt.Fprintf(&body, " (%s)", pass.model)
-			}
-			body.WriteByte('\n')
-		} else if pass.model != "" {
-			fmt.Fprintf(&body, "\n### %s\n", pass.model)
-		}
-		var details strings.Builder
-		details.WriteString(strings.TrimSpace(report.Report))
-		for _, finding := range report.Findings {
-			location := finding.Path
-			if line, valid := sourceLine(finding.Line); valid && line > 0 {
-				location = fmt.Sprintf("%s:%d (%s)", location, line, finding.Side)
-			}
-			fmt.Fprintf(&details, "\n\n[%s] %s — %s\n%s\nEvidence: %s", finding.Severity, location, finding.Summary, finding.Detail, strings.Join(finding.Evidence, ", "))
-		}
-		if len(report.Limitations) > 0 {
-			fmt.Fprintf(&details, "\n\nLimitations\n- %s", strings.Join(report.Limitations, "\n- "))
-		}
-		// Keep model text literal even if it contains Markdown, mentions, or HTML.
-		literal := strings.ReplaceAll(strings.ReplaceAll(details.String(), "\r\n", "\n"), "\r", "\n")
-		fmt.Fprintf(&body, "\n    %s\n", strings.ReplaceAll(literal, "\n", "\n    "))
+// missingPatchesSection lists the files whose patches the review could not
+// read. Publication appends it after the finding review report.
+func missingPatchesSection(scope prScope) string {
+	if len(scope.UnavailableFiles) == 0 {
+		return ""
 	}
-	return utils.RedactSecrets(body.String())
+	var section strings.Builder
+	section.WriteString("\n\n## Missing or incomplete patches\n")
+	for _, path := range scope.UnavailableFiles {
+		section.WriteString("\n- ")
+		section.WriteString(utils.RedactSecrets(path))
+	}
+	return section.String()
 }
 
 type githubInputCommand func(context.Context, string, []string, io.Reader) ([]byte, error)
@@ -421,4 +393,17 @@ func writePublication(ctx context.Context, scope prScope, workspace string, dest
 		return publication{}, fmt.Errorf("GitHub did not confirm the review publication URL")
 	}
 	return publication{Published: true, Kind: destination.Kind, URL: created.URL}, nil
+}
+
+func normalizeNewlines(text string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
+}
+
+// literalBlock renders multi-line text as an indented code block, ending with a
+// newline. An indented block has no closing line, so publication redaction
+// cannot turn a closing fence into the value of a credential key such as
+// "token:" at the end of the text and leave the rest of the report as code.
+func literalBlock(text string) string {
+	text = strings.TrimSpace(normalizeNewlines(text))
+	return "    " + strings.ReplaceAll(text, "\n", "\n    ") + "\n"
 }
