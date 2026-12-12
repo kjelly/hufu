@@ -108,6 +108,21 @@ checks the JSON events for one successful execution in the owning partition and
 none elsewhere. `mise run test-short` and the full CGO-free suite still run the
 test inline. [Dedicated bounded-parts race job ADR](../adr/0005-dedicated-race-job-for-bounded-review-lifecycle.md)
 
+The same lifecycle is the offline acceptance for `hufu-pr` dual-model review
+and publication. It needs no model provider, GitHub access or credentials: a
+local HTTP server scripts the coordinator, `scriptWorker` replays the two
+reviewer models and the finding verifier, and a fake `gh` on `PATH` serves PR
+#62 at fixed base and head SHAs and logs each publication request body. The
+review fixture has two or three 180-line files, one per evidence part, plus
+one file whose patch GitHub omits. The oversized publication adds 130 files
+without patches to exceed GitHub's 65,536-character body limit. The tests
+check the complete received body against the saved final response, and
+assert that read-only reviews make no publication calls. Rerun it with:
+
+```bash
+mise exec -- go test -p 2 -count=1 -run 'TestHufuPR' ./internal/team
+```
+
 `-shard-index` and `-shard-count` also work locally. The runner assigns each
 package/test-name pair using FNV-1a 64-bit modulo the shard count. Assignment is
 independent of discovery order and unrelated test additions. Changing the count

@@ -200,7 +200,9 @@ case "$*" in
     ;;
   'api --hostname github.com --method GET --paginate --jq '*'/issues?state=all&per_page=100&creator=fixture') ;;
   'api --hostname github.com --method POST --input - repos/kjelly/hufu/issues')
+    # Keep the complete request body on its own log line for prPublicationWrites.
     cat >> "$PR_LOOKUP_LOG"
+    printf '\n' >> "$PR_LOOKUP_LOG"
     printf '%s\n' '{"id":1234,"number":99,"html_url":"https://github.com/kjelly/hufu/issues/99"}'
     ;;
   'api --hostname github.com --method GET search/issues?'*'per_page=8&q=repo%3Akjelly%2Fhufu+is%3Apr+in%3Atitle%2Cbody'*)

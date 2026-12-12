@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // The pr.target resolver receives pr.publish-review as a context input, so a
@@ -88,23 +91,72 @@ func TestHufuPRRejectsPublicationOutsideReviewBeforeGitHub(t *testing.T) {
 	}
 }
 
-func assertPRPublicationCalls(t *testing.T, logPath string, published bool, markers ...string) {
+// prPublicationWrite is one review publication request that the fake GitHub
+// CLI received, with its complete request body.
+type prPublicationWrite struct {
+	Command string `json:"-"`
+	Title   string `json:"title"`
+	Body    string `json:"body"`
+}
+
+// prPublicationWrites decodes every GitHub write in the fake CLI log. The fake
+// logs the command line and then the request body on the following line.
+func prPublicationWrites(t *testing.T, logPath string) []prPublicationWrite {
 	t.Helper()
 	raw, err := os.ReadFile(logPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	calls := string(raw)
-	if got := strings.Count(calls, "--method POST") + strings.Count(calls, "--method PATCH"); published != (got == 1) || got > 1 {
-		t.Fatalf("GitHub writes = %d, publish = %t; calls: %s", got, published, calls)
+	lines := strings.Split(string(raw), "\n")
+	var writes []prPublicationWrite
+	for i, line := range lines {
+		if strings.HasPrefix(line, "{") || !strings.Contains(line, "--method POST") && !strings.Contains(line, "--method PATCH") {
+			continue
+		}
+		write := prPublicationWrite{Command: line}
+		if i+1 == len(lines) || json.Unmarshal([]byte(lines[i+1]), &write) != nil {
+			t.Fatalf("GitHub write %q has no complete JSON body", line)
+		}
+		writes = append(writes, write)
 	}
-	if published {
-		for _, want := range append(markers, "Code review follow-up for PR #62") {
-			if !strings.Contains(calls, want) {
-				t.Errorf("GitHub issue body did not include %q", want)
-			}
+	return writes
+}
+
+// assertPRPublicationCalls checks the publication requests that the fake
+// GitHub CLI received and returns the complete body of the single write. A
+// read-only review must not identify the account, look up an earlier
+// publication or write anything.
+func assertPRPublicationCalls(t *testing.T, logPath string, published bool, markers ...string) string {
+	t.Helper()
+	writes := prPublicationWrites(t, logPath)
+	if !published {
+		raw, err := os.ReadFile(logPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(writes) != 0 || strings.Contains(string(raw), "api --hostname github.com user") || strings.Contains(string(raw), "&creator=") {
+			t.Fatalf("read-only review made publication calls: %s", raw)
+		}
+		return ""
+	}
+	if len(writes) != 1 {
+		t.Fatalf("GitHub writes = %d, want 1", len(writes))
+	}
+	write := writes[0]
+	// GitHub limits an issue or comment body to 65,536 characters.
+	if runes := utf8.RuneCountInString(write.Body); runes > 65536 {
+		t.Fatalf("GitHub received a %d-character body", runes)
+	}
+	if !strings.HasPrefix(write.Body, "<!-- hufu-pr-review:62 -->\n\n") || write.Title != "Code review follow-up for PR #62" ||
+		!strings.HasSuffix(write.Command, "repos/kjelly/hufu/issues") {
+		t.Fatalf("GitHub write lacks the publication marker or issue title: %s %q", write.Command, write.Title)
+	}
+	for _, want := range markers {
+		if !strings.Contains(write.Body, want) {
+			t.Errorf("GitHub publication body did not include %q", want)
 		}
 	}
+	return write.Body
 }
 
 func assertPRPublicationReport(t *testing.T, workspace, runID string) {
@@ -125,5 +177,66 @@ func assertPRPublicationReport(t *testing.T, workspace, runID string) {
 	}
 	if sections := saved.Sections; len(sections) != 1 || sections[0].Markdown != "https://github.com/kjelly/hufu/issues/99" {
 		t.Fatalf("saved report did not expose the verified publication URL: %+v", sections)
+	}
+}
+
+// verifyPRReviewSources checks that a final review identifies the frozen
+// revisions it reviewed and the file whose patch GitHub omitted.
+func verifyPRReviewSources(t *testing.T, report string) {
+	t.Helper()
+	pinned := "Head `" + strings.Repeat("b", 40) + "` · Base `" + strings.Repeat("a", 40) + "`"
+	if !strings.Contains(report, pinned) || !strings.Contains(report, "## Missing or incomplete patches\n\n- "+prMissingPatch) {
+		t.Errorf("the final review does not identify its frozen revisions or missing patch: %.1000q", report)
+	}
+}
+
+var prTruncationNotice = regexp.MustCompile("\n\n## Report truncated\n\nThis publication shows ([0-9]+) of ([0-9]+) characters of the review report and omits ([0-9]+) findings\\. " +
+	"Read the full report with `hufu results final --team hufu-pr --all-branches`\\.\n$")
+
+// assertPRPublicationSaved compares the complete body GitHub received with
+// the saved final response. A body that fits is the whole report. A truncated
+// body is a leading part of it, and its notice states the shown and total
+// characters and the number of findings that only the saved report holds.
+func assertPRPublicationSaved(t *testing.T, body, saved string) {
+	t.Helper()
+	nonEmptyLines := func(text string) []string {
+		var lines []string
+		for line := range strings.SplitSeq(text, "\n") {
+			if line = strings.TrimRight(line, " "); line != "" {
+				lines = append(lines, line)
+			}
+		}
+		return lines
+	}
+	published := strings.TrimPrefix(body, "<!-- hufu-pr-review:62 -->\n\n")
+	savedLines := nonEmptyLines(saved)
+	notice := prTruncationNotice.FindStringSubmatchIndex(published)
+	if notice == nil {
+		want := append(nonEmptyLines(published), "Published review: https://github.com/kjelly/hufu/issues/99")
+		if !slices.Equal(savedLines, want) {
+			t.Fatalf("the publication is not the complete saved report:\npublished: %q\nsaved: %q", published, saved)
+		}
+		return
+	}
+	kept := published[:notice[0]]
+	shown, _ := strconv.Atoi(published[notice[2]:notice[3]])
+	total, _ := strconv.Atoi(published[notice[4]:notice[5]])
+	omitted, _ := strconv.Atoi(published[notice[6]:notice[7]])
+	keptLines := nonEmptyLines(kept)
+	if shown != utf8.RuneCountInString(kept) || shown >= total || utf8.RuneCountInString(saved) < total ||
+		len(keptLines) >= len(savedLines) || !slices.Equal(savedLines[:len(keptLines)], keptLines) {
+		t.Fatalf("the truncated publication is not a counted leading part of the saved report: shown %d of %d", shown, total)
+	}
+	if !strings.Contains(kept, "## Actionable findings") || !strings.Contains(kept, "Verification evidence `sha256-") {
+		t.Fatal("the truncated publication lost its actionable findings or evidence references")
+	}
+	rest := 0
+	for _, line := range savedLines[len(keptLines):] {
+		if strings.HasPrefix(line, "- **") {
+			rest++
+		}
+	}
+	if rest != omitted {
+		t.Fatalf("the notice omits %d findings, but the saved report holds %d more", omitted, rest)
 	}
 }

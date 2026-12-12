@@ -394,6 +394,7 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 	if err != nil || strings.Count(string(calls), "/pulls/62/files") != wantPatches {
 		t.Fatalf("expected %d GitHub patch collections: %s (%v)", wantPatches, calls, err)
 	}
+	assertPRPublicationCalls(t, logPath, false)
 	wantReads := 0
 	switch wantCount {
 	case 12, 60:

@@ -32,6 +32,10 @@ const (
 	prLateLimit       = "No callers outside the PR diff were inspected."
 	prPrimaryFinding  = "Independent defect in the first part"
 	prPrimaryLimit    = "Generated source was outside this part."
+	// GitHub omits this file's patch in every review scenario built from the
+	// default fixture, so the reports and publications list it as missing.
+	prMissingPatch     = "generated/missing.pb.go"
+	prPublishedFinding = "Finding kept in the publication"
 )
 
 func TestHufuPRUnboundWorksetRejectsExternalReviewer(t *testing.T) {
@@ -123,6 +127,7 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 			"patch": "@@ -0,0 +1,180 @@\n" + strings.Repeat("+// "+strings.Repeat("review code ", 8)+"\n", 180),
 		})
 	}
+	files = append(files, map[string]any{"filename": prMissingPatch, "status": "modified", "additions": 4000})
 	if oversizedPublication {
 		files = nil
 		for i := range fileCount {
@@ -206,7 +211,7 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 				return ids
 			}
 			hasFindings := func() bool {
-				return scenario == "finish" || scenario == "coordinator output exhaustion" || oversizedPublication || providerOutage
+				return scenario == "finish" || scenario == "coordinator output exhaustion" || publish || providerOutage
 			}
 			agentTask := func(contract, goal string, evidence ...string) string {
 				task := map[string]any{
@@ -449,7 +454,7 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 				},
 			})
 			report = string(rawPayload)
-		case oversizedPublication:
+		case publish:
 			path := "source-0.go"
 			if strings.Contains(artifactContents.String(), "source-1.go") {
 				path = "source-1.go"
@@ -459,8 +464,10 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 				firstLine = 30
 			}
 			report = prReviewResult(t, key, path, firstLine, 5, oversizedFinding, "Publication request used the complete review.", detail)
-		case publish:
-			// The successful publication fixture must fit GitHub's body limit.
+			if !oversizedPublication {
+				// Two short findings per pass keep the publication within GitHub's body limit.
+				report = prReviewResult(t, key, path, 5, 2, prPublishedFinding, prPrimaryLimit, "Added code has a defect.")
+			}
 		case binding.ItemKey == prDenseKey:
 			report = prReviewResult(t, key, "source-2.go", 11, 8, prLateFinding, prLateLimit, detail)
 		case binding.ItemKey == prPrimaryKey:
@@ -606,12 +613,13 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 			t.Fatalf("resume did not deliver the report from verified results: %v (%.500q)", resumeErr, report)
 		}
 	}
+	var publishedBody string
 	if oversizedPublication {
 		// The publication keeps the leading findings and notes the truncation.
-		assertPRPublicationCalls(t, logPath, true, "` source-0.go `:26", "## Report truncated")
+		publishedBody = assertPRPublicationCalls(t, logPath, true, "` source-0.go `:26", "## Evidence limitations", "## Report truncated")
 	} else if publish {
-		assertPRPublicationCalls(t, logPath, true, "Evidence part 1 of 2 (ollama/primary)", "Evidence part 1 of 2 (ollama/secondary)",
-			"Evidence part 2 of 2 (ollama/primary)", "Evidence part 2 of 2 (ollama/secondary)")
+		publishedBody = assertPRPublicationCalls(t, logPath, true, "- **"+prPublishedFinding+"**", "` source-1.go `:6", "ollama/secondary",
+			"Verification evidence `sha256-", prPrimaryLimit, "## Missing or incomplete patches\n\n- "+prMissingPatch)
 		if !strings.Contains(report, "Published review: https://github.com/kjelly/hufu/issues/99") {
 			t.Fatalf("missing verified publication URL: %.500q", report)
 		}
@@ -650,6 +658,9 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 	}
 	if !exhaustOnePart {
 		verifyPRReviewDelivery(t, scenario, final.Response, evidence, inventoryReport, unavailablePathPrefix, readinessReport)
+	}
+	if publish {
+		assertPRPublicationSaved(t, publishedBody, final.Response)
 	}
 	c = newPRProviderCoordinator(t, cloneSession(c.session, workspace), server.URL)
 	c.SetExecutionProfile(profile)
@@ -783,9 +794,14 @@ func verifyPRReviewDelivery(t *testing.T, scenario, report string, evidence map[
 			}
 		}
 	case "publish":
-		if strings.Count(report, "Reviewed the assigned source part and found no actionable defect.") != 4 {
-			t.Fatal("the final review omitted one or more published reports")
+		for _, location := range []string{"` source-0.go `:5", "` source-0.go `:6", "` source-1.go `:5", "` source-1.go `:6"} {
+			_, entry, found := strings.Cut(report, location)
+			entry, _, _ = strings.Cut(entry, "\n- **")
+			if !found || !strings.Contains(entry, "ollama/primary · ollama/secondary") || !strings.Contains(entry, "Verification evidence `sha256-") {
+				t.Errorf("the final review lost the dual-model finding or evidence at %s", location)
+			}
 		}
+		verifyPRReviewSources(t, report)
 	case "large unavailable inventory":
 		if !strings.Contains(report, inventoryReport) || !strings.Contains(report, "GitHub 省略或截斷修補檔 · 96") ||
 			!strings.Contains(report, unavailablePathPrefix+"095-") {
@@ -798,6 +814,7 @@ func verifyPRReviewDelivery(t *testing.T, scenario, report string, evidence map[
 		}
 	default:
 		verifyPRReviewFindings(t, report, evidence)
+		verifyPRReviewSources(t, report)
 	}
 }
 
