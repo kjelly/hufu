@@ -90,10 +90,8 @@ esac
 			case 3:
 				writeResumeWorksetTurn(t, w, "agent", `{"tasks":[{"agent":"reviewer","goal":"Collect finding context","contract_id":"collect-finding-context","evidence_from":["1","2"]}]}`)
 			case 4:
-				writeResumeWorksetTurn(t, w, "agent", `{"tasks":[{"agent":"reviewer","goal":"Finalize finding review","contract_id":"finish-finding-review","evidence_from":["3"]}]}`)
+				writeResumeWorksetTurn(t, w, "agent", `{"tasks":[{"agent":"reviewer","goal":"Finalize finding review","contract_id":"finish-finding-review","evidence_from":["3"]},{"agent":"reviewer","goal":"Handle optional publication","contract_id":"publish-pr-review"}]}`)
 			case 5:
-				writeResumeWorksetTurn(t, w, "agent", `{"tasks":[{"agent":"reviewer","goal":"Handle optional publication","contract_id":"publish-pr-review"}]}`)
-			case 6:
 				writeResumeWorksetTurn(t, w, "agent", `{"tasks":[{"agent":"reviewer","goal":"Verify publication status","contract_id":"verify-pr-publication"}]}`)
 			default:
 				http.Error(w, "provider failed after verification", http.StatusBadRequest)

@@ -697,13 +697,14 @@ func testHufuPRDualReview(t *testing.T, tc dualReviewCase) {
 	if output, err := dispatch(ctx, "collect-finding-context", collectSources...); err != nil {
 		t.Fatalf("collect-finding-context: %v (%s)", err, output)
 	}
-	if output, err := dispatch(ctx, "finish-finding-review", taskIDs("collect-finding-context")...); err != nil {
-		t.Fatalf("finish-finding-review: %v (%s)", err, output)
+	if output, err := c.ExecuteTasks(ctx, []TaskDef{
+		{Agent: "reviewer", ContractID: "finish-finding-review", Goal: "Finalize findings", EvidenceFrom: taskIDs("collect-finding-context")},
+		{Agent: "reviewer", ContractID: "publish-pr-review", Goal: "Handle optional publication"},
+	}); err != nil {
+		t.Fatalf("finalize and handle publication: %v (%s)", err, output)
 	}
-	for _, stage := range []string{"publish-pr-review", "verify-pr-publication"} {
-		if output, err := dispatch(ctx, stage); err != nil {
-			t.Fatalf("%s: %v (%s)", stage, err, output)
-		}
+	if output, err := dispatch(ctx, "verify-pr-publication"); err != nil {
+		t.Fatalf("verify-pr-publication: %v (%s)", err, output)
 	}
 	assertPRPublicationCalls(t, logPath, tc.publish, "primary report", "secondary report")
 	acceptance, err := c.runTeamAcceptance(ctx)
