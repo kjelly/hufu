@@ -20,12 +20,13 @@ type TaskSummary struct {
 	Unresolved int `json:"unresolved"`
 }
 
-// AttemptSummary counts the run's dispatch attempts; see summarizeAttempts.
+// AttemptSummary counts the run's execution receipts in Total and Failed.
+// Lifecycle counts its dispatches as the worker hub projects them from
+// lifecycle events, so a dispatch that ended without a receipt still shows.
 type AttemptSummary struct {
-	Total  int `json:"total"`
-	Failed int `json:"failed"`
-	// WithoutReceipt is the part of Total known only from lifecycle events.
-	WithoutReceipt int `json:"without_receipt"`
+	Total     int                     `json:"total"`
+	Failed    int                     `json:"failed"`
+	Lifecycle LifecycleAttemptSummary `json:"lifecycle"`
 }
 
 type RunData struct {
@@ -125,12 +126,6 @@ func requestDeliveryDimension(value string, allowed ...string) string {
 }
 
 type AttemptData struct {
-	// Receipt is "recorded" for a receipt-backed attempt and "unavailable"
-	// for one known only from lifecycle events; Status and FailureClass then
-	// carry the lifecycle outcome.
-	Receipt            string `json:"receipt"`
-	Status             string `json:"status,omitempty"`
-	FailureClass       string `json:"failure_class,omitempty"`
 	WorkStopReason     string `json:"work_stop_reason,omitempty"`
 	Attempt            int    `json:"attempt"`
 	ModelExecutionID   string `json:"model_execution_id,omitempty"`
@@ -184,6 +179,7 @@ type TaskData struct {
 	ExecutionTarget   string                        `json:"execution_target,omitempty"`
 	ExecutionTopology []string                      `json:"execution_topology"`
 	Attempts          []AttemptData                 `json:"attempts"`
+	Dispatches        []DispatchData                `json:"dispatches,omitempty"`
 	RetryDisposition  string                        `json:"retry_disposition,omitempty"`
 	FailureClass      string                        `json:"failure_class,omitempty"`
 	ReasonCode        string                        `json:"reason_code,omitempty"`
@@ -254,10 +250,12 @@ func projectRunData(ctx context.Context, query InspectQuery, lineage Lineage) (R
 		return RunData{}, selectedRun{}, nil, classifyProjectionError(query.RunID, err)
 	}
 
-	attempts, err := runLifecycleAttempts(ctx, tasks, runIndexedEvents(lineage, query), query.RunID)
+	dispatches, err := runDispatches(ctx, tasks, lineage, query)
 	if err != nil {
 		return RunData{}, selectedRun{}, nil, err
 	}
+	attemptSummary := summarizeAttempts(tasks, query.RunID)
+	attemptSummary.Lifecycle = summarizeDispatches(dispatches)
 
 	data := RunData{
 		HufuBuild:      runBuild(selected.raw, query.RunID),
@@ -265,7 +263,7 @@ func projectRunData(ctx context.Context, query InspectQuery, lineage Lineage) (R
 		Acceptance:     "unavailable",
 		Completion:     "unavailable",
 		TaskSummary:    summarizeTasks(tasks),
-		AttemptSummary: summarizeAttempts(tasks, query.RunID, attempts),
+		AttemptSummary: attemptSummary,
 		EvidenceRefs:   []string{},
 	}
 	if selected.terminal != nil {
@@ -328,13 +326,12 @@ func InspectTask(ctx context.Context, query InspectQuery) (*Envelope, error) {
 	if err != nil {
 		return nil, classifyProjectionError(query.RunID, err)
 	}
-	events := runIndexedEvents(lineage, query)
-	data := projectTaskWithEvents(matches[0], query, events)
-	attempts, err := runLifecycleAttempts(ctx, tasks, events, query.RunID)
+	data := projectTaskWithEvents(matches[0], query, runIndexedEvents(lineage, query))
+	dispatches, err := runDispatches(ctx, tasks, lineage, query)
 	if err != nil {
 		return nil, err
 	}
-	appendReceiptlessAttempts(&data, matches[0], query, attempts)
+	data.Dispatches = taskDispatches(dispatches, query)
 	stepEvents, err := team.StructuredStepProjectionEvents(selected.raw, selected.taskEvents)
 	if err != nil {
 		return nil, fmt.Errorf("%w: structured step scope: %v", ErrIntegrity, err)
@@ -357,7 +354,7 @@ func InspectTask(ctx context.Context, query InspectQuery) (*Envelope, error) {
 		data.StructuredSteps = slices.DeleteFunc(data.StructuredSteps, func(step team.StructuredStepMetadata) bool { return step.Attempt > 0 && step.Attempt != query.Attempt })
 	}
 
-	if query.Attempt > 0 && len(data.Attempts) == 0 {
+	if query.Attempt > 0 && len(data.Attempts) == 0 && len(data.Dispatches) == 0 {
 		return nil, fmt.Errorf("%w: attempt %d for task %q in run %q", ErrNotFound, query.Attempt, query.TaskID, query.RunID)
 	}
 	if explanation != nil {
@@ -477,6 +474,25 @@ func summarizeTasks(tasks []*team.TodoItem) TaskSummary {
 	return TaskSummary{Total: stats.TasksTotal, Done: stats.TasksDone, Unresolved: stats.TasksUnresolved}
 }
 
+func summarizeAttempts(tasks []*team.TodoItem, runID string) AttemptSummary {
+	var summary AttemptSummary
+	for _, item := range tasks {
+		if item == nil {
+			continue
+		}
+		for _, receipt := range item.ExecutionReceipts {
+			if receipt.RunID != runID || receipt.TaskID != item.ID {
+				continue
+			}
+			summary.Total++
+			if receipt.ExitCode != nil && *receipt.ExitCode != 0 {
+				summary.Failed++
+			}
+		}
+	}
+	return summary
+}
+
 func evidenceRefs(manifest *team.EvidenceManifest) []string {
 	refs := appendOpaqueRef(nil, manifest.ManifestHash)
 	for _, ref := range manifest.ArtifactRefs {
@@ -558,7 +574,6 @@ func projectTaskWithEvents(item *team.TodoItem, query InspectQuery, events []Ind
 			continue
 		}
 		attempt := AttemptData{
-			Receipt:            AttemptReceiptRecorded,
 			WorkStopReason:     receipt.WorkStopReason,
 			ToolLoop:           receipt.ToolLoop.Clone(),
 			Recovery:           recovery[attemptReceiptKey(receipt.RunID, receipt.TaskID, receipt.Attempt, receipt.ModelExecutionID)],
@@ -631,11 +646,7 @@ func applyWinningAttempts(data *TaskData, histories []auditverify.TaskAttemptHis
 		}
 		for index := range data.Attempts {
 			attempt := &data.Attempts[index]
-			// The winner is a receipt. An attempt without one has no model
-			// execution ID, so it would match a legacy winning receipt that
-			// has none either and shares its dispatch number.
-			attempt.Winning = attempt.Receipt == AttemptReceiptRecorded &&
-				attempt.Attempt == history.Winning.Attempt &&
+			attempt.Winning = attempt.Attempt == history.Winning.Attempt &&
 				attempt.ModelExecutionID == history.Winning.ModelExecutionID
 		}
 		return

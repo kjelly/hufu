@@ -716,7 +716,7 @@ func inspectCommandJSON(t *testing.T, value any) []byte {
 	return encoded
 }
 
-func TestInspectTextMarksAttemptsWithoutReceipt(t *testing.T) {
+func TestInspectTextShowsReceiptsBesideDispatches(t *testing.T) {
 	tests := []struct {
 		name   string
 		render func(*bytes.Buffer) error
@@ -725,18 +725,20 @@ func TestInspectTextMarksAttemptsWithoutReceipt(t *testing.T) {
 		{
 			name: "run summary",
 			render: func(output *bytes.Buffer) error {
-				return renderInspectRunText(output, "main", inspectpkg.RunData{AttemptSummary: inspectpkg.AttemptSummary{Total: 2, Failed: 2, WithoutReceipt: 2}})
-			},
-			want: "Attempts: 2 total, 2 failed, 2 without receipt\n",
-		},
-		{
-			name: "task attempt",
-			render: func(output *bytes.Buffer) error {
-				return renderInspectTaskText(output, "main", inspectpkg.TaskData{Attempts: []inspectpkg.AttemptData{
-					{Attempt: 2, Receipt: inspectpkg.AttemptReceiptUnavailable, Status: "blocked", FailureClass: "execution"},
+				return renderInspectRunText(output, "main", inspectpkg.RunData{AttemptSummary: inspectpkg.AttemptSummary{
+					Lifecycle: inspectpkg.LifecycleAttemptSummary{Total: 2, Failed: 2},
 				}})
 			},
-			want: "Attempt 2: receipt=unavailable status=blocked failure_class=execution execution_target=unavailable\n",
+			want: "Attempts: 0 with receipt, 0 failed; 2 dispatched, 2 failed\n",
+		},
+		{
+			name: "task dispatch",
+			render: func(output *bytes.Buffer) error {
+				return renderInspectTaskText(output, "main", inspectpkg.TaskData{Dispatches: []inspectpkg.DispatchData{
+					{Attempt: 2, OccurrenceAttempt: 1, Status: "blocked", FailureClass: "execution"},
+				}})
+			},
+			want: "Dispatch 2: status=blocked failure_class=execution\n",
 		},
 	}
 	for _, tt := range tests {
