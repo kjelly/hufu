@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/kjelly/hufu/internal/utils"
 )
 
 func TestTranslatedReviewLimitations(t *testing.T) {
@@ -38,11 +40,28 @@ func TestFindingReviewKeepsModelTextLiteral(t *testing.T) {
 	if !strings.Contains(got, "## p \\(ollama/first\\)") && !strings.Contains(got, "ollama/first") {
 		t.Errorf("missing part heading:\n%s", got)
 	}
-	if !strings.Contains(got, "````text\n"+raw+"\n````\n") {
-		t.Errorf("model report is not a literal fenced block:\n%s", got)
+	if !strings.Contains(got, "\n\n    "+strings.ReplaceAll(raw, "\n", "\n    ")+"\n") {
+		t.Errorf("model report is not a literal indented block:\n%s", got)
 	}
-	if strings.Contains(got, "\n    ") {
-		t.Errorf("report is indented:\n%s", got)
+}
+
+// Publication redacts the whole report, and the shared redactor takes the next
+// token after an empty credential key as its value, even across lines.
+func TestFindingReviewKeepsStructureWhenModelTextEndsWithCredentialKey(t *testing.T) {
+	t.Parallel()
+	scope := prScope{Requested: target{Action: operationReview}, URL: "https://github.com/octo/project/pull/42",
+		HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40)}
+	discovery := discoveryResults{Parts: []discoveryPart{{Key: "p", Model: "m", Report: "Summary\ntoken:"}},
+		Limitations: []string{"limit one"}}
+	got, err := renderFindingReview(scope, discovery, map[string]findingDecision{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	published := utils.RedactSecrets(strings.TrimSpace(got))
+	for _, want := range []string{"\n    Summary\n    token:\n", "\n## Evidence limitations\n\n- limit one"} {
+		if !strings.Contains(published, want) {
+			t.Errorf("published report lacks %q:\n%s", want, published)
+		}
 	}
 }
 
@@ -98,7 +117,7 @@ func TestFindingReviewFallsBackToPlainLayoutWhenTooLarge(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if structured := strings.Contains(got, "```text\n"+tt.report+"\n```"); structured != tt.structured {
+			if structured := strings.Contains(got, "\n\n    "+tt.report+"\n"); structured != tt.structured {
 				t.Errorf("structured layout = %t, want %t", structured, tt.structured)
 			}
 			if !strings.Contains(got, tt.report) {

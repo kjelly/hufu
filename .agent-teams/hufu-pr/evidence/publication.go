@@ -399,28 +399,11 @@ func normalizeNewlines(text string) string {
 	return strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
 }
 
-// backtickFence returns a backtick run longer than any run inside text.
-func backtickFence(text string, minimum int) string {
-	longest, run := 0, 0
-	for _, r := range text {
-		if r == '`' {
-			run++
-			if run > longest {
-				longest = run
-			}
-		} else {
-			run = 0
-		}
-	}
-	if longest+1 < minimum {
-		return strings.Repeat("`", minimum)
-	}
-	return strings.Repeat("`", longest+1)
-}
-
-// literalBlock renders multi-line text as a fenced block, ending with a newline.
+// literalBlock renders multi-line text as an indented code block, ending with a
+// newline. An indented block has no closing line, so publication redaction
+// cannot turn a closing fence into the value of a credential key such as
+// "token:" at the end of the text and leave the rest of the report as code.
 func literalBlock(text string) string {
 	text = strings.TrimSpace(normalizeNewlines(text))
-	fence := backtickFence(text, 3)
-	return fence + "text\n" + text + "\n" + fence + "\n"
+	return "    " + strings.ReplaceAll(text, "\n", "\n    ") + "\n"
 }
