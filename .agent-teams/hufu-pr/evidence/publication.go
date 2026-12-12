@@ -198,7 +198,8 @@ func publishReviewAction(ctx context.Context, pr target, enabled bool, workspace
 		if err != nil {
 			return result{}, err
 		}
-		published, err = publishReview(ctx, scope, body+missingPatchesSection(scope), workspace, run)
+		body = fitPublication(scope.Requested.Number, body+missingPatchesSection(scope))
+		published, err = publishReview(ctx, scope, body, workspace, run)
 		if err != nil {
 			return result{}, err
 		}
@@ -228,6 +229,53 @@ func verifiedPublication(pr target, sources []publicationSource, enabled bool) (
 		return nil, fmt.Errorf("the GitHub publication result does not match the request for PR #%d", pr.Number)
 	}
 	return published, nil
+}
+
+// maxPublicationRunes is GitHub's limit for a comment or issue body.
+const maxPublicationRunes = 65536
+
+// fullReportCommand reads the saved final report, which keeps the whole
+// finding review when the publication is truncated.
+const fullReportCommand = "hufu results final --team hufu-pr --all-branches"
+
+func publicationMarker(number int) string {
+	return fmt.Sprintf("<!-- hufu-pr-review:%d -->", number)
+}
+
+// fitPublication returns report unchanged when it fits in a GitHub body with
+// the marker publishReview adds. Otherwise it keeps the longest leading part
+// that fits with a truncation notice. It cuts only before a line that starts
+// a list item or a heading, so no finding is split, and the actionable
+// findings near the start of the report are the last to be dropped.
+func fitPublication(number int, report string) string {
+	room := maxPublicationRunes - utf8.RuneCountInString(publicationMarker(number)+"\n\n")
+	total := utf8.RuneCountInString(report)
+	if total <= room {
+		return report
+	}
+	var cuts []int
+	for offset := 0; offset < len(report); {
+		if line := report[offset:]; offset > 0 && (strings.HasPrefix(line, "- ") || strings.HasPrefix(line, "## ")) {
+			cuts = append(cuts, offset)
+		}
+		next := strings.IndexByte(report[offset:], '\n')
+		if next < 0 {
+			break
+		}
+		offset += next + 1
+	}
+	for index := len(cuts) - 1; index >= 0; index-- {
+		kept := strings.TrimRight(report[:cuts[index]], "\n")
+		omitted := strings.Count("\n"+report[cuts[index]:], "\n- **")
+		keptRunes := utf8.RuneCountInString(kept)
+		notice := fmt.Sprintf("\n\n## Report truncated\n\nThis publication shows %d of %d characters of the review report and omits %d findings. "+
+			"Read the full report with `%s`.\n", keptRunes, total, omitted, fullReportCommand)
+		if keptRunes+utf8.RuneCountInString(notice) <= room {
+			return kept + notice
+		}
+	}
+	// No cut fits; publishReview rejects the report as before.
+	return report
 }
 
 // missingPatchesSection lists the files whose patches the review could not
@@ -273,9 +321,9 @@ func publishReview(ctx context.Context, scope prScope, body, workspace string, r
 	pr := scope.Requested
 	// The lookup matches the marker without its line ending, because GitHub
 	// can store a body edited in the web UI with CRLF line endings.
-	marker := fmt.Sprintf("<!-- hufu-pr-review:%d -->", pr.Number)
+	marker := publicationMarker(pr.Number)
 	body = marker + "\n\n" + body
-	if utf8.RuneCountInString(body) > 65536 {
+	if utf8.RuneCountInString(body) > maxPublicationRunes {
 		return publication{}, fmt.Errorf("the review exceeds GitHub's 65536-character body limit")
 	}
 	read := func(ctx context.Context, workspace string, args []string) ([]byte, error) {
