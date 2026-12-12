@@ -123,6 +123,20 @@ assert that read-only reviews make no publication calls. Rerun it with:
 mise exec -- go test -p 2 -count=1 -run 'TestHufuPR' ./internal/team
 ```
 
+The same fixture covers source retry, bounded verifier submission and resume
+for [issue #138](https://github.com/kjelly/hufu/issues/138). Setting
+`PR_LOOKUP_SOURCE_FAILURES=N` makes the fake `gh` answer HTTP 502 to the first N
+frozen source reads (each failure is logged and counted in `gh.log.failed`):
+
+| Scenario (`TestHufuPRReviewsBoundedPartsForEveryModel/…`) | Injection | Expected |
+| --- | --- | --- |
+| `source retry` | one 502 | read retried once; findings verified as in `finish` |
+| `source exhausted` | persistent 502 | at most three reads per file; verifier keeps candidates `inconclusive`; no actionable finding |
+| `provider outage and resume` | coordinator fails after verification | reopen with the original run; accepted reports and receipts read back; no worker or provider call |
+
+`TestHufuPRVerifierReasonLengthBoundary` submits 700 and 701 Unicode characters:
+701 reports `/structured_payload/decisions/0/reason` and keeps the candidate.
+
 `-shard-index` and `-shard-count` also work locally. The runner assigns each
 package/test-name pair using FNV-1a 64-bit modulo the shard count. Assignment is
 independent of discovery order and unrelated test additions. Changing the count

@@ -89,7 +89,7 @@ func TestHufuPRReviewsBoundedPartsForEveryModel(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fixture GitHub CLI uses a POSIX shell")
 	}
-	for _, scenario := range []string{"finish", "publish", "oversized publication", "coordinator output exhaustion", "provider outage and resume", "worker output exhaustion", "large unavailable inventory", "localized readiness", "explicit language readiness"} {
+	for _, scenario := range []string{"finish", "source retry", "source exhausted", "publish", "oversized publication", "coordinator output exhaustion", "provider outage and resume", "worker output exhaustion", "large unavailable inventory", "localized readiness", "explicit language readiness"} {
 		t.Run(scenario, func(t *testing.T) {
 			testHufuPRReviewParts(t, scenario)
 		})
@@ -104,6 +104,8 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 	publish := scenario == "publish" || oversizedPublication
 	wantFailure := exhaustOnePart || providerOutage
 	largeInventory := scenario == "large unavailable inventory"
+	sourceRetry := scenario == "source retry"
+	sourceExhausted := scenario == "source exhausted"
 	explicitLanguage := scenario == "explicit language readiness"
 	readiness := scenario == "localized readiness" || explicitLanguage
 	const unavailablePathPrefix = "unavailable-marker-"
@@ -120,6 +122,12 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 		fileCount = 2
 	}
 	const outputLimit = 32 << 10 // The fixture cannot deliver a report above this work size.
+	switch {
+	case sourceRetry:
+		t.Setenv("PR_LOOKUP_SOURCE_FAILURES", "1")
+	case sourceExhausted:
+		t.Setenv("PR_LOOKUP_SOURCE_FAILURES", "1000")
+	}
 	var files []map[string]any
 	for i := range fileCount {
 		files = append(files, map[string]any{
@@ -211,7 +219,7 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 				return ids
 			}
 			hasFindings := func() bool {
-				return scenario == "finish" || scenario == "coordinator output exhaustion" || publish || providerOutage
+				return scenario == "finish" || scenario == "coordinator output exhaustion" || publish || providerOutage || sourceRetry || sourceExhausted
 			}
 			agentTask := func(contract, goal string, evidence ...string) string {
 				task := map[string]any{
@@ -263,7 +271,7 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 					writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("verify-pr-publication", "Verify publication status"), call)
 					return
 				}
-				if scenario == "finish" || publish {
+				if scenario == "finish" || publish || sourceRetry || sourceExhausted {
 					writePRCoordinatorTool(t, w, request.Model, "finish", `{"response":"omitted all findings"}`, call)
 				} else {
 					writeNativeRepairStream(t, w, map[string]any{"content": "omitted all findings"}, "length", request.Model)
@@ -271,7 +279,7 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 			default:
 				if providerOutage {
 					http.Error(w, "fixture coordinator provider failed after verification", http.StatusBadRequest)
-				} else if scenario == "finish" || publish {
+				} else if scenario == "finish" || publish || sourceRetry || sourceExhausted {
 					writePRCoordinatorTool(t, w, request.Model, "finish", `{"response":"omitted all findings"}`, call)
 				} else {
 					writeNativeRepairStream(t, w, map[string]any{"content": "omitted all findings"}, "length", request.Model)
@@ -395,11 +403,19 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 					trigger = strings.Repeat("Caller supplies large input. ", 16)
 					impact = strings.Repeat("Body exceeds GitHub limit. ", 17)
 				}
-				decisions = append(decisions, map[string]any{
+				decision := map[string]any{
 					"id": content.Candidate.ID, "disposition": "actionable",
 					"reason": reason, "title": title, "trigger": trigger, "impact": impact,
 					"evidence": []string{vref.ID},
-				})
+				}
+				if sourceExhausted {
+					// Without source evidence the verifier can only keep the candidate open.
+					decision = map[string]any{
+						"id": content.Candidate.ID, "disposition": "inconclusive",
+						"reason": "Source lookup failed after bounded retries.", "evidence": []string{vref.ID},
+					}
+				}
+				decisions = append(decisions, decision)
 			}
 			encoded, err := json.Marshal(map[string]any{
 				"status": "success", "summary": "Verified assigned candidates",
@@ -717,6 +733,28 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 		t.Fatalf("expected %d GitHub patch collections: %s (%v)", wantCollections, calls, err)
 	}
 	assertPRPublicationCalls(t, logPath, publish)
+	if sourceRetry || sourceExhausted {
+		// Each frozen file is read once, plus the retries that the injected failures force.
+		reads := map[string]int{}
+		for line := range strings.SplitSeq(string(calls), "\n") {
+			if _, rest, ok := strings.Cut(line, "contents/"); ok {
+				reads[strings.SplitN(rest, "?", 2)[0]]++
+			}
+		}
+		total := 0
+		for path, n := range reads {
+			total += n
+			if n > 3 {
+				t.Errorf("%s was read %d times; want at most 3 attempts", path, n)
+			}
+		}
+		if sourceRetry && total != len(reads)+1 {
+			t.Errorf("one injected failure should cost one retry: %v", reads)
+		}
+		if sourceExhausted && total != 3*len(reads) {
+			t.Errorf("persistent failure should stop at three attempts per file: %v", reads)
+		}
+	}
 }
 
 func assertCompletedWorksetResumeRefused(t *testing.T, workspace, runID string, resume func(context.Context, string) (string, error), wireCalls *atomic.Int64) {
@@ -802,6 +840,12 @@ func verifyPRReviewDelivery(t *testing.T, scenario, report string, evidence map[
 			}
 		}
 		verifyPRReviewSources(t, report)
+	case "source exhausted":
+		// No candidate is promoted without its frozen source, and every candidate stays visible.
+		if !strings.Contains(report, "## Actionable findings\n\nNo actionable findings confirmed.") || !strings.Contains(report, "## Inconclusive candidates") ||
+			!strings.Contains(report, "Source lookup failed after bounded retries.") {
+			t.Errorf("exhausted source lookup did not leave candidates inconclusive: %.800q", report)
+		}
 	case "large unavailable inventory":
 		if !strings.Contains(report, inventoryReport) || !strings.Contains(report, "GitHub 省略或截斷修補檔 · 96") ||
 			!strings.Contains(report, unavailablePathPrefix+"095-") {
