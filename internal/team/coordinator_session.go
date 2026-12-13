@@ -1311,6 +1311,32 @@ func (c *Coordinator) ResumeInterruptedTasks(ctx context.Context) (int, error) {
 			count++
 
 		case RecoveryManual:
+			if never, err := c.interruptedTaskNeverStarted(ctx, it); err != nil {
+				if firstErr == nil {
+					firstErr = fmt.Errorf("task %s start evidence: %w", it.ID, err)
+				}
+			} else if never {
+				// No attempt ever began, so there is no unknown external effect
+				// to reconcile. Run it for the first time instead of halting.
+				canonical, ok := resolveCanonicalAttempt()
+				if !ok {
+					continue
+				}
+				task = canonical.Task
+				if !ensureAdmission() {
+					continue
+				}
+				c.emitEvent("recovery_decision", "coordinator", it.ID, map[string]interface{}{
+					"side_effect": string(it.SideEffect),
+					"policy":      string(pol),
+					"decision":    "first_run_not_started",
+				})
+				if _, err := c.executeTask(ctx, task, it.ID); err != nil && firstErr == nil && !c.worksetBudgetStopped(it.ID, err) {
+					firstErr = err
+				}
+				count++
+				continue
+			}
 			detail := fmt.Sprintf("task halted by side-effect recovery policy (%s, side_effect=%s); requires manual intervention", pol, it.SideEffect)
 			c.PersistFailureWithClassAndStatus(it.Agent, it.Desc, it.ID, detail, NeedsHuman, FailurePolicy, TaskBlocked)
 			c.report(c.newEvent("needs_human").withMessage(detail).withTodoID(it.ID))
