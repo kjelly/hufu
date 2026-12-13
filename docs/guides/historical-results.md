@@ -167,6 +167,25 @@ hufu results show <result-id> --team <team> --render markdown
 
 `invocation` 顯示範圍內所有關聯的任務與保存的各 run response。一個 invocation 可以包含多個 run；這些 response 不一定等於原始 CLI 最終聚合輸出的完整副本。
 
+### 跨 branch 查詢超出讀取預算時
+
+若 `--all-branches` 超出 payload 預算，請先找出目標 invocation 的 branch，再從第一頁重查：
+
+```bash
+# 註冊工作區：只顯示每個 team 的最後一次啟動；先確認 invocation_id 吻合
+hufu workspace status --output json
+
+# 若不是最後一次啟動，可列出候選 branches（不會對應 invocation ID）
+hufu session list --workspace <path> --json
+
+# 使用同一個 team 和確切工作區；branch 可用 ID、名稱或 label
+hufu results invocation <invocation-id> --team <team> --workspace <path> --branch <branch-id> --output json
+```
+
+`workspace status` 的 team 列包含 `workspace`，其 `latest` 包含 `branch_id` 和 `invocation_id`。只在 ID 相符時使用該 branch；否則可用 `session list` 列出的候選逐一查詢，不必切換 branch。成功但零命中只代表該 lineage 沒有符合的已保存結果，不能推論其他 branches 也沒有。若要讀取下一頁，請保留相同 scope 並使用此次回傳的 `next_cursor`，不要沿用跨 branch 或其他 scope 的 cursor。
+
+指定 branch 只縮小保留的 payload，不會略過全 workspace 的事件鏈驗證。若該 lineage 本身已超出 payload 預算，或全 workspace 超出事件數上限，查詢仍會失敗；`--limit`、`--cursor`、`--run`、時間及其他結果篩選都不會縮小 replay。沒有安全的部分結果，也沒有任意舊 invocation 的 branch 索引。
+
 ## 結果識別碼與即時通知
 
 result-id 是 Hufu 由 canonical terminal event 自動產生的 `res-...` 定位碼，不是使用者要自行建立的 task-id 或 run-id。執行途中用 task-id 顯示進度；每筆結果 durable 後即時顯示 result-id 和 team-qualified 閱讀指令，不必等整個 invocation 結束。
