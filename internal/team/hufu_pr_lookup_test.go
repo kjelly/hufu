@@ -160,6 +160,18 @@ func fakePRLookupCheckout(t *testing.T, remotes []string) (string, string) {
 	}
 	const fake = `#!/bin/sh
 printf '%s\n' "$*" >> "$PR_LOOKUP_LOG"
+# PR_LOOKUP_SOURCE_FAILURES makes the first N frozen source reads answer 502.
+case "$*" in
+  'api --hostname github.com --method GET --include repos/kjelly/hufu/contents/source-'*)
+    failed=$(cat "$PR_LOOKUP_LOG.failed" 2>/dev/null || echo 0)
+    if [ "$failed" -lt "${PR_LOOKUP_SOURCE_FAILURES:-0}" ]; then
+      echo $((failed + 1)) > "$PR_LOOKUP_LOG.failed"
+      printf 'HTTP/2.0 502 Bad Gateway\r\n\r\n'
+      echo 'gh: HTTP 502' >&2
+      exit 1
+    fi
+    ;;
+esac
 # Source lookups pass --include, so the status line and headers precede the body.
 case "$*" in
   'api --hostname github.com --method GET --include '*) printf 'HTTP/2.0 200 OK\nContent-Type: application/json\r\n\r\n' ;;
@@ -233,6 +245,7 @@ esac
 	t.Setenv("PR_LOOKUP_LOG", logPath)
 	t.Setenv("PR_LOOKUP_CHANGED_FILES", "")
 	t.Setenv("PR_LOOKUP_FILE_PAGES", "")
+	t.Setenv("PR_LOOKUP_SOURCE_FAILURES", "")
 	return dir, logPath
 }
 

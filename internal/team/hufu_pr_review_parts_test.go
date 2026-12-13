@@ -89,7 +89,7 @@ func TestHufuPRReviewsBoundedPartsForEveryModel(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fixture GitHub CLI uses a POSIX shell")
 	}
-	for _, scenario := range []string{"finish", "publish", "oversized publication", "coordinator output exhaustion", "provider outage and resume", "worker output exhaustion", "large unavailable inventory", "localized readiness", "explicit language readiness"} {
+	for _, scenario := range []string{"finish", "source retry", "source exhausted", "verifier reason overflow", "publish", "oversized publication", "coordinator output exhaustion", "provider outage and resume", "worker output exhaustion", "large unavailable inventory", "localized readiness", "explicit language readiness"} {
 		t.Run(scenario, func(t *testing.T) {
 			testHufuPRReviewParts(t, scenario)
 		})
@@ -102,8 +102,11 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 	providerOutage := scenario == "provider outage and resume"
 	oversizedPublication := scenario == "oversized publication"
 	publish := scenario == "publish" || oversizedPublication
-	wantFailure := exhaustOnePart || providerOutage
+	reasonOverflow := scenario == "verifier reason overflow"
+	wantFailure := exhaustOnePart || providerOutage || reasonOverflow
 	largeInventory := scenario == "large unavailable inventory"
+	sourceRetry := scenario == "source retry"
+	sourceExhausted := scenario == "source exhausted"
 	explicitLanguage := scenario == "explicit language readiness"
 	readiness := scenario == "localized readiness" || explicitLanguage
 	const unavailablePathPrefix = "unavailable-marker-"
@@ -115,11 +118,20 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 	// bounding the durable session this offline lifecycle replays per scenario.
 	// Each checkpoint re-marshals, redacts and reloads the whole task list, so a
 	// larger fixture exceeded the CI race-shard package timeout.
+	// The source and verifier fault scenarios reuse the two-file publication
+	// shape: they assert fault handling, not the three-part finding merge.
+	smallFixture := publish || sourceRetry || sourceExhausted || reasonOverflow
 	fileCount := 3
-	if publish {
+	if smallFixture {
 		fileCount = 2
 	}
 	const outputLimit = 32 << 10 // The fixture cannot deliver a report above this work size.
+	switch {
+	case sourceRetry:
+		t.Setenv("PR_LOOKUP_SOURCE_FAILURES", "1")
+	case sourceExhausted:
+		t.Setenv("PR_LOOKUP_SOURCE_FAILURES", "1000")
+	}
 	var files []map[string]any
 	for i := range fileCount {
 		files = append(files, map[string]any{
@@ -211,7 +223,7 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 				return ids
 			}
 			hasFindings := func() bool {
-				return scenario == "finish" || scenario == "coordinator output exhaustion" || publish || providerOutage
+				return scenario == "finish" || scenario == "coordinator output exhaustion" || publish || providerOutage || sourceRetry || sourceExhausted || reasonOverflow
 			}
 			agentTask := func(contract, goal string, evidence ...string) string {
 				task := map[string]any{
@@ -263,7 +275,7 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 					writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("verify-pr-publication", "Verify publication status"), call)
 					return
 				}
-				if scenario == "finish" || publish {
+				if scenario == "finish" || publish || sourceRetry || sourceExhausted || reasonOverflow {
 					writePRCoordinatorTool(t, w, request.Model, "finish", `{"response":"omitted all findings"}`, call)
 				} else {
 					writeNativeRepairStream(t, w, map[string]any{"content": "omitted all findings"}, "length", request.Model)
@@ -271,7 +283,7 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 			default:
 				if providerOutage {
 					http.Error(w, "fixture coordinator provider failed after verification", http.StatusBadRequest)
-				} else if scenario == "finish" || publish {
+				} else if scenario == "finish" || publish || sourceRetry || sourceExhausted || reasonOverflow {
 					writePRCoordinatorTool(t, w, request.Model, "finish", `{"response":"omitted all findings"}`, call)
 				} else {
 					writeNativeRepairStream(t, w, map[string]any{"content": "omitted all findings"}, "length", request.Model)
@@ -324,6 +336,7 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 	}
 	const failedKey = "kjelly/hufu#62/part-2/model-2"
 	detail := strings.Repeat("Added code has the same trigger and impact. ", 8)
+	var verifierSubmissions atomic.Int32
 	c.workerAgentOverride = scriptWorker(scriptedTurn{stream: func(ctx context.Context, call fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
 		if call.ToolChoice != nil && *call.ToolChoice == fantasy.ToolChoiceNone {
 			return reviewTurn("", reviewStep("", fantasy.FinishReasonLength)), nil
@@ -352,6 +365,14 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 					return nil, fmt.Errorf("read PR artifact: %s (%v)", read.Content, err)
 				}
 				artifactContents.WriteString(read.Content)
+				if transcript, _ := ctx.Value(taskTranscriptKey{}).(*taskTranscript); reasonOverflow && transcript != nil {
+					// The runtime seals the reads a protocol repair must replay; the
+					// scripted stream calls the tool directly, so record them here.
+					callID := fmt.Sprintf("%d-%d", inputIndex, offset)
+					if err := errors.Join(transcript.RecordToolCall(callID, "view_artifact", token), transcript.RecordToolResult(callID, "view_artifact", read.Content, false)); err != nil {
+						return nil, fmt.Errorf("record required read: %w", err)
+					}
+				}
 				for line := range strings.SplitSeq(read.Content, "\n") {
 					if strings.HasPrefix(line, evidenceKeyPrefix) {
 						key = strings.Fields(line)[0]
@@ -375,6 +396,12 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 							Summary string `json:"summary"`
 						} `json:"finding"`
 					} `json:"candidate"`
+					Excerpts []struct {
+						Location struct {
+							Path string `json:"path"`
+						} `json:"location"`
+						Gap string `json:"gap"`
+					} `json:"excerpts"`
 				}
 				err = json.NewDecoder(reader).Decode(&content)
 				_ = reader.Close()
@@ -395,11 +422,30 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 					trigger = strings.Repeat("Caller supplies large input. ", 16)
 					impact = strings.Repeat("Body exceeds GitHub limit. ", 17)
 				}
-				decisions = append(decisions, map[string]any{
+				decision := map[string]any{
 					"id": content.Candidate.ID, "disposition": "actionable",
 					"reason": reason, "title": title, "trigger": trigger, "impact": impact,
 					"evidence": []string{vref.ID},
-				})
+				}
+				if sourceExhausted {
+					// Without source evidence the verifier can only keep the candidate open.
+					// Its reason is the diagnostic the frozen-source artifact recorded, not a fixture string.
+					const diagnostic = "every allowed attempt to read the file at the frozen revision"
+					if len(content.Excerpts) == 0 || !strings.Contains(content.Excerpts[0].Gap, diagnostic) || content.Excerpts[0].Location.Path != content.Candidate.Finding.Path {
+						return nil, fmt.Errorf("finding context for %s lacks the source retry exhaustion gap: %+v", content.Candidate.ID, content.Excerpts)
+					}
+					decision = map[string]any{
+						"id": content.Candidate.ID, "disposition": "inconclusive",
+						"reason": content.Excerpts[0].Gap + " (" + content.Excerpts[0].Location.Path + ")", "evidence": []string{vref.ID},
+					}
+				}
+				if reasonOverflow {
+					decision = map[string]any{
+						"id": content.Candidate.ID, "disposition": "inconclusive",
+						"reason": strings.Repeat("字", 701), "evidence": []string{vref.ID},
+					}
+				}
+				decisions = append(decisions, decision)
 			}
 			encoded, err := json.Marshal(map[string]any{
 				"status": "success", "summary": "Verified assigned candidates",
@@ -410,6 +456,13 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 			}
 			submit := c.gatePolicyTools([]fantasy.AgentTool{&submitResultTool{coordinator: c, todoID: id}})[0]
 			res, err := submit.Run(ctx, fantasy.ToolCall{ID: "submit-verify", Name: submitResultToolName, Input: string(encoded)})
+			if reasonOverflow {
+				verifierSubmissions.Add(1)
+				if err != nil || !res.IsError {
+					return nil, fmt.Errorf("overlength verifier reason was accepted: %s (%v)", res.Content, err)
+				}
+				return reviewTurn("", reviewStep("", fantasy.FinishReasonToolCalls)), nil
+			}
 			if err != nil || res.IsError {
 				return nil, fmt.Errorf("submit verify result: %s (%v)", res.Content, err)
 			}
@@ -454,7 +507,7 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 				},
 			})
 			report = string(rawPayload)
-		case publish:
+		case smallFixture:
 			path := "source-0.go"
 			if strings.Contains(artifactContents.String(), "source-1.go") {
 				path = "source-1.go"
@@ -488,6 +541,40 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 	}
 	if wantFailure && (c.LastRunResult() == nil || c.LastRunResult().GoalSatisfied) {
 		t.Fatalf("review unexpectedly reported success after interruption: %+v", c.LastRunResult())
+	}
+	if reasonOverflow {
+		// A rejected 701-character reason leaves every verification task blocked
+		// with its candidate pinned to the reason pointer: no verified result,
+		// no actionable finding, and one submission per task that ran. A task the
+		// anti-thrashing limit stops never runs, so it has no result at all.
+		pinned := 0
+		for _, item := range c.taskTracker.TodoList().Items() {
+			if item.ContractID != "verify-findings" {
+				continue
+			}
+			result := c.GetTaskResult(item.ID)
+			if item.Status != TaskBlocked || isVerifySuccess(item.VerifyResult) || result != nil && (result.Status == TaskResultStatusSuccess || result.StructuredPayload != nil) {
+				t.Errorf("%s was not left blocked without verified decisions: status=%s result=%+v", item.ID, item.Status, result)
+			}
+			if candidate := item.ResultCandidate; candidate != nil {
+				pinned++
+				// The sealed transcript holds the required reads, so repair preparation
+				// runs and refuses to shorten the claim: no repair submission follows.
+				if !strings.Contains(item.Detail, "candidate_requires_review") || !strings.Contains(item.Detail, "cannot be shortened without review") {
+					t.Errorf("%s repair was not refused for review: %.400q", item.ID, item.Detail)
+				}
+				if len(candidate.Issues) == 0 || candidate.Issues[0].Code != "max_length" || candidate.Issues[0].Pointer != "/structured_payload/decisions/0/reason" {
+					t.Errorf("%s candidate lost the reason rejection: %+v", item.ID, candidate.Issues)
+				}
+			}
+		}
+		if got := int(verifierSubmissions.Load()); pinned == 0 || got != pinned {
+			t.Errorf("verifier submissions = %d, candidates preserved = %d; want one preserved candidate per submission", got, pinned)
+		}
+		if strings.Contains(report, "Verified in frozen source.") || strings.Contains(report, "## Actionable findings") {
+			t.Errorf("an unverified candidate reached the report: %.500q", report)
+		}
+		return
 	}
 	parts := map[string][]string{}
 	children := map[string]string{}
@@ -717,6 +804,28 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 		t.Fatalf("expected %d GitHub patch collections: %s (%v)", wantCollections, calls, err)
 	}
 	assertPRPublicationCalls(t, logPath, publish)
+	if sourceRetry || sourceExhausted {
+		// Each frozen file is read once, plus the retries that the injected failures force.
+		reads := map[string]int{}
+		for line := range strings.SplitSeq(string(calls), "\n") {
+			if _, rest, ok := strings.Cut(line, "contents/"); ok {
+				reads[strings.SplitN(rest, "?", 2)[0]]++
+			}
+		}
+		total := 0
+		for path, n := range reads {
+			total += n
+			if n > 3 {
+				t.Errorf("%s was read %d times; want at most 3 attempts", path, n)
+			}
+		}
+		if sourceRetry && total != len(reads)+1 {
+			t.Errorf("one injected failure should cost one retry: %v", reads)
+		}
+		if sourceExhausted && total != 3*len(reads) {
+			t.Errorf("persistent failure should stop at three attempts per file: %v", reads)
+		}
+	}
 }
 
 func assertCompletedWorksetResumeRefused(t *testing.T, workspace, runID string, resume func(context.Context, string) (string, error), wireCalls *atomic.Int64) {
@@ -793,7 +902,7 @@ func verifyPRReviewDelivery(t *testing.T, scenario, report string, evidence map[
 				t.Errorf("delivered report omitted %q", detail)
 			}
 		}
-	case "publish":
+	case "publish", "source retry":
 		for _, location := range []string{"` source-0.go `:5", "` source-0.go `:6", "` source-1.go `:5", "` source-1.go `:6"} {
 			_, entry, found := strings.Cut(report, location)
 			entry, _, _ = strings.Cut(entry, "\n- **")
@@ -802,6 +911,18 @@ func verifyPRReviewDelivery(t *testing.T, scenario, report string, evidence map[
 			}
 		}
 		verifyPRReviewSources(t, report)
+	case "source exhausted":
+		// Candidates exist only for the files the primary and secondary fixtures reviewed.
+		for _, path := range []string{"source-0.go", "source-1.go"} {
+			if !strings.Contains(report, path) {
+				t.Errorf("report omitted exhausted source file %s", path)
+			}
+		}
+		// No candidate is promoted without its frozen source, and every candidate stays visible.
+		if !strings.Contains(report, "## Actionable findings\n\nNo actionable findings confirmed.") || !strings.Contains(report, "## Inconclusive candidates") ||
+			!strings.Contains(report, "every allowed attempt to read the file at the frozen revision") {
+			t.Errorf("exhausted source lookup did not leave candidates inconclusive: %.800q", report)
+		}
 	case "large unavailable inventory":
 		if !strings.Contains(report, inventoryReport) || !strings.Contains(report, "GitHub 省略或截斷修補檔 · 96") ||
 			!strings.Contains(report, unavailablePathPrefix+"095-") {
