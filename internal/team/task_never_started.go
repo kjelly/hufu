@@ -13,7 +13,10 @@ import (
 // missing receipt alone is not evidence, and an unreadable journal proves
 // nothing, so both leave the task for manual recovery.
 func (c *Coordinator) interruptedTaskNeverStarted(ctx context.Context, item *TodoItem) (bool, error) {
-	if item == nil || item.Status != TaskPending || !item.StartedAt.IsZero() ||
+	// Only the external_write class qualifies. Catalog actions and every
+	// higher-risk class (infrastructure mutation, credentials, unknown) keep
+	// their human confirmation even before any attempt.
+	if item == nil || item.SideEffect != SideEffectExternalWrite || item.CatalogAction != nil || item.Status != TaskPending || !item.StartedAt.IsZero() ||
 		item.ExecutionReceipt != nil || len(item.ExecutionReceipts) > 0 || item.ResultCandidate != nil ||
 		(item.RecoveryState != "" && item.RecoveryState != RecoveryStateNotStarted) {
 		return false, nil
