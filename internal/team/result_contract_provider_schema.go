@@ -24,8 +24,8 @@ func projectResultGuidanceSchema(root map[string]any) map[string]any {
 
 func projectResultSchema(root map[string]any, guidance bool) map[string]any {
 	nodes := 0
-	var project func(map[string]any, int, map[string]bool) map[string]any
-	project = func(schema map[string]any, depth int, visiting map[string]bool) map[string]any {
+	var project func(map[string]any, int, map[string]bool, bool) map[string]any
+	project = func(schema map[string]any, depth int, visiting map[string]bool, mappingValue bool) map[string]any {
 		nodes++
 		if depth > maxDynamicSchemaDepth || nodes > maxDynamicSchemaNodes || schema["$id"] != nil {
 			return nil
@@ -53,7 +53,7 @@ func projectResultSchema(root map[string]any, guidance bool) map[string]any {
 				return nil
 			}
 			visiting[name] = true
-			result := project(definition, depth+1, visiting)
+			result := project(definition, depth+1, visiting, mappingValue)
 			delete(visiting, name)
 			if result != nil {
 				for _, key := range []string{"description", "title"} {
@@ -66,7 +66,7 @@ func projectResultSchema(root map[string]any, guidance bool) map[string]any {
 		}
 		result := make(map[string]any)
 		for key, value := range schema {
-			if !projectedResultSchemaKeyword(schema, key, guidance) {
+			if !projectedResultSchemaKeyword(schema, key, guidance, mappingValue) {
 				continue
 			}
 			switch key {
@@ -81,7 +81,7 @@ func projectResultSchema(root map[string]any, guidance bool) map[string]any {
 					if !ok {
 						return nil
 					}
-					shape := project(child, depth+1, visiting)
+					shape := project(child, depth+1, visiting, mappingValue)
 					if shape == nil {
 						return nil
 					}
@@ -93,14 +93,14 @@ func projectResultSchema(root map[string]any, guidance bool) map[string]any {
 				if !ok {
 					return nil
 				}
-				shape := project(child, depth+1, visiting)
+				shape := project(child, depth+1, visiting, mappingValue)
 				if shape == nil {
 					return nil
 				}
 				result[key] = shape
 			case "additionalProperties":
 				if shape := projectAdditionalResultProperties(schema, guidance, func(child map[string]any) map[string]any {
-					return project(child, depth+1, visiting)
+					return project(child, depth+1, visiting, true)
 				}); shape != nil {
 					result[key] = shape
 				}
@@ -118,7 +118,7 @@ func projectResultSchema(root map[string]any, guidance bool) map[string]any {
 		}
 		return result
 	}
-	projected := project(root, 1, make(map[string]bool))
+	projected := project(root, 1, make(map[string]bool), false)
 	if guidance {
 		encoded, err := json.Marshal(projected)
 		if err != nil || len(encoded) > maxDynamicDescriptorBytes {
@@ -288,10 +288,10 @@ func resultGuidanceRequiredVisible(required any, properties map[string]any) bool
 	return true
 }
 
-func projectedResultSchemaKeyword(schema map[string]any, keyword string, guidance bool) bool {
-	// Guidance omits prefixItems, so it cannot describe where a tuple's
-	// tail begins. Leave tail validation to the canonical schema.
-	if guidance && keyword == "items" && schema["prefixItems"] != nil {
+func projectedResultSchemaKeyword(schema map[string]any, keyword string, guidance, mappingValue bool) bool {
+	// Do not restore tuple tails as homogeneous mapping-value constraints:
+	// guidance omits prefixItems. Leave declared fields on the existing path.
+	if mappingValue && keyword == "items" && schema["prefixItems"] != nil {
 		return false
 	}
 	return resultSchemaKeyword(keyword, guidance)

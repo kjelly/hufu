@@ -88,6 +88,34 @@ func TestPinnedCandidateMappingTupleDoesNotBlockClaimRepair(t *testing.T) {
 	}
 }
 
+func TestPinnedCandidateDeclaredTupleTailRepair(t *testing.T) {
+	t.Parallel()
+	const tuple = `"tags":{"type":"array","prefixItems":[{"type":"string"}],"items":{"type":"string","maxLength":3}},`
+	schema := strings.Replace(candidateTestSchema, `"limitations":`, tuple+`"limitations":`, 1)
+	c, item, ctx, _ := resultCandidateFixtureWithSchema(t, schema)
+	const pointer = "/structured_payload/tags/1"
+	const raw = `{"status":"success","summary":"audit","structured_payload":{"summary":"review",` +
+		`"tags":["id","tag "],"findings":[{"claim":"keep this finding","verdict":"supported"}]}}`
+	candidate := rejectCandidate(t, c, item, ctx, raw)
+	if len(candidate.Issues) != 1 || candidate.Issues[0].Code != "max_length" || candidate.Issues[0].Pointer != pointer {
+		t.Fatalf("expected only the tuple tail length issue; got %+v", candidate.Issues)
+	}
+	if _, err := c.resultCandidateRepairPrompt(context.WithValue(ctx, todoIDKey{}, item.ID), "repair"); err != nil {
+		t.Fatal(err)
+	}
+	repair := &submitResultTool{coordinator: c, todoID: item.ID, candidate: candidate}
+	const patch = `{"edits":[{"operation":"replace","path":"` + pointer + `","value":"tag"}]}`
+	response, err := repair.Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: patch})
+	if err != nil || response.IsError {
+		t.Fatalf("tuple tail trim failed: %s %v", response.Content, err)
+	}
+	result := c.GetTaskResult(item.ID)
+	if result == nil || result.StructuredPayload == nil ||
+		!strings.Contains(string(result.StructuredPayload.Value), `["id","tag"]`) {
+		t.Fatal("repair did not admit the tuple with its tail trimmed")
+	}
+}
+
 func testPinnedMappingValueLimit(t *testing.T, schema, valueFormat, pointer string) {
 	t.Helper()
 	exact := strings.Repeat("界", 180)
