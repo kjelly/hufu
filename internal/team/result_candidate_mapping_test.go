@@ -58,6 +58,36 @@ func TestPinnedCandidateMappingValueLimit(t *testing.T) {
 	}
 }
 
+func TestPinnedCandidateMappingTupleDoesNotBlockClaimRepair(t *testing.T) {
+	t.Parallel()
+	const tuple = `{"type":"array","prefixItems":[{"type":"string"}],"items":{"type":"string","maxLength":3}}`
+	property := strings.Replace(mappingLimitSchemaProperty, mappingStringBounds, tuple, 1)
+	schema := strings.Replace(candidateTestSchema, `"limitations":`, property, 1)
+	c, item, ctx, _ := resultCandidateFixtureWithSchema(t, schema)
+	const pointer = "/structured_payload/findings/0/claim"
+	claim := strings.Repeat("a", 1200)
+	raw := fmt.Sprintf(`{"status":"success","summary":"audit","structured_payload":{"summary":"review",`+
+		`"gap_labels":{"key":["Display label","tag"]},"findings":[{"claim":%q,"verdict":"supported"}]}}`, claim+" ")
+	candidate := rejectCandidate(t, c, item, ctx, raw)
+	if len(candidate.Issues) != 1 || candidate.Issues[0].Code != "max_length" || candidate.Issues[0].Pointer != pointer {
+		t.Fatalf("expected only the claim length issue; got %+v", candidate.Issues)
+	}
+	if _, err := c.resultCandidateRepairPrompt(context.WithValue(ctx, todoIDKey{}, item.ID), "repair"); err != nil {
+		t.Fatal(err)
+	}
+	repair := &submitResultTool{coordinator: c, todoID: item.ID, candidate: candidate}
+	patch := fmt.Sprintf(`{"edits":[{"operation":"replace","path":%q,"value":%q}]}`, pointer, claim)
+	response, err := repair.Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: patch})
+	if err != nil || response.IsError {
+		t.Fatalf("claim trim failed: %s %v", response.Content, err)
+	}
+	result := c.GetTaskResult(item.ID)
+	if result == nil || result.StructuredPayload == nil ||
+		!strings.Contains(string(result.StructuredPayload.Value), `["Display label","tag"]`) {
+		t.Fatal("repair did not admit the result with its tuple intact")
+	}
+}
+
 func testPinnedMappingValueLimit(t *testing.T, schema, valueFormat, pointer string) {
 	t.Helper()
 	exact := strings.Repeat("界", 180)

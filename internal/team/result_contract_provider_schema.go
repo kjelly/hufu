@@ -66,7 +66,7 @@ func projectResultSchema(root map[string]any, guidance bool) map[string]any {
 		}
 		result := make(map[string]any)
 		for key, value := range schema {
-			if !resultSchemaKeyword(key, guidance) {
+			if !projectedResultSchemaKeyword(schema, key, guidance) {
 				continue
 			}
 			switch key {
@@ -286,6 +286,15 @@ func resultGuidanceRequiredVisible(required any, properties map[string]any) bool
 		}
 	}
 	return true
+}
+
+func projectedResultSchemaKeyword(schema map[string]any, keyword string, guidance bool) bool {
+	// Guidance omits prefixItems, so it cannot describe where a tuple's
+	// tail begins. Leave tail validation to the canonical schema.
+	if guidance && keyword == "items" && schema["prefixItems"] != nil {
+		return false
+	}
+	return resultSchemaKeyword(keyword, guidance)
 }
 
 func resultSchemaKeyword(keyword string, guidance bool) bool {
