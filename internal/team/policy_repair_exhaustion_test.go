@@ -123,7 +123,7 @@ func TestRepairExhaustionThroughGateFinalizesWithoutModelTurn(t *testing.T) {
 	if !strings.Contains(result, "authoritative worker result") {
 		t.Fatalf("recovery result = %q, want the deterministic Todo evidence", result)
 	}
-	if run := c.LastRunResult(); run == nil {
-		t.Fatal("policy repair exhaustion must record a terminal run result")
+	if run := c.LastRunResult(); run == nil || run.StopReason != StopReasonPolicyViolation || run.ExitCode != 7 || !strings.Contains(run.Reason, "repair budget exhausted") {
+		t.Fatalf("expected a terminal policy failure identifying repair exhaustion, got %+v", run)
 	}
 }

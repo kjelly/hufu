@@ -26,6 +26,18 @@ func TestTraceShowsHumanVerificationStagesAndRequestIdentity(t *testing.T) {
 	}
 }
 
+func TestTraceShowsCoordinatorDelegationRejection(t *testing.T) {
+	payload := json.RawMessage(`{"reason_code":"coordinator_delegation_rejected","reason":"requested contract is not allowed in this phase","arguments":"contract_id=\"verify\" evidence_from=[\"4\",\"[REDACTED]\"]"}`)
+	entry := eventTraceEntry(IndexedEvent{Ordinal: 7, Event: team.RunEvent{
+		Type: string(team.EventPolicyDecision), RunID: "run", TaskID: team.CoordTodoID, Payload: payload,
+	}})
+	if entry.ReasonCode != "coordinator_delegation_rejected" || entry.DelegationRejection == nil ||
+		entry.DelegationRejection.Reason != "requested contract is not allowed in this phase" ||
+		entry.DelegationRejection.Arguments != `contract_id="verify" evidence_from=["4","[REDACTED]"]` {
+		t.Fatalf("entry = %+v", entry)
+	}
+}
+
 func TestTraceShowsProviderTerminationAndUsage(t *testing.T) {
 	payload := json.RawMessage(`{"invocation_id":"provider-call","outcome":"success","finish_reason":"length","usage":{"input_tokens":30,"output_tokens":20,"total_tokens":50,"reasoning_tokens":20}}`)
 	entry := eventTraceEntry(IndexedEvent{Ordinal: 7, Event: team.RunEvent{

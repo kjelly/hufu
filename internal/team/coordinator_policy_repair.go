@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"charm.land/fantasy"
+
+	"github.com/kjelly/hufu/internal/utils"
 )
 
 const (
@@ -76,7 +78,56 @@ func (c *Coordinator) coordinatorPolicyRepairPrompt(violation error) (string, bo
 	}
 	c.coordinatorPolicyRepairPending.Store(true)
 	c.report(c.newEvent("policy_decision").withTodoID(CoordTodoID).withMessage(fmt.Sprintf("coordinator delegation policy repair requested at attempt %d/%d: %s", attempt, maxCoordinatorPolicyRepairs, reason)))
-	return fmt.Sprintf("%s\nAttempt %d/%d\nViolation: %s\n\nDeterministic repair instructions:\n- The next coordinator action may only be a delegation of unfinished work or a direct finish call.\n- Dispatch only unfinished work that is still required. For a declared evidence inventory, request its expansion contract so the runtime selects sources without a task occurrence.\n- If no unfinished work remains, call finish directly.\n- Do not retry the rejected delegation unchanged.", coordinatorPolicyRepairPrefix, attempt, maxCoordinatorPolicyRepairs, reason), false
+	return fmt.Sprintf("%s\nAttempt %d/%d\nViolation: %s\n\nDeterministic repair instructions:\n- The next coordinator action may only be a delegation of unfinished work or a direct finish call.\n- Dispatch only unfinished work that is still required. For a declared evidence inventory, request its expansion contract so the runtime selects sources without a task occurrence.\n- If no unfinished work remains, call finish directly.\n- Do not retry the rejected delegation unchanged.%s", coordinatorPolicyRepairPrefix, attempt, maxCoordinatorPolicyRepairs, reason, c.policyRepairCompletedTasks()), false
+}
+
+// Supply evidence_from IDs without widening the repair tool allowlist or
+// exposing task descriptions, result bodies, or receipts to the coordinator.
+func (c *Coordinator) policyRepairCompletedTasks() string {
+	if c.taskTracker == nil || c.taskTracker.TodoList() == nil {
+		return ""
+	}
+	var b strings.Builder
+	items := c.taskTracker.TodoList().Items()
+	for i := len(items) - 1; i >= 0; i-- {
+		item := items[i]
+		if item.Status != TaskDone {
+			continue
+		}
+		line := fmt.Sprintf("\n- %s: agent=%q contract_id=%q", item.ID, item.Agent, item.ContractID)
+		if b.Len()+len(line) > statusToolArgsMaxRunes {
+			b.WriteString("\n- (older tasks omitted)")
+			break
+		}
+		b.WriteString(line)
+	}
+	if b.Len() == 0 {
+		return ""
+	}
+	return "\n\nCompleted task IDs (newest first; use as evidence_from where required):" + utils.RedactSecrets(b.String())
+}
+
+// CoordinatorDelegationRejection is the redacted diagnostic carried by a
+// policy_decision event. Arguments include selectors only, not task prose.
+type CoordinatorDelegationRejection struct {
+	ReasonCode string `json:"reason_code"`
+	Reason     string `json:"reason"`
+	Arguments  string `json:"arguments"`
+}
+
+func (c *Coordinator) recordDelegationRejection(tasks []TaskDef, violation *delegationPolicyViolation) {
+	var arguments strings.Builder
+	for i, task := range tasks {
+		fmt.Fprintf(&arguments, "[%d] agent=%q contract_id=%q evidence_from=%q\n", i, task.Agent, task.ContractID, task.EvidenceFrom)
+		if arguments.Len() >= statusToolArgsMaxRunes {
+			break
+		}
+	}
+	_ = c.emitEvent(string(EventPolicyDecision), "coordinator", CoordTodoID, CoordinatorDelegationRejection{
+		ReasonCode: "coordinator_delegation_rejected",
+		Reason:     utils.TruncateRunes(utils.RedactSecrets(violation.Error()), statusToolArgsMaxRunes),
+		Arguments:  utils.TruncateRunes(utils.RedactSecrets(arguments.String()), statusToolArgsMaxRunes),
+	})
 }
 
 func (c *Coordinator) exhaustedPolicyRepairMessage(violation error) string {
@@ -117,6 +168,7 @@ func (c *Coordinator) finalizeCoordinatorPolicyRepairRun() string {
 		Metrics:         c.Metrics(),
 		GoalMode:        c.GoalMode(),
 	})
+	evaluated.StopReason = StopReasonPolicyViolation
 	c.requestTerminalResult(context.Background(), TerminalEntryNoProgress, "policy_repair_exhausted", false, &evaluated, nil)
 	c.finishCalled.Store(true)
 	c.SetCurrentStage("coordinator_policy_repair_exhausted")
