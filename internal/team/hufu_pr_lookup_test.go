@@ -210,11 +210,24 @@ case "$*" in
   'api --hostname github.com user')
     printf '%s\n' '{"login":"fixture"}'
     ;;
-  'api --hostname github.com --method GET --paginate --jq '*'/issues?state=all&per_page=100&creator=fixture') ;;
+  'api --hostname github.com --method GET --paginate --jq '*'/issues?state=all&per_page=100&creator=fixture')
+    if [ -f "$PR_LOOKUP_LOG.created" ] && [ "$PR_LOOKUP_LOST_PUBLICATION" = "visible" ]; then
+      printf '%s\n' '{"id":1234,"number":99}'
+    fi
+    ;;
+  'api --hostname github.com --method GET repos/kjelly/hufu/issues/99')
+    created=$(cat -- "$PR_LOOKUP_LOG.created")
+    printf '%s%s\n' "${created%\}}" ',"id":1234,"number":99,"html_url":"https://github.com/kjelly/hufu/issues/99"}'
+    ;;
   'api --hostname github.com --method POST --input - repos/kjelly/hufu/issues')
     # Keep the complete request body on its own log line for prPublicationWrites.
-    cat >> "$PR_LOOKUP_LOG"
-    printf '\n' >> "$PR_LOOKUP_LOG"
+    body=$(cat)
+    printf '%s\n' "$body" >> "$PR_LOOKUP_LOG"
+    if [ -n "$PR_LOOKUP_LOST_PUBLICATION" ]; then
+      printf '%s\n' "$body" > "$PR_LOOKUP_LOG.created"
+      printf '%s\n' 'fixture: GitHub response lost after creating issue' >&2
+      exit 1
+    fi
     printf '%s\n' '{"id":1234,"number":99,"html_url":"https://github.com/kjelly/hufu/issues/99"}'
     ;;
   'api --hostname github.com --method GET search/issues?'*'per_page=8&q=repo%3Akjelly%2Fhufu+is%3Apr+in%3Atitle%2Cbody'*)
@@ -246,6 +259,7 @@ esac
 	t.Setenv("PR_LOOKUP_CHANGED_FILES", "")
 	t.Setenv("PR_LOOKUP_FILE_PAGES", "")
 	t.Setenv("PR_LOOKUP_SOURCE_FAILURES", "")
+	t.Setenv("PR_LOOKUP_LOST_PUBLICATION", "")
 	return dir, logPath
 }
 

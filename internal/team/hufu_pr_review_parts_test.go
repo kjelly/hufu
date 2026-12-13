@@ -89,7 +89,7 @@ func TestHufuPRReviewsBoundedPartsForEveryModel(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fixture GitHub CLI uses a POSIX shell")
 	}
-	for _, scenario := range []string{"finish", "source retry", "source exhausted", "verifier reason overflow", "publish", "oversized publication", "coordinator output exhaustion", "provider outage and resume", "worker output exhaustion", "large unavailable inventory", "localized readiness", "explicit language readiness"} {
+	for _, scenario := range []string{"finish", "source retry", "source exhausted", "verifier reason overflow", "publish", "oversized publication", "lost publication visible", "lost publication hidden", "coordinator output exhaustion", "provider outage and resume", "worker output exhaustion", "large unavailable inventory", "localized readiness", "explicit language readiness"} {
 		t.Run(scenario, func(t *testing.T) {
 			testHufuPRReviewParts(t, scenario)
 		})
@@ -101,9 +101,10 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 	exhaustOnePart := scenario == "worker output exhaustion"
 	providerOutage := scenario == "provider outage and resume"
 	oversizedPublication := scenario == "oversized publication"
-	publish := scenario == "publish" || oversizedPublication
+	lostPublication, publicationVisibility := strings.CutPrefix(scenario, "lost publication ")
+	publish := scenario == "publish" || oversizedPublication || publicationVisibility
 	reasonOverflow := scenario == "verifier reason overflow"
-	wantFailure := exhaustOnePart || providerOutage || reasonOverflow
+	wantFailure := exhaustOnePart || providerOutage || reasonOverflow || publicationVisibility
 	largeInventory := scenario == "large unavailable inventory"
 	sourceRetry := scenario == "source retry"
 	sourceExhausted := scenario == "source exhausted"
@@ -114,6 +115,9 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 	const inventoryReport = "已檢視分派的檔案清單。"
 	const oversizedFinding = "GitHub publication must preserve this finding locally"
 	checkout, logPath := fakePRLookupCheckout(t, nil)
+	if publicationVisibility {
+		t.Setenv("PR_LOOKUP_LOST_PUBLICATION", lostPublication)
+	}
 	// Three one-file parts keep every selected model reviewing every part while
 	// bounding the durable session this offline lifecycle replays per scenario.
 	// Each checkpoint re-marshals, redacts and reloads the whole task list, so a
@@ -271,6 +275,10 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 					writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("verify-pr-publication", "Verify publication status"), call)
 				}
 			case 8:
+				if publicationVisibility {
+					http.Error(w, "fixture interrupted before publication verification", http.StatusBadRequest)
+					return
+				}
 				if hasFindings() {
 					writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("verify-pr-publication", "Verify publication status"), call)
 					return
@@ -281,6 +289,10 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 					writeNativeRepairStream(t, w, map[string]any{"content": "omitted all findings"}, "length", request.Model)
 				}
 			default:
+				if publicationVisibility && call == 9 {
+					writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("verify-pr-publication", "Reconcile publication status"), call)
+					return
+				}
 				if providerOutage {
 					http.Error(w, "fixture coordinator provider failed after verification", http.StatusBadRequest)
 				} else if scenario == "finish" || publish || sourceRetry || sourceExhausted || reasonOverflow {
@@ -631,6 +643,10 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 		if !slices.Equal(models, modelTargets) {
 			t.Errorf("artifact %s reviewed by %v", ref, models)
 		}
+	}
+	if publicationVisibility {
+		assertPRPublicationResume(t, c, server.URL, logPath, lostPublication == "visible", func(reopened *Coordinator) { coordRef.Store(reopened) })
+		return
 	}
 	if providerOutage {
 		providerOffline.Store(true)
