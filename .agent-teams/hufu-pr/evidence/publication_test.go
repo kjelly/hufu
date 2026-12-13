@@ -10,6 +10,31 @@ import (
 	"testing"
 )
 
+func TestReconcilePublicationRequiresSubmittedBody(t *testing.T) {
+	t.Parallel()
+	pr := target{Action: operationReview, Repository: "octo/project", Number: 42}
+	attempt := publicationAttempt{Kind: "pr_comment", Login: "fixture", BodySHA256: publicationBodyDigest(publicationMarker(42) + "\n\nCurrent report")}
+	for _, report := range []string{"Current report", "Earlier report"} {
+		t.Run(report, func(t *testing.T) {
+			run := func(_ context.Context, _ string, args []string) ([]byte, error) {
+				switch args[len(args)-1] {
+				case "repos/octo/project/issues/42/comments?per_page=100":
+					return []byte(`{"id":1234}`), nil
+				case "repos/octo/project/issues/comments/1234":
+					return json.Marshal(githubPublication{ID: 1234, URL: "https://github.com/octo/project/pull/42#issuecomment-1234", Body: publicationMarker(42) + "\r\n\r\n" + report})
+				default:
+					t.Fatalf("unexpected reconciliation request: %v", args)
+					return nil, nil
+				}
+			}
+			got, err := reconcilePublication(t.Context(), pr, attempt, t.TempDir(), run)
+			if want := report == "Current report"; got.Published != want || (err == nil) != want {
+				t.Fatalf("reconciled %q = %+v (%v), want published=%v", report, got, err, want)
+			}
+		})
+	}
+}
+
 func TestPublishReviewRoutesByCurrentPRState(t *testing.T) {
 	t.Parallel()
 	const repository = "octo/project"
@@ -114,7 +139,7 @@ func TestPublishReviewRoutesByCurrentPRState(t *testing.T) {
 				return
 			}
 			if tc.writeFails {
-				if err == nil || got.Published || writes != 1 {
+				if err != nil || got.Published || got.Unconfirmed == nil || writes != 1 {
 					t.Fatalf("failed publication = %+v, %v, writes = %d", got, err, writes)
 				}
 				return

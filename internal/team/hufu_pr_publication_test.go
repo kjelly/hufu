@@ -180,6 +180,76 @@ func assertPRPublicationReport(t *testing.T, workspace, runID string) {
 	}
 }
 
+func assertPRPublicationResume(t *testing.T, c *Coordinator, providerURL, logPath string, visible bool, use func(*Coordinator)) {
+	t.Helper()
+	workspace, runID, profile := c.session.Workspace, c.LastRunResult().RunID, c.ExecutionProfile()
+	session := cloneSession(c.session, workspace)
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	source, err := ReadResumeSource(workspace, "", runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	find := func(items []*TodoItem, contract string) *TodoItem {
+		for _, item := range items {
+			if item.ContractID == contract {
+				return item
+			}
+		}
+		t.Fatalf("missing %s", contract)
+		return nil
+	}
+	initialReport := find(source.Session.Tasks, "finish-finding-review")
+	initialWrite := find(source.Session.Tasks, "publish-pr-review")
+	if initialWrite.Status != TaskDone || initialWrite.TypedResult == nil || initialReport.Status != TaskDone || initialReport.TypedResult == nil {
+		t.Fatal("interruption lost the publication attempt or assembled report")
+	}
+	initialBody := assertPRPublicationCalls(t, logPath, true, prPublishedFinding)
+	before, err := os.ReadFile(logPath)
+	if err != nil || strings.Count(string(before), "&creator=fixture") != 1 {
+		t.Fatalf("expected one lookup before resume: %v", err)
+	}
+	resumed := newPRProviderCoordinator(t, session, providerURL)
+	resumed.SetExecutionProfile(profile)
+	if err := resumed.AuthorizeSessionRestore(source); err != nil {
+		t.Fatal(err)
+	}
+	resumed.SetSessionData(source.Session)
+	use(resumed)
+	report, resumeErr := resumed.Run(WithSessionResume(t.Context()), "Resume the review and verify the publication.")
+	items := resumed.taskTracker.TodoList().Items()
+	verify := find(items, "verify-pr-publication")
+	final := resumed.LastRunResult()
+	if visible {
+		if resumeErr != nil || final == nil || !final.GoalSatisfied || !isVerifySuccess(verify.VerifyResult) {
+			t.Fatalf("resume did not verify the publication: %v (%s), verifier: %s", resumeErr, report, verify.Detail)
+		}
+		assertPRPublicationSaved(t, initialBody, final.Response)
+		assertPRPublicationReport(t, workspace, final.RunID)
+	} else if final == nil || final.GoalSatisfied || verify.Status == TaskDone || !strings.Contains(verify.Detail, "GitHub publication needs operator attention") || !strings.Contains(verify.Detail, "no publication matches") {
+		t.Fatalf("unknown publication was not left for operator attention: %v (%s), verifier: %s (%s)", resumeErr, report, verify.Status, verify.Detail)
+	}
+	for _, retained := range []*TodoItem{initialReport, initialWrite} {
+		after := find(items, retained.ContractID)
+		beforeJSON, beforeErr := json.Marshal(retained.TypedResult)
+		afterJSON, afterErr := json.Marshal(after.TypedResult)
+		if beforeErr != nil || afterErr != nil || retained.ID != after.ID || !slices.Equal(beforeJSON, afterJSON) {
+			t.Fatalf("resume changed the original %s receipt or outputs", retained.ContractID)
+		}
+	}
+	calls, err := os.ReadFile(logPath)
+	wantDetailReads := 0
+	if visible {
+		wantDetailReads = 1
+	}
+	if err != nil || strings.Count(string(calls), "&creator=fixture") != 2 || strings.Count(string(calls), "--method GET repos/kjelly/hufu/issues/99") != wantDetailReads {
+		t.Fatalf("expected one read-only reconciliation with %d detail reads: %v", wantDetailReads, err)
+	}
+	assertPRPublicationCalls(t, logPath, true, prPublishedFinding)
+	t.Logf("reopened %s: 1 POST, 2 publication list GETs, %d detail GETs, verify status %s", runID, wantDetailReads, verify.Status)
+}
+
 // verifyPRReviewSources checks that a final review identifies the frozen
 // revisions it reviewed and the file whose patch GitHub omitted.
 func verifyPRReviewSources(t *testing.T, report string) {
