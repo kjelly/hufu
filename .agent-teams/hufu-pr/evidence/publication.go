@@ -192,25 +192,25 @@ func verifiedFindingReview(sources []publicationSource) (string, error) {
 	return utils.RedactSecrets(strings.TrimSpace(completion.Report)), nil
 }
 
-// publishReviewAction reads no sources and runs no gh command when
-// publication is disabled, so ordinary analysis stays read-only.
+// publishReviewAction requires the verified local report before handling
+// publication. A disabled publication runs no gh commands.
 func publishReviewAction(ctx context.Context, pr target, enabled bool, workspace string, read publicationSourceReader, run githubInputCommand) (result, error) {
+	sources, err := read(ctx)
+	if err != nil {
+		return result{}, err
+	}
+	body, err := verifiedFindingReview(sources)
+	if err != nil {
+		return result{}, err
+	}
 	var published publication
 	if enabled {
-		sources, err := read(ctx)
-		if err != nil {
-			return result{}, err
-		}
 		for _, source := range sources {
 			if source.ContractID == "publish-pr-review" && source.Result.Outputs.Publication != nil && source.Result.Outputs.Publication.Unconfirmed != nil {
 				return result{}, fmt.Errorf("a GitHub create is already unconfirmed; run publication verification instead")
 			}
 		}
 		scope, _, _, err := verifiedReviewReports(pr, sources)
-		if err != nil {
-			return result{}, err
-		}
-		body, err := verifiedFindingReview(sources)
 		if err != nil {
 			return result{}, err
 		}

@@ -312,21 +312,41 @@ func TestPublicationActionsHonorTheRunInput(t *testing.T) {
 		})
 	}
 
-	t.Run("disabled publication reads nothing and writes nothing", func(t *testing.T) {
-		t.Parallel()
-		read := func(context.Context) ([]publicationSource, error) {
-			t.Fatal("disabled publication read review sources")
-			return nil, nil
-		}
-		run := func(_ context.Context, _ string, args []string, _ io.Reader) ([]byte, error) {
-			t.Fatalf("disabled publication ran gh %v", args)
-			return nil, nil
-		}
-		got, err := publishReviewAction(t.Context(), pr, false, t.TempDir(), read, run)
-		if err != nil || got.Outputs["publication"] != (publication{}) {
-			t.Fatalf("disabled publication = %+v, %v", got, err)
-		}
-	})
+	for _, tc := range []struct {
+		name    string
+		present bool
+		passed  bool
+		wantErr string
+	}{
+		{name: "disabled publication with verified report", present: true, passed: true},
+		{name: "disabled publication without a report", wantErr: "missing verified finish-finding-review source"},
+		{name: "disabled publication with a failed report", present: true, wantErr: "requires a verified finding review report"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var sources []publicationSource
+			if tc.present {
+				source := publicationSource{ContractID: "finish-finding-review", VerifiedOutputs: true}
+				source.Result.Outputs.ReviewCompletion = &reviewCompletion{Passed: tc.passed, Report: "Finding review report."}
+				sources = append(sources, source)
+			}
+			read := func(context.Context) ([]publicationSource, error) { return sources, nil }
+			run := func(_ context.Context, _ string, args []string, _ io.Reader) ([]byte, error) {
+				t.Fatalf("disabled publication ran gh %v", args)
+				return nil, nil
+			}
+			got, err := publishReviewAction(t.Context(), pr, false, t.TempDir(), read, run)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) || len(got.Outputs) != 0 {
+					t.Fatalf("disabled publication = %+v, %v, want %q and no output", got, err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil || got.Outputs["publication"] != (publication{}) {
+				t.Fatalf("disabled publication = %+v, %v", got, err)
+			}
+		})
+	}
 
 	t.Run("undelivered review writes nothing", func(t *testing.T) {
 		t.Parallel()

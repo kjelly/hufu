@@ -28,6 +28,15 @@ import (
 )
 
 func TestResumeVerifiedWorksetReportWithoutProvider(t *testing.T) {
+	exerciseHufuPRResume(t, false)
+}
+
+func TestResumeHufuPRBeforePublication(t *testing.T) {
+	exerciseHufuPRResume(t, true)
+}
+
+func exerciseHufuPRResume(t *testing.T, interruptBeforePublication bool) {
+	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("GitHub CLI fixture uses a POSIX shell")
 	}
@@ -54,6 +63,8 @@ esac
 	}
 	var offline atomic.Bool
 	var providerCalls, coordinatorTurns atomic.Int32
+	firstRun, interrupt := context.WithCancel(t.Context())
+	defer interrupt()
 	assignedArtifact := regexp.MustCompile("`([^`]+)` \\(sha256 `[a-f0-9]{64}`\\)")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		providerCalls.Add(1)
@@ -92,10 +103,21 @@ esac
 			case 4:
 				writeResumeWorksetTurn(t, w, "agent", `{"tasks":[{"agent":"reviewer","goal":"Finalize finding review","contract_id":"finish-finding-review","evidence_from":["3"]}]}`)
 			case 5:
+				if interruptBeforePublication && firstRun.Err() == nil {
+					// The next coordinator turn starts after the report is saved.
+					// Interrupt before returning a publication dispatch.
+					coordinatorTurns.Add(-1)
+					interrupt()
+					return
+				}
 				writeResumeWorksetTurn(t, w, "agent", `{"tasks":[{"agent":"reviewer","goal":"Handle optional publication","contract_id":"publish-pr-review"}]}`)
 			case 6:
 				writeResumeWorksetTurn(t, w, "agent", `{"tasks":[{"agent":"reviewer","goal":"Verify publication status","contract_id":"verify-pr-publication"}]}`)
 			default:
+				if interruptBeforePublication {
+					writeResumeWorksetTurn(t, w, "finish", `{"response":"Review complete"}`)
+					return
+				}
 				http.Error(w, "provider failed after verification", http.StatusBadRequest)
 			}
 		case strings.Contains(prompt, "FixturePatchMarker"):
@@ -120,6 +142,10 @@ esac
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, binary, append(launch, args...)...)
+		if subcommand == "run" {
+			stop := context.AfterFunc(firstRun, cancel)
+			defer stop()
+		}
 		cmd.Dir = project
 		cmd.Env = []string{
 			"HOME=" + filepath.Join(root, "home"),
@@ -139,7 +165,18 @@ esac
 	if err != nil {
 		t.Fatalf("read interrupted run (%v): %v\n%s", runErr, err, output)
 	}
-	if before.Session.WorkflowState != team.PhaseDone || before.Session.RunResult == nil || before.Session.RunResult.GoalSatisfied {
+	if interruptBeforePublication {
+		var reportSaved bool
+		for _, item := range before.Session.Tasks {
+			if item.ContractID == "publish-pr-review" {
+				t.Fatal("publication was dispatched before the interruption")
+			}
+			reportSaved = reportSaved || item.ContractID == "finish-finding-review" && item.Status == team.TaskDone
+		}
+		if !reportSaved || before.Session.WorkflowState != team.PhaseExecute {
+			t.Fatalf("expected a saved report before publication, phase=%s\n%s", before.Session.WorkflowState, output)
+		}
+	} else if before.Session.WorkflowState != team.PhaseDone || before.Session.RunResult == nil || before.Session.RunResult.GoalSatisfied {
 		t.Fatalf("expected a verified workflow with pending delivery, phase=%s\n%s", before.Session.WorkflowState, output)
 	}
 	githubCalls, err := os.ReadFile(logPath)
@@ -147,7 +184,7 @@ esac
 		t.Fatalf("fixture did not fetch the review evidence: %q (%v)", githubCalls, err)
 	}
 	calls := providerCalls.Load()
-	offline.Store(true)
+	offline.Store(!interruptBeforePublication)
 	if output, err := run("resume"); err != nil || !bytes.Contains(output, []byte("Offline verified review")) {
 		t.Fatalf("CLI resume failed to deliver verified report: %v\n%s", err, output)
 	}
@@ -160,7 +197,10 @@ esac
 		t.Fatal("resume did not deliver the verified workset report")
 	}
 	afterGitHub, err := os.ReadFile(logPath)
-	if err != nil || !bytes.Equal(githubCalls, afterGitHub) || providerCalls.Load() != calls {
+	if err != nil || !bytes.Equal(githubCalls, afterGitHub) {
+		t.Fatalf("resume made unexpected GitHub calls: before=%q after=%q (%v)", githubCalls, afterGitHub, err)
+	}
+	if !interruptBeforePublication && providerCalls.Load() != calls {
 		t.Fatal("report delivery contacted GitHub or the model provider")
 	}
 }
