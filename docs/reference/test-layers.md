@@ -132,7 +132,7 @@ frozen source reads (each failure is logged and counted in `gh.log.failed`):
 | --- | --- | --- |
 | `source retry` | one 502 | read retried once; findings verified as in `finish` |
 | `source exhausted` | persistent 502 | at most three reads per file; verifier keeps candidates `inconclusive`; no actionable finding |
-| `verifier reason overflow` | verifier submits a 701-character `reason` | each submission is rejected with `max_length` at `/structured_payload/decisions/0/reason`; the candidate stays pinned, tasks stay blocked without decisions, one submission per task that ran, no actionable finding in the report |
+| `verifier reason overflow` | verifier submits a 701-character `reason`; the fixture seals its required reads in the task transcript | each submission is rejected with `max_length` at `/structured_payload/decisions/0/reason`; the candidate stays pinned; repair preparation reaches the real gate and refuses (`candidate_requires_review`: a claim is never shortened), so no repair submission exists; tasks stay blocked without decisions, one submission per task that ran, no actionable finding in the report |
 | `provider outage and resume` | coordinator fails after verification | reopen with the original run; accepted reports and receipts read back; no worker or provider call |
 
 `TestHufuPRVerifierReasonLengthBoundary` submits 700 and 701 Unicode characters

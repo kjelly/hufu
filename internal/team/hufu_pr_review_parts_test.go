@@ -362,6 +362,14 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 					return nil, fmt.Errorf("read PR artifact: %s (%v)", read.Content, err)
 				}
 				artifactContents.WriteString(read.Content)
+				if transcript, _ := ctx.Value(taskTranscriptKey{}).(*taskTranscript); reasonOverflow && transcript != nil {
+					// The runtime seals the reads a protocol repair must replay; the
+					// scripted stream calls the tool directly, so record them here.
+					callID := fmt.Sprintf("%d-%d", inputIndex, offset)
+					if err := errors.Join(transcript.RecordToolCall(callID, "view_artifact", token), transcript.RecordToolResult(callID, "view_artifact", read.Content, false)); err != nil {
+						return nil, fmt.Errorf("record required read: %w", err)
+					}
+				}
 				for line := range strings.SplitSeq(read.Content, "\n") {
 					if strings.HasPrefix(line, evidenceKeyPrefix) {
 						key = strings.Fields(line)[0]
@@ -542,11 +550,16 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 				continue
 			}
 			result := c.GetTaskResult(item.ID)
-			if item.Status != TaskBlocked || isVerifySuccess(item.VerifyResult) || result != nil && (result.Status != TaskResultStatusBlocked || result.StructuredPayload != nil) {
+			if item.Status != TaskBlocked || isVerifySuccess(item.VerifyResult) || result != nil && (result.Status == TaskResultStatusSuccess || result.StructuredPayload != nil) {
 				t.Errorf("%s was not left blocked without verified decisions: status=%s result=%+v", item.ID, item.Status, result)
 			}
 			if candidate := item.ResultCandidate; candidate != nil {
 				pinned++
+				// The sealed transcript holds the required reads, so repair preparation
+				// runs and refuses to shorten the claim: no repair submission follows.
+				if !strings.Contains(item.Detail, "candidate_requires_review") || !strings.Contains(item.Detail, "cannot be shortened without review") {
+					t.Errorf("%s repair was not refused for review: %.400q", item.ID, item.Detail)
+				}
 				if len(candidate.Issues) == 0 || candidate.Issues[0].Code != "max_length" || candidate.Issues[0].Pointer != "/structured_payload/decisions/0/reason" {
 					t.Errorf("%s candidate lost the reason rejection: %+v", item.ID, candidate.Issues)
 				}
