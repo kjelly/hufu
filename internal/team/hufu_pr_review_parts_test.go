@@ -118,8 +118,11 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 	// bounding the durable session this offline lifecycle replays per scenario.
 	// Each checkpoint re-marshals, redacts and reloads the whole task list, so a
 	// larger fixture exceeded the CI race-shard package timeout.
+	// The source and verifier fault scenarios reuse the two-file publication
+	// shape: they assert fault handling, not the three-part finding merge.
+	smallFixture := publish || sourceRetry || sourceExhausted || reasonOverflow
 	fileCount := 3
-	if publish {
+	if smallFixture {
 		fileCount = 2
 	}
 	const outputLimit = 32 << 10 // The fixture cannot deliver a report above this work size.
@@ -504,7 +507,7 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 				},
 			})
 			report = string(rawPayload)
-		case publish:
+		case smallFixture:
 			path := "source-0.go"
 			if strings.Contains(artifactContents.String(), "source-1.go") {
 				path = "source-1.go"
@@ -899,7 +902,7 @@ func verifyPRReviewDelivery(t *testing.T, scenario, report string, evidence map[
 				t.Errorf("delivered report omitted %q", detail)
 			}
 		}
-	case "publish":
+	case "publish", "source retry":
 		for _, location := range []string{"` source-0.go `:5", "` source-0.go `:6", "` source-1.go `:5", "` source-1.go `:6"} {
 			_, entry, found := strings.Cut(report, location)
 			entry, _, _ = strings.Cut(entry, "\n- **")
@@ -910,7 +913,7 @@ func verifyPRReviewDelivery(t *testing.T, scenario, report string, evidence map[
 		verifyPRReviewSources(t, report)
 	case "source exhausted":
 		// Candidates exist only for the files the primary and secondary fixtures reviewed.
-		for _, path := range []string{"source-0.go", "source-2.go"} {
+		for _, path := range []string{"source-0.go", "source-1.go"} {
 			if !strings.Contains(report, path) {
 				t.Errorf("report omitted exhausted source file %s", path)
 			}
