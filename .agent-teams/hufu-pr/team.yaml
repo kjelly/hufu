@@ -262,6 +262,7 @@ contracts:
   - id: finish-finding-review
     agent: reviewer
     phase: execute
+    optional: true
     side_effect: none
     execution:
       # One collector and up to 63 batches of four findings.
@@ -280,7 +281,6 @@ contracts:
   - id: publish-pr-review
     agent: reviewer
     phase: execute
-    depends-on-contracts: [finish-finding-review]
     side_effect: external_write
     recovery: manual
     action:

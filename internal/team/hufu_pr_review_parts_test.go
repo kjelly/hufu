@@ -222,55 +222,64 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 				}
 				return ids
 			}
-			agentTask := func(contract, goal string, evidence ...string) map[string]any {
+			hasFindings := func() bool {
+				return scenario == "finish" || scenario == "coordinator output exhaustion" || publish || providerOutage || sourceRetry || sourceExhausted || reasonOverflow
+			}
+			agentTask := func(contract, goal string, evidence ...string) string {
 				task := map[string]any{
 					"agent": "reviewer", "goal": goal, "contract_id": contract,
 				}
 				if len(evidence) > 0 {
 					task["evidence_from"] = evidence
 				}
-				return task
+				payload, _ := json.Marshal(map[string]any{"tasks": []map[string]any{task}})
+				return string(payload)
 			}
-			delegate := func(tasks ...map[string]any) {
-				payload, err := json.Marshal(map[string]any{"tasks": tasks})
-				if err != nil {
-					t.Error(err)
-					http.Error(w, "invalid fixture tasks", http.StatusInternalServerError)
-					return
-				}
-				writePRCoordinatorTool(t, w, request.Model, "agent", string(payload), call)
-			}
-			stage := call
-			if hasFindings := scenario == "finish" || scenario == "coordinator output exhaustion" || publish || providerOutage || sourceRetry || sourceExhausted || reasonOverflow; hasFindings {
-				if call == 5 {
-					task := agentTask("verify-findings", "Verify review candidates", taskIDs("collect-finding-context")...)
-					task["agent"] = "finding-verifier"
-					delegate(task)
-					return
-				}
-				if call > 5 {
-					stage--
-				}
-			}
-			switch stage {
+			switch call {
 			case 1:
 				writePRCoordinatorTool(t, w, request.Model, "finish", `{"response":"premature success"}`, call)
 			case 2:
 				if !strings.Contains(messages, "cannot finish") {
 					t.Error("premature finish was not rejected before dispatch")
 				}
-				delegate(agentTask("fetch-pr", "Fetch the frozen scope"))
+				writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("fetch-pr", "Fetch the frozen scope"), call)
 			case 3:
-				delegate(agentTask("analyze-pr", "Review each assigned part"))
+				writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("analyze-pr", "Review each assigned part"), call)
 			case 4:
 				sources := append(taskIDs("fetch-pr"), taskIDs("analyze-pr")...)
-				delegate(agentTask("collect-finding-context", "Collect finding context", sources...))
+				writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("collect-finding-context", "Collect finding context", sources...), call)
 			case 5:
-				sources := append(taskIDs("collect-finding-context"), taskIDs("verify-findings")...)
-				delegate(agentTask("finish-finding-review", "Finalize finding review", sources...),
-					agentTask("publish-pr-review", "Handle optional publication"))
+				if hasFindings() {
+					payload, _ := json.Marshal(map[string]any{"tasks": []map[string]any{{
+						"agent": "finding-verifier", "goal": "Verify review candidates", "contract_id": "verify-findings", "evidence_from": taskIDs("collect-finding-context"),
+					}}})
+					writePRCoordinatorTool(t, w, request.Model, "agent", string(payload), call)
+				} else {
+					writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("finish-finding-review", "Finalize finding review", taskIDs("collect-finding-context")...), call)
+				}
 			case 6:
-				delegate(agentTask("verify-pr-publication", "Verify publication status"))
+				if hasFindings() {
+					sources := append(taskIDs("collect-finding-context"), taskIDs("verify-findings")...)
+					writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("finish-finding-review", "Finalize finding review", sources...), call)
+				} else {
+					writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("publish-pr-review", "Handle optional publication"), call)
+				}
+			case 7:
+				if hasFindings() {
+					writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("publish-pr-review", "Handle optional publication"), call)
+				} else {
+					writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("verify-pr-publication", "Verify publication status"), call)
+				}
+			case 8:
+				if hasFindings() {
+					writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("verify-pr-publication", "Verify publication status"), call)
+					return
+				}
+				if scenario == "finish" || publish || sourceRetry || sourceExhausted || reasonOverflow {
+					writePRCoordinatorTool(t, w, request.Model, "finish", `{"response":"omitted all findings"}`, call)
+				} else {
+					writeNativeRepairStream(t, w, map[string]any{"content": "omitted all findings"}, "length", request.Model)
+				}
 			default:
 				if providerOutage {
 					http.Error(w, "fixture coordinator provider failed after verification", http.StatusBadRequest)

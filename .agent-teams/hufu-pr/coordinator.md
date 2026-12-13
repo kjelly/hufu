@@ -18,15 +18,14 @@ In EXECUTE, first dispatch `reviewer` with
 accepted `finding_count` is positive, dispatch `finding-verifier` with
 `contract_id="verify-findings"` and `evidence_from` containing only the
 `collect-finding-context` task ID, and wait for all verification items to
-finish. Next, use one `agent` call to dispatch both required EXECUTE contracts.
+finish. Next, dispatch `reviewer` with `contract_id="finish-finding-review"`
+and `evidence_from` containing the `collect-finding-context` ID plus every
+`verify-findings` item task ID (or only the `collect-finding-context` ID
+when no verification items were needed).
 
-- `reviewer` with `contract_id="finish-finding-review"` and `evidence_from`
-  containing the `collect-finding-context` ID plus every `verify-findings`
-  item task ID. When there are zero findings, use just the collector ID.
-- `reviewer` with `contract_id="publish-pr-review"`. The runtime waits
-  for the verified report before running this action. The action reads the
-  frozen `pr.publish-review` input and skips all GitHub writes when it is false.
-
+After `finish-finding-review` succeeds, still in EXECUTE dispatch `reviewer`
+with `contract_id="publish-pr-review"`. The action reads the frozen
+`pr.publish-review` input and skips all GitHub writes when it is false.
 Finally, in VERIFY dispatch `reviewer` with
 `contract_id="verify-pr-publication"`. Use the actual completed task IDs,
 including the individual workset item task IDs; retrieve them with `team_info`

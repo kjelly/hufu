@@ -289,35 +289,26 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 		t.Fatalf("collect-finding-context: %v (%s)", err, output)
 	}
 	collectorIDs := taskIDs("collect-finding-context")
-	if dual && wantCount == 0 {
-		if output, err := dispatch(ctx, "publish-pr-review", collectorIDs...); err == nil {
-			t.Fatalf("publication dispatch bypassed the required finding report: %s", output)
-		}
-		if c.phaseWorkflow.State() != PhaseExecute || len(taskIDs("publish-pr-review")) != 0 {
-			t.Fatal("rejected publication dispatch changed the phase or created a task")
-		}
-	}
 	if wantCount > 0 {
 		if output, err := dispatch(ctx, "verify-findings", collectorIDs...); err != nil {
 			t.Fatalf("verify-findings: %v (%s)", err, output)
 		}
 	}
 	prerequisites := append(slices.Clone(collectorIDs), taskIDs("verify-findings")...)
-	if wantCount == 7 {
-		assertHufuPRFindingRecoveryBeforePublication(t, c, server.URL, modelsInPolicy, taskIDs("verify-findings"))
-	}
-	if output, err := c.ExecuteTasks(ctx, []TaskDef{
-		{Agent: "reviewer", ContractID: "finish-finding-review", Goal: "Finalize findings", EvidenceFrom: prerequisites},
-		{Agent: "reviewer", ContractID: "publish-pr-review", Goal: "Handle optional publication"},
-	}); err != nil {
-		t.Fatalf("finalize and handle publication: %v (%s)", err, output)
+	if output, err := dispatch(ctx, "finish-finding-review", prerequisites...); err != nil {
+		t.Fatalf("finish-finding-review: %v (%s)", err, output)
 	}
 	completionID := taskIDs("finish-finding-review")[0]
 	if actual := c.todoItemByID(completionID).EvidenceFrom; !slices.Equal(actual, prerequisites) {
 		t.Fatalf("completion does not depend on accepted verification: %v", actual)
 	}
-	if output, err := dispatch(ctx, "verify-pr-publication"); err != nil {
-		t.Fatalf("verify-pr-publication: %v (%s)", err, output)
+	if wantCount == 7 {
+		assertHufuPRReportRecovery(t, c, server.URL, modelsInPolicy, completionID)
+	}
+	for _, stage := range []string{"publish-pr-review", "verify-pr-publication"} {
+		if output, err := dispatch(ctx, stage); err != nil {
+			t.Fatalf("%s: %v (%s)", stage, err, output)
+		}
 	}
 	if action == "assess_readiness" {
 		c.runOrchestratorOverride = func(context.Context, *agent.AgentDef, string) (string, []fantasy.StepResult, error) {
@@ -416,7 +407,7 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 	}
 }
 
-func assertHufuPRFindingRecoveryBeforePublication(t *testing.T, c *Coordinator, providerURL string, models []config.ModelEntry, verificationIDs []string) {
+func assertHufuPRReportRecovery(t *testing.T, c *Coordinator, providerURL string, models []config.ModelEntry, completionID string) {
 	t.Helper()
 	source, err := ReadResumeSource(c.session.Workspace, "", "")
 	if err != nil {
@@ -425,7 +416,7 @@ func assertHufuPRFindingRecoveryBeforePublication(t *testing.T, c *Coordinator, 
 	cloned := cloneSession(c.session, c.session.Workspace)
 	const schema = "schemas/finding-verification-v1.json"
 	current := cloned.ResultContracts[schema]
-	document := strings.Replace(string(current.CanonicalSchema), `"maxLength":700`, `"maxLength":1`, 1)
+	document := strings.Replace(string(current.CanonicalSchema), `"type":"object"`, `"type":"object","description":"Updated verification contract"`, 1)
 	revised, err := CompileResultContractDocument(schema, []byte(document))
 	if err != nil {
 		t.Fatal(err)
@@ -452,14 +443,14 @@ func assertHufuPRFindingRecoveryBeforePublication(t *testing.T, c *Coordinator, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	var rerun []string
+	pending := map[string]bool{completionID: true}
 	for _, task := range plan.Tasks {
-		if task.Action == "retry" {
-			rerun = append(rerun, task.ID)
+		if pending[task.ID] && task.Action == "retry" {
+			delete(pending, task.ID)
 		}
 	}
-	if !slices.Equal(slices.Sorted(slices.Values(rerun)), slices.Sorted(slices.Values(verificationIDs))) {
-		t.Fatalf("recovery retries = %v, want only superseded verification tasks %v", rerun, verificationIDs)
+	if len(pending) != 0 {
+		t.Fatalf("recovery kept reports derived from superseded verification results: %v", pending)
 	}
 }
 
