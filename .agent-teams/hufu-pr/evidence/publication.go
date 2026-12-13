@@ -3,12 +3,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/kjelly/hufu/internal/actionstate"
@@ -16,9 +18,18 @@ import (
 )
 
 type publication struct {
-	Published bool   `json:"published"`
-	Kind      string `json:"kind,omitempty"`
-	URL       string `json:"url,omitempty"`
+	Published   bool                `json:"published"`
+	Kind        string              `json:"kind,omitempty"`
+	URL         string              `json:"url,omitempty"`
+	Unconfirmed *publicationAttempt `json:"unconfirmed,omitempty"`
+}
+
+// An unconfirmed create is evidence of an attempt, not of publication.
+// The verifier may only look for the exact submitted body at this destination.
+type publicationAttempt struct {
+	Kind       string `json:"kind"`
+	Login      string `json:"login"`
+	BodySHA256 string `json:"body_sha256"`
 }
 
 type reviewReport struct {
@@ -194,6 +205,11 @@ func publishReviewAction(ctx context.Context, pr target, enabled bool, workspace
 	}
 	var published publication
 	if enabled {
+		for _, source := range sources {
+			if source.ContractID == "publish-pr-review" && source.Result.Outputs.Publication != nil && source.Result.Outputs.Publication.Unconfirmed != nil {
+				return result{}, fmt.Errorf("a GitHub create is already unconfirmed; run publication verification instead")
+			}
+		}
 		scope, _, _, err := verifiedReviewReports(pr, sources)
 		if err != nil {
 			return result{}, err
@@ -207,10 +223,21 @@ func publishReviewAction(ctx context.Context, pr target, enabled bool, workspace
 	return result{Outputs: map[string]any{"publication": published}}, nil
 }
 
-func verifyPublicationAction(ctx context.Context, pr target, enabled bool, read publicationSourceReader) (result, error) {
+func verifyPublicationAction(ctx context.Context, pr target, enabled bool, workspace string, read publicationSourceReader, run githubCommand) (result, error) {
 	sources, err := read(ctx)
 	if err != nil {
 		return result{}, err
+	}
+	source, err := verifiedPublicationSource(sources, "publish-pr-review")
+	if err != nil {
+		return result{}, err
+	}
+	if initial := source.Result.Outputs.Publication; enabled && initial != nil && initial.Unconfirmed != nil {
+		published, err := reconcilePublication(ctx, pr, *initial.Unconfirmed, workspace, run)
+		if err != nil {
+			return result{}, fmt.Errorf("GitHub publication needs operator attention: create response was unconfirmed and no publication could be verified: %w", err)
+		}
+		return result{Outputs: map[string]any{"verified": true, "publication": published}}, nil
 	}
 	published, err := verifiedPublication(pr, sources, enabled)
 	if err != nil {
@@ -299,6 +326,7 @@ type githubPublication struct {
 	ID     int64  `json:"id"`
 	Number int    `json:"number"`
 	URL    string `json:"html_url"`
+	Body   string `json:"body"`
 }
 
 type publicationDestination struct {
@@ -361,7 +389,7 @@ func publishReview(ctx context.Context, scope prScope, body, workspace string, r
 			return publication{}, err
 		}
 	}
-	return writePublication(ctx, scope, workspace, destination, existing, body, run)
+	return writePublication(ctx, scope, workspace, destination, existing, actor.Login, body, run)
 }
 
 func publicationPRState(ctx context.Context, scope prScope, workspace string, read githubCommand) (bool, error) {
@@ -405,7 +433,7 @@ func findPublication(ctx context.Context, workspace string, destination publicat
 	return existing, nil
 }
 
-func writePublication(ctx context.Context, scope prScope, workspace string, destination publicationDestination, existing githubPublication, body string, run githubInputCommand) (publication, error) {
+func writePublication(ctx context.Context, scope prScope, workspace string, destination publicationDestination, existing githubPublication, login, body string, run githubInputCommand) (publication, error) {
 	method, endpoint := "POST", destination.Create
 	payload := map[string]string{"body": body}
 	if existing.ID != 0 {
@@ -422,25 +450,66 @@ func writePublication(ctx context.Context, scope prScope, workspace string, dest
 	if err != nil {
 		return publication{}, fmt.Errorf("encode the GitHub review publication: %w", err)
 	}
+	if method == "POST" {
+		// Leave time under the action deadline to checkpoint an uncertain create.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+	}
 	raw, err := run(ctx, workspace, []string{"api", "--hostname", "github.com", "--method", method, "--input", "-", endpoint}, bytes.NewReader(encoded))
 	if err != nil {
+		if method == "POST" {
+			return publication{Unconfirmed: &publicationAttempt{Kind: destination.Kind, Login: login, BodySHA256: publicationBodyDigest(body)}}, nil
+		}
 		return publication{}, fmt.Errorf("publish the review to GitHub; check the PR or issues for a possible completed write before retrying: %w", err)
 	}
 	var created githubPublication
 	if err := json.Unmarshal(raw, &created); err != nil || created.ID <= 0 || (existing.ID != 0 && existing.ID != created.ID) {
 		return publication{}, fmt.Errorf("GitHub did not confirm the review publication identity")
 	}
-	wantURL := fmt.Sprintf("%s#issuecomment-%d", scope.URL, created.ID)
+	return confirmedPublication(scope.Requested, destination.Kind, created)
+}
+
+func publicationBodyDigest(body string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(normalizeNewlines(body))))
+}
+
+func reconcilePublication(ctx context.Context, pr target, attempt publicationAttempt, workspace string, read githubCommand) (publication, error) {
+	destination := destinationForPR(pr, attempt.Kind == "issue", attempt.Login)
+	match, err := findPublication(ctx, workspace, destination, attempt.Login, publicationMarker(pr.Number), read)
+	if err != nil {
+		return publication{}, err
+	}
+	if match.ID == 0 {
+		return publication{}, fmt.Errorf("no publication matches the original destination, account and marker")
+	}
+	id := match.ID
 	if destination.Kind == "issue" {
+		id = int64(match.Number)
+	}
+	raw, err := read(ctx, workspace, []string{"api", "--hostname", "github.com", "--method", "GET", destination.Existing + strconv.FormatInt(id, 10)})
+	if err != nil {
+		return publication{}, fmt.Errorf("read the matching GitHub publication: %w", err)
+	}
+	var item githubPublication
+	if json.Unmarshal(raw, &item) != nil || item.ID != match.ID || (destination.Kind == "issue" && item.Number != match.Number) || publicationBodyDigest(item.Body) != attempt.BodySHA256 {
+		return publication{}, fmt.Errorf("matching GitHub publication does not confirm the submitted body and identity")
+	}
+	return confirmedPublication(pr, destination.Kind, item)
+}
+
+func confirmedPublication(pr target, kind string, created githubPublication) (publication, error) {
+	wantURL := fmt.Sprintf("https://github.com/%s/pull/%d#issuecomment-%d", pr.Repository, pr.Number, created.ID)
+	if kind == "issue" {
 		if created.Number <= 0 {
 			return publication{}, fmt.Errorf("GitHub did not return the review issue number")
 		}
-		wantURL = fmt.Sprintf("https://github.com/%s/issues/%d", scope.Requested.Repository, created.Number)
+		wantURL = fmt.Sprintf("https://github.com/%s/issues/%d", pr.Repository, created.Number)
 	}
 	if !strings.EqualFold(created.URL, wantURL) {
 		return publication{}, fmt.Errorf("GitHub did not confirm the review publication URL")
 	}
-	return publication{Published: true, Kind: destination.Kind, URL: created.URL}, nil
+	return publication{Published: true, Kind: kind, URL: created.URL}, nil
 }
 
 func normalizeNewlines(text string) string {

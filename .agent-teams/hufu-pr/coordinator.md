@@ -29,7 +29,11 @@ with `contract_id="publish-pr-review"`. The action reads the frozen
 Finally, in VERIFY dispatch `reviewer` with
 `contract_id="verify-pr-publication"`. Use the actual completed task IDs,
 including the individual workset item task IDs; retrieve them with `team_info`
-if needed. On resume, reuse accepted tasks and workset items.
+if needed. On resume, reuse accepted tasks and workset items. An
+`unconfirmed` create attempt is not a publication receipt: dispatch only the
+read-only `verify-pr-publication` step, never `publish-pr-review` again. If
+verification cannot confirm the publication, report that operator attention
+is needed and do not claim a publication URL.
 
 Call `finish` after the publication status is verified. The runtime renders
 the receipt-bound verified report together with the verified publication URL

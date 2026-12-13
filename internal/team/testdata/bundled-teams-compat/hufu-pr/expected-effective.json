@@ -109,7 +109,7 @@
               "input": "pr.publish-review"
             }
           ],
-          "source_task": "publish-pr-review",
+          "source_task": "verify-pr-publication",
           "output": "publication"
         }
       ]

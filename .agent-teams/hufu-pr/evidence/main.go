@@ -281,7 +281,7 @@ func Run(ctx context.Context, in io.Reader, out io.Writer) error {
 	case "publish_github_pr_review":
 		accepted, err = publishReviewAction(ctx, payload.Target, payload.Publish, workspace, readPublicationSources, runGitHubInput)
 	case "verify_pr_publication":
-		accepted, err = verifyPublicationAction(ctx, payload.Target, payload.Publish, readPublicationSources)
+		accepted, err = verifyPublicationAction(ctx, payload.Target, payload.Publish, workspace, readPublicationSources, runGitHub)
 	default:
 		return fmt.Errorf("unsupported PR adapter action")
 	}

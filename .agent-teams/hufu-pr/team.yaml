@@ -14,7 +14,7 @@ execution-report:
   sections:
     - id: review-publication
       title: GitHub Review Publication
-      source: {task: publish-pr-review, output: publication, require: passed-task-output-assertion}
+      source: {task: verify-pr-publication, output: publication, require: passed-task-output-assertion}
       renderer:
         template: '{{if .Output.published}}{{.Output.url}}{{else}}Publication was disabled.{{end}}'
 vars:
@@ -167,7 +167,7 @@ acceptance:
       assertions:
         - {pointer: /passed, op: equals, value: true}
     - type: task_output_assert
-      source-task: publish-pr-review
+      source-task: verify-pr-publication
       output: publication
       assertions:
         - {pointer: /published, op: equals_input, input: pr.publish-review}

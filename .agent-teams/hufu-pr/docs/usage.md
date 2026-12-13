@@ -137,8 +137,19 @@ Hufu comment or issue for that PR. A different account can create a separate
 publication. If the same account has multiple matching publications, keep one
 before rerunning.
 Read the verified publication URL with `hufu results report --team hufu-pr`.
-If GitHub rejects the write or the reviewed head has changed, the run reports
-the failure and the verified report remains in Hufu.
+If the create request gets no confirmed response, Hufu keeps the verified
+report and records the attempt without claiming publication. If the run was
+interrupted before verification, use `hufu resume --team hufu-pr --run <run-id>`
+with the original workspace and model settings; do not start a new review to
+check the outcome. Verification looks for the original account, destination,
+marker, and submitted body. It only reads GitHub. If it cannot confirm a
+match, the run reports that operator attention is needed and does not send
+another create request. Check the original PR conversation or repository
+issues before taking any manual action.
+
+A changed reviewed head still stops an initial publication. This recovery
+covers a recorded ambiguous create, not a lost update (`PATCH`) response or a
+process killed before the create attempt could be recorded.
 Omit `pr.publish-review` for read-only analysis. Publication applies only to
 `review`; another action with `pr.publish-review=true` fails while Hufu
 resolves the target, before it reads the checkout or calls GitHub.
