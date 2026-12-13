@@ -89,7 +89,7 @@ func TestHufuPRReviewsBoundedPartsForEveryModel(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fixture GitHub CLI uses a POSIX shell")
 	}
-	for _, scenario := range []string{"finish", "source retry", "source exhausted", "publish", "oversized publication", "coordinator output exhaustion", "provider outage and resume", "worker output exhaustion", "large unavailable inventory", "localized readiness", "explicit language readiness"} {
+	for _, scenario := range []string{"finish", "source retry", "source exhausted", "verifier reason overflow", "publish", "oversized publication", "coordinator output exhaustion", "provider outage and resume", "worker output exhaustion", "large unavailable inventory", "localized readiness", "explicit language readiness"} {
 		t.Run(scenario, func(t *testing.T) {
 			testHufuPRReviewParts(t, scenario)
 		})
@@ -102,7 +102,8 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 	providerOutage := scenario == "provider outage and resume"
 	oversizedPublication := scenario == "oversized publication"
 	publish := scenario == "publish" || oversizedPublication
-	wantFailure := exhaustOnePart || providerOutage
+	reasonOverflow := scenario == "verifier reason overflow"
+	wantFailure := exhaustOnePart || providerOutage || reasonOverflow
 	largeInventory := scenario == "large unavailable inventory"
 	sourceRetry := scenario == "source retry"
 	sourceExhausted := scenario == "source exhausted"
@@ -219,7 +220,7 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 				return ids
 			}
 			hasFindings := func() bool {
-				return scenario == "finish" || scenario == "coordinator output exhaustion" || publish || providerOutage || sourceRetry || sourceExhausted
+				return scenario == "finish" || scenario == "coordinator output exhaustion" || publish || providerOutage || sourceRetry || sourceExhausted || reasonOverflow
 			}
 			agentTask := func(contract, goal string, evidence ...string) string {
 				task := map[string]any{
@@ -271,7 +272,7 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 					writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("verify-pr-publication", "Verify publication status"), call)
 					return
 				}
-				if scenario == "finish" || publish || sourceRetry || sourceExhausted {
+				if scenario == "finish" || publish || sourceRetry || sourceExhausted || reasonOverflow {
 					writePRCoordinatorTool(t, w, request.Model, "finish", `{"response":"omitted all findings"}`, call)
 				} else {
 					writeNativeRepairStream(t, w, map[string]any{"content": "omitted all findings"}, "length", request.Model)
@@ -279,7 +280,7 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 			default:
 				if providerOutage {
 					http.Error(w, "fixture coordinator provider failed after verification", http.StatusBadRequest)
-				} else if scenario == "finish" || publish || sourceRetry || sourceExhausted {
+				} else if scenario == "finish" || publish || sourceRetry || sourceExhausted || reasonOverflow {
 					writePRCoordinatorTool(t, w, request.Model, "finish", `{"response":"omitted all findings"}`, call)
 				} else {
 					writeNativeRepairStream(t, w, map[string]any{"content": "omitted all findings"}, "length", request.Model)
@@ -332,6 +333,7 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 	}
 	const failedKey = "kjelly/hufu#62/part-2/model-2"
 	detail := strings.Repeat("Added code has the same trigger and impact. ", 8)
+	var verifierSubmissions atomic.Int32
 	c.workerAgentOverride = scriptWorker(scriptedTurn{stream: func(ctx context.Context, call fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
 		if call.ToolChoice != nil && *call.ToolChoice == fantasy.ToolChoiceNone {
 			return reviewTurn("", reviewStep("", fantasy.FinishReasonLength)), nil
@@ -426,6 +428,12 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 						"reason": content.Excerpts[0].Gap + " (" + content.Excerpts[0].Location.Path + ")", "evidence": []string{vref.ID},
 					}
 				}
+				if reasonOverflow {
+					decision = map[string]any{
+						"id": content.Candidate.ID, "disposition": "inconclusive",
+						"reason": strings.Repeat("字", 701), "evidence": []string{vref.ID},
+					}
+				}
 				decisions = append(decisions, decision)
 			}
 			encoded, err := json.Marshal(map[string]any{
@@ -437,6 +445,13 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 			}
 			submit := c.gatePolicyTools([]fantasy.AgentTool{&submitResultTool{coordinator: c, todoID: id}})[0]
 			res, err := submit.Run(ctx, fantasy.ToolCall{ID: "submit-verify", Name: submitResultToolName, Input: string(encoded)})
+			if reasonOverflow {
+				verifierSubmissions.Add(1)
+				if err != nil || !res.IsError {
+					return nil, fmt.Errorf("overlength verifier reason was accepted: %s (%v)", res.Content, err)
+				}
+				return reviewTurn("", reviewStep("", fantasy.FinishReasonToolCalls)), nil
+			}
 			if err != nil || res.IsError {
 				return nil, fmt.Errorf("submit verify result: %s (%v)", res.Content, err)
 			}
@@ -515,6 +530,35 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 	}
 	if wantFailure && (c.LastRunResult() == nil || c.LastRunResult().GoalSatisfied) {
 		t.Fatalf("review unexpectedly reported success after interruption: %+v", c.LastRunResult())
+	}
+	if reasonOverflow {
+		// A rejected 701-character reason leaves every verification task blocked
+		// with its candidate pinned to the reason pointer: no verified result,
+		// no actionable finding, and one submission per task that ran. A task the
+		// anti-thrashing limit stops never runs, so it has no result at all.
+		pinned := 0
+		for _, item := range c.taskTracker.TodoList().Items() {
+			if item.ContractID != "verify-findings" {
+				continue
+			}
+			result := c.GetTaskResult(item.ID)
+			if item.Status != TaskBlocked || isVerifySuccess(item.VerifyResult) || result != nil && (result.Status != TaskResultStatusBlocked || result.StructuredPayload != nil) {
+				t.Errorf("%s was not left blocked without verified decisions: status=%s result=%+v", item.ID, item.Status, result)
+			}
+			if candidate := item.ResultCandidate; candidate != nil {
+				pinned++
+				if len(candidate.Issues) == 0 || candidate.Issues[0].Code != "max_length" || candidate.Issues[0].Pointer != "/structured_payload/decisions/0/reason" {
+					t.Errorf("%s candidate lost the reason rejection: %+v", item.ID, candidate.Issues)
+				}
+			}
+		}
+		if got := int(verifierSubmissions.Load()); pinned == 0 || got != pinned {
+			t.Errorf("verifier submissions = %d, candidates preserved = %d; want one preserved candidate per submission", got, pinned)
+		}
+		if strings.Contains(report, "Verified in frozen source.") || strings.Contains(report, "## Actionable findings") {
+			t.Errorf("an unverified candidate reached the report: %.500q", report)
+		}
+		return
 	}
 	parts := map[string][]string{}
 	children := map[string]string{}

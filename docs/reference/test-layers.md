@@ -132,10 +132,13 @@ frozen source reads (each failure is logged and counted in `gh.log.failed`):
 | --- | --- | --- |
 | `source retry` | one 502 | read retried once; findings verified as in `finish` |
 | `source exhausted` | persistent 502 | at most three reads per file; verifier keeps candidates `inconclusive`; no actionable finding |
+| `verifier reason overflow` | verifier submits a 701-character `reason` | each submission is rejected with `max_length` at `/structured_payload/decisions/0/reason`; the candidate stays pinned, tasks stay blocked without decisions, one submission per task that ran, no actionable finding in the report |
 | `provider outage and resume` | coordinator fails after verification | reopen with the original run; accepted reports and receipts read back; no worker or provider call |
 
-`TestHufuPRVerifierReasonLengthBoundary` submits 700 and 701 Unicode characters:
-701 reports `/structured_payload/decisions/0/reason` and keeps the candidate.
+`TestHufuPRVerifierReasonLengthBoundary` submits 700 and 701 Unicode characters
+at the tool boundary: 701 reports the reason pointer, keeps the candidate and
+refuses a repair that rewrites the reason. The `verifier reason overflow`
+scenario drives the same rejection through the real `verify-findings` tasks.
 
 `-shard-index` and `-shard-count` also work locally. The runner assigns each
 package/test-name pair using FNV-1a 64-bit modulo the shard count. Assignment is
