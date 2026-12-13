@@ -199,6 +199,28 @@ func TestResultsInvocationIncludesTaskResultsAndRunResponse(t *testing.T) {
 	}
 }
 
+func TestResultsInvocationPaginatesWithinExplicitBranch(t *testing.T) {
+	workspace, _ := resultsTestFixture(t)
+	deps := resultsTestDeps(t)
+	args := []string{"invocation", "inv-results", "--workspace", workspace, "--team", "review", "--output", "json", "--limit", "1"}
+	first, _, err := executeResultsTest(t, deps, append(args, "--branch", "main")...)
+	if err != nil || first.Matched != 4 || len(first.Results) != 1 || first.NextCursor == "" {
+		t.Fatalf("expected a scoped first page: %#v, %v", first, err)
+	}
+	second, _, err := executeResultsTest(t, deps, append(args, "--branch", "main", "--cursor", first.NextCursor)...)
+	if err != nil || second.Matched != first.Matched || len(second.Results) != 1 || second.Results[0].ResultID == first.Results[0].ResultID {
+		t.Fatalf("invalid scoped continuation: %#v, %v", second, err)
+	}
+	if _, stdout, err := executeResultsTest(t, deps, append(args, "--all-branches", "--cursor", first.NextCursor)...); err == nil || stdout != "" {
+		t.Fatalf("cursor crossed scopes: %q, %v", stdout, err)
+	}
+	args[1] = "inv-absent"
+	absent, _, err := executeResultsTest(t, deps, append(args, "--branch", "main")...)
+	if err != nil || absent.Matched != 0 || len(absent.Results) != 0 || absent.NextCursor != "" || len(absent.Coverage) != 1 || absent.Coverage[0].Scope.Branch != "main" {
+		t.Fatalf("expected a verified branch-scoped empty result: %#v, %v", absent, err)
+	}
+}
+
 func TestResultsCursorPinsFiltersAndEventSnapshot(t *testing.T) {
 	workspace, _ := resultsTestFixture(t)
 	deps := resultsTestDeps(t)

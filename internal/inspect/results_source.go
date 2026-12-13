@@ -31,7 +31,7 @@ func historicalLineage(ctx context.Context, scope HistoricalResultScope, maxEven
 	knownTeams := make(map[string]bool)
 	err = snapshot.Visit(ctx, func(event team.RunEvent) error {
 		if maxEvents > 0 && len(headers) >= maxEvents {
-			return historicalReadBudgetError()
+			return fmt.Errorf("%w: branch selection cannot reduce the workspace-wide event count", historicalReadBudgetError())
 		}
 		if event.Type == string(team.EventRunStarted) || strings.HasPrefix(event.Type, "task_") {
 			var metadata struct {
@@ -67,7 +67,10 @@ func historicalLineage(ctx context.Context, scope HistoricalResultScope, maxEven
 			return nil
 		}
 		if maxPayloadBytes > 0 && len(event.Payload) > maxPayloadBytes-payloadBytes {
-			return historicalReadBudgetError()
+			if scope.AllBranches {
+				return fmt.Errorf("%w: replace --all-branches with --branch <id|name|label> and omit --cursor when retrying; use hufu session list --workspace <path> --json to list branches", historicalReadBudgetError())
+			}
+			return fmt.Errorf("%w: selected lineage exceeds the payload budget; --limit, --cursor and result filters do not reduce replay", historicalReadBudgetError())
 		}
 		payloadBytes += len(event.Payload)
 		headers[index] = event
