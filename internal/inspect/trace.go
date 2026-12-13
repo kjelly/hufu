@@ -160,7 +160,15 @@ func eventTraceEntry(indexed IndexedEvent) TraceEntry {
 	status, reasonCode := eventStatusAndReason(event.Payload)
 	refs := []string{}
 	var providerInvocation *team.ProviderInvocationSettlement
+	var delegationRejection *team.CoordinatorDelegationRejection
 	switch team.EventType(event.Type) {
+	case team.EventPolicyDecision:
+		if reasonCode == "coordinator_delegation_rejected" {
+			var rejection team.CoordinatorDelegationRejection
+			if json.Unmarshal(event.Payload, &rejection) == nil {
+				delegationRejection = &rejection
+			}
+		}
 	case team.EventProviderInvocationSettled:
 		var observation team.ProviderInvocationSettlement
 		if json.Unmarshal(event.Payload, &observation) == nil {
@@ -192,7 +200,7 @@ func eventTraceEntry(indexed IndexedEvent) TraceEntry {
 		},
 		Kind: event.Type, AnchorEventID: event.ID, AnchorEventOrdinal: indexed.Ordinal,
 		Timestamp: event.Timestamp, Status: status, ReasonCode: reasonCode, Refs: refs,
-		ProviderInvocation: providerInvocation,
+		ProviderInvocation: providerInvocation, DelegationRejection: delegationRejection,
 	}
 }
 

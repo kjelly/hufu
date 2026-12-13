@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -305,9 +306,70 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 	if wantCount == 7 {
 		assertHufuPRReportRecovery(t, c, server.URL, modelsInPolicy, completionID)
 	}
-	for _, stage := range []string{"publish-pr-review", "verify-pr-publication"} {
-		if output, err := dispatch(ctx, stage); err != nil {
-			t.Fatalf("%s: %v (%s)", stage, err, output)
+	if action == "review" && dual && wantCount == 0 {
+		// Inject a phase rejection after the report is durable. No second
+		// GitHub call or repeated report dispatch should be needed to repair it.
+		before, err := ReadResumeSource(c.session.Workspace, "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		delegate := func(contract string, evidence ...string) fantasy.ToolResponse {
+			t.Helper()
+			input, err := json.Marshal(map[string]any{"tasks": []map[string]any{{
+				"agent": "reviewer", "goal": "close out review", "contract_id": contract, "evidence_from": evidence,
+			}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			response, err := (&runAgentsTool{coordinator: c}).Run(ctx, fantasy.ToolCall{Input: string(input)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return response
+		}
+		rejected := delegate("verify-pr-publication")
+		if !rejected.IsError || !strings.Contains(rejected.Content, coordinatorPolicyRepairPrefix) ||
+			!strings.Contains(rejected.Content, completionID+`: agent="reviewer" contract_id="finish-finding-review"`) {
+			t.Fatalf("phase rejection did not supply the completed report's task ID: %s", rejected.Content)
+		}
+		if repair := delegate("publish-pr-review", completionID); repair.IsError {
+			t.Fatalf("read-only closeout repair: %s", repair.Content)
+		}
+		if verified := delegate("verify-pr-publication"); verified.IsError {
+			t.Fatalf("read-only publication verification: %s", verified.Content)
+		}
+		if got := c.Metrics(); got.CoordinatorPolicyRepairsAttempted != 1 || got.CoordinatorPolicyRepairsSucceeded != 1 {
+			t.Fatalf("read-only closeout did not complete in one repair: %+v", got)
+		}
+		events, err := c.EventStore().ReadEvents()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(events, func(event RunEvent) bool {
+			var rejection CoordinatorDelegationRejection
+			return event.Type == string(EventPolicyDecision) && event.RunID == c.executionRunID &&
+				json.Unmarshal(event.Payload, &rejection) == nil && rejection.ReasonCode == "coordinator_delegation_rejected" &&
+				strings.Contains(rejected.Content, rejection.Reason) && strings.Contains(rejection.Reason, "bound to VERIFY") &&
+				strings.Contains(rejection.Arguments, `contract_id="verify-pr-publication"`) && !strings.Contains(rejection.Arguments, "close out review")
+		}) {
+			t.Fatalf("the first dispatch rejection was not saved with its reason and routing arguments: %s", rejected.Content)
+		}
+		persisted, err := ReadResumeSource(c.session.Workspace, "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, item := range before.Session.Tasks {
+			saved := slices.IndexFunc(persisted.Session.Tasks, func(task *TodoItem) bool { return task.ID == item.ID })
+			if saved < 0 || persisted.Session.Tasks[saved].Output != item.Output ||
+				!reflect.DeepEqual(persisted.Session.Tasks[saved].TypedResult, item.TypedResult) {
+				t.Fatalf("closeout repair changed prior task output, result, or receipts for %s", item.ID)
+			}
+		}
+	} else {
+		for _, stage := range []string{"publish-pr-review", "verify-pr-publication"} {
+			if output, err := dispatch(ctx, stage); err != nil {
+				t.Fatalf("%s: %v (%s)", stage, err, output)
+			}
 		}
 	}
 	if action == "assess_readiness" {

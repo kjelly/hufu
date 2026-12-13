@@ -194,6 +194,7 @@ func (t *runAgentsTool) Run(ctx context.Context, call fantasy.ToolCall) (fantasy
 	if err != nil {
 		var violation *delegationPolicyViolation
 		if errors.As(err, &violation) {
+			t.coordinator.recordDelegationRejection(tasks, violation)
 			return t.policyViolationResponse(violation)
 		}
 		if t.coordinator.terminalUnresolvedRun() {
