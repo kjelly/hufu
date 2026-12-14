@@ -257,14 +257,9 @@ func runResults(command *cobra.Command, options *resultsCLIOptions, deps results
 		return presentResultImages(command, options, deps, rows[0])
 	}
 	if isFinalResultsOperation(operation) {
-		rows, err = selectFinalResults(all, request, value)
+		rows, err = selectFinalResultsForOperation(all, request, operation, value)
 		if err != nil {
 			return resultsExit(2, err)
-		}
-	}
-	if operation == "final" && value == "" && request.RunID != "" {
-		if completed := completedFinalForOrigin(all, request); len(completed) != 0 {
-			rows = completed
 		}
 	}
 	if operation == "deliverable" {

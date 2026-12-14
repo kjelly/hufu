@@ -12,6 +12,15 @@ import (
 	"github.com/kjelly/hufu/internal/utils"
 )
 
+func selectFinalResultsForOperation(all []inspectpkg.HistoricalResult, request resultquery.Request, operation, locator string) ([]inspectpkg.HistoricalResult, error) {
+	if operation == "final" && locator == "" && request.RunID != "" {
+		if completed := completedFinalForOrigin(all, request); len(completed) != 0 {
+			return completed, nil
+		}
+	}
+	return selectFinalResults(all, request, locator)
+}
+
 // completedFinalForOrigin finds the first completed response for a frozen
 // input run. Later unrelated runs (or repeated resumes) cannot replace it.
 func completedFinalForOrigin(all []inspectpkg.HistoricalResult, request resultquery.Request) []inspectpkg.HistoricalResult {
