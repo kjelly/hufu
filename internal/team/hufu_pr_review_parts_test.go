@@ -89,7 +89,7 @@ func TestHufuPRReviewsBoundedPartsForEveryModel(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fixture GitHub CLI uses a POSIX shell")
 	}
-	for _, scenario := range []string{"finish", "source retry", "source exhausted", "verifier reason overflow", "publish", "oversized publication", "lost publication visible", "lost publication hidden", "coordinator output exhaustion", "provider outage and resume", "worker output exhaustion", "large unavailable inventory", "localized readiness", "explicit language readiness"} {
+	for _, scenario := range []string{"finish", "source retry", "source exhausted", "verifier reason overflow", "publish", "create PR comment", "update PR comment", "oversized publication", "lost publication visible", "lost publication hidden", "coordinator output exhaustion", "provider outage and resume", "worker output exhaustion", "large unavailable inventory", "localized readiness", "explicit language readiness"} {
 		t.Run(scenario, func(t *testing.T) {
 			testHufuPRReviewParts(t, scenario)
 		})
@@ -102,7 +102,12 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 	providerOutage := scenario == "provider outage and resume"
 	oversizedPublication := scenario == "oversized publication"
 	lostPublication, publicationVisibility := strings.CutPrefix(scenario, "lost publication ")
-	publish := scenario == "publish" || oversizedPublication || publicationVisibility
+	commentMethod, commentEndpoint, publicationURL := prCommentDestination(scenario)
+	publishComment := commentMethod != ""
+	publish := scenario == "publish" || publishComment || oversizedPublication || publicationVisibility
+	if !publishComment {
+		publicationURL = prPublicationIssueURL
+	}
 	reasonOverflow := scenario == "verifier reason overflow"
 	wantFailure := exhaustOnePart || providerOutage || reasonOverflow || publicationVisibility
 	largeInventory := scenario == "large unavailable inventory"
@@ -115,6 +120,12 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 	const inventoryReport = "已檢視分派的檔案清單。"
 	const oversizedFinding = "GitHub publication must preserve this finding locally"
 	checkout, logPath := fakePRLookupCheckout(t, nil)
+	if publishComment {
+		t.Setenv("PR_LOOKUP_STATE", "OPEN")
+		if commentMethod == "PATCH" {
+			t.Setenv("PR_LOOKUP_EXISTING_COMMENT", "yes")
+		}
+	}
 	if publicationVisibility {
 		t.Setenv("PR_LOOKUP_LOST_PUBLICATION", lostPublication)
 	}
@@ -721,9 +732,17 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 		// The publication keeps the leading findings and notes the truncation.
 		publishedBody = assertPRPublicationCalls(t, logPath, true, "` source-0.go `:26", "## Evidence limitations", "## Report truncated")
 	} else if publish {
-		publishedBody = assertPRPublicationCalls(t, logPath, true, "- **"+prPublishedFinding+"**", "` source-1.go `:6", "ollama/secondary",
-			"Verification evidence `sha256-", prPrimaryLimit, "## Missing or incomplete patches\n\n- "+prMissingPatch)
-		if !strings.Contains(report, "Published review: https://github.com/kjelly/hufu/issues/99") {
+		markers := []string{"- **" + prPublishedFinding + "**", "` source-1.go `:6", "ollama/secondary",
+			"Verification evidence `sha256-", prPrimaryLimit, "## Missing or incomplete patches\n\n- " + prMissingPatch}
+		if publishComment {
+			publishedBody = assertPRPublicationWrite(t, prPublicationWrites(t, logPath), commentMethod, commentEndpoint, "", markers...)
+			if prTruncationNotice.MatchString(publishedBody) {
+				t.Fatal("GitHub comment did not receive the complete review")
+			}
+		} else {
+			publishedBody = assertPRPublicationCalls(t, logPath, true, markers...)
+		}
+		if !strings.Contains(report, "Published review: "+publicationURL) {
 			t.Fatalf("missing verified publication URL: %.500q", report)
 		}
 	}
@@ -739,7 +758,7 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 	runID := c.LastRunResult().RunID
 	workspace := c.session.Workspace
 	if publish {
-		assertPRPublicationReport(t, workspace, runID)
+		assertPRPublicationReport(t, workspace, runID, publicationURL)
 	}
 	profile := c.ExecutionProfile()
 	if err := c.Close(); err != nil {
@@ -763,7 +782,7 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 		verifyPRReviewDelivery(t, scenario, final.Response, evidence, inventoryReport, unavailablePathPrefix, readinessReport)
 	}
 	if publish {
-		assertPRPublicationSaved(t, publishedBody, final.Response)
+		assertPRPublicationSaved(t, publishedBody, final.Response, publicationURL)
 	}
 	c = newPRProviderCoordinator(t, cloneSession(c.session, workspace), server.URL)
 	c.SetExecutionProfile(profile)
@@ -819,7 +838,11 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 	if err != nil || strings.Count(string(calls), "/pulls/62/files") != wantCollections {
 		t.Fatalf("expected %d GitHub patch collections: %s (%v)", wantCollections, calls, err)
 	}
-	assertPRPublicationCalls(t, logPath, publish)
+	if publishComment {
+		assertPRPublicationWrite(t, prPublicationWrites(t, logPath), commentMethod, commentEndpoint, "")
+	} else {
+		assertPRPublicationCalls(t, logPath, publish)
+	}
 	if sourceRetry || sourceExhausted {
 		// Each frozen file is read once, plus the retries that the injected failures force.
 		reads := map[string]int{}
@@ -918,7 +941,7 @@ func verifyPRReviewDelivery(t *testing.T, scenario, report string, evidence map[
 				t.Errorf("delivered report omitted %q", detail)
 			}
 		}
-	case "publish", "source retry":
+	case "publish", "create PR comment", "update PR comment", "source retry":
 		for _, location := range []string{"` source-0.go `:5", "` source-0.go `:6", "` source-1.go `:5", "` source-1.go `:6"} {
 			_, entry, found := strings.Cut(report, location)
 			entry, _, _ = strings.Cut(entry, "\n- **")

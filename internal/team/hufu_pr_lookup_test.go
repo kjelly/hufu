@@ -210,6 +210,23 @@ case "$*" in
   'api --hostname github.com user')
     printf '%s\n' '{"login":"fixture"}'
     ;;
+  'api --hostname github.com --method GET --paginate --jq '*'/issues/62/comments?per_page=100')
+    if [ "$PR_LOOKUP_EXISTING_COMMENT" = "yes" ]; then
+      # Model gh's jq projection of a comment owned by fixture with the PR marker.
+      case "$8" in
+        *'.user.login == "fixture"'*'startswith("<!-- hufu-pr-review:62 -->")'*)
+          printf '%s\n' '{"id":4321,"number":null}' ;;
+      esac
+    fi
+    ;;
+  'api --hostname github.com --method POST --input - repos/kjelly/hufu/issues/62/comments')
+    printf '%s\n' "$(cat)" >> "$PR_LOOKUP_LOG"
+    printf '%s\n' '{"id":1234,"html_url":"https://github.com/kjelly/hufu/pull/62#issuecomment-1234"}'
+    ;;
+  'api --hostname github.com --method PATCH --input - repos/kjelly/hufu/issues/comments/4321')
+    printf '%s\n' "$(cat)" >> "$PR_LOOKUP_LOG"
+    printf '%s\n' '{"id":4321,"html_url":"https://github.com/kjelly/hufu/pull/62#issuecomment-4321"}'
+    ;;
   'api --hostname github.com --method GET --paginate --jq '*'/issues?state=all&per_page=100&creator=fixture')
     if [ -f "$PR_LOOKUP_LOG.created" ] && [ "$PR_LOOKUP_LOST_PUBLICATION" = "visible" ]; then
       printf '%s\n' '{"id":1234,"number":99}'
@@ -260,6 +277,7 @@ esac
 	t.Setenv("PR_LOOKUP_FILE_PAGES", "")
 	t.Setenv("PR_LOOKUP_SOURCE_FAILURES", "")
 	t.Setenv("PR_LOOKUP_LOST_PUBLICATION", "")
+	t.Setenv("PR_LOOKUP_EXISTING_COMMENT", "")
 	return dir, logPath
 }
 

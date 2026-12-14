@@ -139,6 +139,24 @@ func assertPRPublicationCalls(t *testing.T, logPath string, published bool, mark
 		}
 		return ""
 	}
+	return assertPRPublicationWrite(t, writes, "POST", "issues", "Code review follow-up for PR #62", markers...)
+}
+
+const prPublicationIssueURL = "https://github.com/kjelly/hufu/issues/99"
+
+func prCommentDestination(scenario string) (method, endpoint, url string) {
+	switch scenario {
+	case "create PR comment":
+		return "POST", "issues/62/comments", "https://github.com/kjelly/hufu/pull/62#issuecomment-1234"
+	case "update PR comment":
+		return "PATCH", "issues/comments/4321", "https://github.com/kjelly/hufu/pull/62#issuecomment-4321"
+	default:
+		return "", "", ""
+	}
+}
+
+func assertPRPublicationWrite(t *testing.T, writes []prPublicationWrite, method, endpoint, title string, markers ...string) string {
+	t.Helper()
 	if len(writes) != 1 {
 		t.Fatalf("GitHub writes = %d, want 1", len(writes))
 	}
@@ -147,9 +165,10 @@ func assertPRPublicationCalls(t *testing.T, logPath string, published bool, mark
 	if runes := utf8.RuneCountInString(write.Body); runes > 65536 {
 		t.Fatalf("GitHub received a %d-character body", runes)
 	}
-	if !strings.HasPrefix(write.Body, "<!-- hufu-pr-review:62 -->\n\n") || write.Title != "Code review follow-up for PR #62" ||
-		!strings.HasSuffix(write.Command, "repos/kjelly/hufu/issues") {
-		t.Fatalf("GitHub write lacks the publication marker or issue title: %s %q", write.Command, write.Title)
+	wantCommand := "api --hostname github.com --method " + method + " --input - repos/kjelly/hufu/" + endpoint
+	if write.Command != wantCommand || write.Title != title || !strings.HasPrefix(write.Body, "<!-- hufu-pr-review:62 -->\n\n") {
+		t.Fatalf("GitHub write = %q (title %q, marker present: %t), want %q (title %q) with the PR marker",
+			write.Command, write.Title, strings.HasPrefix(write.Body, "<!-- hufu-pr-review:62 -->\n\n"), wantCommand, title)
 	}
 	for _, want := range markers {
 		if !strings.Contains(write.Body, want) {
@@ -159,7 +178,7 @@ func assertPRPublicationCalls(t *testing.T, logPath string, published bool, mark
 	return write.Body
 }
 
-func assertPRPublicationReport(t *testing.T, workspace, runID string) {
+func assertPRPublicationReport(t *testing.T, workspace, runID, url string) {
 	t.Helper()
 	events, err := readValidatedEventJournal(t.Context(), workspace)
 	if err != nil {
@@ -175,7 +194,7 @@ func assertPRPublicationReport(t *testing.T, workspace, runID string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sections := saved.Sections; len(sections) != 1 || sections[0].Markdown != "https://github.com/kjelly/hufu/issues/99" {
+	if sections := saved.Sections; len(sections) != 1 || sections[0].Markdown != url {
 		t.Fatalf("saved report did not expose the verified publication URL: %+v", sections)
 	}
 }
@@ -225,8 +244,8 @@ func assertPRPublicationResume(t *testing.T, c *Coordinator, providerURL, logPat
 		if resumeErr != nil || final == nil || !final.GoalSatisfied || !isVerifySuccess(verify.VerifyResult) {
 			t.Fatalf("resume did not verify the publication: %v (%s), verifier: %s", resumeErr, report, verify.Detail)
 		}
-		assertPRPublicationSaved(t, initialBody, final.Response)
-		assertPRPublicationReport(t, workspace, final.RunID)
+		assertPRPublicationSaved(t, initialBody, final.Response, prPublicationIssueURL)
+		assertPRPublicationReport(t, workspace, final.RunID, prPublicationIssueURL)
 	} else if final == nil || final.GoalSatisfied || verify.Status == TaskDone || !strings.Contains(verify.Detail, "GitHub publication needs operator attention") || !strings.Contains(verify.Detail, "no publication matches") {
 		t.Fatalf("unknown publication was not left for operator attention: %v (%s), verifier: %s (%s)", resumeErr, report, verify.Status, verify.Detail)
 	}
@@ -267,7 +286,7 @@ var prTruncationNotice = regexp.MustCompile("\n\n## Report truncated\n\nThis pub
 // the saved final response. A body that fits is the whole report. A truncated
 // body is a leading part of it, and its notice states the shown and total
 // characters and the number of findings that only the saved report holds.
-func assertPRPublicationSaved(t *testing.T, body, saved string) {
+func assertPRPublicationSaved(t *testing.T, body, saved, url string) {
 	t.Helper()
 	nonEmptyLines := func(text string) []string {
 		var lines []string
@@ -282,7 +301,7 @@ func assertPRPublicationSaved(t *testing.T, body, saved string) {
 	savedLines := nonEmptyLines(saved)
 	notice := prTruncationNotice.FindStringSubmatchIndex(published)
 	if notice == nil {
-		want := append(nonEmptyLines(published), "Published review: https://github.com/kjelly/hufu/issues/99")
+		want := append(nonEmptyLines(published), "Published review: "+url)
 		if !slices.Equal(savedLines, want) {
 			t.Fatalf("the publication is not the complete saved report:\npublished: %q\nsaved: %q", published, saved)
 		}
