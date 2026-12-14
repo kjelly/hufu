@@ -89,9 +89,39 @@ func TestHufuPRReviewsBoundedPartsForEveryModel(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fixture GitHub CLI uses a POSIX shell")
 	}
-	for _, scenario := range []string{"finish", "source retry", "source exhausted", "verifier reason overflow", "publish", "create PR comment", "update PR comment", "oversized publication", "lost publication visible", "lost publication hidden", "coordinator output exhaustion", "provider outage and resume", "worker output exhaustion", "large unavailable inventory", "localized readiness", "explicit language readiness"} {
-		t.Run(scenario, func(t *testing.T) {
-			testHufuPRReviewParts(t, scenario)
+	shard, partitioned := os.LookupEnv("HUFU_TEST_BOUNDED_PARTS_SHARD")
+	validShards := []string{"0", "1", "2"}
+	if partitioned && !slices.Contains(validShards, shard) {
+		t.Fatalf("invalid bounded review lifecycle shard %q", shard)
+	}
+	// Distribute the expensive publication and resume cases across the CI
+	// runners. A regular go test run still runs every case in the listed order.
+	for _, scenario := range []struct{ name, shard string }{
+		{"finish", "0"},
+		{"source retry", "1"},
+		{"source exhausted", "0"},
+		{"verifier reason overflow", "2"},
+		{"publish", "1"},
+		{"create PR comment", "2"},
+		{"update PR comment", "1"},
+		{"oversized publication", "0"},
+		{"lost publication visible", "1"},
+		{"lost publication hidden", "2"},
+		{"coordinator output exhaustion", "0"},
+		{"provider outage and resume", "2"},
+		{"worker output exhaustion", "2"},
+		{"large unavailable inventory", "1"},
+		{"localized readiness", "2"},
+		{"explicit language readiness", "1"},
+	} {
+		if !slices.Contains(validShards, scenario.shard) {
+			t.Fatalf("invalid shard %q for scenario %q", scenario.shard, scenario.name)
+		}
+		if partitioned && scenario.shard != shard {
+			continue
+		}
+		t.Run(scenario.name, func(t *testing.T) {
+			testHufuPRReviewParts(t, scenario.name)
 		})
 	}
 }

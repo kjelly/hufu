@@ -16,7 +16,7 @@ promise that every short test is a pure unit test.
 
 | Entry | Local command | Required CI coverage |
 | --- | --- | --- |
-| Short, including pure unit tests | `mise run test-short` | Four race package groups: cli, team (three shards plus a dedicated bounded-parts lifecycle job), improver, other |
+| Short, including pure unit tests | `mise run test-short` | Four race package groups: cli, team (three ordinary and three bounded-parts lifecycle shards), improver, other |
 | Reviewed process/PTY, persistence, architecture/generator cases | `mise run test-integration` | Three ordinary shards with race and no short flag |
 | Complete offline regression | `mise exec -- go run ./scripts/testlayers -layer full` | Two `cgo-free` shards execute all tests with `CGO_ENABLED=0`, a 20-minute package deadline, and no short flag |
 | Active test inventory | `mise run test-inventory` | Every short/integration invocation validates the same discovered sources |
@@ -98,15 +98,17 @@ on another test resetting shared state. The runner continues after a failed
 invocation and reports every failure at the end.
 
 The bounded review lifecycle, `TestHufuPRReviewsBoundedPartsForEveryModel`,
-runs eight offline coordinator lifecycles and exhausted the team-0 short race
+exercises offline coordinator lifecycles and previously exhausted the team-0 short race
 shard in [run 47650438058](https://github.com/kjelly/hufu/actions/runs/47650438058).
-Its fixture was reduced and it now runs alone in the required
-`team-bounded-parts` short partition with the same 30-minute package and
-40-minute job limits and the same `-race -short` flags. The other short
-partitions skip exactly that test and keep their limits. CI
-checks the JSON events for one successful execution in the owning partition and
-none elsewhere. `mise run test-short` and the full CGO-free suite still run the
-test inline. [Dedicated bounded-parts race job ADR](../adr/0005-dedicated-race-job-for-bounded-review-lifecycle.md)
+The lifecycle later reached the package deadline on its own runner in
+[run 49205155650](https://github.com/kjelly/hufu/actions/runs/49205155650).
+Its scenarios now run across three required `team-bounded-parts-*` short
+partitions. Each uses `-race -short` with a 30-minute package limit and a
+40-minute job limit. The test assigns each scenario to one partition, and CI
+checks that each dedicated runner reports a passing parent and one pass per
+started scenario. The other short partitions skip the test. `mise run
+test-short` and the full CGO-free suite still run every scenario inline.
+[Bounded review lifecycle race sharding ADR](../adr/0008-shard-bounded-review-race.md)
 
 The same lifecycle is the offline acceptance for `hufu-pr` dual-model review
 and publication. It needs no model provider, GitHub access or credentials: a
