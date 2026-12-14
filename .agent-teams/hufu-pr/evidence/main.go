@@ -252,7 +252,7 @@ func Run(ctx context.Context, in io.Reader, out io.Writer) error {
 	if !filepath.IsAbs(workspace) {
 		return fmt.Errorf("PR action requires its invocation workspace")
 	}
-	if req.Type == collectFindingContext || req.Type == finishFindingReview {
+	if req.Type == collectFindingContext || req.Type == finishFindingReview || req.Type == selectFinishSources {
 		accepted, err := runFindingAction(ctx, req.Type, req.Payload, workspace, os.Getenv("HUFU_TASK_ID"))
 		if err != nil {
 			return err

@@ -222,6 +222,13 @@
       "optional": true
     },
     {
+      "id": "select-finish-sources",
+      "agent": "reviewer",
+      "phase": "EXECUTE",
+      "side_effect": "none",
+      "optional": true
+    },
+    {
       "id": "finish-finding-review",
       "agent": "reviewer",
       "phase": "EXECUTE",

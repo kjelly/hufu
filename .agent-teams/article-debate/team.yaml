@@ -35,6 +35,7 @@ contracts:
       requires-result: true
   - id: audit-readings
     agent: arbiter
+    depends-on-contracts: [explore-article, challenge-article]
     side_effect: none
     recovery: retry
     max_retries: 0
@@ -46,6 +47,7 @@ contracts:
         - {pointer: /structured_payload/value/debate_complete, op: equals, value: true}
   - id: revise-answer
     agent: reviser
+    depends-on-contracts: [explore-article, challenge-article, audit-readings]
     side_effect: none
     recovery: retry
     max_retries: 1

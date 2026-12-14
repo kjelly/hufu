@@ -285,18 +285,26 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 	if acceptance, _ := c.runTeamAcceptance(ctx); acceptance == nil || acceptance.Passed {
 		t.Fatalf("review bypassed finding completion: %+v", acceptance)
 	}
-	output, err := dispatch(ctx, "collect-finding-context", append(fetchIDs, taskIDs("analyze-pr")...)...)
+	output, err := dispatch(ctx, "collect-finding-context")
 	if err != nil || !strings.Contains(output, fmt.Sprintf(`"finding_count":%d`, wantCount)) {
 		t.Fatalf("collect-finding-context: %v (%s)", err, output)
 	}
 	collectorIDs := taskIDs("collect-finding-context")
 	if wantCount > 0 {
-		if output, err := dispatch(ctx, "verify-findings", collectorIDs...); err != nil {
+		if output, err := dispatch(ctx, "verify-findings"); err != nil {
 			t.Fatalf("verify-findings: %v (%s)", err, output)
 		}
 	}
 	prerequisites := append(slices.Clone(collectorIDs), taskIDs("verify-findings")...)
-	if output, err := dispatch(ctx, "finish-finding-review", prerequisites...); err != nil {
+	if output, err := dispatch(ctx, "select-finish-sources"); err != nil {
+		t.Fatalf("select-finish-sources: %v (%s)", err, output)
+	}
+	// A model-supplied source list, even the correct one, cannot override the
+	// runtime binding.
+	if _, err := dispatch(ctx, "finish-finding-review", prerequisites...); err == nil || !strings.Contains(err.Error(), "owns evidence_from") {
+		t.Fatalf("finish-finding-review accepted model evidence_from: %v", err)
+	}
+	if output, err := dispatch(ctx, "finish-finding-review"); err != nil {
 		t.Fatalf("finish-finding-review: %v (%s)", err, output)
 	}
 	completionID := taskIDs("finish-finding-review")[0]

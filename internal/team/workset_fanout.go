@@ -50,10 +50,16 @@ func (c *Coordinator) expandStructuredFanOutTask(ctx context.Context, task TaskD
 		}
 	}
 
+	if spec.BindSourceEvidence && len(task.EvidenceFrom) > 0 {
+		return nil, fmt.Errorf("contract %q owns evidence_from; omit it", task.ContractID)
+	}
 	expanded := make([]TaskDef, 0, len(manifest.Items))
 	for _, item := range manifest.Items {
 		rowTask := task
 		rowTask.FanOut = nil
+		if spec.BindSourceEvidence {
+			rowTask.EvidenceFrom = []string{source.TaskID}
+		}
 		if spec.ModelBinding != "" {
 			model, ok := item.Bindings[spec.ModelBinding]
 			if !ok {

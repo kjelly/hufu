@@ -256,17 +256,6 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 			if strings.Contains(messages, prLateFinding) || strings.Contains(messages, prPrimaryFinding) {
 				t.Error("accepted findings were sent back through the coordinator model")
 			}
-			taskIDs := func(contract string) []string {
-				var ids []string
-				if coord := coordRef.Load(); coord != nil {
-					for _, item := range coord.taskTracker.TodoList().Items() {
-						if item.ContractID == contract {
-							ids = append(ids, item.ID)
-						}
-					}
-				}
-				return ids
-			}
 			hasFindings := func() bool {
 				return scenario == "finish" || scenario == "coordinator output exhaustion" || publish || providerOutage || sourceRetry || sourceExhausted || reasonOverflow
 			}
@@ -280,7 +269,21 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 				payload, _ := json.Marshal(map[string]any{"tasks": []map[string]any{task}})
 				return string(payload)
 			}
-			switch call {
+			// The coordinator selects the finish sources, then finishes without
+			// any evidence_from: the runtime derives the binding.
+			selectCall := int64(5)
+			if hasFindings() {
+				selectCall = int64(6)
+			}
+			if call == selectCall {
+				writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("select-finish-sources", "Select finish sources"), call)
+				return
+			}
+			stage := call
+			if call > selectCall {
+				stage--
+			}
+			switch stage {
 			case 1:
 				writePRCoordinatorTool(t, w, request.Model, "finish", `{"response":"premature success"}`, call)
 			case 2:
@@ -291,21 +294,19 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 			case 3:
 				writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("analyze-pr", "Review each assigned part"), call)
 			case 4:
-				sources := append(taskIDs("fetch-pr"), taskIDs("analyze-pr")...)
-				writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("collect-finding-context", "Collect finding context", sources...), call)
+				writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("collect-finding-context", "Collect finding context"), call)
 			case 5:
 				if hasFindings() {
 					payload, _ := json.Marshal(map[string]any{"tasks": []map[string]any{{
-						"agent": "finding-verifier", "goal": "Verify review candidates", "contract_id": "verify-findings", "evidence_from": taskIDs("collect-finding-context"),
+						"agent": "finding-verifier", "goal": "Verify review candidates", "contract_id": "verify-findings",
 					}}})
 					writePRCoordinatorTool(t, w, request.Model, "agent", string(payload), call)
 				} else {
-					writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("finish-finding-review", "Finalize finding review", taskIDs("collect-finding-context")...), call)
+					writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("finish-finding-review", "Finalize finding review"), call)
 				}
 			case 6:
 				if hasFindings() {
-					sources := append(taskIDs("collect-finding-context"), taskIDs("verify-findings")...)
-					writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("finish-finding-review", "Finalize finding review", sources...), call)
+					writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("finish-finding-review", "Finalize finding review"), call)
 				} else {
 					writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("publish-pr-review", "Handle optional publication"), call)
 				}
@@ -330,7 +331,7 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 					writeNativeRepairStream(t, w, map[string]any{"content": "omitted all findings"}, "length", request.Model)
 				}
 			default:
-				if publicationVisibility && call == 9 {
+				if publicationVisibility && stage == 9 {
 					writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("verify-pr-publication", "Reconcile publication status"), call)
 					return
 				}
