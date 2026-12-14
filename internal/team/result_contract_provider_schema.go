@@ -115,6 +115,8 @@ func projectResultSchema(root map[string]any, guidance bool) map[string]any {
 		if guidance {
 			appendVisibleLogicalGuidance(schema, result, depth, &nodes)
 			appendVisiblePropertyDependencies(schema, result)
+		} else {
+			appendPortableExclusiveGuidance(schema, result)
 		}
 		return result
 	}
@@ -147,6 +149,128 @@ func projectAdditionalResultProperties(schema map[string]any, guidance bool, pro
 		}
 	}
 	return nil
+}
+
+func visibleExclusiveRequiredChoices(schema, properties map[string]any) [][]string {
+	if schema == nil || len(properties) == 0 {
+		return nil
+	}
+	rawChoices, ok := schema["oneOf"].([]any)
+	if !ok || len(rawChoices) <= 1 {
+		return nil
+	}
+	choices := make([][]string, 0, len(rawChoices))
+	for _, rawChoice := range rawChoices {
+		branch, ok := rawChoice.(map[string]any)
+		if !ok || len(branch) != 1 {
+			return nil
+		}
+		rawRequired, ok := branch["required"].([]any)
+		if !ok || len(rawRequired) == 0 {
+			return nil
+		}
+		fields := make([]string, 0, len(rawRequired))
+		for _, rawField := range rawRequired {
+			name, ok := rawField.(string)
+			if !ok || name == "" || properties[name] == nil {
+				return nil
+			}
+			fields = append(fields, name)
+		}
+		choices = append(choices, fields)
+	}
+	return choices
+}
+
+func appendPortableExclusiveGuidance(schema, result map[string]any) {
+	if result["type"] != "object" {
+		return
+	}
+	properties, _ := result["properties"].(map[string]any)
+	if choices := visibleExclusiveRequiredChoices(schema, properties); len(choices) > 0 {
+		appendPortableDescription(result, exclusiveRequiredGuidance(choices))
+	}
+}
+
+func exclusiveRequiredOneOf(choices [][]string) []any {
+	out := make([]any, len(choices))
+	for i, group := range choices {
+		req := make([]any, len(group))
+		for j, name := range group {
+			req[j] = name
+		}
+		out[i] = map[string]any{"required": req}
+	}
+	return out
+}
+
+func exclusiveRequiredGuidance(choices [][]string) string {
+	options := make([]string, len(choices))
+	for i, group := range choices {
+		if len(group) == 1 {
+			options[i] = group[0]
+		} else {
+			options[i] = "(" + strings.Join(group, ", ") + ")"
+		}
+	}
+	var joined string
+	switch len(options) {
+	case 0:
+		return ""
+	case 1:
+		joined = options[0]
+	case 2:
+		joined = options[0] + " or " + options[1]
+	default:
+		joined = strings.Join(options[:len(options)-1], ", ") + ", or " + options[len(options)-1]
+	}
+	return "Mutually exclusive: provide exactly one of " + joined + "; do not provide more than one."
+}
+
+func appendPortableDescription(target map[string]any, note string) {
+	if target == nil || note == "" {
+		return
+	}
+	existing, _ := target["description"].(string)
+	existing = strings.TrimSpace(existing)
+	if existing == "" {
+		target["description"] = note
+		return
+	}
+	if !strings.Contains(existing, note) {
+		target["description"] = existing + " " + note
+	}
+}
+
+func copyVisibleExclusiveChoices(target, source map[string]any) {
+	var copyAt func(tNode, sNode map[string]any, depth int)
+	copyAt = func(tNode, sNode map[string]any, depth int) {
+		if tNode == nil || sNode == nil || depth > maxDynamicSchemaDepth {
+			return
+		}
+		if properties, ok := tNode["properties"].(map[string]any); ok {
+			if choices := visibleExclusiveRequiredChoices(sNode, properties); len(choices) > 0 {
+				tNode["oneOf"] = exclusiveRequiredOneOf(choices)
+			}
+			sourceProps, _ := sNode["properties"].(map[string]any)
+			for name, rawChild := range properties {
+				tChild, _ := rawChild.(map[string]any)
+				sChild, _ := sourceProps[name].(map[string]any)
+				copyAt(tChild, sChild, depth+1)
+			}
+		}
+		if tItems, ok := tNode["items"].(map[string]any); ok {
+			if sItems, ok := sNode["items"].(map[string]any); ok {
+				copyAt(tItems, sItems, depth+1)
+			}
+		}
+		if tAddl, ok := tNode["additionalProperties"].(map[string]any); ok {
+			if sAddl, ok := sNode["additionalProperties"].(map[string]any); ok {
+				copyAt(tAddl, sAddl, depth+1)
+			}
+		}
+	}
+	copyAt(target, source, 1)
 }
 
 func appendVisibleLogicalGuidance(schema, result map[string]any, depth int, nodes *int) {

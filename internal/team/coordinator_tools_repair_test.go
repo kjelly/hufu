@@ -434,3 +434,65 @@ func TestProtocolRepairFoldsEnumCaseWithoutARepairRound(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateToolArgumentsObjectWithOneOf(t *testing.T) {
+	t.Parallel()
+	locator := map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"required":             []string{"path", "side"},
+		"oneOf":                []any{map[string]any{"required": []any{"line"}}, map[string]any{"required": []any{"match"}}},
+		"properties": map[string]any{
+			"path":  map[string]any{"type": "string"},
+			"side":  map[string]any{"type": "string", "enum": []string{"new", "old"}},
+			"line":  map[string]any{"type": "number"},
+			"match": map[string]any{"type": "string"},
+		},
+	}
+	info := fantasy.ToolInfo{
+		Name:       submitResultToolName,
+		Parameters: map[string]any{"locator": locator},
+		Required:   []string{"locator"},
+	}
+	tests := []struct {
+		name       string
+		input      string
+		wantPath   string
+		wantActual string
+	}{
+		{name: "line only", input: `{"locator":{"path":"a.go","side":"new","line":78}}`},
+		{name: "match only", input: `{"locator":{"path":"a.go","side":"old","match":"return err"}}`},
+		{name: "both line and match", input: `{"locator":{"path":"a.go","side":"new","line":78,"match":"return err"}}`, wantPath: "$.locator", wantActual: "multiple matching alternatives"},
+		{name: "neither line nor match", input: `{"locator":{"path":"a.go","side":"new"}}`, wantPath: "$.locator", wantActual: "object"},
+		{name: "missing required path", input: `{"locator":{"side":"new","line":78}}`, wantPath: "$.locator.path", wantActual: "missing"},
+		{name: "additional property", input: `{"locator":{"path":"a.go","side":"new","line":78,"extra":1}}`, wantPath: "$.locator.extra", wantActual: "additional property"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateToolArguments(tc.input, info)
+			if tc.wantPath == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || err.Path != tc.wantPath || err.Actual != tc.wantActual {
+				t.Fatalf("err = %+v, want path=%q actual=%q", err, tc.wantPath, tc.wantActual)
+			}
+		})
+	}
+	example := generateCompactExampleWithArrayDefaults(locator, true)
+	exampleMap, ok := example.(map[string]any)
+	if !ok {
+		t.Fatalf("example = %#v, want object", example)
+	}
+	if _, hasLine := exampleMap["line"]; !hasLine {
+		t.Fatalf("example omitted first oneOf branch required field: %#v", exampleMap)
+	}
+	if _, hasMatch := exampleMap["match"]; hasMatch {
+		t.Fatalf("example included conflicting oneOf branch field: %#v", exampleMap)
+	}
+	if err := validateToolArguments(compactJSON(map[string]any{"locator": exampleMap}), info); err != nil {
+		t.Fatalf("generated example failed validation: %v", err)
+	}
+}

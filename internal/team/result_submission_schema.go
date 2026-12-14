@@ -105,11 +105,8 @@ func copyCandidateConstraints(target, source map[string]any) {
 	}
 	properties, _ := target["properties"].(map[string]any)
 	sources, _ := source["properties"].(map[string]any)
-	if choices, ok := source["oneOf"].([]any); ok && len(choices) > 1 && slices.IndexFunc(choices, func(choice any) bool {
-		branch, ok := choice.(map[string]any)
-		return !ok || len(branch) != 1 || !resultGuidanceRequiredVisible(branch["required"], properties)
-	}) < 0 {
-		target["oneOf"] = choices
+	if choices := visibleExclusiveRequiredChoices(source, properties); len(choices) > 0 {
+		target["oneOf"] = exclusiveRequiredOneOf(choices)
 	}
 	for name, raw := range properties {
 		child, _ := raw.(map[string]any)

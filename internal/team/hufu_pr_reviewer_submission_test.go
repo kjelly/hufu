@@ -486,4 +486,153 @@ func assertPRReviewerPrompt(t *testing.T, messages jsontext.Value, info fantasy.
 		strings.Contains(structured, `"scope"`) || payload["files_read"] != nil {
 		t.Errorf("example misrepresents model-owned review fields: %s", example)
 	}
+	structuredParam, _ := info.Parameters["structured_payload"].(map[string]any)
+	contextItems, _ := structuredParam["properties"].(map[string]any)["findings"].(map[string]any)["items"].(map[string]any)["properties"].(map[string]any)["context"].(map[string]any)["items"].(map[string]any)
+	choices, ok := contextItems["oneOf"].([]any)
+	if !ok || len(choices) != 2 {
+		t.Errorf("wire submit_result descriptor omitted context.items.oneOf: %#v", contextItems)
+	}
+}
+
+func TestHufuPRReviewerContextLocatorExclusivity(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture GitHub CLI uses a POSIX shell")
+	}
+	const deepseek = "deepseek-v4.1-flash:cloud"
+	const glm = "glm-5.3-flash:cloud"
+	for _, tc := range []struct {
+		name           string
+		overlapOnFirst bool
+	}{
+		{name: "overlapping line and match stops for review and preserves candidate", overlapOnFirst: true},
+		{name: "line-only and match-only locators succeed", overlapOnFirst: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkout, _ := fakePRLookupCheckout(t, nil)
+			var coordinator atomic.Pointer[Coordinator]
+			var requestsMu sync.Mutex
+			requests := map[string]int{}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/chat/completions" {
+					_, _ = fmt.Fprint(w, `{"parameters":"num_ctx 131072","capabilities":["completion","tools"]}`)
+					return
+				}
+				var request struct {
+					Model    string         `json:"model"`
+					Messages jsontext.Value `json:"messages"`
+					Tools    []struct {
+						Function struct {
+							Name       string `json:"name"`
+							Parameters struct {
+								Properties map[string]any `json:"properties"`
+								Required   []string       `json:"required"`
+							} `json:"parameters"`
+						} `json:"function"`
+					} `json:"tools"`
+				}
+				if err := json.UnmarshalRead(r.Body, &request); err != nil {
+					t.Error(err)
+					http.Error(w, "invalid request", http.StatusBadRequest)
+					return
+				}
+				requestsMu.Lock()
+				requests[request.Model]++
+				turn := requests[request.Model]
+				requestsMu.Unlock()
+				switch turn {
+				case 1, 2:
+					if turn == 1 {
+						var info fantasy.ToolInfo
+						for _, tool := range request.Tools {
+							if tool.Function.Name == submitResultToolName {
+								info = fantasy.ToolInfo{Name: tool.Function.Name, Parameters: tool.Function.Parameters.Properties, Required: tool.Function.Parameters.Required}
+							}
+						}
+						assertPRReviewerPrompt(t, request.Messages, info)
+					}
+					for _, item := range coordinator.Load().taskTracker.TodoList().Items() {
+						if item.WorksetBinding != nil && len(item.WorksetBinding.Inputs) > 0 {
+							offset, limit := 0, 64
+							if turn == 2 {
+								offset, limit = 64, 16384
+							}
+							args := fmt.Sprintf(`{"artifact_ref":%q,"byte_offset":%d,"byte_limit":%d}`, item.WorksetBinding.Inputs[0].ID, offset, limit)
+							writePRCoordinatorTool(t, w, request.Model, "view_artifact", args, int64(turn))
+							return
+						}
+					}
+				case 3:
+					key := regexp.MustCompile(`ev_[0-9a-f]{12}`).FindString(string(request.Messages))
+					if key == "" {
+						t.Error("missing issued evidence key")
+					}
+					contextJSON := `{"path":"example.go","side":"new","line":78}`
+					if tc.overlapOnFirst && request.Model == glm {
+						contextJSON = `{"path":"example.go","side":"new","line":78,"match":"package example"}`
+					} else if !tc.overlapOnFirst && request.Model == deepseek {
+						contextJSON = `{"path":"example.go","side":"new","match":"package example"}`
+					}
+					finding := fmt.Sprintf(`{"path":"example.go","line":78,"side":"new","severity":"warning","summary":"review evidence","detail":%q,"context":[%s],"evidence":[%q]}`, paddedReviewDetail, contextJSON, key)
+					raw := strings.Replace(reviewerSubmission(t, TaskResultStatusSuccess, []string{}), `"findings":[]`, `"findings":[`+finding+`]`, 1)
+					writePRCoordinatorTool(t, w, request.Model, submitResultToolName, raw, int64(turn))
+					return
+				default:
+					t.Errorf("unexpected turn %d for %s", turn, request.Model)
+					http.Error(w, "unexpected turn", http.StatusBadRequest)
+				}
+			}))
+			t.Cleanup(server.Close)
+			selectors := []string{"ollama/" + deepseek, "ollama/" + glm}
+			c := newPRReviewCoordinatorForModels(t, checkout, server.URL, 0, 0, nil, selectors)
+			coordinator.Store(c)
+			ctx, _ := startPRReviewTestRun(t, c)
+			for _, contractID := range []string{"fetch-pr", "analyze-pr"} {
+				output, err := c.ExecuteTasks(ctx, []TaskDef{{Agent: "reviewer", ContractID: contractID, Goal: contractID}})
+				if err != nil && !(tc.overlapOnFirst && contractID == "analyze-pr") {
+					t.Fatalf("%s: %v (%s)", contractID, err, output)
+				}
+			}
+			events, err := c.EventJournal().ReadEvents(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			settlements := map[string]int{}
+			for _, event := range events {
+				if event.Type == string(EventProviderInvocationSettled) {
+					settlements[event.TaskID]++
+				}
+			}
+			for _, item := range c.taskTracker.TodoList().Items() {
+				if item.ContractID != "analyze-pr" {
+					continue
+				}
+				if tc.overlapOnFirst && item.WorksetBinding.Bindings["review_model"] == selectors[1] {
+					if item.Status != TaskBlocked || item.ResultCandidate == nil || item.ResultCandidate.Prepared || settlements[item.ID] != 3 {
+						t.Fatalf("overlap candidate: status=%s candidate=%v calls=%d", item.Status, item.ResultCandidate != nil, settlements[item.ID])
+					}
+					if item.ExecutionReceipt == nil || item.ExecutionReceipt.RepairProvenance == nil ||
+						!strings.Contains(item.ExecutionReceipt.RepairProvenance.Error, "candidate_requires_review") {
+						t.Fatalf("overlap candidate did not record review stop: %+v", item.ExecutionReceipt)
+					}
+					if len(item.ResultCandidate.Issues) != 1 || item.ResultCandidate.Issues[0].Code != "one_of_overlap" ||
+						item.ResultCandidate.Issues[0].Pointer != "/structured_payload/findings/0/context/0" {
+						t.Fatalf("unexpected overlap diagnostics: %+v", item.ResultCandidate.Issues)
+					}
+					doc, err := c.loadResultCandidate(ctx, item, item.ResultCandidate)
+					if err != nil {
+						t.Fatal(err)
+					}
+					line, _ := resolveJSONPointer(doc, "/structured_payload/findings/0/context/0/line")
+					match, _ := resolveJSONPointer(doc, "/structured_payload/findings/0/context/0/match")
+					if fmt.Sprint(line) != "78" || match != "package example" {
+						t.Fatalf("preserved candidate altered context locator: line=%v match=%v", line, match)
+					}
+					continue
+				}
+				if item.Status != TaskDone || item.TypedResult == nil || item.TypedResult.Status != TaskResultStatusSuccess {
+					t.Fatalf("valid context locator did not complete: status=%s result=%+v", item.Status, item.TypedResult)
+				}
+			}
+		})
+	}
 }

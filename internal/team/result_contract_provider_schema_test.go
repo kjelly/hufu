@@ -1,9 +1,13 @@
 package team
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"charm.land/fantasy"
+	"charm.land/fantasy/schema"
 )
 
 func TestResultGuidancePreservesVisibleConditionalConstraints(t *testing.T) {
@@ -246,4 +250,215 @@ func TestResultGuidanceKeepsDependenciesBetweenVisibleProperties(t *testing.T) {
 	if projectProviderResultSchema(root)["dependentRequired"] != nil {
 		t.Fatal("field dependencies leaked into the portable schema")
 	}
+}
+
+func TestProviderResultSchemaPortableExclusivityGuidance(t *testing.T) {
+	t.Parallel()
+	const raw = `{
+		"type":"object",
+		"additionalProperties":false,
+		"required":["receipt","locations","spans"],
+		"properties":{
+			"receipt":{"type":"string"},
+			"locations":{
+				"type":"array",
+				"items":{
+					"type":"object",
+					"additionalProperties":false,
+					"required":["path"],
+					"oneOf":[{"required":["line"]},{"required":["match"]}],
+					"properties":{
+						"path":{"type":"string"},
+						"line":{"type":"number"},
+						"match":{"type":"string"}
+					}
+				}
+			},
+			"spans":{
+				"type":"array",
+				"items":{
+					"type":"object",
+					"additionalProperties":false,
+					"oneOf":[{"required":["line","side"]},{"required":["match"]}],
+					"properties":{
+						"line":{"type":"number"},
+						"side":{"type":"string"},
+						"match":{"type":"string"}
+					}
+				}
+			},
+			"hidden_choice":{
+				"type":"object",
+				"oneOf":[{"required":["receipt"]},{"required":["label"]}],
+				"properties":{
+					"receipt":{"type":"string"},
+					"label":{"type":"string"}
+				}
+			}
+		},
+		"x-hufu-runtime-inputs":[{"target":"/receipt","source_task":"prep","output":"receipt"}]
+	}`
+	compiled, err := compileResultContractDocument("portable-oneof.json", []byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	projected := providerVisibleResultPayloadSchema(compiled.ref(true), compiled)
+	if !dynamicSchemaEligible(projected) {
+		t.Fatalf("portable projection is not dynamic-schema eligible: %#v", projected)
+	}
+	props, _ := projected["properties"].(map[string]any)
+	locItems, _ := props["locations"].(map[string]any)["items"].(map[string]any)
+	if locItems["oneOf"] != nil {
+		t.Fatalf("portable schema retained raw oneOf: %#v", locItems)
+	}
+	locDesc, _ := locItems["description"].(string)
+	if !strings.Contains(locDesc, "Mutually exclusive: provide exactly one of line or match; do not provide more than one.") {
+		t.Fatalf("portable location description missing exclusivity guidance: %q", locDesc)
+	}
+	spanItems, _ := props["spans"].(map[string]any)["items"].(map[string]any)
+	spanDesc, _ := spanItems["description"].(string)
+	if !strings.Contains(spanDesc, "(line, side) or match") {
+		t.Fatalf("portable span description missing multi-field exclusivity guidance: %q", spanDesc)
+	}
+	// Hidden runtime-owned property exists only at /receipt; on hidden_choice
+	// its property "receipt" is visible, so verify an omitted property instead.
+	var omitted map[string]any
+	if err := json.Unmarshal([]byte(`{
+		"type":"object",
+		"oneOf":[{"required":["secret"]},{"required":["label"]}],
+		"properties":{"label":{"type":"string"}}
+	}`), &omitted); err != nil {
+		t.Fatal(err)
+	}
+	portableOmitted := projectProviderResultSchema(omitted)
+	if desc, _ := portableOmitted["description"].(string); strings.Contains(desc, "Mutually exclusive") {
+		t.Fatalf("portable projection leaked guidance for invisible property: %q", desc)
+	}
+}
+
+func TestSubmitResultDescriptorPreservesExclusiveRequiredChoices(t *testing.T) {
+	t.Parallel()
+	const contractSchema = `{
+		"type":"object",
+		"additionalProperties":false,
+		"x-hufu-pinned-candidate-repair":true,
+		"x-hufu-submission-fields":["status","summary","structured_payload"],
+		"required":["findings"],
+		"properties":{
+			"findings":{
+				"type":"array",
+				"items":{
+					"type":"object",
+					"additionalProperties":false,
+					"required":["claim","context"],
+					"properties":{
+						"claim":{"type":"string","minLength":1},
+						"context":{
+							"type":"array",
+							"minItems":1,
+							"items":{
+								"type":"object",
+								"additionalProperties":false,
+								"required":["path"],
+								"oneOf":[{"required":["line"]},{"required":["match"]}],
+								"properties":{
+									"path":{"type":"string","minLength":1},
+									"line":{"type":"number","minimum":1},
+									"match":{"type":"string","minLength":1}
+								}
+							}
+						}
+					}
+				}
+			},
+			"hidden_branch":{
+				"type":"object",
+				"additionalProperties":false,
+				"oneOf":[{"required":["visible"]},{"required":["hidden"]}],
+				"properties":{
+					"visible":{"type":"string"}
+				}
+			}
+		}
+	}`
+	compiled, err := compileResultContractDocument("exclusive.json", []byte(contractSchema))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := newTestCoordinator(t)
+	c.session.ResultContracts = map[string]*CompiledResultContract{compiled.ID: compiled}
+	ref := compiled.ref(true)
+	item := c.taskTracker.TodoList().AddBatch([]TodoSpec{{Agent: "worker", Desc: "audit", Goal: "audit", ResultContract: &ref}})[0]
+	c.SetEventJournal(&uniqueRecordingJournal{})
+	if err := c.CommitTaskTransition(t.Context(), item.ID, TaskPending, TaskInProgress, "working", "", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	tool := &submitResultTool{coordinator: c, todoID: item.ID}
+	info := tool.Info()
+	normalized := map[string]any{"type": "object", "properties": info.Parameters, "required": info.Required}
+	schema.Normalize(normalized)
+
+	payload, _ := normalized["properties"].(map[string]any)["structured_payload"].(map[string]any)
+	props, _ := payload["properties"].(map[string]any)
+	contextItems := props["findings"].(map[string]any)["items"].(map[string]any)["properties"].(map[string]any)["context"].(map[string]any)["items"].(map[string]any)
+	choices, ok := contextItems["oneOf"].([]any)
+	if !ok || len(choices) != 2 {
+		t.Fatalf("submit_result descriptor lost context.items.oneOf after Normalize: %#v", contextItems)
+	}
+	hiddenBranch, _ := props["hidden_branch"].(map[string]any)
+	if hiddenBranch["oneOf"] != nil {
+		t.Fatalf("submit_result descriptor exposed oneOf referencing invisible field: %#v", hiddenBranch)
+	}
+
+	for _, tc := range []struct {
+		name, locator string
+		wantOK        bool
+	}{
+		{"line_only", `{"path":"a.go","line":78}`, true},
+		{"match_only", `{"path":"a.go","match":"return err"}`, true},
+		{"neither", `{"path":"a.go"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tcCoord, tcItem, tcCtx, _ := resultCandidateFixtureWithSchema(t, contractSchema)
+			tcTool := &submitResultTool{coordinator: tcCoord, todoID: tcItem.ID}
+			input := `{"status":"success","summary":"checked","structured_payload":{"findings":[{"claim":"preserve finding","context":[` + tc.locator + `]}]}}`
+			resp, err := tcTool.Run(tcCtx, fantasy.ToolCall{Name: submitResultToolName, Input: input})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (resp.IsError == false && tcCoord.GetTaskResult(tcItem.ID) != nil) != tc.wantOK {
+				t.Fatalf("locator %s: isError=%v content=%s", tc.name, resp.IsError, resp.Content)
+			}
+		})
+	}
+
+	t.Run("overlap_rejected_and_preserved_without_auto_discard", func(t *testing.T) {
+		ovCoord, ovItem, ovCtx, _ := resultCandidateFixtureWithSchema(t, contractSchema)
+		ovTool := &submitResultTool{coordinator: ovCoord, todoID: ovItem.ID}
+		input := `{"status":"success","summary":"checked","structured_payload":{"findings":[{"claim":"preserve original claim","context":[{"path":"a.go","line":78,"match":"return err"}]}]}}`
+		resp, err := ovTool.Run(ovCtx, fantasy.ToolCall{Name: submitResultToolName, Input: input})
+		if err != nil || !resp.IsError || ovCoord.GetTaskResult(ovItem.ID) != nil {
+			t.Fatalf("overlapping locator was not rejected: %+v %v", resp, err)
+		}
+		candidate := ovCoord.todoItemByID(ovItem.ID).ResultCandidate
+		if candidate == nil {
+			t.Fatalf("overlapping locator did not preserve candidate: %s", resp.Content)
+		}
+		if len(candidate.Issues) != 1 || candidate.Issues[0].Code != "one_of_overlap" || candidate.Issues[0].Pointer != "/structured_payload/findings/0/context/0" {
+			t.Fatalf("unexpected candidate issues: %+v", candidate.Issues)
+		}
+		doc, err := ovCoord.loadResultCandidate(ovCtx, ovItem, candidate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		claim, err := resolveJSONPointer(doc, "/structured_payload/findings/0/claim")
+		if err != nil || claim != "preserve original claim" {
+			t.Fatalf("candidate lost original finding: %v (%v)", claim, err)
+		}
+		_, repairErr := ovCoord.resultCandidateRepairPrompt(context.WithValue(ovCtx, todoIDKey{}, ovItem.ID), "repair")
+		if repairErr == nil || !strings.Contains(repairErr.Error(), "candidate_requires_review") {
+			t.Fatalf("repair prompt did not stop for unresolvable overlap: %v", repairErr)
+		}
+	})
 }
