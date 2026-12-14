@@ -336,3 +336,72 @@ func TestLoadTeamDryRunResolvesBundledOperatorStepRisk(t *testing.T) {
 		})
 	}
 }
+
+func TestSymlinkedTeamListAndDryRun(t *testing.T) {
+	const models = "worker-model: ollama/fixture-worker\ncoordinator-model: ollama/fixture-coordinator\nsidecar-model: ollama/fixture-sidecar\njudge-model: ollama/fixture-judge\n"
+	root := setupDryRunProject(t, models, "")
+
+	externalDir := filepath.Join(root, "external-repo", "upstream-team")
+	if err := os.MkdirAll(externalDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const teamYAML = `apiVersion: hufu.io/v1alpha1
+kind: AgentTeam
+metadata:
+  name: upstream-team
+spec:
+  description: Symlinked team fixture
+`
+	files := map[string]string{
+		filepath.Join(externalDir, "team.yaml"):  teamYAML,
+		filepath.Join(externalDir, "analyst.md"): "---\nname: analyst\nrole: worker\n---\nPreview tasks.\n",
+	}
+	for path, content := range files {
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	projectSearch := filepath.Join(root, "project", ".agent-teams")
+	if err := os.MkdirAll(projectSearch, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linkPath := filepath.Join(projectSearch, "linked-alias")
+	if err := os.Symlink(externalDir, linkPath); err != nil {
+		t.Fatal(err)
+	}
+
+	registry := team.NewTeamRegistry([]string{projectSearch})
+	if err := registry.Discover(); err != nil {
+		t.Fatalf("Discover() error = %v", err)
+	}
+	resolved, err := registry.Resolve("linked-alias")
+	if err != nil {
+		t.Fatalf("Resolve(linked-alias) error = %v", err)
+	}
+	if resolved != linkPath {
+		t.Fatalf("Resolve(linked-alias) = %q, want %q", resolved, linkPath)
+	}
+
+	record, _, err := collectListedTeamChecked("linked-alias", resolved)
+	if err != nil {
+		t.Fatalf("collectListedTeamChecked() error = %v", err)
+	}
+	if record.Name != "linked-alias" || len(record.Agents) == 0 {
+		t.Fatalf("listed record = %+v, want team linked-alias with agents", record)
+	}
+
+	tc, err := loadTeamByName(t.Context(), "linked-alias", registry, "", "", nil, nil, nil, false, false)
+	if err != nil {
+		t.Fatalf("loadTeamByName() error = %v", err)
+	}
+	t.Cleanup(func() { _ = tc.Close() })
+
+	result, err := tc.coordinator.DryRun(t.Context(), "preview symlinked team")
+	if err != nil {
+		t.Fatalf("DryRun() error = %v", err)
+	}
+	if len(result.Agents) == 0 {
+		t.Fatalf("DryRun() returned no agents: %+v", result)
+	}
+}
