@@ -99,11 +99,7 @@ func copyCandidateConstraints(target, source map[string]any) {
 	}
 	if target["type"] == "object" && target["additionalProperties"] == nil {
 		values, _ := source["additionalProperties"].(map[string]any)
-		bounds := map[string]any{}
-		if values["type"] == "string" {
-			copyCandidateStringBounds(bounds, values)
-		}
-		if len(bounds) > 0 {
+		if bounds := candidateMappingStringBounds(values); len(bounds) > 0 {
 			target["additionalProperties"] = bounds
 		}
 	}
@@ -123,6 +119,36 @@ func copyCandidateConstraints(target, source map[string]any) {
 	items, _ := target["items"].(map[string]any)
 	sourceItems, _ := source["items"].(map[string]any)
 	copyCandidateConstraints(items, sourceItems)
+}
+
+// candidateMappingStringBounds restores only the paths to bounded strings in
+// a map value omitted by the portable schema. Leave other constraints to
+// canonical validation; retain the array type for candidate pointer traversal.
+func candidateMappingStringBounds(source map[string]any) map[string]any {
+	switch source["type"] {
+	case "string":
+		bounds := map[string]any{}
+		copyCandidateStringBounds(bounds, source)
+		return bounds
+	case "object":
+		properties, _ := source["properties"].(map[string]any)
+		children := map[string]any{}
+		for name, raw := range properties {
+			child, _ := raw.(map[string]any)
+			if shape := candidateMappingStringBounds(child); len(shape) > 0 {
+				children[name] = shape
+			}
+		}
+		if len(children) > 0 {
+			return map[string]any{"properties": children}
+		}
+	case "array":
+		items, _ := source["items"].(map[string]any)
+		if shape := candidateMappingStringBounds(items); len(shape) > 0 {
+			return map[string]any{"type": "array", "items": shape}
+		}
+	}
+	return nil
 }
 
 // copyCandidateStringBounds copies both bounds so a trim that empties a
