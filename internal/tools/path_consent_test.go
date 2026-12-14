@@ -87,6 +87,49 @@ func TestIsPathAllowedCurrentWorkingDir(t *testing.T) {
 	}
 }
 
+func TestIsPathAllowedRejectsSymlinkEscapeAndNestedNonExistentPaths(t *testing.T) {
+	tmpDir := t.TempDir()
+	allowedDir := filepath.Join(tmpDir, "project")
+	externalDir := filepath.Join(tmpDir, "external")
+	for _, dir := range []string{allowedDir, externalDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("MkdirAll(%q) failed: %v", dir, err)
+		}
+	}
+	secretFile := filepath.Join(externalDir, "secret.txt")
+	if err := os.WriteFile(secretFile, []byte("secret"), 0o644); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+	linkPath := filepath.Join(allowedDir, "external-link")
+	if err := os.Symlink(externalDir, linkPath); err != nil {
+		t.Fatalf("Symlink failed: %v", err)
+	}
+
+	t.Chdir(allowedDir)
+	allowedPaths := []string{allowedDir}
+
+	tests := []struct {
+		name string
+		path string
+		want bool
+	}{
+		{"symlink leaf itself", linkPath, false},
+		{"existing file via symlink", filepath.Join(linkPath, "secret.txt"), false},
+		{"nonexistent file via symlink", filepath.Join(linkPath, "nonexistent.txt"), false},
+		{"nested nonexistent file via symlink", filepath.Join(linkPath, "missing-subdir", "new.txt"), false},
+		{"external target directly", secretFile, false},
+		{"nested nonexistent file inside allowed dir", filepath.Join(allowedDir, "new-subdir", "file.txt"), true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := IsPathAllowed(tt.path, allowedPaths); got != tt.want {
+				t.Errorf("IsPathAllowed(%q, %v) = %v, want %v", tt.path, allowedPaths, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestPathConsentRemembered(t *testing.T) {
 	pc := NewPathConsent()
 

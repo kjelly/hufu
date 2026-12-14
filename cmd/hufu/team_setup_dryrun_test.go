@@ -457,17 +457,30 @@ spec:
 	if err := os.Symlink(externalDir, linkPath); err != nil {
 		t.Fatal(err)
 	}
+	homeSearch := filepath.Join(root, "home", ".agent-teams")
+	if err := os.MkdirAll(homeSearch, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	homeLink := filepath.Join(homeSearch, "home-unselected-alias")
+	if err := os.Symlink(externalDir, homeLink); err != nil {
+		t.Fatal(err)
+	}
 
-	registry := team.NewTeamRegistry([]string{projectSearch})
+	registry := team.NewTeamRegistry([]string{projectSearch, homeSearch})
 	if err := registry.Discover(); err != nil {
 		t.Fatalf("Discover() error = %v", err)
 	}
-	resolved, err := registry.Resolve("unselected-alias")
-	if err != nil {
-		t.Fatalf("Resolve(unselected-alias) error = %v", err)
-	}
-	if resolved != linkPath {
-		t.Fatalf("Resolve(unselected-alias) = %q, want %q", resolved, linkPath)
+	for teamName, wantLink := range map[string]string{
+		"unselected-alias":      linkPath,
+		"home-unselected-alias": homeLink,
+	} {
+		resolved, err := registry.Resolve(teamName)
+		if err != nil {
+			t.Fatalf("Resolve(%q) error = %v", teamName, err)
+		}
+		if resolved != wantLink {
+			t.Fatalf("Resolve(%q) = %q, want %q", teamName, resolved, wantLink)
+		}
 	}
 
 	selectedSession, err := team.LoadTeam(selectedDir, nil, nil, team.DefaultProviderRegistry)
@@ -477,9 +490,16 @@ spec:
 	allowedPaths := buildAllowedPaths(selectedSession, registry, &config.Config{})
 
 	for _, denied := range []string{
+		externalDir,
 		filepath.Join(externalDir, "secret.txt"),
-		filepath.Join(linkPath, "secret.txt"),
 		filepath.Join(externalDir, "skills", "draft-external", "SKILL.md"),
+		linkPath,
+		filepath.Join(linkPath, "secret.txt"),
+		filepath.Join(linkPath, "nonexistent.txt"),
+		filepath.Join(linkPath, "missing-subdir", "new.txt"),
+		homeLink,
+		filepath.Join(homeLink, "secret.txt"),
+		filepath.Join(homeLink, "missing-subdir", "new.txt"),
 	} {
 		if tools.IsPathAllowed(denied, allowedPaths) {
 			t.Errorf("IsPathAllowed(%q) = true for unselected external symlinked team, want false", denied)
