@@ -330,7 +330,7 @@ func TestPublicationActionsHonorTheRunInput(t *testing.T) {
 				source.Result.Outputs.ReviewCompletion = &reviewCompletion{Passed: tc.passed, Report: "Finding review report."}
 				sources = append(sources, source)
 			}
-			read := func(context.Context) ([]publicationSource, error) { return sources, nil }
+			read := func(context.Context) (publicationSources, error) { return publicationSources{Tasks: sources}, nil }
 			run := func(_ context.Context, _ string, args []string, _ io.Reader) ([]byte, error) {
 				t.Fatalf("disabled publication ran gh %v", args)
 				return nil, nil
@@ -352,7 +352,7 @@ func TestPublicationActionsHonorTheRunInput(t *testing.T) {
 		t.Parallel()
 		sources := reviewSources(t, pr, nil, 1)
 		sources[1].Result.Payload.Value = replaceReportField(t, sources[1].Result.Payload.Value, func(r *reviewReport) { r.Status = "incomplete" })
-		read := func(context.Context) ([]publicationSource, error) { return sources, nil }
+		read := func(context.Context) (publicationSources, error) { return publicationSources{Tasks: sources}, nil }
 		run := func(_ context.Context, _ string, args []string, _ io.Reader) ([]byte, error) {
 			t.Fatalf("undelivered review ran gh %v", args)
 			return nil, nil
@@ -366,7 +366,7 @@ func TestPublicationActionsHonorTheRunInput(t *testing.T) {
 		t.Parallel()
 		sources := reviewSources(t, pr, nil, 1)
 		sources = sources[:len(sources)-1]
-		read := func(context.Context) ([]publicationSource, error) { return sources, nil }
+		read := func(context.Context) (publicationSources, error) { return publicationSources{Tasks: sources}, nil }
 		run := func(_ context.Context, _ string, args []string, _ io.Reader) ([]byte, error) {
 			t.Fatalf("unverified finding review ran gh %v", args)
 			return nil, nil

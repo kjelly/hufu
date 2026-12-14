@@ -12,6 +12,30 @@ import (
 	"github.com/kjelly/hufu/internal/utils"
 )
 
+func selectFinalResultsForOperation(all []inspectpkg.HistoricalResult, request resultquery.Request, operation, locator string) ([]inspectpkg.HistoricalResult, error) {
+	if operation == "final" && locator == "" && request.RunID != "" {
+		if completed := completedFinalForOrigin(all, request); len(completed) != 0 {
+			return completed, nil
+		}
+	}
+	return selectFinalResults(all, request, locator)
+}
+
+// completedFinalForOrigin finds the first completed response for a frozen
+// input run. Later unrelated runs (or repeated resumes) cannot replace it.
+func completedFinalForOrigin(all []inspectpkg.HistoricalResult, request resultquery.Request) []inspectpkg.HistoricalResult {
+	origin := request.RunID
+	request.RunID = ""
+	request.IncludeRunResponses = true
+	rows := resultquery.Retrieve(all, resultquery.Plan{StatusBasis: "at_terminal", Order: "oldest"}, request)
+	for _, row := range rows {
+		if row.Kind == "run_response" && row.OriginRunID == origin && row.Status == "completed" && strings.TrimSpace(row.Output) != "" {
+			return []inspectpkg.HistoricalResult{row}
+		}
+	}
+	return nil
+}
+
 // selectFinalResults follows canonical run identity, never a task description,
 // agent name, domain-specific payload reference, or the most recent worker.
 func selectFinalResults(all []inspectpkg.HistoricalResult, request resultquery.Request, locator string) ([]inspectpkg.HistoricalResult, error) {

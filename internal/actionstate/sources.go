@@ -18,9 +18,13 @@ import (
 // sourceCheckpoint is runtime-owned storage data. Adapters consume the versioned
 // projection below instead of parsing receipts, recovery grants or store paths.
 type sourceCheckpoint struct {
-	RuntimeWorkspace string             `json:"runtime_workspace"`
-	InputID          string             `json:"active_run_input_snapshot_id"`
-	Tasks            []checkpointSource `json:"tasks"`
+	RuntimeWorkspace string `json:"runtime_workspace"`
+	InputID          string `json:"active_run_input_snapshot_id"`
+	InputSnapshots   []struct {
+		ID    string `json:"id"`
+		RunID string `json:"run_id"`
+	} `json:"run_input_snapshots"`
+	Tasks []checkpointSource `json:"tasks"`
 }
 
 type checkpointSource struct {
@@ -118,9 +122,16 @@ func projectSources(checkpoint []byte, runID string, origins map[string]string, 
 	view := struct {
 		Version               int                `json:"version"`
 		InputID               string             `json:"input_id"`
+		InputRunID            string             `json:"input_run_id,omitempty"`
 		Tasks                 []sourceProjection `json:"tasks"`
 		ArtifactDataDirectory string             `json:"artifact_data_directory,omitempty"`
 	}{Version: 1, InputID: current.InputID, Tasks: []sourceProjection{}}
+	for _, snapshot := range current.InputSnapshots {
+		if current.InputID != "" && snapshot.ID == current.InputID {
+			view.InputRunID = snapshot.RunID
+			break
+		}
+	}
 	if root != "" {
 		view.ArtifactDataDirectory = filepath.Join(runtimestore.ArtifactRoot(root), "data")
 	}

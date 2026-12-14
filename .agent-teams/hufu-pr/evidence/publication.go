@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -76,19 +77,22 @@ type publicationSource struct {
 	} `json:"typed_result"`
 }
 
-func readPublicationSources(ctx context.Context) ([]publicationSource, error) {
+type publicationSources struct {
+	Version    int                 `json:"version"`
+	InputRunID string              `json:"input_run_id"`
+	Tasks      []publicationSource `json:"tasks"`
+}
+
+func readPublicationSources(ctx context.Context) (publicationSources, error) {
 	raw, err := actionstate.ActionSources(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("read verified PR review sources: %w", err)
+		return publicationSources{}, fmt.Errorf("read verified PR review sources: %w", err)
 	}
-	var view struct {
-		Version int                 `json:"version"`
-		Tasks   []publicationSource `json:"tasks"`
-	}
+	var view publicationSources
 	if err := json.Unmarshal(raw, &view); err != nil || view.Version != 1 {
-		return nil, fmt.Errorf("invalid PR review source view")
+		return publicationSources{}, fmt.Errorf("invalid PR review source view")
 	}
-	return view.Tasks, nil
+	return view, nil
 }
 
 func verifiedPublicationSource(sources []publicationSource, contract string) (publicationSource, error) {
@@ -178,7 +182,7 @@ func verifiedReviewReports(pr target, sources []publicationSource) (prScope, []r
 	return scope, passes, reports, nil
 }
 
-type publicationSourceReader func(context.Context) ([]publicationSource, error)
+type publicationSourceReader func(context.Context) (publicationSources, error)
 
 func verifiedFindingReview(sources []publicationSource) (string, error) {
 	source, err := verifiedPublicationSource(sources, "finish-finding-review")
@@ -195,10 +199,11 @@ func verifiedFindingReview(sources []publicationSource) (string, error) {
 // publishReviewAction requires the verified local report before handling
 // publication. A disabled publication runs no gh commands.
 func publishReviewAction(ctx context.Context, pr target, enabled bool, workspace string, read publicationSourceReader, run githubInputCommand) (result, error) {
-	sources, err := read(ctx)
+	view, err := read(ctx)
 	if err != nil {
 		return result{}, err
 	}
+	sources := view.Tasks
 	body, err := verifiedFindingReview(sources)
 	if err != nil {
 		return result{}, err
@@ -214,7 +219,10 @@ func publishReviewAction(ctx context.Context, pr target, enabled bool, workspace
 		if err != nil {
 			return result{}, err
 		}
-		body = fitPublication(scope.Requested.Number, body+missingPatchesSection(scope))
+		body, err = fitPublication(scope.Requested.Number, body+missingPatchesSection(scope), view.InputRunID)
+		if err != nil {
+			return result{}, err
+		}
 		published, err = publishReview(ctx, scope, body, workspace, run)
 		if err != nil {
 			return result{}, err
@@ -224,10 +232,11 @@ func publishReviewAction(ctx context.Context, pr target, enabled bool, workspace
 }
 
 func verifyPublicationAction(ctx context.Context, pr target, enabled bool, workspace string, read publicationSourceReader, run githubCommand) (result, error) {
-	sources, err := read(ctx)
+	view, err := read(ctx)
 	if err != nil {
 		return result{}, err
 	}
+	sources := view.Tasks
 	source, err := verifiedPublicationSource(sources, "publish-pr-review")
 	if err != nil {
 		return result{}, err
@@ -261,9 +270,8 @@ func verifiedPublication(pr target, sources []publicationSource, enabled bool) (
 // maxPublicationRunes is GitHub's limit for a comment or issue body.
 const maxPublicationRunes = 65536
 
-// fullReportCommand reads the saved final report, which keeps the whole
-// finding review when the publication is truncated.
-const fullReportCommand = "hufu results final --team hufu-pr --all-branches"
+// Only interpolate a shell-safe runtime identity into the public command.
+var publicationRunID = regexp.MustCompile(`^run-[A-Za-z0-9.-]+$`)
 
 func publicationMarker(number int) string {
 	return fmt.Sprintf("<!-- hufu-pr-review:%d -->", number)
@@ -274,12 +282,16 @@ func publicationMarker(number int) string {
 // that fits with a truncation notice. It cuts only before a line that starts
 // a list item or a heading, so no finding is split, and the actionable
 // findings near the start of the report are the last to be dropped.
-func fitPublication(number int, report string) string {
+func fitPublication(number int, report, inputRunID string) (string, error) {
 	room := maxPublicationRunes - utf8.RuneCountInString(publicationMarker(number)+"\n\n")
 	total := utf8.RuneCountInString(report)
 	if total <= room {
-		return report
+		return report, nil
 	}
+	if !publicationRunID.MatchString(inputRunID) {
+		return "", fmt.Errorf("cannot link a truncated publication without its original review run ID")
+	}
+	fullReportCommand := "hufu results final --team hufu-pr --all-branches --run " + inputRunID
 	var cuts []int
 	for offset := 0; offset < len(report); {
 		if line := report[offset:]; offset > 0 && (strings.HasPrefix(line, "- ") || strings.HasPrefix(line, "## ")) {
@@ -298,11 +310,11 @@ func fitPublication(number int, report string) string {
 		notice := fmt.Sprintf("\n\n## Report truncated\n\nThis publication shows %d of %d characters of the review report and omits %d findings. "+
 			"Read the full report with `%s`.\n", keptRunes, total, omitted, fullReportCommand)
 		if keptRunes+utf8.RuneCountInString(notice) <= room {
-			return kept + notice
+			return kept + notice, nil
 		}
 	}
 	// No cut fits; publishReview rejects the report as before.
-	return report
+	return report, nil
 }
 
 // missingPatchesSection lists the files whose patches the review could not

@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/cobra"
 
 	inspectpkg "github.com/kjelly/hufu/internal/inspect"
+	"github.com/kjelly/hufu/internal/team"
 )
 
 func TestResultsDefaultReprintsCompleteLatestFinalResponse(t *testing.T) {
@@ -51,6 +52,58 @@ func TestResultsDefaultDoesNotPreviewMergeOrReplaceFinalBody(t *testing.T) {
 	value, _, err := executeResultsTest(t, deps, "--team", "review", "--workspace", workspace, "--output", "json")
 	if err != nil || len(value.Results) != 1 || value.Results[0].Output != body || value.Results[0].Kind != "run_response" {
 		t.Fatalf("default JSON changed final body: %v", err)
+	}
+}
+
+func TestResultsFinalByRunRetainsOriginalReview(t *testing.T) {
+	const origin = "run-original"
+	const teamName = "hufu-pr"
+	body := "PR #62 · Head `" + strings.Repeat("b", 40) + "`\n" + strings.Repeat("- **original finding**\n", 4000) + "- omitted-patch.go"
+	newer := "PR #63 · Head `" + strings.Repeat("c", 40) + "`"
+	for _, name := range []string{"completed", "resumed"} {
+		t.Run(name, func(t *testing.T) {
+			workspace := t.TempDir()
+			store, err := team.NewEventStore(workspace, origin, "session-review")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = store.Close() })
+			appendEvent := func(runID string, kind team.EventType, payload any) {
+				t.Helper()
+				if err := store.Append(team.RunEvent{RunID: runID, Type: string(kind), Actor: "coordinator", Payload: resultsTestJSON(t, payload)}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			start := func(runID string) { appendEvent(runID, team.EventRunStarted, map[string]string{"team": teamName}) }
+			start(origin)
+			completed := team.RunFinishedEventPayload{Outcome: team.RunOutcomeCompleted, Response: body}
+			if name == "resumed" {
+				snapshot, err := team.ResolveRunInputSnapshot(nil, nil, origin, "inv-original", teamName)
+				if err != nil {
+					t.Fatal(err)
+				}
+				appendEvent(origin, team.EventRunInputsResolved, snapshot)
+				appendEvent(origin, team.EventRunFinished, team.RunFinishedEventPayload{Outcome: team.RunOutcomeFailed, Response: "publication unconfirmed"})
+				start("run-resume")
+				completed.RunInputs, completed.RunInputOriginRunID = snapshot, origin
+				appendEvent("run-resume", team.EventRunFinished, completed)
+			} else {
+				appendEvent(origin, team.EventRunFinished, completed)
+			}
+			start("run-new")
+			appendEvent("run-new", team.EventRunFinished, team.RunFinishedEventPayload{Outcome: team.RunOutcomeCompleted, Response: newer})
+			if err := store.Close(); err != nil {
+				t.Fatal(err)
+			}
+			deps := resultsTestDeps(t)
+			args := []string{"final", "--team", teamName, "--all-branches", "--workspace", workspace}
+			if _, output, err := executeResultsTest(t, deps, args...); err != nil || output != newer+"\n" {
+				t.Fatalf("unscoped notice did not select the newer review (length %d): %v", len(output), err)
+			}
+			if _, output, err := executeResultsTest(t, deps, append(args, "--run", origin)...); err != nil || output != body+"\n" {
+				t.Fatalf("pinned notice did not recover the original report (length %d): %v", len(output), err)
+			}
+		})
 	}
 }
 
