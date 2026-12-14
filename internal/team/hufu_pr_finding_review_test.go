@@ -346,11 +346,17 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 		}
 		for _, id := range append(slices.Clone(prerequisites), completionID) {
 			index := slices.IndexFunc(saved.Session.Tasks, func(task *TodoItem) bool { return task.ID == id })
-			original := c.todoItemByID(id)
-			if index < 0 || !reflect.DeepEqual(saved.Session.Tasks[index].ExecutionReceipt, original.ExecutionReceipt) ||
-				!reflect.DeepEqual(saved.Session.Tasks[index].EvidenceInventoryBinding, original.EvidenceInventoryBinding) ||
-				!slices.Equal(saved.Session.Tasks[index].EvidenceFrom, original.EvidenceFrom) {
-				t.Fatalf("persisted task %s lost its original receipt or evidence binding", id)
+			if index < 0 {
+				t.Fatalf("task %s is missing from the persisted workflow", id)
+			}
+			savedItem, original := saved.Session.Tasks[index], c.todoItemByID(id)
+			if !sameCanonicalEvidence(savedItem.ExecutionReceipt, original.ExecutionReceipt) ||
+				!sameCanonicalEvidence(savedItem.ExecutionReceipts, original.ExecutionReceipts) {
+				t.Fatalf("task %s lost its original canonical receipts", id)
+			}
+			if !reflect.DeepEqual(savedItem.EvidenceInventoryBinding, original.EvidenceInventoryBinding) ||
+				!slices.Equal(savedItem.EvidenceFrom, original.EvidenceFrom) {
+				t.Fatalf("task %s lost its persisted evidence binding", id)
 			}
 		}
 		if err := c.validateInventoryOccurrences(ctx, saved.Session.Tasks); err != nil {
