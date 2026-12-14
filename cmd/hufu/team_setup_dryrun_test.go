@@ -11,7 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kjelly/hufu/internal/config"
 	"github.com/kjelly/hufu/internal/team"
+	"github.com/kjelly/hufu/internal/tools"
 )
 
 // resolverPreviewTeamYAML declares a typed input whose value comes from a
@@ -403,5 +405,114 @@ spec:
 	}
 	if len(result.Agents) == 0 {
 		t.Fatalf("DryRun() returned no agents: %+v", result)
+	}
+}
+
+func TestUnselectedSymlinkedTeamExcludedFromAllowedPathsAndDraftMigration(t *testing.T) {
+	root := setupDryRunProject(t, "", "")
+
+	projectSearch := filepath.Join(root, "project", ".agent-teams")
+	selectedDir := filepath.Join(projectSearch, "selected-team")
+	selectedDraftDir := filepath.Join(selectedDir, "skills", "draft-selected")
+	if err := os.MkdirAll(selectedDraftDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	externalDir := filepath.Join(root, "external-repo", "other-team")
+	externalDraftDir := filepath.Join(externalDir, "skills", "draft-external")
+	if err := os.MkdirAll(externalDraftDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	const selectedTeamYAML = `apiVersion: hufu.io/v1alpha1
+kind: AgentTeam
+metadata:
+  name: selected-team
+spec:
+  description: Selected local team
+`
+	const externalTeamYAML = `apiVersion: hufu.io/v1alpha1
+kind: AgentTeam
+metadata:
+  name: other-team
+spec:
+  description: External symlinked team
+`
+	files := map[string]string{
+		filepath.Join(selectedDir, "team.yaml"):  selectedTeamYAML,
+		filepath.Join(selectedDir, "analyst.md"): "---\nname: analyst\nrole: worker\n---\nWork.\n",
+		filepath.Join(selectedDraftDir, "SKILL.md"): "---\nname: draft-selected\ndescription: selected draft\n---\nBody.\n",
+		filepath.Join(externalDir, "team.yaml"):  externalTeamYAML,
+		filepath.Join(externalDir, "worker.md"):  "---\nname: worker\nrole: worker\n---\nExternal work.\n",
+		filepath.Join(externalDir, "secret.txt"): "outside-consent\n",
+		filepath.Join(externalDraftDir, "SKILL.md"): "---\nname: draft-external\ndescription: external draft\n---\nBody.\n",
+	}
+	for path, content := range files {
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	linkPath := filepath.Join(projectSearch, "unselected-alias")
+	if err := os.Symlink(externalDir, linkPath); err != nil {
+		t.Fatal(err)
+	}
+
+	registry := team.NewTeamRegistry([]string{projectSearch})
+	if err := registry.Discover(); err != nil {
+		t.Fatalf("Discover() error = %v", err)
+	}
+	resolved, err := registry.Resolve("unselected-alias")
+	if err != nil {
+		t.Fatalf("Resolve(unselected-alias) error = %v", err)
+	}
+	if resolved != linkPath {
+		t.Fatalf("Resolve(unselected-alias) = %q, want %q", resolved, linkPath)
+	}
+
+	selectedSession, err := team.LoadTeam(selectedDir, nil, nil, team.DefaultProviderRegistry)
+	if err != nil {
+		t.Fatalf("LoadTeam(selectedDir) error = %v", err)
+	}
+	allowedPaths := buildAllowedPaths(selectedSession, registry, &config.Config{})
+
+	for _, denied := range []string{
+		filepath.Join(externalDir, "secret.txt"),
+		filepath.Join(linkPath, "secret.txt"),
+		filepath.Join(externalDir, "skills", "draft-external", "SKILL.md"),
+	} {
+		if tools.IsPathAllowed(denied, allowedPaths) {
+			t.Errorf("IsPathAllowed(%q) = true for unselected external symlinked team, want false", denied)
+		}
+	}
+	if !tools.IsPathAllowed(filepath.Join(selectedDir, "team.yaml"), allowedPaths) {
+		t.Errorf("IsPathAllowed(selected team.yaml) = false, want true")
+	}
+
+	migrateLegacyDrafts(teamSkillDirs(selectedSession))
+	if _, err := os.Stat(externalDraftDir); err != nil {
+		t.Errorf("unselected external draft %q was unexpectedly moved or removed: %v", externalDraftDir, err)
+	}
+	migratedExternal := filepath.Join(externalDir, "skills", "drafts", "draft-external")
+	if _, err := os.Stat(migratedExternal); !os.IsNotExist(err) {
+		t.Errorf("unselected external draft migrated to %q (err=%v), want untouched", migratedExternal, err)
+	}
+	migratedSelected := filepath.Join(selectedDir, "skills", "drafts", "draft-selected")
+	if _, err := os.Stat(migratedSelected); err != nil {
+		t.Errorf("selected team draft was not migrated to %q: %v", migratedSelected, err)
+	}
+
+	selectedExternalSession, err := team.LoadTeam(linkPath, nil, nil, team.DefaultProviderRegistry)
+	if err != nil {
+		t.Fatalf("LoadTeam(linkPath) error = %v", err)
+	}
+	externalAllowed := buildAllowedPaths(selectedExternalSession, registry, &config.Config{})
+	for _, allowed := range []string{
+		filepath.Join(externalDir, "team.yaml"),
+		filepath.Join(linkPath, "team.yaml"),
+	} {
+		if !tools.IsPathAllowed(allowed, externalAllowed) {
+			t.Errorf("IsPathAllowed(%q) = false when symlinked team is selected, want true", allowed)
+		}
 	}
 }

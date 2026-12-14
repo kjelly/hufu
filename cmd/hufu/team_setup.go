@@ -291,7 +291,7 @@ func loadTeamCommon(ctx context.Context, teamName string, session *team.TeamSess
 	if err := preflightHistoricalExecutionTargets(session, cfg, startsFresh); err != nil {
 		return nil, err
 	}
-	migrateLegacyDrafts(teamSkillDirs(session, registry))
+	migrateLegacyDrafts(teamSkillDirs(session))
 
 	var mcpManager *mcp.MCPToolManager
 	if buildMCP {
@@ -580,16 +580,9 @@ func buildAllowedPaths(session *team.TeamSession, registry *team.TeamRegistry, c
 				paths = append(paths, searchPath)
 			}
 		}
-
-		for _, teamDir := range registry.TeamDirs() {
-			if !seen[teamDir] {
-				seen[teamDir] = true
-				paths = append(paths, teamDir)
-			}
-		}
 	}
 
-	for _, dir := range teamSkillDirs(session, registry) {
+	for _, dir := range teamSkillDirs(session) {
 		abs, err := filepath.Abs(dir)
 		if err == nil && !seen[abs] {
 			seen[abs] = true
@@ -621,16 +614,16 @@ func buildAllowedPaths(session *team.TeamSession, registry *team.TeamRegistry, c
 	return paths
 }
 
-func teamSkillDirs(session *team.TeamSession, registry *team.TeamRegistry) []string {
-	skillDirs := []string{
-		filepath.Join(session.Dir, "skills"),
-		filepath.Join(sessionSubjectRoot(session), ".agents", "skills"),
-		filepath.Join(os.Getenv("HOME"), ".agents", "skills"),
+func teamSkillDirs(session *team.TeamSession) []string {
+	var skillDirs []string
+	if session != nil && session.Dir != "" {
+		skillDirs = append(skillDirs, filepath.Join(session.Dir, "skills"))
 	}
-	if registry != nil {
-		for _, teamDir := range registry.TeamDirs() {
-			skillDirs = append(skillDirs, filepath.Join(teamDir, "skills"))
-		}
+	if subjectRoot := sessionSubjectRoot(session); subjectRoot != "" {
+		skillDirs = append(skillDirs, filepath.Join(subjectRoot, ".agents", "skills"))
+	}
+	if home := os.Getenv("HOME"); home != "" {
+		skillDirs = append(skillDirs, filepath.Join(home, ".agents", "skills"))
 	}
 	return skillDirs
 }
