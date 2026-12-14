@@ -269,20 +269,7 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 				payload, _ := json.Marshal(map[string]any{"tasks": []map[string]any{task}})
 				return string(payload)
 			}
-			// The coordinator selects the finish sources, then finishes without
-			// any evidence_from: the runtime derives the binding.
-			selectCall := int64(5)
-			if hasFindings() {
-				selectCall = int64(6)
-			}
-			if call == selectCall {
-				writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("select-finish-sources", "Select finish sources"), call)
-				return
-			}
 			stage := call
-			if call > selectCall {
-				stage--
-			}
 			switch stage {
 			case 1:
 				writePRCoordinatorTool(t, w, request.Model, "finish", `{"response":"premature success"}`, call)

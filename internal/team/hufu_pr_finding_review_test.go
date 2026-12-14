@@ -291,14 +291,42 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 	}
 	collectorIDs := taskIDs("collect-finding-context")
 	if wantCount > 0 {
+		if output, err := dispatch(ctx, "finish-finding-review"); err == nil || !strings.Contains(err.Error(), "missing") {
+			t.Fatalf("finish without required verification batches: %v (%s)", err, output)
+		}
+		if len(taskIDs("finish-finding-review")) != 0 {
+			t.Fatal("finish started before the required batches were available")
+		}
 		if output, err := dispatch(ctx, "verify-findings"); err != nil {
 			t.Fatalf("verify-findings: %v (%s)", err, output)
 		}
+		if wantCount == 7 {
+			ids := taskIDs("verify-findings")
+			first, second := c.todoItemByID(ids[0]), c.todoItemByID(ids[1])
+			checkWorkset := func(sources ...*TodoItem) error {
+				return c.validateContractWorksetSources(ctx, c.inventoryContract("verify-findings"), sources)
+			}
+			foreign := *second
+			binding := *second.WorksetBinding
+			binding.WorksetID = "foreign"
+			foreign.WorksetBinding = &binding
+			for name, sources := range map[string][]*TodoItem{
+				"missing":   {first},
+				"duplicate": {first, first},
+				"foreign":   {first, &foreign},
+			} {
+				if err := checkWorkset(sources...); err == nil {
+					t.Errorf("%s batch passed workset validation", name)
+				}
+			}
+			stale := *first
+			stale.RunInputSnapshotHash = "stale"
+			if _, err := c.contractSourceFingerprint(ctx, &stale, nil); err == nil {
+				t.Error("stale batch receipt passed source validation")
+			}
+		}
 	}
 	prerequisites := append(slices.Clone(collectorIDs), taskIDs("verify-findings")...)
-	if output, err := dispatch(ctx, "select-finish-sources"); err != nil {
-		t.Fatalf("select-finish-sources: %v (%s)", err, output)
-	}
 	// A model-supplied source list, even the correct one, cannot override the
 	// runtime binding.
 	if _, err := dispatch(ctx, "finish-finding-review", prerequisites...); err == nil || !strings.Contains(err.Error(), "owns evidence_from") {
@@ -312,6 +340,28 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 		t.Fatalf("completion does not depend on accepted verification: %v", actual)
 	}
 	if wantCount == 7 {
+		saved, err := ReadResumeSource(c.session.Workspace, "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range append(slices.Clone(prerequisites), completionID) {
+			index := slices.IndexFunc(saved.Session.Tasks, func(task *TodoItem) bool { return task.ID == id })
+			original := c.todoItemByID(id)
+			if index < 0 || !reflect.DeepEqual(saved.Session.Tasks[index].ExecutionReceipt, original.ExecutionReceipt) ||
+				!reflect.DeepEqual(saved.Session.Tasks[index].EvidenceInventoryBinding, original.EvidenceInventoryBinding) ||
+				!slices.Equal(saved.Session.Tasks[index].EvidenceFrom, original.EvidenceFrom) {
+				t.Fatalf("persisted task %s lost its original receipt or evidence binding", id)
+			}
+		}
+		if err := c.validateInventoryOccurrences(ctx, saved.Session.Tasks); err != nil {
+			t.Fatalf("reopened multi-batch binding failed validation: %v", err)
+		}
+		savedFinish := slices.IndexFunc(saved.Session.Tasks, func(task *TodoItem) bool { return task.ID == completionID })
+		drifted := cloneTodoItem(saved.Session.Tasks[savedFinish])
+		drifted.EvidenceFrom = drifted.EvidenceFrom[:len(drifted.EvidenceFrom)-1]
+		if err := c.validateInventoryOccurrence(ctx, drifted, newInventoryReplayValidation()); err == nil {
+			t.Fatal("replay accepted a truncated source binding")
+		}
 		assertHufuPRReportRecovery(t, c, server.URL, modelsInPolicy, completionID)
 	}
 	if action == "review" && dual && wantCount == 0 {

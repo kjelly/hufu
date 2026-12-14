@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
@@ -231,9 +230,9 @@ func TestFindingReviewAt60CandidateLimit(t *testing.T) {
 	requested := target{Action: operationReview, Repository: repo, Number: prNumber}
 	scope := prScope{
 		Requested: requested, Satisfied: true,
-		URL: fmt.Sprintf("https://github.com/%s/pull/%d", repo, prNumber),
+		URL:     fmt.Sprintf("https://github.com/%s/pull/%d", repo, prNumber),
 		HeadSHA: head, BaseSHA: base, EvidenceParts: 1,
-		ReviewModels: []string{"ollama/primary", "ollama/secondary"},
+		ReviewModels:     []string{"ollama/primary", "ollama/secondary"},
 		ResponseLanguage: "en",
 	}
 	changes := []changedFile{{Path: "source.go", Status: "modified", Additions: 1, Patch: "@@ -1 +1,2 @@\n+subprocess()\n preserve()"}}
@@ -345,10 +344,10 @@ func TestFindingReviewAt60CandidateLimit(t *testing.T) {
 			}
 			decisions = append(decisions, findingDecision{
 				ID: id, Disposition: "actionable",
-				Title:   "Subprocess lacks a timeout " + num,
-				Trigger: "The child process never exits",
-				Impact:  "The review worker waits indefinitely",
-				Reason:  "The subprocess invocation has no timeout",
+				Title:    "Subprocess lacks a timeout " + num,
+				Trigger:  "The child process never exits",
+				Impact:   "The review worker waits indefinitely",
+				Reason:   "The subprocess invocation has no timeout",
 				Evidence: []string{planned.ArtifactID},
 			})
 		}
@@ -393,7 +392,6 @@ func TestFindingReviewAt60CandidateLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertFinishSourceSelection(t, view, gotScope, discovery, finishEvidence)
 	completion := res.Outputs["review_completion"].(map[string]any)
 	report := completion["report"].(string)
 	if completion["passed"] != true || strings.Count(report, "Verification evidence") != 30 || strings.Count(report, "`sha256-") != 60 {
@@ -434,7 +432,7 @@ func TestFindingReviewCapsMultiPartCandidatesAboveBatchLimit(t *testing.T) {
 	requested := target{Action: operationReview, Repository: repo, Number: prNumber}
 	scope := prScope{
 		Requested: requested, Satisfied: true,
-		URL: fmt.Sprintf("https://github.com/%s/pull/%d", repo, prNumber),
+		URL:     fmt.Sprintf("https://github.com/%s/pull/%d", repo, prNumber),
 		HeadSHA: head, BaseSHA: base, EvidenceParts: 5,
 		ReviewModels:     []string{"ollama/primary", "ollama/secondary"},
 		ResponseLanguage: "en",
@@ -586,10 +584,10 @@ func TestFindingReviewCapsMultiPartCandidatesAboveBatchLimit(t *testing.T) {
 			for id, planned := range batch {
 				decisions = append(decisions, findingDecision{
 					ID: id, Disposition: "actionable",
-					Title:   "Verified defect " + id,
-					Trigger: "Multi-part review reaches candidate budget",
-					Impact:  "Verification completes within max-evidence-sources",
-					Reason:  "Verified against frozen source",
+					Title:    "Verified defect " + id,
+					Trigger:  "Multi-part review reaches candidate budget",
+					Impact:   "Verification completes within max-evidence-sources",
+					Reason:   "Verified against frozen source",
 					Evidence: []string{planned.ArtifactID},
 				})
 			}
@@ -705,100 +703,4 @@ func TestFindingReviewCapsMultiPartCandidatesAboveBatchLimit(t *testing.T) {
 			t.Fatalf("worst-case native outputs are %d bytes (limit %d): %v", len(data), 256<<10, err)
 		}
 	})
-}
-
-// assertFinishSourceSelection checks that the runtime-bound finish sources are
-// exactly the context collection plus every verification batch, with the hash
-// each source is pinned by, and that an incomplete or repeated batch is refused.
-func assertFinishSourceSelection(t *testing.T, view reviewSourceView, scope prScope, discovery discoveryResults, want []string) {
-	t.Helper()
-	sourceView := func(tasks []reviewSource) (reviewSourceView, []byte) {
-		next := view
-		next.Tasks = tasks
-		raw, err := json.Marshal(next)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var generic map[string]any
-		if err := json.Unmarshal(raw, &generic); err != nil {
-			t.Fatal(err)
-		}
-		for _, task := range generic["tasks"].([]any) {
-			entry := task.(map[string]any)
-			id, _ := entry["ID"].(string)
-			result, ok := entry["typed_result"].(map[string]any)
-			if !ok {
-				continue
-			}
-			if result["structured_payload"] != nil {
-				result["structured_payload"].(map[string]any)["sha256"] = "payload-" + id
-			} else {
-				result["runtime_outputs_hash"] = "sha256:outputs-" + id
-			}
-		}
-		raw, err = json.Marshal(generic)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return next, raw
-	}
-	var tasks []reviewSource
-	for _, task := range view.Tasks {
-		if task.ContractID != "finish-finding-review" {
-			tasks = append(tasks, task)
-		}
-	}
-	selected, raw := sourceView(tasks)
-	got, err := selectFinishReviewSources(selected, raw, scope, discovery)
-	if err != nil {
-		t.Fatal(err)
-	}
-	output := got.Outputs["finish_sources"].(map[string]any)
-	ids := output["source_task_ids"].([]string)
-	if output["passed"] != true || !sameReviewSources(ids, want) || ids[0] != "4" {
-		t.Fatalf("selected sources = %v, want collector first and %v", ids, want)
-	}
-	for _, source := range output["sources"].([]finishSource) {
-		wantHash := "payload-" + source.TaskID
-		if source.TaskID == "4" {
-			wantHash = "sha256:outputs-4"
-		}
-		if source.Hash != wantHash {
-			t.Fatalf("source %s hash = %q, want %q", source.TaskID, source.Hash, wantHash)
-		}
-	}
-	for name, mutate := range map[string]func([]reviewSource) []reviewSource{
-		"missing batch": func(tasks []reviewSource) []reviewSource {
-			for i, task := range tasks {
-				if task.ContractID == "verify-findings" {
-					return append(slices.Clone(tasks[:i]), tasks[i+1:]...)
-				}
-			}
-			return tasks
-		},
-		"repeated batch": func(tasks []reviewSource) []reviewSource {
-			for _, task := range tasks {
-				if task.ContractID == "verify-findings" {
-					task.ID = "99"
-					return append(slices.Clone(tasks), task)
-				}
-			}
-			return tasks
-		},
-		"unaccepted batch": func(tasks []reviewSource) []reviewSource {
-			tasks = slices.Clone(tasks)
-			for i, task := range tasks {
-				if task.ContractID == "verify-findings" {
-					tasks[i].VerifiedResult = false
-					break
-				}
-			}
-			return tasks
-		},
-	} {
-		next, raw := sourceView(mutate(slices.Clone(tasks)))
-		if _, err := selectFinishReviewSources(next, raw, scope, discovery); err == nil {
-			t.Fatalf("%s was selected", name)
-		}
-	}
 }

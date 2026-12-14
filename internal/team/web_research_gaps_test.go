@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -20,6 +21,16 @@ func TestContractDataflowResearchAcceptsEmptyAndMixedFindings(t *testing.T) {
 					t.Fatal(err)
 				}
 				c.session.ResultContracts = session.ResultContracts
+				c.session.ContractTasks = session.ContractTasks
+				bind := func(id string) (TaskDef, error) {
+					task := c.inventoryContract(id)
+					task.ContractID = id
+					tasks, err := c.bindInventoryEvidence(t.Context(), []TaskDef{task})
+					if err != nil {
+						return TaskDef{}, err
+					}
+					return tasks[0], nil
+				}
 				accept := func(item *TodoItem, payload *ResultPayload) {
 					t.Helper()
 					result := &TaskResult{TaskID: item.ID, Agent: item.Agent, Source: "submitted", Status: TaskResultStatusCompletedWithGaps, Summary: "Research process complete with inaccessible sources", StructuredPayload: payload}
@@ -44,6 +55,10 @@ func TestContractDataflowResearchAcceptsEmptyAndMixedFindings(t *testing.T) {
 					if err := c.taskTracker.TodoList().SetTypedResult(item.ID, result); err != nil {
 						t.Fatal(err)
 					}
+					seedReceipts(t, c.taskTracker.TodoList(), item.ID, ExecutionReceipt{
+						RunID: coordinatorRuntimeRunID(c), Attempt: 1, TranscriptRef: "transcript",
+						ResultPayloadSHA256: payload.SHA256, ResultValidation: ResultValidationValid,
+					})
 					c.taskTracker.TodoList().UpdateStatus(item.ID, TaskDone, "verified gaps")
 				}
 				var sources []string
@@ -54,7 +69,8 @@ func TestContractDataflowResearchAcceptsEmptyAndMixedFindings(t *testing.T) {
 					}
 					compiled := session.ResultContracts["schemas/research-v3.json"]
 					ref := compiled.ref(true)
-					item := c.taskTracker.TodoList().AddBatch([]TodoSpec{{Agent: name, ResultContract: &ref}})[0]
+					contractID := []string{"primary-research", "counter-research"}[index]
+					item := c.taskTracker.TodoList().AddBatch([]TodoSpec{{Agent: name, ContractID: contractID, ResultContract: &ref}})[0]
 					raw, _ := json.Marshal(map[string]any{"lens": []string{"primary_search", "countercheck"}[index], "question": "Question", "findings": findings, "disconfirmation_effort": "Alternative sources checked", "limitations": "source_unavailable: https://example.test/missing"})
 					payload, err := adoptedCollectionPayload(t, c, item, raw, external, TaskResultStatusCompletedWithGaps)
 					if err != nil {
@@ -62,10 +78,20 @@ func TestContractDataflowResearchAcceptsEmptyAndMixedFindings(t *testing.T) {
 					}
 					accept(item, payload)
 					sources = append(sources, item.ID)
+					if index == 0 {
+						if _, err := bind("evidence-audit"); err == nil || !strings.Contains(err.Error(), "counter-research") {
+							t.Fatalf("audit allowed missing counter-research: %v", err)
+						}
+					}
+				}
+				boundAudit, err := bind("evidence-audit")
+				if err != nil || !slices.Equal(boundAudit.EvidenceFrom, sources) {
+					t.Fatalf("audit bound %v, expected %v: %v", boundAudit.EvidenceFrom, sources, err)
 				}
 				compiled := session.ResultContracts["schemas/audit-v3.json"]
 				ref := compiled.ref(true)
-				audit := c.taskTracker.TodoList().AddBatch([]TodoSpec{{Agent: "verifier", ResultContract: &ref, EvidenceFrom: sources}})[0]
+				audit := c.taskTracker.TodoList().AddBatch([]TodoSpec{{Agent: "verifier", ContractID: boundAudit.ContractID, ResultContract: &ref,
+					EvidenceFrom: boundAudit.EvidenceFrom, EvidenceInventoryBinding: boundAudit.EvidenceInventoryBinding}})[0]
 				plans, err := c.fixedCollectionPlans(audit.ID)
 				if err != nil {
 					t.Fatal(err)
@@ -82,9 +108,17 @@ func TestContractDataflowResearchAcceptsEmptyAndMixedFindings(t *testing.T) {
 					t.Fatal(err)
 				}
 				accept(audit, payload)
+				if err := c.validateInventoryOccurrence(t.Context(), c.todoItemByID(audit.ID), newInventoryReplayValidation()); err != nil {
+					t.Fatalf("accepted audit binding did not replay: %v", err)
+				}
+				boundSynthesis, err := bind("research-synthesis")
+				if err != nil || !slices.Equal(boundSynthesis.EvidenceFrom, []string{audit.ID}) {
+					t.Fatalf("synthesis must bind only the accepted audit, got %v: %v", boundSynthesis.EvidenceFrom, err)
+				}
 				compiled = session.ResultContracts["schemas/synthesis-v3.json"]
 				ref = compiled.ref(true)
-				synthesis := c.taskTracker.TodoList().AddBatch([]TodoSpec{{Agent: "synthesizer", ResultContract: &ref, EvidenceFrom: []string{audit.ID}}})[0]
+				synthesis := c.taskTracker.TodoList().AddBatch([]TodoSpec{{Agent: "synthesizer", ContractID: boundSynthesis.ContractID, ResultContract: &ref,
+					EvidenceFrom: boundSynthesis.EvidenceFrom, EvidenceInventoryBinding: boundSynthesis.EvidenceInventoryBinding}})[0]
 				plans, err = c.fixedCollectionPlans(synthesis.ID)
 				if err != nil {
 					t.Fatal(err)

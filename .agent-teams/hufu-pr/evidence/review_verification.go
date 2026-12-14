@@ -12,7 +12,6 @@ import (
 const (
 	collectFindingContext = "collect_finding_context"
 	finishFindingReview   = "finish_finding_review"
-	selectFinishSources   = "select_finish_sources"
 )
 
 type reviewSourceView struct {
@@ -99,11 +98,8 @@ func runFindingAction(ctx context.Context, kind, payload, workspace, taskID stri
 		return result{}, fmt.Errorf("invalid PR source view")
 	}
 	contract := "collect-finding-context"
-	switch kind {
-	case finishFindingReview:
+	if kind == finishFindingReview {
 		contract = "finish-finding-review"
-	case selectFinishSources:
-		contract = "select-finish-sources"
 	}
 	current, err := view.unique(contract)
 	if err != nil || current.ID != taskID {
@@ -133,12 +129,6 @@ func runFindingAction(ctx context.Context, kind, payload, workspace, taskID stri
 			}
 		}
 		return prepareFindingContext(ctx, workspace, scope, changes, discovery.Candidates, verifier, runGitHub)
-	}
-	if kind == selectFinishSources {
-		if len(current.EvidenceFrom) != 0 {
-			return result{}, fmt.Errorf("finish source selection takes no evidence_from")
-		}
-		return selectFinishReviewSources(view, data, scope, discovery)
 	}
 	return completeFindingReview(view, current, scope, discovery)
 }

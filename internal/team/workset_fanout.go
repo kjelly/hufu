@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -13,6 +14,8 @@ import (
 	"github.com/kjelly/hufu/internal/execution"
 	"github.com/kjelly/hufu/internal/golangruntime"
 )
+
+var errWorksetSourceUndeclared = errors.New("workset source artifact was not declared")
 
 func usesStructuredWorkset(task TaskDef) bool {
 	if task.FanOut == nil {
@@ -116,6 +119,9 @@ func (c *Coordinator) readStructuredWorksetSource(ctx context.Context, task Task
 		}
 		ref, resolveErr := resolveTaskResultArtifact(result, spec.SourceArtifact.Artifact)
 		if resolveErr != nil {
+			if errors.Is(resolveErr, errTaskArtifactUndeclared) {
+				return nil, ArtifactRef{}, fmt.Errorf("%w: %q in task %q", errWorksetSourceUndeclared, spec.SourceArtifact.Artifact, spec.SourceArtifact.TaskID)
+			}
 			return nil, ArtifactRef{}, fmt.Errorf("source_artifact %q in task %q: %w", spec.SourceArtifact.Artifact, spec.SourceArtifact.TaskID, resolveErr)
 		}
 		if ref.TaskID != "" && ref.TaskID != runtimeTaskID {

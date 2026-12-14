@@ -15,7 +15,7 @@ Wait for every `analyze-pr` item to finish; the workflow advances to EXECUTE.
 In EXECUTE, first dispatch `reviewer` with
 `contract_id="collect-finding-context"`. If the accepted `finding_count` is
 positive, dispatch `finding-verifier` with `contract_id="verify-findings"` and
-wait for all verification items to finish. Next, dispatch `reviewer` with `contract_id="select-finish-sources"`, then
+wait for all verification items to finish. Next, dispatch `reviewer` with
 `contract_id="finish-finding-review"`. Never supply `evidence_from` for
 any of these contracts: the runtime derives and binds the sources from accepted
 results, and rejects any source ID you supply.

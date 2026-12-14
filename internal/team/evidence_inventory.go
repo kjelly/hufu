@@ -20,18 +20,13 @@ type EvidenceInventorySpec struct {
 	MaxSources    int    `json:"max_sources" yaml:"max-sources"`
 	GroupsPointer string `json:"groups_pointer,omitempty" yaml:"groups-pointer,omitempty"`
 	FromFanOut    string `json:"from_fan_out,omitempty" yaml:"from-fan-out,omitempty"`
-	// Direct makes the ids-pointer list the complete evidence_from of a single
-	// task. A source that is a native action is pinned by its runtime outputs
-	// hash instead of a model payload hash.
-	Direct bool   `json:"direct,omitempty" yaml:"direct,omitempty"`
-	Goal   string `json:"goal,omitempty" yaml:"goal,omitempty"`
-	// Contracts binds evidence_from to the accepted tasks of these static
-	// contracts of the same run; no inventory action is involved.
+	Goal          string `json:"goal,omitempty" yaml:"goal,omitempty"`
+	// Contracts binds the accepted results of named contracts in the selected lineage.
 	Contracts []string `json:"contracts,omitempty" yaml:"contracts,omitempty"`
 }
 
 func (s *EvidenceInventorySpec) isExpansion() bool {
-	return s != nil && s.FromFanOut == "" && !s.Direct && len(s.Contracts) == 0
+	return s != nil && s.FromFanOut == "" && len(s.Contracts) == 0
 }
 
 func (s *EvidenceInventorySpec) isGrouped() bool { return s != nil && s.GroupsPointer != "" }
@@ -70,10 +65,9 @@ func validateEvidenceInventoryContracts(session *TeamSession, declared map[strin
 			}
 			continue
 		}
-		if !session.Config.Delegation.BindTaskGoalContracts || task.FanOut != nil || (task.Action != nil && !spec.Direct) ||
+		if !session.Config.Delegation.BindTaskGoalContracts || task.FanOut != nil || task.Action != nil ||
 			(spec.isExpansion() && (!task.Optional || !strings.Contains(spec.Goal, "{source_task_id}") ||
 				len(task.DependsOnContracts) > 0 || task.OnFailureContract != "")) ||
-			(spec.Direct && (spec.FromFanOut != "" || spec.GroupsPointer != "" || spec.Goal != "")) ||
 			(spec.isGrouped() && (!task.Optional || len(task.DependsOnContracts) > 0 || task.OnFailureContract != "")) {
 			return fmt.Errorf("contract %q has incompatible evidence-inventory configuration", task.ID)
 		}
@@ -85,7 +79,7 @@ func validateEvidenceInventoryContracts(session *TeamSession, declared map[strin
 			(spec.isGrouped() && validateJSONPointer(spec.GroupsPointer) != nil) {
 			return fmt.Errorf("contract %q requires a native inventory task, output, valid pointers and bounded max-sources", task.ID)
 		}
-		if !spec.isExpansion() && !spec.Direct {
+		if !spec.isExpansion() {
 			fanOut := declared[contractEdgeKey(spec.FromFanOut)].EvidenceInventory
 			if !fanOut.isExpansion() || fanOut.TaskID != spec.TaskID || fanOut.Output != spec.Output ||
 				fanOut.HashesPointer != spec.HashesPointer || fanOut.GroupsPointer != spec.GroupsPointer {
@@ -194,7 +188,7 @@ func (c *Coordinator) bindAcceptedInventory(ctx context.Context, spec *EvidenceI
 	if inventory.hashes, err = inventorySourceHashes(spec, hashes); err != nil {
 		return inventory, err
 	}
-	if (spec.isGrouped() && !spec.isExpansion() || spec.Direct) && len(inventory.hashes) != len(inventory.ids) {
+	if spec.isGrouped() && !spec.isExpansion() && len(inventory.hashes) != len(inventory.ids) {
 		return inventory, fmt.Errorf("inventory %s must contain a hash for exactly each fan-in source", spec.HashesPointer)
 	}
 	for _, id := range inventory.ids {
@@ -203,17 +197,11 @@ func (c *Coordinator) bindAcceptedInventory(ctx context.Context, spec *EvidenceI
 			return inventory, fmt.Errorf("inventory source %q is missing or has no accepted result", id)
 		}
 		payload := item.TypedResult.StructuredPayload
-		if spec.Direct && payload == nil {
-			if err := c.validateInventoryActionReceipt(item, inventory.origins, inventory.hashes[id]); err != nil {
-				return inventory, fmt.Errorf("inventory source %q: %w", id, err)
-			}
-		} else {
-			if payload == nil || inventory.hashes[id] == "" || payload.SHA256 != inventory.hashes[id] {
-				return inventory, fmt.Errorf("inventory source %q payload hash mismatch", id)
-			}
-			if err := c.validateInventoryResultReceipt(item, inventory.origins); err != nil {
-				return inventory, fmt.Errorf("inventory source %q: %w", id, err)
-			}
+		if payload == nil || inventory.hashes[id] == "" || payload.SHA256 != inventory.hashes[id] {
+			return inventory, fmt.Errorf("inventory source %q payload hash mismatch", id)
+		}
+		if err := c.validateInventoryResultReceipt(item, inventory.origins); err != nil {
+			return inventory, fmt.Errorf("inventory source %q: %w", id, err)
 		}
 		if err := c.validateAcceptedDependencyPayloadWithContext(ctx, item); err != nil {
 			return inventory, fmt.Errorf("inventory source %q: %w", id, err)
@@ -269,24 +257,6 @@ func (c *Coordinator) validateInventoryResultReceipt(item *TodoItem, origins map
 	payload := item.TypedResult.StructuredPayload
 	if payload == nil || !receiptMatchesResultPayload(receipt, payload) || receipt.ResultValidation != ResultValidationValid {
 		return fmt.Errorf("accepted receipt payload hash or validation mismatch")
-	}
-	return nil
-}
-
-// validateInventoryActionReceipt pins a native action source to this run's
-// frozen inputs and to the runtime outputs hash the inventory recorded.
-func (c *Coordinator) validateInventoryActionReceipt(item *TodoItem, origins map[string]string, want string) error {
-	snapshot, _ := c.terminalRunInputs(coordinatorRuntimeRunID(c))
-	run := taskOutputOriginRun(coordinatorRuntimeRunID(c), item.ID, []map[string]string{origins})
-	receipt := latestSuccessfulExecutionReceipt(item, run)
-	if snapshot == nil || receipt == nil || receipt.TaskID != item.ID || item.TypedResult.TaskID != item.ID ||
-		item.RunInputSnapshotID != snapshot.ID || item.RunInputSnapshotHash != snapshot.SnapshotHash ||
-		receipt.RunInputSnapshotID != snapshot.ID || receipt.RunInputSnapshotHash != snapshot.SnapshotHash {
-		return fmt.Errorf("no accepted receipt from this run and frozen inputs")
-	}
-	_, digest, err := hashCanonicalRuntimeOutputs(item.TypedResult.RuntimeOutputs)
-	if err != nil || want == "" || digest != want || digest != item.TypedResult.RuntimeOutputsHash || digest != receipt.RuntimeOutputsHash {
-		return fmt.Errorf("runtime outputs hash mismatch")
 	}
 	return nil
 }
@@ -405,7 +375,7 @@ func (c *Coordinator) bindInventoryEvidence(ctx context.Context, tasks []TaskDef
 			return nil, fmt.Errorf("contract %q owns evidence_from; omit it", task.ContractID)
 		}
 		if spec.fromContracts() {
-			ids, fingerprint, err := c.contractSourceIDs(spec)
+			ids, fingerprint, err := c.contractSourceIDs(ctx, spec)
 			if err != nil {
 				return nil, fmt.Errorf("contract %q: %w", task.ContractID, err)
 			}
@@ -425,9 +395,6 @@ func (c *Coordinator) inventoryFanIn(ctx context.Context, spec *EvidenceInventor
 	inventory, err := c.loadAcceptedInventory(ctx, spec)
 	if err != nil {
 		return nil, nil, err
-	}
-	if spec.Direct {
-		return slices.Clone(inventory.ids), new(inventory.receipt), nil
 	}
 	childContract := c.inventoryContract(spec.FromFanOut)
 	required, err := c.loadAcceptedInventory(ctx, childContract.EvidenceInventory)
@@ -577,7 +544,7 @@ func (c *Coordinator) validateInventoryOccurrence(ctx context.Context, item *Tod
 		return fmt.Errorf("task %q differs from the frozen evidence inventory group", item.ID)
 	}
 	if spec.fromContracts() {
-		ids, fingerprint, err := c.contractSourceIDs(spec)
+		ids, fingerprint, err := c.contractSourceIDs(ctx, spec)
 		if err != nil {
 			return fmt.Errorf("task %q: %w", item.ID, err)
 		}
@@ -615,12 +582,6 @@ func (c *Coordinator) validateInventoryOccurrence(ctx context.Context, item *Tod
 	inventory, err := c.selectAcceptedInventory(ctx, spec, binding.Group, validation.plans)
 	if err != nil {
 		return err
-	}
-	if spec.Direct {
-		if *binding != inventory.receipt || !slices.Equal(inventory.ids, item.EvidenceFrom) {
-			return fmt.Errorf("task %q evidence no longer matches its frozen inventory binding", item.ID)
-		}
-		return nil
 	}
 	childContract := c.inventoryContract(spec.FromFanOut)
 	required, err := c.selectAcceptedInventory(ctx, childContract.EvidenceInventory, binding.Group, validation.plans)

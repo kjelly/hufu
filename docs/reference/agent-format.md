@@ -1552,13 +1552,11 @@ plan-first 的規劃 attempt 不收集結果，不受此檢查。worker 執行�
 `ids-pointer` 選擇完整來源清單，runtime 另加每個必要來源唯一一份已接受
 的子任務結果。協調器只需請求靜態契約，`evidence_from` 由 runtime 組裝。
 
-單一任務也可宣告 `direct: true`（不可併用 `from-fan-out`、`groups-pointer`、`goal`）：
-`ids-pointer` 的完整清單就是該任務的 `evidence_from`，`hashes-pointer` 必須恰好
-為每個來源給一個雜湊。模型來源以結構化結果的 `payload_sha256` 綁定；native
-action 來源以其 runtime outputs 雜湊綁定。來源缺失、重複、過期、未通過收據驗證
-或雜湊不符時拒絕派工；模型提供 `evidence_from`（即使內容正確）一律拒絕。
-續跑時重新比對原綁定。`hufu-pr` 以此讓 `finish-finding-review` 的來源由
-`select-finish-sources` 依已驗收結果決定。
+可用 `contracts` 宣告同一執行流程中的必要來源契約。每個一般契約需要
+唯一一份已驗收結果。fan-out 的 manifest 必須由清單中另一個來源契約
+產生，runtime 要求同一工作集的每個項目都有唯一一份已驗收結果。宣告
+`optional: true` 的 fan-out 只有在來源未宣告 manifest 且沒有子任務時可省略。
+協調器省略 `evidence_from`，runtime 保存來源 ID 與收據指紋供續跑比對。
 
 兩個契約可用同一個 `groups-pointer` 選擇收據輸出中的分組物件。物件以
 穩定的群組鍵對應各自的來源清單及雜湊，`ids-pointer` 和 `hashes-pointer`
