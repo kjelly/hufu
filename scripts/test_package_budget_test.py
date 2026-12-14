@@ -31,13 +31,13 @@ class PackageBudgetTests(unittest.TestCase):
         self.assertIn('scope: improver\n            package-timeout: 30m\n            job-timeout: 40', test_job)
         self.assertEqual(test_job.count('package-timeout: 20m'), 2)
         self.assertIn('timeout-minutes: ${{ matrix.job-timeout }}', test_job)
-        # Three hash shards plus the bounded-parts lifecycle that owns one runner.
+        # Three hash shards plus three dedicated bounded-parts lifecycle shards.
         self.assertEqual(test_job.count('scope: team\n'), 3)
-        self.assertEqual(test_job.count('shard-count: 3'), 3)
-        self.assertEqual(test_job.count('package-timeout: 30m\n            job-timeout: 40'), 5)
+        self.assertEqual(test_job.count('shard-count: 3'), 6)
+        self.assertEqual(test_job.count('package-timeout: 30m\n            job-timeout: 40'), 7)
         for index in range(3):
             self.assertIn(f'partition: team-{index}\n            shard-index: {index}\n            shard-count: 3', test_job)
-        self.assertIn('partition: team-bounded-parts\n            shard-index: 0\n            shard-count: 1', test_job)
+            self.assertIn(f'partition: team-bounded-parts-{index}\n            shard-index: {index}\n            shard-count: 3', test_job)
         self.assertIn('BOUNDED_PARTS_CASE: TestHufuPRReviewsBoundedPartsForEveryModel', test_job)
         self.assertIn('TEST_SHARD_INDEX: ${{ matrix.shard-index }}', test_job)
         self.assertIn('TEST_SHARD_COUNT: ${{ matrix.shard-count }}', test_job)
@@ -45,10 +45,11 @@ class PackageBudgetTests(unittest.TestCase):
         self.assertIn('.cache/go-race-${{ matrix.partition }}', test_job)
         self.assertIn('-shard-count "$TEST_SHARD_COUNT" -list', test_job)
         self.assertIn('.short -= [$test]', test_job)
-        # The owning partition runs exactly the lifecycle; every other one skips it.
+        # Dedicated partitions run their assigned lifecycle cases; the rest skip them.
         self.assertIn('if [[ "$TEST_SCOPE" == team-bounded-parts ]]', test_job)
+        self.assertIn('HUFU_TEST_BOUNDED_PARTS_SHARD="$TEST_SHARD_INDEX"', test_job)
         self.assertIn('go test -p 2 -count=1 -race -json -short -timeout "$PACKAGE_TIMEOUT" -run "$selector" ./internal/team', test_job)
-        self.assertIn('events("run") == 1 and events("pass") == 1 and events("fail") == 0', test_job)
+        self.assertIn('length > 0 and all(.[]; . == ["pass", "run"])', test_job)
         self.assertIn('-layer short -scope "$TEST_SCOPE" -shard-index "$TEST_SHARD_INDEX" -shard-count "$TEST_SHARD_COUNT" -- -race -json -timeout "$PACKAGE_TIMEOUT" -skip "$selector"', test_job)
         self.assertIn("all(.[]; .Package != $package or .Test != $test)", test_job)
         self.assertIn('shard-index: [0, 1, 2]', integration)

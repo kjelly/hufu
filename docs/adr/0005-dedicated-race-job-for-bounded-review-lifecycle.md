@@ -1,10 +1,10 @@
 # 0005. Dedicated race job for the bounded review lifecycle
 
-> Status: active
+> Status: superseded
 > Authority: reference
 > Verified-Commit: `2a929bf2` (failure evidence)
 > Supersedes: —
-> Superseded-By: —
+> Superseded-By: [0008. Shard the bounded review lifecycle under race](0008-shard-bounded-review-race.md)
 
 - Date: 2026-12-07
 
