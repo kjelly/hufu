@@ -16,7 +16,7 @@ promise that every short test is a pure unit test.
 
 | Entry | Local command | Required CI coverage |
 | --- | --- | --- |
-| Short, including pure unit tests | `mise run test-short` | Four race package groups: cli, team (three shards plus a dedicated bounded-parts lifecycle job), improver, other |
+| Short, including pure unit tests | `mise run test-short` | Four race package groups: cli, team (three ordinary and three bounded-parts lifecycle shards), improver, other |
 | Reviewed process/PTY, persistence, architecture/generator cases | `mise run test-integration` | Three ordinary shards with race and no short flag |
 | Complete offline regression | `mise exec -- go run ./scripts/testlayers -layer full` | Two `cgo-free` shards execute all tests with `CGO_ENABLED=0`, a 20-minute package deadline, and no short flag |
 | Active test inventory | `mise run test-inventory` | Every short/integration invocation validates the same discovered sources |
@@ -100,13 +100,15 @@ invocation and reports every failure at the end.
 The bounded review lifecycle, `TestHufuPRReviewsBoundedPartsForEveryModel`,
 exercises offline coordinator lifecycles and previously exhausted the team-0 short race
 shard in [run 47650438058](https://github.com/kjelly/hufu/actions/runs/47650438058).
-Its fixture was reduced and it now runs alone in the required
-`team-bounded-parts` short partition with the same 30-minute package and
-40-minute job limits and the same `-race -short` flags. The other short
-partitions skip exactly that test and keep their limits. CI
-checks the JSON events for one successful execution in the owning partition and
-none elsewhere. `mise run test-short` and the full CGO-free suite still run the
-test inline. [Dedicated bounded-parts race job ADR](../adr/0005-dedicated-race-job-for-bounded-review-lifecycle.md)
+The lifecycle later reached the package deadline on its own runner in
+[run 49205155650](https://github.com/kjelly/hufu/actions/runs/49205155650).
+Its scenarios now run across three required `team-bounded-parts-*` short
+partitions. Each uses `-race -short` with a 30-minute package limit and a
+40-minute job limit. The test assigns each scenario to one partition, and CI
+checks that each dedicated runner reports a passing parent and one pass per
+started scenario. The other short partitions skip the test. `mise run
+test-short` and the full CGO-free suite still run every scenario inline.
+[Bounded review lifecycle race sharding ADR](../adr/0008-shard-bounded-review-race.md)
 
 The same lifecycle is the offline acceptance for `hufu-pr` dual-model review
 and publication. It needs no model provider, GitHub access or credentials: a
@@ -157,7 +159,6 @@ the canonical event writer, not from the review fixture's database.
 | [#139](https://github.com/kjelly/hufu/issues/139): lost publication response | `lost publication visible` and `lost publication hidden`: the GitHub double accepts the create but withholds the response; close and resume the original run before verification. Both cases preserve the report and attempt and observe one POST and two publication-list GETs. Visible: one detail GET, verifier `done`, original issue URL recovered. Hidden: zero detail GETs, verifier `error` with an operator-attention reason, acceptance not satisfied. Neither case sends a second create. | [PR #147](https://github.com/kjelly/hufu/pull/147), [ci-success](https://github.com/kjelly/hufu/actions/runs/49098294408/job/151038093331) |
 | [#140](https://github.com/kjelly/hufu/issues/140): large history | `TestResumedInvocationInLargeHistoryCLI`: 4,103 events, 2,049 runs, three branches, and a decoy invocation on a sibling branch. Two dispatches (one failed) and zero receipt-backed attempts are distinct counts. After adding 257 older large-payload events, broad lookup fails without partial output; exact-branch lookup finds the same saved results. Corrupting a sibling event then fails the hash check without returning results. | [PR #150](https://github.com/kjelly/hufu/pull/150), [ci-success](https://github.com/kjelly/hufu/actions/runs/49124656120/job/151122393391) |
 
-The review lifecycle runs in CI's `team-bounded-parts` short race partition.
 The history test runs in the integration race layer. It starts fresh CLI
 processes for `workspace status`, `inspect run`, `inspect task`, `inspect trace`,
 and `results invocation`, then repeats the same reads. At #140's PR head,

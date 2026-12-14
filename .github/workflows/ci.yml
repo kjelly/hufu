@@ -125,7 +125,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: ${{ matrix.job-timeout }}
     strategy:
-      # Report every partition even when another fails. ci-success needs all seven.
+      # Report every partition even when another fails. ci-success needs them all.
       fail-fast: false
       matrix:
         include:
@@ -155,14 +155,27 @@ jobs:
             shard-count: 3
           # The bounded review lifecycle runs multiple offline coordinator
           # lifecycles. Under race it exhausted a shared team shard in
-          # https://github.com/kjelly/hufu/actions/runs/47650438058, so it owns
-          # one runner and the three team shards skip exactly that test.
+          # https://github.com/kjelly/hufu/actions/runs/47650438058 and later
+          # exceeded its own budget in run 49205155650. Spread its subtests
+          # across dedicated runners while the team shards skip the parent.
           - scope: team-bounded-parts
             package-timeout: 30m
             job-timeout: 40
-            partition: team-bounded-parts
+            partition: team-bounded-parts-0
             shard-index: 0
-            shard-count: 1
+            shard-count: 3
+          - scope: team-bounded-parts
+            package-timeout: 30m
+            job-timeout: 40
+            partition: team-bounded-parts-1
+            shard-index: 1
+            shard-count: 3
+          - scope: team-bounded-parts
+            package-timeout: 30m
+            job-timeout: 40
+            partition: team-bounded-parts-2
+            shard-index: 2
+            shard-count: 3
           - scope: improver
             package-timeout: 30m
             job-timeout: 40
@@ -205,8 +218,8 @@ jobs:
           TEST_SHARD_COUNT: ${{ matrix.shard-count }}
         # Discovery preserves all four existing package groups. The integration
         # matrix below runs every whole-test short guard without -short.
-        # The bounded-parts partition runs exactly one lifecycle test with the
-        # same race and short flags; every other partition skips that test.
+        # The dedicated runners each execute their assigned lifecycle cases
+        # with the same race and short flags; all other short runners skip it.
         run: |
           set -o pipefail
           mkdir -p work/ci-tests
@@ -221,12 +234,17 @@ jobs:
             ' work/ci-tests/inventory.json > /dev/null
             jq -n --arg package "$package" --arg test "$BOUNDED_PARTS_CASE" \
               '[{package: $package, short: [$test], integration: []}]' > work/ci-tests/shard-inventory.json
-            "${timer[@]}" go test -p 2 -count=1 -race -json -short -timeout "$PACKAGE_TIMEOUT" -run "$selector" ./internal/team \
+            HUFU_TEST_BOUNDED_PARTS_SHARD="$TEST_SHARD_INDEX" \
+              "${timer[@]}" go test -p 2 -count=1 -race -json -short -timeout "$PACKAGE_TIMEOUT" -run "$selector" ./internal/team \
               | tee work/ci-tests/tests.jsonl
-            # The owning runner must report exactly one successful execution.
+            # Require a passing parent and at least one child. Every child
+            # that starts must report exactly one pass.
             jq -es --arg package "$package" --arg test "$BOUNDED_PARTS_CASE" '
-              def events($action): map(select(.Package == $package and .Test == $test and .Action == $action)) | length;
-              events("run") == 1 and events("pass") == 1 and events("fail") == 0
+              def actions: group_by(.Test) | map(map(.Action) | sort);
+              map(select(.Package == $package and (.Action == "run" or .Action == "pass" or .Action == "skip" or .Action == "fail")))
+              | (map(select(.Test == $test)) | actions == [["pass", "run"]])
+                and (map(select((.Test // "") | startswith($test + "/"))) | actions
+                     | length > 0 and all(.[]; . == ["pass", "run"]))
             ' work/ci-tests/tests.jsonl
           else
             go run ./scripts/testlayers -scope "$TEST_SCOPE" -shard-index "$TEST_SHARD_INDEX" -shard-count "$TEST_SHARD_COUNT" -list \
