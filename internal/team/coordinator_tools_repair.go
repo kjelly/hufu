@@ -260,7 +260,7 @@ func generateCompactExampleWithArrayDefaults(raw any, emptyOptionalArrays bool) 
 	if value, ok := schema["const"]; ok {
 		return value
 	}
-	if alternatives, ok := schema["oneOf"].([]any); ok && len(alternatives) > 0 {
+	if alternatives, ok := schema["oneOf"].([]any); ok && len(alternatives) > 0 && schema["type"] == nil {
 		return generateCompactExampleWithArrayDefaults(alternatives[0], emptyOptionalArrays)
 	}
 	if enum, ok := schema["enum"].([]string); ok && len(enum) > 0 {
@@ -276,6 +276,17 @@ func generateCompactExampleWithArrayDefaults(raw any, emptyOptionalArrays bool) 
 		for _, name := range schemaStringSlice(schema["required"]) {
 			if child, exists := props[name]; exists {
 				obj[name] = generateCompactExampleWithArrayDefaults(child, emptyOptionalArrays)
+			}
+		}
+		if alternatives, ok := schema["oneOf"].([]any); ok && len(alternatives) > 0 {
+			if branch, ok := alternatives[0].(map[string]any); ok {
+				for _, name := range schemaStringSlice(branch["required"]) {
+					if _, present := obj[name]; !present {
+						if child, exists := props[name]; exists {
+							obj[name] = generateCompactExampleWithArrayDefaults(child, emptyOptionalArrays)
+						}
+					}
+				}
 			}
 		}
 		return obj
@@ -371,9 +382,6 @@ func validateSchemaValue(value any, schema map[string]any, path string) (violati
 			violation.schema, violation.schemaPath = schema, path
 		}
 	}()
-	if alternatives, ok := schema["oneOf"].([]any); ok {
-		return validateSchemaAlternatives(value, alternatives, path)
-	}
 	expected, _ := schema["type"].(string)
 	if expected != "" && !matchesJSONType(value, expected) {
 		return &toolArgumentSchemaError{Path: path, Expected: expected, Actual: jsonValueType(value)}
@@ -381,7 +389,13 @@ func validateSchemaValue(value any, schema map[string]any, path string) (violati
 	if enum := schemaEnum(schema["enum"]); len(enum) > 0 && !containsJSONValue(enum, value) {
 		return &toolArgumentSchemaError{Path: path, Expected: "one of " + compactJSON(enum), Actual: compactJSON(value)}
 	}
-	switch expected {
+	effectiveType := expected
+	if effectiveType == "" {
+		if _, isObj := value.(map[string]any); isObj {
+			effectiveType = "object"
+		}
+	}
+	switch effectiveType {
 	case "object":
 		obj := value.(map[string]any)
 		props, _ := schema["properties"].(map[string]any)
@@ -453,7 +467,12 @@ func validateSchemaValue(value any, schema map[string]any, path string) (violati
 			return &toolArgumentSchemaError{Path: path, Expected: fmt.Sprintf("%s <= %v", expected, maximum), Actual: number.String()}
 		}
 	case "string":
-		return validateStringSchema(value.(string), schema, path)
+		if err := validateStringSchema(value.(string), schema, path); err != nil {
+			return err
+		}
+	}
+	if alternatives, ok := schema["oneOf"].([]any); ok {
+		return validateSchemaAlternatives(value, alternatives, path)
 	}
 	return nil
 }
@@ -461,6 +480,7 @@ func validateSchemaValue(value any, schema map[string]any, path string) (violati
 func validateSchemaAlternatives(value any, alternatives []any, path string) *toolArgumentSchemaError {
 	var typedViolation *toolArgumentSchemaError
 	typedBranches := 0
+	matched := 0
 	for _, alternative := range alternatives {
 		candidate, ok := alternative.(map[string]any)
 		if !ok {
@@ -468,12 +488,19 @@ func validateSchemaAlternatives(value any, alternatives []any, path string) *too
 		}
 		err := validateSchemaValue(value, candidate, path)
 		if err == nil {
-			return nil
+			matched++
+			continue
 		}
 		if typ, ok := candidate["type"].(string); ok && matchesJSONType(value, typ) {
 			typedBranches++
 			typedViolation = err
 		}
+	}
+	if matched == 1 {
+		return nil
+	}
+	if matched > 1 {
+		return &toolArgumentSchemaError{Path: path, Expected: "exactly one declared schema", Actual: "multiple matching alternatives"}
 	}
 	// A string-or-object field with a malformed object should name the
 	// rejected member, not merely say "got object". This selects only a

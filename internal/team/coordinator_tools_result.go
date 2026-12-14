@@ -179,8 +179,17 @@ func (t *submitResultTool) fullInfo() fantasy.ToolInfo {
 }
 
 func localResultSubmissionInfo(coordinator *Coordinator, todoID string) fantasy.ToolInfo {
-	_, compiled, _ := coordinator.boundResultContract(todoID)
-	return modelFacingSubmitResultInfo(localResultSubmissionContract(coordinator, todoID), compiled)
+	ref, compiled, _ := coordinator.boundResultContract(todoID)
+	info := modelFacingSubmitResultInfo(localResultSubmissionContract(coordinator, todoID), compiled)
+	if coordinator != nil && ref != nil && compiled != nil && ref.Normalizer == "" && len(compiled.fixedCollections) > 0 {
+		if plans, err := coordinator.fixedCollectionPlans(todoID); err == nil {
+			if payload, _ := info.Parameters["structured_payload"].(map[string]any); payload != nil {
+				guidance := fixedCollectionPayloadSchema(*ref, compiled, plans, false, true)
+				copyVisibleExclusiveChoices(payload, guidance)
+			}
+		}
+	}
+	return info
 }
 
 func modelFacingSubmitResultInfo(contract taskResultSubmissionContract, compiled *CompiledResultContract) fantasy.ToolInfo {
@@ -192,6 +201,10 @@ func modelFacingSubmitResultInfo(contract taskResultSubmissionContract, compiled
 	schema, _ := info.Parameters["structured_payload"].(map[string]any)
 	advertiseResultEvidenceKeys(schema, compiled.evidenceKeys)
 	advertiseResultWorksetPaths(schema, compiled.worksetPaths)
+	if contract.ResultContract != nil && contract.ResultContract.Normalizer == "" && schema != nil {
+		guidance := visibleResultPayloadSchema(*contract.ResultContract, compiled, true)
+		copyVisibleExclusiveChoices(schema, guidance)
+	}
 	info.Parameters["structured_payload"] = providerResultIntegerStrings(schema, 0)
 	if hasResultDecisions(compiled) {
 		// A failed bound decision cannot provide a successful payload.
