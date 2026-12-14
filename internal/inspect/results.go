@@ -424,7 +424,7 @@ func historicalRunResponse(indexed IndexedEvent, branch, workspace, teamName str
 	completed, _ := time.Parse(time.RFC3339Nano, event.Timestamp)
 	return HistoricalResult{
 		ResultID: team.HistoricalResultID(event), Kind: "run_response", Team: teamName,
-		RunID: event.RunID, OriginRunID: event.RunID, InvocationID: event.InvocationID,
+		RunID: event.RunID, OriginRunID: cmp.Or(payload.RunInputOriginRunID, event.RunID), InvocationID: event.InvocationID,
 		SessionID: event.SessionID, Status: string(payload.Outcome), CurrentStatus: string(payload.Outcome), Validity: "accepted",
 		CompletedAt: completed, Output: utils.RedactSecrets(payload.Response), Summary: utils.RedactSecrets(payload.Reason),
 		SourceBranchID: cmp.Or(event.BranchID, "main"), SourceEventID: event.ID, SourceHash: event.Hash, Branches: []string{branch}, Workspace: workspace, Ordinal: indexed.Ordinal,

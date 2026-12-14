@@ -100,7 +100,7 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 	t.Helper()
 	exhaustOnePart := scenario == "worker output exhaustion"
 	providerOutage := scenario == "provider outage and resume"
-	oversizedPublication := scenario == "oversized publication"
+	oversizedPublication := scenario == "oversized publication" || scenario == "lost publication visible"
 	lostPublication, publicationVisibility := strings.CutPrefix(scenario, "lost publication ")
 	commentMethod, commentEndpoint, publicationURL := prCommentDestination(scenario)
 	publishComment := commentMethod != ""
@@ -782,7 +782,7 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 		verifyPRReviewDelivery(t, scenario, final.Response, evidence, inventoryReport, unavailablePathPrefix, readinessReport)
 	}
 	if publish {
-		assertPRPublicationSaved(t, publishedBody, final.Response, publicationURL)
+		assertPRPublicationSaved(t, publishedBody, final.Response, publicationURL, final.RunID)
 	}
 	c = newPRProviderCoordinator(t, cloneSession(c.session, workspace), server.URL)
 	c.SetExecutionProfile(profile)

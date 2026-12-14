@@ -226,6 +226,22 @@ func TestProjectSourcesRetainsVerifiedHistoricalNormalization(t *testing.T) {
 	}
 }
 
+func TestProjectSourcesIdentifiesFrozenInputRun(t *testing.T) {
+	data, err := ProjectSources([]byte(`{
+		"active_run_input_snapshot_id":"frozen",
+		"run_input_snapshots":[{"id":"other","run_id":"unrelated"},{"id":"frozen","run_id":"original"}]
+	}`), "resume", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var view struct {
+		RunID string `json:"input_run_id"`
+	}
+	if err := json.Unmarshal(data, &view); err != nil || view.RunID != "original" {
+		t.Fatalf("source view resolved input run %q, want original: %v", view.RunID, err)
+	}
+}
+
 func TestActionSourcesUsesRuntimeInvocationIdentity(t *testing.T) {
 	for _, mode := range []string{"valid", "recovered", "staged_grant", "staged_wrong_origin", "staged_wrong_digest", "staged_stale_invocation", "staged_duplicate_task", "missing_grant", "forged_checkpoint_grant", "malformed_grant", "oversized_grant", "wrong_workspace", "wrong_task", "wrong_snapshot", "wrong_status", "canceled"} {
 		t.Run(mode, func(t *testing.T) {

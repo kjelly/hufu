@@ -157,6 +157,7 @@ func newResultsCommandWithDeps(deps resultsDeps) *cobra.Command {
 		case "final":
 			child.Use += " [result-id]"
 			child.Short = "Read the latest saved final run response, or the response for a task result"
+			child.Long = "Read a saved final run response. With --run and no result ID, a completed resume of that run's frozen inputs can supply the response."
 			child.Args = cobra.MaximumNArgs(1)
 		case "invocation":
 			child.Use += " <invocation-id>"
@@ -259,6 +260,11 @@ func runResults(command *cobra.Command, options *resultsCLIOptions, deps results
 		rows, err = selectFinalResults(all, request, value)
 		if err != nil {
 			return resultsExit(2, err)
+		}
+	}
+	if operation == "final" && value == "" && request.RunID != "" {
+		if completed := completedFinalForOrigin(all, request); len(completed) != 0 {
+			rows = completed
 		}
 	}
 	if operation == "deliverable" {

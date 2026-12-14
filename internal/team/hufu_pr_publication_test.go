@@ -224,7 +224,11 @@ func assertPRPublicationResume(t *testing.T, c *Coordinator, providerURL, logPat
 	if initialWrite.Status != TaskDone || initialWrite.TypedResult == nil || initialReport.Status != TaskDone || initialReport.TypedResult == nil {
 		t.Fatal("interruption lost the publication attempt or assembled report")
 	}
-	initialBody := assertPRPublicationCalls(t, logPath, true, prPublishedFinding)
+	marker := prPublishedFinding
+	if visible {
+		marker = "## Report truncated"
+	}
+	initialBody := assertPRPublicationCalls(t, logPath, true, marker)
 	before, err := os.ReadFile(logPath)
 	if err != nil || strings.Count(string(before), "&creator=fixture") != 1 {
 		t.Fatalf("expected one lookup before resume: %v", err)
@@ -244,7 +248,10 @@ func assertPRPublicationResume(t *testing.T, c *Coordinator, providerURL, logPat
 		if resumeErr != nil || final == nil || !final.GoalSatisfied || !isVerifySuccess(verify.VerifyResult) {
 			t.Fatalf("resume did not verify the publication: %v (%s), verifier: %s", resumeErr, report, verify.Detail)
 		}
-		assertPRPublicationSaved(t, initialBody, final.Response, prPublicationIssueURL)
+		assertPRPublicationSaved(t, initialBody, final.Response, prPublicationIssueURL, runID)
+		if final.RunInputOriginRunID != runID || final.RunID == runID {
+			t.Fatal("resumed report was not saved with the review origin from its notice")
+		}
 		assertPRPublicationReport(t, workspace, final.RunID, prPublicationIssueURL)
 	} else if final == nil || final.GoalSatisfied || verify.Status == TaskDone || !strings.Contains(verify.Detail, "GitHub publication needs operator attention") || !strings.Contains(verify.Detail, "no publication matches") {
 		t.Fatalf("unknown publication was not left for operator attention: %v (%s), verifier: %s (%s)", resumeErr, report, verify.Status, verify.Detail)
@@ -265,7 +272,7 @@ func assertPRPublicationResume(t *testing.T, c *Coordinator, providerURL, logPat
 	if err != nil || strings.Count(string(calls), "&creator=fixture") != 2 || strings.Count(string(calls), "--method GET repos/kjelly/hufu/issues/99") != wantDetailReads {
 		t.Fatalf("expected one read-only reconciliation with %d detail reads: %v", wantDetailReads, err)
 	}
-	assertPRPublicationCalls(t, logPath, true, prPublishedFinding)
+	assertPRPublicationCalls(t, logPath, true, marker)
 	t.Logf("reopened %s: 1 POST, 2 publication list GETs, %d detail GETs, verify status %s", runID, wantDetailReads, verify.Status)
 }
 
@@ -280,13 +287,13 @@ func verifyPRReviewSources(t *testing.T, report string) {
 }
 
 var prTruncationNotice = regexp.MustCompile("\n\n## Report truncated\n\nThis publication shows ([0-9]+) of ([0-9]+) characters of the review report and omits ([0-9]+) findings\\. " +
-	"Read the full report with `hufu results final --team hufu-pr --all-branches`\\.\n$")
+	"Read the full report with `hufu results final --team hufu-pr --all-branches --run (run-[A-Za-z0-9.-]+)`\\.\n$")
 
 // assertPRPublicationSaved compares the complete body GitHub received with
 // the saved final response. A body that fits is the whole report. A truncated
 // body is a leading part of it, and its notice states the shown and total
 // characters and the number of findings that only the saved report holds.
-func assertPRPublicationSaved(t *testing.T, body, saved, url string) {
+func assertPRPublicationSaved(t *testing.T, body, saved, url, runID string) {
 	t.Helper()
 	nonEmptyLines := func(text string) []string {
 		var lines []string
@@ -307,6 +314,9 @@ func assertPRPublicationSaved(t *testing.T, body, saved, url string) {
 		}
 		return
 	}
+	if got := published[notice[8]:notice[9]]; got != runID {
+		t.Fatalf("publication points to %q, want review run %q", got, runID)
+	}
 	kept := published[:notice[0]]
 	shown, _ := strconv.Atoi(published[notice[2]:notice[3]])
 	total, _ := strconv.Atoi(published[notice[4]:notice[5]])
@@ -320,10 +330,15 @@ func assertPRPublicationSaved(t *testing.T, body, saved, url string) {
 		t.Fatal("the truncated publication lost its actionable findings or evidence references")
 	}
 	rest := 0
+	omittedPatch := false
 	for _, line := range savedLines[len(keptLines):] {
 		if strings.HasPrefix(line, "- **") {
 			rest++
 		}
+		omittedPatch = omittedPatch || strings.HasPrefix(line, "- oversized-unavailable-")
+	}
+	if !omittedPatch {
+		t.Fatal("saved report did not contain a missing patch omitted from publication")
 	}
 	if rest != omitted {
 		t.Fatalf("the notice omits %d findings, but the saved report holds %d more", omitted, rest)

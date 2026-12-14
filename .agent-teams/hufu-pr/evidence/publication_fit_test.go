@@ -36,7 +36,9 @@ func publishThroughStub(t *testing.T, report string, unavailable []string) ([]st
 		bodies = append(bodies, payload["body"])
 		return json.Marshal(githubPublication{ID: 1, URL: scope.URL + "#issuecomment-1"})
 	}
-	read := func(context.Context) ([]publicationSource, error) { return sources, nil }
+	read := func(context.Context) (publicationSources, error) {
+		return publicationSources{InputRunID: "run-review-fixture", Tasks: sources}, nil
+	}
 	_, err := publishReviewAction(t.Context(), pr, true, t.TempDir(), read, run)
 	return bodies, err
 }
@@ -95,7 +97,7 @@ func TestPublicationOfLargeFindingReviewFitsGitHubLimit(t *testing.T) {
 	if want := fmt.Sprintf("shows %d of %d characters of the review report and omits %d findings.", utf8.RuneCountInString(published), utf8.RuneCountInString(strings.TrimSpace(report)), 60-kept); !strings.Contains(notice, want) {
 		t.Fatalf("notice %q does not contain %q", notice, want)
 	}
-	if !strings.Contains(notice, "`hufu results final --team hufu-pr --all-branches`") {
+	if !strings.Contains(notice, "`hufu results final --team hufu-pr --all-branches --run run-review-fixture`") {
 		t.Fatalf("notice %q does not point to the full report", notice)
 	}
 	if !strings.HasPrefix(report, published) {
