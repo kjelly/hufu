@@ -319,3 +319,173 @@ func TestTeamRegistryHasTeamFile(t *testing.T) {
 		})
 	}
 }
+
+func TestTeamRegistryDiscoverSymlinks(t *testing.T) {
+	root := t.TempDir()
+	externalRoot := filepath.Join(root, "external")
+	searchRoot1 := filepath.Join(root, "search1")
+	searchRoot2 := filepath.Join(root, "search2")
+	for _, dir := range []string{externalRoot, searchRoot1, searchRoot2} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Valid team.yaml directory outside the search roots.
+	yamlTarget := filepath.Join(externalRoot, "upstream-team")
+	if err := os.MkdirAll(yamlTarget, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(yamlTarget, "team.yaml"), []byte("name: upstream-team\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Valid .md-only team directory outside the search roots.
+	mdTarget := filepath.Join(externalRoot, "md-only-target")
+	if err := os.MkdirAll(mdTarget, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mdTarget, "worker.md"), []byte("---\nname: worker\nrole: worker\n---\nhi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Non-team directory outside the search roots.
+	nonTeamTarget := filepath.Join(externalRoot, "empty-dir")
+	if err := os.MkdirAll(nonTeamTarget, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Regular file outside the search roots.
+	regularFile := filepath.Join(externalRoot, "not-a-dir.yaml")
+	if err := os.WriteFile(regularFile, []byte("name: file\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Absolute symlink using an alias name distinct from the target basename.
+	aliasLink := filepath.Join(searchRoot1, "Custom-Alias")
+	if err := os.Symlink(yamlTarget, aliasLink); err != nil {
+		t.Fatal(err)
+	}
+
+	// Relative symlink to .md-only team directory outside the search root.
+	relTarget, err := filepath.Rel(searchRoot1, mdTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relLink := filepath.Join(searchRoot1, "rel-md-team")
+	if err := os.Symlink(relTarget, relLink); err != nil {
+		t.Fatal(err)
+	}
+
+	// Broken symlink, symlink to regular file, and symlink to non-team directory.
+	if err := os.Symlink(filepath.Join(externalRoot, "does-not-exist"), filepath.Join(searchRoot1, "broken-link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(regularFile, filepath.Join(searchRoot1, "file-link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(nonTeamTarget, filepath.Join(searchRoot1, "empty-link")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Precedence fixtures across searchRoot1 and searchRoot2:
+	// 1. Valid symlink in searchRoot1 beats real dir in searchRoot2.
+	precedenceSymFirst := filepath.Join(searchRoot1, "shared-sym-first")
+	if err := os.Symlink(yamlTarget, precedenceSymFirst); err != nil {
+		t.Fatal(err)
+	}
+	realSecond := filepath.Join(searchRoot2, "shared-sym-first")
+	if err := os.MkdirAll(realSecond, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(realSecond, "team.yaml"), []byte("name: shared-sym-first\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Real dir in searchRoot1 beats valid symlink in searchRoot2.
+	realFirst := filepath.Join(searchRoot1, "shared-real-first")
+	if err := os.MkdirAll(realFirst, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(realFirst, "team.yaml"), []byte("name: shared-real-first\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(yamlTarget, filepath.Join(searchRoot2, "shared-real-first")); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Broken or non-team symlink in searchRoot1 does not shadow valid team in searchRoot2.
+	if err := os.Symlink(filepath.Join(externalRoot, "missing"), filepath.Join(searchRoot1, "shadow-broken")); err != nil {
+		t.Fatal(err)
+	}
+	shadowBrokenReal := filepath.Join(searchRoot2, "shadow-broken")
+	if err := os.MkdirAll(shadowBrokenReal, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(shadowBrokenReal, "team.yaml"), []byte("name: shadow-broken\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink(nonTeamTarget, filepath.Join(searchRoot1, "shadow-nonteam")); err != nil {
+		t.Fatal(err)
+	}
+	shadowNonTeamReal := filepath.Join(searchRoot2, "shadow-nonteam")
+	if err := os.MkdirAll(shadowNonTeamReal, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(shadowNonTeamReal, "team.yaml"), []byte("name: shadow-nonteam\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	reg := NewTeamRegistry([]string{searchRoot1, searchRoot2})
+	if err := reg.Discover(); err != nil {
+		t.Fatalf("Discover() error = %v", err)
+	}
+
+	// Lookup by symlink name (case-insensitive), not target basename.
+	if reg.HasTeam("upstream-team") {
+		t.Error("Discover() registered target basename instead of symlink name")
+	}
+	for _, query := range []string{"Custom-Alias", "custom-alias"} {
+		got, err := reg.Resolve(query)
+		if err != nil {
+			t.Fatalf("Resolve(%q) error = %v", query, err)
+		}
+		if got != aliasLink {
+			t.Errorf("Resolve(%q) = %q, want %q", query, got, aliasLink)
+		}
+	}
+
+	gotRel, err := reg.Resolve("rel-md-team")
+	if err != nil {
+		t.Fatalf("Resolve(rel-md-team) error = %v", err)
+	}
+	if gotRel != relLink {
+		t.Errorf("Resolve(rel-md-team) = %q, want %q", gotRel, relLink)
+	}
+
+	for _, skipped := range []string{"broken-link", "file-link", "empty-link"} {
+		if reg.HasTeam(skipped) {
+			t.Errorf("Discover() unexpectedly registered %q", skipped)
+		}
+	}
+
+	precedenceChecks := []struct {
+		team string
+		want string
+	}{
+		{"shared-sym-first", precedenceSymFirst},
+		{"shared-real-first", realFirst},
+		{"shadow-broken", shadowBrokenReal},
+		{"shadow-nonteam", shadowNonTeamReal},
+	}
+	for _, tc := range precedenceChecks {
+		got, err := reg.Resolve(tc.team)
+		if err != nil {
+			t.Fatalf("Resolve(%q) error = %v", tc.team, err)
+		}
+		if got != tc.want {
+			t.Errorf("Resolve(%q) = %q, want %q", tc.team, got, tc.want)
+		}
+	}
+}

@@ -91,55 +91,26 @@ func IsPathAllowed(absPath string, allowedPaths []string) bool {
 }
 
 func isPathAllowed(absPath string, allowedPaths []string) bool {
-	evalPath, err := filepath.EvalSymlinks(absPath)
-	if err != nil {
-		evalPath = absPath
-	}
-	evalPath = filepath.Clean(evalPath)
+	checkPath := canonicalPathForAuthorization(absPath)
 
-	if cwd, err := os.Getwd(); err == nil && isPathWithinDir(evalPath, cwd) {
+	if cwd, err := os.Getwd(); err == nil && isPathWithinDir(checkPath, cwd) {
 		return true
 	}
 
-	checkPath := evalPath
-
 	for _, allowed := range allowedPaths {
-		evalAllowed, err := filepath.EvalSymlinks(allowed)
-		if err != nil {
-			evalAllowed = allowed
-		}
-		evalAllowed = filepath.Clean(evalAllowed)
-
+		evalAllowed := canonicalPathForAuthorization(allowed)
 		if checkPath == evalAllowed || strings.HasPrefix(checkPath, evalAllowed+string(filepath.Separator)) {
 			return true
-		}
-
-		parentDir := filepath.Dir(absPath)
-		evalParent, err := filepath.EvalSymlinks(parentDir)
-		if err == nil {
-			evalParent = filepath.Clean(evalParent)
-			if evalParent == evalAllowed || strings.HasPrefix(evalParent, evalAllowed+string(filepath.Separator)) {
-				return true
-			}
 		}
 	}
 	return false
 }
 
 func isWritePathAllowed(absPath string, allowedWritePaths []string) bool {
-	evalPath, err := filepath.EvalSymlinks(absPath)
-	if err != nil {
-		evalPath = absPath
-	}
-	evalPath = filepath.Clean(evalPath)
+	evalPath := canonicalPathForAuthorization(absPath)
 
 	for _, allowed := range allowedWritePaths {
-		evalAllowed, err := filepath.EvalSymlinks(allowed)
-		if err != nil {
-			evalAllowed = allowed
-		}
-		evalAllowed = filepath.Clean(evalAllowed)
-
+		evalAllowed := canonicalPathForAuthorization(allowed)
 		if evalPath == evalAllowed || strings.HasPrefix(evalPath, evalAllowed+string(filepath.Separator)) {
 			return true
 		}
@@ -151,17 +122,8 @@ func isPathWithinDir(path, dir string) bool {
 	if path == "" || dir == "" {
 		return false
 	}
-	evalPath, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		evalPath = path
-	}
-	evalPath = filepath.Clean(evalPath)
-
-	evalDir, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		evalDir = dir
-	}
-	evalDir = filepath.Clean(evalDir)
+	evalPath := canonicalPathForAuthorization(path)
+	evalDir := canonicalPathForAuthorization(dir)
 
 	if evalPath == evalDir {
 		return true
@@ -259,18 +221,37 @@ func resolveAndValidatePathWithConsent(path string, cfg ToolConfig) (string, err
 	return "", pathDenied(cfg, fmt.Errorf("path '%s' is outside allowed paths", path))
 }
 
-// canonicalPathForAuthorization resolves the target itself when it exists and
-// otherwise resolves its parent. This gives path policy one canonical value
-// for ordinary files, symlinks, and new write targets.
+// canonicalPathForAuthorization resolves symlinks from the deepest existing
+// ancestor and preserves any non-existent trailing components. This gives path
+// policy one canonical value for ordinary files, symlink leaves, and nested
+// non-existent targets.
 func canonicalPathForAuthorization(path string) string {
 	path = filepath.Clean(path)
-	if evaluated, err := filepath.EvalSymlinks(path); err == nil {
-		return filepath.Clean(evaluated)
+	if path == "" || path == "." {
+		return path
 	}
-	if parent, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil {
-		return filepath.Join(filepath.Clean(parent), filepath.Base(path))
+	cur := path
+	var tail []string
+	for {
+		if evaluated, err := filepath.EvalSymlinks(cur); err == nil {
+			resolved := filepath.Clean(evaluated)
+			if len(tail) == 0 {
+				return resolved
+			}
+			parts := make([]string, 0, 1+len(tail))
+			parts = append(parts, resolved)
+			for i := len(tail) - 1; i >= 0; i-- {
+				parts = append(parts, tail[i])
+			}
+			return filepath.Join(parts...)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return path
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
 	}
-	return path
 }
 
 func enforceArtifactPathPolicy(canonicalPath string, cfg ToolConfig) error {

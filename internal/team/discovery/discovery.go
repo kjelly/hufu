@@ -80,11 +80,11 @@ func (r *TeamRegistry) Discover() error {
 			return fmt.Errorf("failed to read search path %s: %w", dir, err)
 		}
 		for _, entry := range entries {
-			if !entry.IsDir() {
+			subDir := filepath.Join(dir, entry.Name())
+			if !isDiscoverableTeamDir(entry, subDir) {
 				continue
 			}
 			name := strings.ToLower(entry.Name())
-			subDir := filepath.Join(dir, entry.Name())
 			if r.hasTeamFile(subDir) {
 				if _, exists := r.teams[name]; !exists {
 					r.teams[name] = subDir
@@ -93,6 +93,20 @@ func (r *TeamRegistry) Discover() error {
 		}
 	}
 	return nil
+}
+
+// isDiscoverableTeamDir reports whether entry is a directory or a symlink that
+// resolves to an existing directory. Broken symlinks and non-directory targets
+// return false so discovery skips them without failing.
+func isDiscoverableTeamDir(entry os.DirEntry, path string) bool {
+	if entry.IsDir() {
+		return true
+	}
+	if entry.Type()&os.ModeSymlink == 0 {
+		return false
+	}
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
 }
 
 func (r *TeamRegistry) hasTeamFile(dir string) bool {
