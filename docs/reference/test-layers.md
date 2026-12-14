@@ -142,6 +142,47 @@ at the tool boundary: 701 reports the reason pointer, keeps the candidate and
 refuses a repair that rewrites the reason. The `verifier reason overflow`
 scenario drives the same rejection through the real `verify-findings` tasks.
 
+### hufu-pr cross-stage acceptance evidence
+
+[Parent issue #136](https://github.com/kjelly/hufu/issues/136) tracks an
+acceptance gap: a successful review by itself does not show that evidence
+survives interruption, that an uncertain publication is not duplicated, or
+that later CLI queries recover the right invocation. Use the lifecycle above
+and the history test below together. The first three gates share the scripted
+PR/model fixture; the history gate reconstructs an equivalent continuation via
+the canonical event writer, not from the review fixture's database.
+
+| Gate | Scenarios and evidence | Merged change and CI receipt for its PR head |
+| --- | --- | --- |
+| [#137](https://github.com/kjelly/hufu/issues/137): review and publication | `finish`, `publish`, `oversized publication`: fixed source SHAs, finding locations and evidence IDs, zero publication calls by default, and complete received body within 65,536 Unicode code points when publishing. Compare the omission notice and retained content with the full saved report. | [PR #143](https://github.com/kjelly/hufu/pull/143), [ci-success](https://github.com/kjelly/hufu/actions/runs/49032752004/job/150830799467) |
+| [#138](https://github.com/kjelly/hufu/issues/138): fault handling and resume | The 502, 700/701-character verifier, and provider-outage cases above. Check the original run's accepted results and receipts after reopening, with no worker rerun. | [PR #145](https://github.com/kjelly/hufu/pull/145), [ci-success](https://github.com/kjelly/hufu/actions/runs/49070224050/job/150949190074) |
+| [#139](https://github.com/kjelly/hufu/issues/139): lost publication response | `lost publication visible` and `lost publication hidden`: the GitHub double accepts the create but withholds the response; close and resume the original run before verification. Both cases preserve the report and attempt and observe one POST and two publication-list GETs. Visible: one detail GET, verifier `done`, original issue URL recovered. Hidden: zero detail GETs, verifier `error` with an operator-attention reason, acceptance not satisfied. Neither case sends a second create. | [PR #147](https://github.com/kjelly/hufu/pull/147), [ci-success](https://github.com/kjelly/hufu/actions/runs/49098294408/job/151038093331) |
+| [#140](https://github.com/kjelly/hufu/issues/140): large history | `TestResumedInvocationInLargeHistoryCLI`: 4,103 events, 2,049 runs, three branches, and a decoy invocation on a sibling branch. Two dispatches (one failed) and zero receipt-backed attempts are distinct counts. After adding 257 older large-payload events, broad lookup fails without partial output; exact-branch lookup finds the same saved results. Corrupting a sibling event then fails the hash check without returning results. | [PR #150](https://github.com/kjelly/hufu/pull/150), [ci-success](https://github.com/kjelly/hufu/actions/runs/49124656120/job/151122393391) |
+
+The history test runs in the integration race layer. It starts fresh CLI
+processes for `workspace status`, `inspect run`, `inspect task`, `inspect trace`,
+and `results invocation`, then repeats the same reads. At #140's PR head,
+`runtime.sqlite` measured 10,514,432 bytes before payload injection and
+280,555,520 bytes after it; those observations are not size assertions.
+Rerun the history fixture from the repository root:
+
+```bash
+mise exec -- go test -p 2 -parallel 4 -count=1 -v -run '^TestResumedInvocationInLargeHistoryCLI$' ./cmd/hufu
+```
+
+The linked receipts belong to the individual PR heads, not to a later
+checkout. These are offline gates, not a live model or GitHub verification or
+one uninterrupted test from review through CLI history. Publication recovery
+covers a durably recorded but unconfirmed create, not a crash before that
+checkpoint or an ambiguous update. The history test exercises the production
+payload budget, not a million-event CLI fixture or a latency benchmark.
+[#130](https://github.com/kjelly/hufu/issues/130) (nested mapping diagnostics)
+was delivered separately in [PR #151](https://github.com/kjelly/hufu/pull/151);
+[#117](https://github.com/kjelly/hufu/issues/117) (SQLite compression) has its
+own compatibility and integrity acceptance and is not covered here.
+
+### Running shards locally
+
 `-shard-index` and `-shard-count` also work locally. The runner assigns each
 package/test-name pair using FNV-1a 64-bit modulo the shard count. Assignment is
 independent of discovery order and unrelated test additions. Changing the count
