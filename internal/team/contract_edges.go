@@ -14,7 +14,13 @@ func staticContractEdgesHash(session *TeamSession) (string, error) {
 	for _, contract := range session.ContractTasks {
 		if contract.EvidenceInventory != nil {
 			participants[contractEdgeKey(contract.ID)] = true
-			participants[contractEdgeKey(contract.EvidenceInventory.TaskID)] = true
+			if contract.EvidenceInventory.fromContracts() {
+				for _, source := range contract.EvidenceInventory.Contracts {
+					participants[contractEdgeKey(source)] = true
+				}
+			} else {
+				participants[contractEdgeKey(contract.EvidenceInventory.TaskID)] = true
+			}
 		}
 		for _, target := range append(append([]string(nil), contract.DependsOnContracts...), contract.OnFailureContract) {
 			if target != "" {

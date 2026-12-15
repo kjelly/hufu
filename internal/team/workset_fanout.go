@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -13,6 +14,8 @@ import (
 	"github.com/kjelly/hufu/internal/execution"
 	"github.com/kjelly/hufu/internal/golangruntime"
 )
+
+var errWorksetSourceUndeclared = errors.New("workset source artifact was not declared")
 
 func usesStructuredWorkset(task TaskDef) bool {
 	if task.FanOut == nil {
@@ -50,10 +53,16 @@ func (c *Coordinator) expandStructuredFanOutTask(ctx context.Context, task TaskD
 		}
 	}
 
+	if spec.BindSourceEvidence && len(task.EvidenceFrom) > 0 {
+		return nil, fmt.Errorf("contract %q owns evidence_from; omit it", task.ContractID)
+	}
 	expanded := make([]TaskDef, 0, len(manifest.Items))
 	for _, item := range manifest.Items {
 		rowTask := task
 		rowTask.FanOut = nil
+		if spec.BindSourceEvidence {
+			rowTask.EvidenceFrom = []string{source.TaskID}
+		}
 		if spec.ModelBinding != "" {
 			model, ok := item.Bindings[spec.ModelBinding]
 			if !ok {
@@ -110,6 +119,9 @@ func (c *Coordinator) readStructuredWorksetSource(ctx context.Context, task Task
 		}
 		ref, resolveErr := resolveTaskResultArtifact(result, spec.SourceArtifact.Artifact)
 		if resolveErr != nil {
+			if errors.Is(resolveErr, errTaskArtifactUndeclared) {
+				return nil, ArtifactRef{}, fmt.Errorf("%w: %q in task %q", errWorksetSourceUndeclared, spec.SourceArtifact.Artifact, spec.SourceArtifact.TaskID)
+			}
 			return nil, ArtifactRef{}, fmt.Errorf("source_artifact %q in task %q: %w", spec.SourceArtifact.Artifact, spec.SourceArtifact.TaskID, resolveErr)
 		}
 		if ref.TaskID != "" && ref.TaskID != runtimeTaskID {

@@ -223,6 +223,9 @@ contracts:
     phase: execute
     optional: true
     side_effect: none
+    # The runtime binds the accepted fetch-pr task and every analyze-pr item.
+    evidence-inventory:
+      contracts: [fetch-pr, analyze-pr]
     execution:
       # One fetch-pr source plus up to 32 analyze-pr part/model items.
       max-evidence-sources: 33
@@ -246,6 +249,7 @@ contracts:
     result-contract: {schema: schemas/finding-verification-v1.json, require-structured: true}
     fan_out:
       source-artifact: {task_id: collect-finding-context, artifact: Finding verification workset}
+      bind-source-evidence: true
       model-binding: verifier_model
       goal-template: 'Check each assigned candidate for {pr_url} using its targeted source context. Write the decisions in {report_language}.'
     execution:
@@ -264,6 +268,8 @@ contracts:
     phase: execute
     optional: true
     side_effect: none
+    evidence-inventory:
+      contracts: [collect-finding-context, verify-findings]
     execution:
       # One collector and up to 63 batches of four findings.
       max-evidence-sources: 64

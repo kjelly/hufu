@@ -313,6 +313,9 @@ type FanOutSpec struct {
 	SourceArtifact FactRef `json:"source_artifact,omitempty" yaml:"source-artifact,omitempty"`
 	GoalTemplate   string  `json:"goal_template" yaml:"goal-template"`
 	ModelBinding   string  `json:"model_binding,omitempty" yaml:"model-binding,omitempty"`
+	// BindSourceEvidence makes the runtime set every child's evidence_from to
+	// the source artifact's producing task and reject a model-supplied list.
+	BindSourceEvidence bool `json:"bind_source_evidence,omitempty" yaml:"bind-source-evidence,omitempty"`
 }
 
 // ResourceClaimMode describes how a task uses a shared resource.

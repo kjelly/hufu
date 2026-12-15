@@ -1552,6 +1552,12 @@ plan-first 的規劃 attempt 不收集結果，不受此檢查。worker 執行�
 `ids-pointer` 選擇完整來源清單，runtime 另加每個必要來源唯一一份已接受
 的子任務結果。協調器只需請求靜態契約，`evidence_from` 由 runtime 組裝。
 
+可用 `contracts` 宣告同一執行流程中的必要來源契約。每個一般契約需要
+唯一一份已驗收結果。fan-out 的 manifest 必須由清單中另一個來源契約
+產生，runtime 要求同一工作集的每個項目都有唯一一份已驗收結果。宣告
+`optional: true` 的 fan-out 只有在來源未宣告 manifest 且沒有子任務時可省略。
+協調器省略 `evidence_from`，runtime 保存來源 ID 與收據指紋供續跑比對。
+
 兩個契約可用同一個 `groups-pointer` 選擇收據輸出中的分組物件。物件以
 穩定的群組鍵對應各自的來源清單及雜湊，`ids-pointer` 和 `hashes-pointer`
 相對於單一群組解析。分組的 `hashes-pointer` 指向以來源任務 ID 為鍵、

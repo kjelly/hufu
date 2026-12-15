@@ -99,9 +99,9 @@ esac
 			case 2:
 				writeResumeWorksetTurn(t, w, "agent", `{"tasks":[{"agent":"reviewer","goal":"Review the assigned part","contract_id":"analyze-pr"}]}`)
 			case 3:
-				writeResumeWorksetTurn(t, w, "agent", `{"tasks":[{"agent":"reviewer","goal":"Collect finding context","contract_id":"collect-finding-context","evidence_from":["1","2"]}]}`)
+				writeResumeWorksetTurn(t, w, "agent", `{"tasks":[{"agent":"reviewer","goal":"Collect finding context","contract_id":"collect-finding-context"}]}`)
 			case 4:
-				writeResumeWorksetTurn(t, w, "agent", `{"tasks":[{"agent":"reviewer","goal":"Finalize finding review","contract_id":"finish-finding-review","evidence_from":["3"]}]}`)
+				writeResumeWorksetTurn(t, w, "agent", `{"tasks":[{"agent":"reviewer","goal":"Finalize finding review","contract_id":"finish-finding-review"}]}`)
 			case 5:
 				if interruptBeforePublication && firstRun.Err() == nil {
 					// The next coordinator turn starts after the report is saved.

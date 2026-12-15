@@ -21,9 +21,13 @@ type EvidenceInventorySpec struct {
 	GroupsPointer string `json:"groups_pointer,omitempty" yaml:"groups-pointer,omitempty"`
 	FromFanOut    string `json:"from_fan_out,omitempty" yaml:"from-fan-out,omitempty"`
 	Goal          string `json:"goal,omitempty" yaml:"goal,omitempty"`
+	// Contracts binds the accepted results of named contracts in the selected lineage.
+	Contracts []string `json:"contracts,omitempty" yaml:"contracts,omitempty"`
 }
 
-func (s *EvidenceInventorySpec) isExpansion() bool { return s != nil && s.FromFanOut == "" }
+func (s *EvidenceInventorySpec) isExpansion() bool {
+	return s != nil && s.FromFanOut == "" && len(s.Contracts) == 0
+}
 
 func (s *EvidenceInventorySpec) isGrouped() bool { return s != nil && s.GroupsPointer != "" }
 
@@ -53,6 +57,12 @@ func validateEvidenceInventoryContracts(session *TeamSession, declared map[strin
 	for _, task := range session.ContractTasks {
 		spec := task.EvidenceInventory
 		if spec == nil {
+			continue
+		}
+		if spec.fromContracts() {
+			if err := validateContractSources(session, declared, task, spec); err != nil {
+				return err
+			}
 			continue
 		}
 		if !session.Config.Delegation.BindTaskGoalContracts || task.FanOut != nil || task.Action != nil ||
@@ -364,6 +374,14 @@ func (c *Coordinator) bindInventoryEvidence(ctx context.Context, tasks []TaskDef
 		if len(task.EvidenceFrom) > 0 {
 			return nil, fmt.Errorf("contract %q owns evidence_from; omit it", task.ContractID)
 		}
+		if spec.fromContracts() {
+			ids, fingerprint, err := c.contractSourceIDs(ctx, spec)
+			if err != nil {
+				return nil, fmt.Errorf("contract %q: %w", task.ContractID, err)
+			}
+			task.EvidenceFrom, task.EvidenceInventoryBinding = ids, &EvidenceInventoryBinding{SourceHash: fingerprint}
+			continue
+		}
 		ids, binding, err := c.inventoryFanIn(ctx, spec)
 		if err != nil {
 			return nil, err
@@ -524,6 +542,16 @@ func (c *Coordinator) validateInventoryOccurrence(ctx context.Context, item *Tod
 	}
 	if spec.isGrouped() != (binding.Group != "") {
 		return fmt.Errorf("task %q differs from the frozen evidence inventory group", item.ID)
+	}
+	if spec.fromContracts() {
+		ids, fingerprint, err := c.contractSourceIDs(ctx, spec)
+		if err != nil {
+			return fmt.Errorf("task %q: %w", item.ID, err)
+		}
+		if binding.SourceHash != fingerprint || !slices.Equal(ids, item.EvidenceFrom) {
+			return fmt.Errorf("task %q evidence no longer matches its frozen contract source binding", item.ID)
+		}
+		return nil
 	}
 	key := contract.ID + "\x00" + binding.Group
 	if spec.isExpansion() {

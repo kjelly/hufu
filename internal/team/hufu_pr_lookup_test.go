@@ -729,20 +729,10 @@ func testHufuPRDualReview(t *testing.T, tc dualReviewCase) {
 	if acceptance, err := c.runTeamAcceptance(ctx); err == nil || acceptance == nil || acceptance.Passed {
 		t.Fatalf("delivered discovery reports alone satisfied blocking acceptance: %+v (%v)", acceptance, err)
 	}
-	taskIDs := func(contract string) []string {
-		var ids []string
-		for _, item := range c.taskTracker.TodoList().Items() {
-			if item.ContractID == contract {
-				ids = append(ids, item.ID)
-			}
-		}
-		return ids
-	}
-	collectSources := append(taskIDs("fetch-pr"), taskIDs("analyze-pr")...)
-	if output, err := dispatch(ctx, "collect-finding-context", collectSources...); err != nil {
+	if output, err := dispatch(ctx, "collect-finding-context"); err != nil {
 		t.Fatalf("collect-finding-context: %v (%s)", err, output)
 	}
-	if output, err := dispatch(ctx, "finish-finding-review", taskIDs("collect-finding-context")...); err != nil {
+	if output, err := dispatch(ctx, "finish-finding-review"); err != nil {
 		t.Fatalf("finish-finding-review: %v (%s)", err, output)
 	}
 	for _, stage := range []string{"publish-pr-review", "verify-pr-publication"} {

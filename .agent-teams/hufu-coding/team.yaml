@@ -99,6 +99,7 @@ spec:
 
     - id: coder-implement
       agent: coder
+      depends-on-contracts: [sa-analyze]
       side_effect: workspace_write
       recovery: retry
       max_retries: 2
@@ -107,6 +108,8 @@ spec:
 
     - id: verify-implementation
       agent: verifier
+      depends-on-contracts: [sa-analyze, coder-implement]
+      on-failure-contract: coder-implement
       side_effect: none
       recovery: retry
       max_retries: 4
@@ -117,6 +120,8 @@ spec:
 
     - id: review-code
       agent: reviewer
+      depends-on-contracts: [sa-analyze, coder-implement, verify-implementation]
+      on-failure-contract: coder-implement
       side_effect: none
       recovery: retry
       max_retries: 4
@@ -127,6 +132,8 @@ spec:
 
     - id: final-sa-gate
       agent: final-sa
+      depends-on-contracts: [sa-analyze, coder-implement, verify-implementation, review-code]
+      on-failure-contract: coder-implement
       side_effect: none
       recovery: retry
       max_retries: 2

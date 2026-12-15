@@ -230,9 +230,9 @@ func TestFindingReviewAt60CandidateLimit(t *testing.T) {
 	requested := target{Action: operationReview, Repository: repo, Number: prNumber}
 	scope := prScope{
 		Requested: requested, Satisfied: true,
-		URL: fmt.Sprintf("https://github.com/%s/pull/%d", repo, prNumber),
+		URL:     fmt.Sprintf("https://github.com/%s/pull/%d", repo, prNumber),
 		HeadSHA: head, BaseSHA: base, EvidenceParts: 1,
-		ReviewModels: []string{"ollama/primary", "ollama/secondary"},
+		ReviewModels:     []string{"ollama/primary", "ollama/secondary"},
 		ResponseLanguage: "en",
 	}
 	changes := []changedFile{{Path: "source.go", Status: "modified", Additions: 1, Patch: "@@ -1 +1,2 @@\n+subprocess()\n preserve()"}}
@@ -344,10 +344,10 @@ func TestFindingReviewAt60CandidateLimit(t *testing.T) {
 			}
 			decisions = append(decisions, findingDecision{
 				ID: id, Disposition: "actionable",
-				Title:   "Subprocess lacks a timeout " + num,
-				Trigger: "The child process never exits",
-				Impact:  "The review worker waits indefinitely",
-				Reason:  "The subprocess invocation has no timeout",
+				Title:    "Subprocess lacks a timeout " + num,
+				Trigger:  "The child process never exits",
+				Impact:   "The review worker waits indefinitely",
+				Reason:   "The subprocess invocation has no timeout",
 				Evidence: []string{planned.ArtifactID},
 			})
 		}
@@ -432,7 +432,7 @@ func TestFindingReviewCapsMultiPartCandidatesAboveBatchLimit(t *testing.T) {
 	requested := target{Action: operationReview, Repository: repo, Number: prNumber}
 	scope := prScope{
 		Requested: requested, Satisfied: true,
-		URL: fmt.Sprintf("https://github.com/%s/pull/%d", repo, prNumber),
+		URL:     fmt.Sprintf("https://github.com/%s/pull/%d", repo, prNumber),
 		HeadSHA: head, BaseSHA: base, EvidenceParts: 5,
 		ReviewModels:     []string{"ollama/primary", "ollama/secondary"},
 		ResponseLanguage: "en",
@@ -584,10 +584,10 @@ func TestFindingReviewCapsMultiPartCandidatesAboveBatchLimit(t *testing.T) {
 			for id, planned := range batch {
 				decisions = append(decisions, findingDecision{
 					ID: id, Disposition: "actionable",
-					Title:   "Verified defect " + id,
-					Trigger: "Multi-part review reaches candidate budget",
-					Impact:  "Verification completes within max-evidence-sources",
-					Reason:  "Verified against frozen source",
+					Title:    "Verified defect " + id,
+					Trigger:  "Multi-part review reaches candidate budget",
+					Impact:   "Verification completes within max-evidence-sources",
+					Reason:   "Verified against frozen source",
 					Evidence: []string{planned.ArtifactID},
 				})
 			}

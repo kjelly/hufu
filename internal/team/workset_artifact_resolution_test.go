@@ -234,6 +234,19 @@ func TestStructuredFanOutRejectsInputUndeclaredBySelectedProducer(t *testing.T) 
 	if _, err := expandWorksetWithInputResult(t.Context(), c, producer, store, input.ArtifactRef, false); err == nil || !strings.Contains(err.Error(), "was not declared by the task result") || !strings.Contains(err.Error(), `producer task "producer"`) {
 		t.Fatalf("undeclared input error = %v", err)
 	}
+	producer.ContractID = "producer"
+	optionalWorkset := TaskDef{ID: "consumer", Agent: "reviewer", Optional: true, FanOut: &FanOutSpec{
+		SourceArtifact: FactRef{TaskID: "producer", Artifact: producer.TypedResult.Artifacts[0].ID},
+		GoalTemplate:   "process {name}",
+	}}
+	c.session.ContractTasks = []TaskDef{{ID: "producer", Agent: producer.Agent}, optionalWorkset}
+	finish := TaskDef{ContractID: "finish", EvidenceInventory: &EvidenceInventorySpec{Contracts: []string{"producer", "consumer"}}}
+	// The selected manifest exists but one of its inputs is undeclared. The
+	// optional workset may be omitted only when the manifest itself is absent.
+	if bound, err := c.bindInventoryEvidence(t.Context(), []TaskDef{finish}); err == nil ||
+		!errors.Is(err, errTaskArtifactUndeclared) || errors.Is(err, errWorksetSourceUndeclared) || len(bound) != 0 {
+		t.Fatalf("finish preflight ignored a declared manifest with an undeclared input: %v", err)
+	}
 }
 
 func TestGeneratedWorksetChildCanViewAssignedInput(t *testing.T) {

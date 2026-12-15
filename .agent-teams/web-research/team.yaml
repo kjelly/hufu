@@ -196,6 +196,8 @@ contracts:
     side_effect: browser_interaction
     recovery: manual
     max_retries: 0
+    evidence-inventory:
+      contracts: [primary-research, counter-research]
     execution:
       requires-result: true
       requires-grounded-result: true
@@ -212,6 +214,8 @@ contracts:
     side_effect: none
     recovery: retry
     max_retries: 1
+    evidence-inventory:
+      contracts: [evidence-audit]
     execution:
       requires-result: true
       requires-grounded-result: true

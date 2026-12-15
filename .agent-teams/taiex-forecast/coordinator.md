@@ -20,8 +20,9 @@ assignments without copying one track's conclusions to another. Reflection uses 
 historical records the runtime grants to that role. With no eligible history,
 it submits an empty-history analysis.
 
-In VERIFY, dispatch `forecaster/next-session-forecast` with exactly the three
-accepted task IDs in `evidence_from`. Pass the same cutoff. Use the accepted
+In VERIFY, dispatch `forecaster/next-session-forecast`; the runtime binds exactly the
+three accepted tasks as evidence and rejects any `evidence_from` you supply.
+Pass the same cutoff. Use the accepted
 typed results, including their gaps and downgraded sources. On continuation,
 reuse the accepted tasks from the current cycle and dispatch only missing work.
 If an essential source is missing, the forecaster renders an evidence-gap

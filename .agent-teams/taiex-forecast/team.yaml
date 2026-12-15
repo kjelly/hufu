@@ -99,6 +99,8 @@ spec:
       phase: verify
       side_effect: none
       recovery: retry
+      evidence-inventory:
+        contracts: [news-research, market-research, forecast-reflection]
       execution:
         <<: *typed
         requires-evidence: true

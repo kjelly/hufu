@@ -1,6 +1,7 @@
 package team
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -54,6 +55,8 @@ func taskResultArtifactDeclarations(result *TaskResult) []taskResultArtifactDecl
 	return declarations
 }
 
+var errTaskArtifactUndeclared = errors.New("was not declared by the task result")
+
 // resolveTaskResultArtifact resolves either an opaque artifact ID or a named
 // structured output from one canonical TaskResult. Equivalent projections of
 // one artifact are accepted; absent, ambiguous, and conflicting declarations
@@ -72,7 +75,7 @@ func resolveTaskResultArtifact(result *TaskResult, selector string) (ArtifactRef
 		}
 	}
 	if len(matches) == 0 {
-		return ArtifactRef{}, fmt.Errorf("artifact %q was not declared by the task result", selector)
+		return ArtifactRef{}, fmt.Errorf("artifact %q %w", selector, errTaskArtifactUndeclared)
 	}
 
 	labels := make([]string, 0, len(matches))
