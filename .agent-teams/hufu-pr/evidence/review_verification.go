@@ -97,10 +97,7 @@ func runFindingAction(ctx context.Context, kind, payload, workspace, taskID stri
 	if err := json.Unmarshal(data, &view); err != nil || view.Version != 1 {
 		return result{}, fmt.Errorf("invalid PR source view")
 	}
-	contract := "collect-finding-context"
-	if kind == finishFindingReview {
-		contract = "finish-finding-review"
-	}
+	contract := findingContract(kind)
 	current, err := view.unique(contract)
 	if err != nil || current.ID != taskID {
 		return result{}, fmt.Errorf("finding verification action does not match its contract occurrence")
@@ -130,7 +127,8 @@ func runFindingAction(ctx context.Context, kind, payload, workspace, taskID stri
 		}
 		return prepareFindingContext(ctx, workspace, scope, changes, discovery.Candidates, verifier, runGitHub)
 	}
-	return completeFindingReview(view, current, scope, discovery)
+
+	return processReview(ctx, view, current, scope, discovery, workspace, runGitHub)
 }
 
 func (view reviewSourceView) unique(contract string) (reviewSource, error) {
@@ -314,16 +312,17 @@ func reviewCandidates(view reviewSourceView, requested target) (prScope, discove
 }
 
 type findingDecision struct {
-	ID          string   `json:"id"`
-	Disposition string   `json:"disposition"`
-	Title       string   `json:"title,omitempty"`
-	Reason      string   `json:"reason"`
-	Trigger     string   `json:"trigger,omitempty"`
-	Impact      string   `json:"impact,omitempty"`
-	Evidence    []string `json:"evidence"`
+	Requests    []codeLocation `json:"requests,omitempty"`
+	ID          string         `json:"id"`
+	Disposition string         `json:"disposition"`
+	Title       string         `json:"title,omitempty"`
+	Reason      string         `json:"reason"`
+	Trigger     string         `json:"trigger,omitempty"`
+	Impact      string         `json:"impact,omitempty"`
+	Evidence    []string       `json:"evidence"`
 }
 
-func completeFindingReview(view reviewSourceView, current reviewSource, scope prScope, discovery discoveryResults) (result, error) {
+func processReview(ctx context.Context, view reviewSourceView, current reviewSource, scope prScope, discovery discoveryResults, workspace string, run githubCommand) (result, error) {
 	collector, err := view.unique("collect-finding-context")
 	if err != nil || !collector.VerifiedOutputs || collector.Result == nil ||
 		!sameReviewSources(collector.EvidenceFrom, discovery.SourceIDs) {
@@ -336,15 +335,15 @@ func completeFindingReview(view reviewSourceView, current reviewSource, scope pr
 	_, omitted := selectVerificationCandidates(discovery.Candidates)
 	reviewSources := []string{collector.ID}
 	decisions := map[string]findingDecision{}
+	var plan findingPlan
 	if count > 0 {
-		var plan findingPlan
 		if json.Unmarshal(collector.Result.Outputs["finding_plan"], &plan) != nil ||
 			plan.HeadSHA != scope.HeadSHA || plan.BaseSHA != scope.BaseSHA || plan.ManifestID == "" ||
 			plan.Language != effectiveResponseLanguage(scope) ||
 			plan.OmittedCount != omitted || len(plan.Batches) > maxVerificationBatches {
 			return result{}, fmt.Errorf("finding verification has no receipt-verified context plan")
 		}
-		decisions, err = collectFindingDecisions(view, collector.ID, plan)
+		decisions, err = collectFindingDecisions(view, collector.ID, plan, "verify-findings")
 		if err != nil {
 			return result{}, err
 		}
@@ -354,9 +353,11 @@ func completeFindingReview(view reviewSourceView, current reviewSource, scope pr
 			}
 		}
 	}
-	if !sameReviewSources(current.EvidenceFrom, reviewSources) {
-		return result{}, fmt.Errorf("completion must bind the context task and every accepted verification task")
-	}
+	state := followupState{plan: plan, sources: reviewSources, decisions: decisions}
+	return state.advance(ctx, view, current, scope, discovery, workspace, run)
+}
+
+func finishDecisions(scope prScope, discovery discoveryResults, decisions map[string]findingDecision) (result, error) {
 	text, err := renderFindingReview(scope, discovery, decisions)
 	if err != nil {
 		return result{}, err
@@ -364,11 +365,11 @@ func completeFindingReview(view reviewSourceView, current reviewSource, scope pr
 	return result{Outputs: map[string]any{"review_completion": map[string]any{"passed": true, "report": text}}}, nil
 }
 
-func collectFindingDecisions(view reviewSourceView, collectorID string, plan findingPlan) (map[string]findingDecision, error) {
+func collectFindingDecisions(view reviewSourceView, collectorID string, plan findingPlan, contract string) (map[string]findingDecision, error) {
 	decisions := map[string]findingDecision{}
 	seen := map[string]bool{}
 	for _, source := range view.Tasks {
-		if source.ContractID != "verify-findings" {
+		if source.ContractID != contract {
 			continue
 		}
 		if !source.VerifiedResult || source.Result == nil || source.Result.Payload == nil ||
@@ -407,13 +408,18 @@ func validFindingDecision(decision findingDecision, evidence plannedFinding) boo
 	if strings.TrimSpace(decision.Reason) == "" || len(decision.Evidence) != 1 || decision.Evidence[0] != evidence.ArtifactID {
 		return false
 	}
+	if len(decision.Requests) > 2 || (len(decision.Requests) > 0 && decision.Disposition != "inconclusive") {
+		return false
+	}
 	switch decision.Disposition {
 	case "inconclusive":
 		return true
 	case "actionable":
 		return evidence.Complete && strings.TrimSpace(decision.Title) != "" &&
 			strings.TrimSpace(decision.Trigger) != "" && strings.TrimSpace(decision.Impact) != ""
-	case "low_priority", "refuted":
+	case "low_priority":
+		return evidence.Complete && strings.TrimSpace(decision.Trigger) != "" && strings.TrimSpace(decision.Impact) != ""
+	case "refuted":
 		return evidence.Complete
 	default:
 		return false

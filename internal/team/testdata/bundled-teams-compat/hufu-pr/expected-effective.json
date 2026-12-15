@@ -2,7 +2,7 @@
   "team": {
     "name": "hufu-pr",
     "description": "Summarize GitHub pull requests, diagnose CI, review changes, verify findings, and optionally publish verified reviews",
-    "max_rounds": 12,
+    "max_rounds": 16,
     "max_steps": 60,
     "timeout": 1200,
     "verify_timeout": 120,
@@ -216,6 +216,34 @@
     },
     {
       "id": "verify-findings",
+      "agent": "finding-verifier",
+      "phase": "EXECUTE",
+      "side_effect": "none",
+      "optional": true
+    },
+    {
+      "id": "collect-more-1",
+      "agent": "reviewer",
+      "phase": "EXECUTE",
+      "side_effect": "none",
+      "optional": true
+    },
+    {
+      "id": "recheck-1",
+      "agent": "finding-verifier",
+      "phase": "EXECUTE",
+      "side_effect": "none",
+      "optional": true
+    },
+    {
+      "id": "collect-more-2",
+      "agent": "reviewer",
+      "phase": "EXECUTE",
+      "side_effect": "none",
+      "optional": true
+    },
+    {
+      "id": "recheck-2",
       "agent": "finding-verifier",
       "phase": "EXECUTE",
       "side_effect": "none",

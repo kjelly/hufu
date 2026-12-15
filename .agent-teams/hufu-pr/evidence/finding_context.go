@@ -5,6 +5,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io/fs"
 	"net/url"
 	"strings"
@@ -26,6 +29,8 @@ const (
 )
 
 type findingPlan struct {
+	Budget lookupBudget `json:"budget"`
+
 	Language      string                               `json:"report_language"`
 	VerifierModel string                               `json:"verifier_model,omitempty"`
 	HeadSHA       string                               `json:"head_sha"`
@@ -41,6 +46,8 @@ type plannedFinding struct {
 }
 
 type findingContext struct {
+	Round int `json:"round,omitempty"`
+
 	Candidate         reviewCandidate `json:"candidate"`
 	PRURL             string          `json:"pr_url"`
 	HeadSHA           string          `json:"head_sha"`
@@ -70,6 +77,10 @@ type contextFile struct {
 }
 
 type contextReader struct {
+	previous   map[string]findingContext
+	requests   map[string][]codeLocation
+	priorFiles int
+
 	scope             prScope
 	workspace         string
 	run               githubCommand
@@ -141,6 +152,12 @@ func prepareFindingContext(ctx context.Context, workspace string, scope prScope,
 	if plan.Language == "" {
 		plan.Language = "en"
 	}
+	return reader.workset(ctx, selected, plan, len(candidates))
+}
+
+func (reader *contextReader) workset(ctx context.Context, selected []reviewCandidate, plan findingPlan, count int) (result, error) {
+	output := result{Outputs: map[string]any{"finding_count": count}}
+	workspace, scope, verifier := reader.workspace, reader.scope, plan.VerifierModel
 	var items []map[string]any
 	for start := 0; start < len(selected); start += findingsPerBatch {
 		key := fmt.Sprintf("finding-batch-%d", len(items)+1)
@@ -179,6 +196,7 @@ func prepareFindingContext(ctx context.Context, workspace string, scope prScope,
 		return result{}, err
 	}
 	plan.ManifestID = manifest.ID
+	plan.Budget = reader.budget()
 	output.Outputs["finding_plan"] = plan
 	output.Artifacts = append(output.Artifacts, manifest)
 	return output, nil
@@ -190,9 +208,19 @@ func (reader *contextReader) writeCandidate(ctx context.Context, candidate revie
 		anchor.Side = "new"
 	}
 	source := findingContext{Candidate: candidate, PRURL: reader.scope.URL, HeadSHA: reader.scope.HeadSHA, BaseSHA: reader.scope.BaseSHA}
+	locations := append([]codeLocation{anchor}, candidate.Item.Context...)
+	if previous, ok := reader.previous[candidate.ID]; ok {
+		source = previous
+		source.Round++
+		locations = reader.requests[candidate.ID]
+	}
 	complete := true
 	seen := make(map[codeLocation]bool)
-	for _, location := range append([]codeLocation{anchor}, candidate.Item.Context...) {
+	for _, existing := range source.Excerpts {
+		seen[existing.Location] = true
+		complete = complete && existing.Gap == ""
+	}
+	for _, location := range locations {
 		if seen[location] {
 			continue
 		}
@@ -205,7 +233,9 @@ func (reader *contextReader) writeCandidate(ctx context.Context, candidate revie
 		source.Excerpts = append(source.Excerpts, excerpt)
 	}
 	source.ComparisonBaseSHA = reader.comparisonBaseSHA
-	source.Change = relevantChange(reader.changes, source.Excerpts[0])
+	if source.Round == 0 {
+		source.Change = relevantChange(reader.changes, source.Excerpts[0])
+	}
 	complete = complete && source.Change.Gap == ""
 	data, err := json.Marshal(source)
 	if err != nil {
@@ -242,7 +272,7 @@ func (reader *contextReader) excerpt(ctx context.Context, location codeLocation)
 	key := contextFileKey{path: location.Path, sha: excerpt.SHA}
 	file, cached := reader.files[key]
 	if !cached {
-		if len(reader.files) >= maxContextFiles {
+		if reader.priorFiles+len(reader.files) >= maxContextFiles {
 			excerpt.Gap = "Targeted source request budget exhausted."
 			return excerpt
 		}
@@ -274,7 +304,7 @@ func (reader *contextReader) excerpt(ctx context.Context, location codeLocation)
 		}
 		line = strings.Count(file.text[:offset], "\n") + 1
 	}
-	excerpt.Text, excerpt.First, excerpt.Last = boundedSource(file.text, line)
+	excerpt.Text, excerpt.First, excerpt.Last = targetedSource(location.Path, file.text, line)
 	if excerpt.First <= 0 || excerpt.Last < excerpt.First {
 		excerpt.Gap = "Source is empty or the requested line or file-wide excerpt is unavailable within the byte limit."
 	}
@@ -399,4 +429,32 @@ func boundedSource(source string, line int) (string, int, int) {
 		end++
 	}
 	return strings.Join(lines[first-1:end], "\n"), first, end
+}
+
+// Resolve physical line numbers even in files with //line directives.
+// Never drop the anchor to fit a large declaration into an excerpt.
+func targetedSource(path, source string, line int) (string, int, int) {
+	if line > 0 && strings.HasSuffix(path, ".go") {
+		set := token.NewFileSet()
+		file, err := parser.ParseFile(set, path, source, parser.SkipObjectResolution)
+		if err == nil {
+			for _, decl := range file.Decls {
+				fn, ok := decl.(*ast.FuncDecl)
+				if !ok {
+					continue
+				}
+				first := set.PositionFor(fn.Pos(), false).Line
+				last := set.PositionFor(fn.End(), false).Line
+				if first <= line && line <= last {
+					lines := strings.Split(source, "\n")
+					text := strings.Join(lines[first-1:last], "\n")
+					if len(text) <= maxExcerptBytes {
+						return text, first, last
+					}
+					break
+				}
+			}
+		}
+	}
+	return boundedSource(source, line)
 }

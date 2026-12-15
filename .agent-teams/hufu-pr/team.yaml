@@ -3,7 +3,7 @@ description: Summarize GitHub pull requests, diagnose CI, review changes, verify
 goal-mode: outcome
 execution-profile: fresh-session
 unattended: true
-max-rounds: 12
+max-rounds: 16
 max-steps: 60
 max-retries: 0
 max-concurrent: 2
@@ -263,7 +263,7 @@ contracts:
         - {pointer: /summary, op: non_empty}
         - {pointer: /files_read, op: min_items, value: 1}
 
-  - id: finish-finding-review
+  - id: collect-more-1
     agent: reviewer
     phase: execute
     optional: true
@@ -271,7 +271,91 @@ contracts:
     evidence-inventory:
       contracts: [collect-finding-context, verify-findings]
     execution:
-      # One collector and up to 63 batches of four findings.
+      max-evidence-sources: 16
+    action:
+      capability: read-github-pr
+      type: collect_more_1
+      payload: '{"target":{}}'
+      input-bindings:
+        - {input: pr.target, target: /target}
+    verify-spec:
+      type: task_result_assert
+      task-result-assertions:
+        - {pointer: /runtime_outputs/finding_count, op: exists}
+
+  - id: recheck-1
+    agent: finding-verifier
+    phase: execute
+    optional: true
+    side_effect: none
+    result-contract: {schema: schemas/finding-verification-v1.json, require-structured: true}
+    fan_out:
+      source-artifact: {task_id: collect-more-1, artifact: Finding verification workset}
+      bind-source-evidence: true
+      model-binding: verifier_model
+      goal-template: 'Check each assigned candidate for {pr_url} using its targeted source context. Write the decisions in {report_language}.'
+    execution:
+      requires-result: true
+      requires-grounded-result: true
+      submit-after-required-reads: true
+      forbid-artifacts: true
+    verify-spec:
+      type: task_result_assert
+      task-result-assertions:
+        - {pointer: /summary, op: non_empty}
+        - {pointer: /files_read, op: min_items, value: 1}
+
+  - id: collect-more-2
+    agent: reviewer
+    phase: execute
+    optional: true
+    side_effect: none
+    evidence-inventory:
+      contracts: [collect-more-1, recheck-1]
+    execution:
+      max-evidence-sources: 16
+    action:
+      capability: read-github-pr
+      type: collect_more_2
+      payload: '{"target":{}}'
+      input-bindings:
+        - {input: pr.target, target: /target}
+    verify-spec:
+      type: task_result_assert
+      task-result-assertions:
+        - {pointer: /runtime_outputs/finding_count, op: exists}
+
+  - id: recheck-2
+    agent: finding-verifier
+    phase: execute
+    optional: true
+    side_effect: none
+    result-contract: {schema: schemas/finding-verification-v1.json, require-structured: true}
+    fan_out:
+      source-artifact: {task_id: collect-more-2, artifact: Finding verification workset}
+      bind-source-evidence: true
+      model-binding: verifier_model
+      goal-template: 'Check each assigned candidate for {pr_url} using its targeted source context. Write the decisions in {report_language}.'
+    execution:
+      requires-result: true
+      requires-grounded-result: true
+      submit-after-required-reads: true
+      forbid-artifacts: true
+    verify-spec:
+      type: task_result_assert
+      task-result-assertions:
+        - {pointer: /summary, op: non_empty}
+        - {pointer: /files_read, op: min_items, value: 1}
+
+  - id: finish-finding-review
+    agent: reviewer
+    phase: execute
+    optional: true
+    side_effect: none
+    evidence-inventory:
+      contracts: [collect-finding-context, verify-findings, collect-more-1, recheck-1, collect-more-2, recheck-2]
+    execution:
+      # Three collectors and up to fifteen batches per pass.
       max-evidence-sources: 64
     action:
       capability: read-github-pr

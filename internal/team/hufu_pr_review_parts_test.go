@@ -273,6 +273,18 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 				return string(payload)
 			}
 			stage := call
+			firstCheck := int64(5)
+			if hasFindings() {
+				firstCheck++
+			}
+			if call == firstCheck || call == firstCheck+1 {
+				contract := fmt.Sprintf("collect-more-%d", call-firstCheck+1)
+				writePRCoordinatorTool(t, w, request.Model, "agent", agentTask(contract, "Check follow-up requests"), call)
+				return
+			}
+			if call > firstCheck+1 {
+				stage -= 2
+			}
 			switch stage {
 			case 1:
 				writePRCoordinatorTool(t, w, request.Model, "finish", `{"response":"premature success"}`, call)
