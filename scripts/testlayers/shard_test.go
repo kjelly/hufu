@@ -22,7 +22,7 @@ func TestShardInventoryIsCompleteDisjointAndStable(t *testing.T) {
 		{Package: "example/b", Short: []string{"TestGamma", "TestShared"}, Integration: []string{"TestDatabase"}},
 	}
 	before := fmt.Sprint(selected)
-	for _, count := range []int{1, 2, 3, 7} {
+	for _, count := range []int{1, 2, 3, 4, 7} {
 		seen := map[string]int{}
 		for index := range count {
 			shard := testShard{Index: index, Count: count}
@@ -57,6 +57,34 @@ func TestShardInventoryIsCompleteDisjointAndStable(t *testing.T) {
 	}
 	if fmt.Sprint(selected) != before {
 		t.Fatal("shard selection mutated the complete inventory")
+	}
+}
+
+func TestFourTeamShardsSeparateSlowTests(t *testing.T) {
+	const pkg = "github.com/kjelly/hufu/internal/team"
+	names := []string{"TestHufuPRFindingReview", "TestHufuPRLegacyRuntimeCollection", "TestPinnedCandidateMappingValueLimit"}
+	selected := []suite{{Package: pkg, Short: names}}
+	for index, want := range [][]string{nil, {names[2]}, {names[0]}, {names[1]}} {
+		shard := testShard{Index: index, Count: 4}
+		if got := shard.inventory(selected)[0].Short; !slices.Equal(got, want) {
+			t.Fatalf("shard %d inventory = %v, want %v", index, got, want)
+		}
+		commands, err := shard.commands("short", selected, []string{"-race"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var matched []string
+		for _, command := range commands {
+			filter := regexp.MustCompile(command[slices.Index(command, "-run")+1])
+			for _, name := range names {
+				if filter.MatchString(name) {
+					matched = append(matched, name)
+				}
+			}
+		}
+		if !slices.Equal(matched, want) {
+			t.Fatalf("shard %d runs %v, want %v", index, matched, want)
+		}
 	}
 }
 
@@ -207,7 +235,9 @@ func TestCIShardsCoverEveryScopeWithUniquePartitions(t *testing.T) {
 		assignments[key] = true
 		counts[entry.Scope]++
 		wantCount, wantTimeout, wantJobTimeout := 1, "20m", 30
-		if entry.Scope == "team" || entry.Scope == "team-bounded-parts" {
+		if entry.Scope == "team" {
+			wantCount = 4
+		} else if entry.Scope == "team-bounded-parts" {
 			wantCount = 3
 		}
 		if entry.Scope == "team" || entry.Scope == "team-bounded-parts" || entry.Scope == "improver" {
@@ -217,7 +247,7 @@ func TestCIShardsCoverEveryScopeWithUniquePartitions(t *testing.T) {
 			t.Fatalf("partition changed coverage count or timeout contract: %+v", entry)
 		}
 	}
-	if !reflect.DeepEqual(counts, map[string]int{"cli": 1, "team": 3, "team-bounded-parts": 3, "improver": 1, "other": 1}) {
+	if !reflect.DeepEqual(counts, map[string]int{"cli": 1, "team": 4, "team-bounded-parts": 3, "improver": 1, "other": 1}) {
 		t.Fatalf("CI scope/partition counts = %v", counts)
 	}
 }
