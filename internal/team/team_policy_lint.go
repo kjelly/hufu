@@ -457,6 +457,16 @@ func validateDelegationReferences(session *TeamSession) []ContractFinding {
 			allowed[key] = true
 		}
 	}
+	if plan := policy.PlanDispatch; plan != nil {
+		roles := []struct{ field, name string }{{"parser", plan.Parser}, {"executor", plan.Executor}, {"verifier", plan.Verifier}}
+		for _, role := range roles {
+			field := "delegation.plan-dispatch." + role.field
+			findings = append(findings, validateWorkerReference(session, field, role.name)...)
+			if len(allowed) > 0 && !allowed[role.name] {
+				findings = append(findings, errorFinding(field, FindingDelegationWorkerDenied, fmt.Sprintf("plan worker %q is excluded by delegation.allowed-workers", role.name)))
+			}
+		}
+	}
 	seenInitial := make(map[string]bool)
 	for index, name := range policy.InitialBatch {
 		key := normalizedName(name)

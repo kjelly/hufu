@@ -32,7 +32,7 @@ var policyFields = map[string]policyFieldClass{
 	"Version": fixedPolicy, "Launch": fixedPolicy, "TeamMaxConcurrent": fixedPolicy, "DefaultLLMBackend": fixedPolicy,
 	"Backends": fixedPolicy, "ModelRoutes": fixedPolicy, "InputModelRoutes": fixedPolicy, "ExecutionWorlds": logicalWorld,
 	"RunInputSchemaHash": fixedPolicy, "RunInputPolicyHash": fixedPolicy, "ResultContracts": fixedPolicy, "ResultCollection": fixedPolicy,
-	"StaticWorkflowHash": fixedPolicy, "ExecutionRoutes": fixedPolicy, "ActionCatalogHash": fixedPolicy,
+	"StaticWorkflowHash": fixedPolicy, "PlanDispatchHash": fixedPolicy, "ExecutionRoutes": fixedPolicy, "ActionCatalogHash": fixedPolicy,
 	"DecisionRuntimeHash": fixedPolicy, "DecisionPrimitiveHash": fixedPolicy, "ControlDecisionHash": fixedPolicy, "SemanticRetrievalHash": fixedPolicy,
 	"Belief": fixedPolicy, "DiagnosticLoop": fixedPolicy, "MCPActionProviders": fixedPolicy,
 	"MCPWorkerPolicies": fixedPolicy, "ContextArtifacts": fixedPolicy, "ContextQuery": fixedPolicy,

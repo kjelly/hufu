@@ -281,6 +281,9 @@ func chooseAutoApproveAskUserResponse(args askUserArgs) (AskUserResponse, bool) 
 // error so the agent proceeds on its own judgement rather than waiting.
 // Unanswered prompts fire a needs-human notification.
 func unattendedAskUserResponse(ctx context.Context, args askUserArgs, questionType string) (fantasy.ToolResponse, error) {
+	if explicitAskUserRequired(ctx) {
+		return marshalAskUserResponse(AskUserResponse{Declined: true})
+	}
 	fmt.Fprintf(os.Stderr, "\n%s no human available; auto-answering: %s\n", boldFmt("─── Ask User (unattended) ───"), args.Question)
 
 	if len(args.Options) > 0 {
@@ -382,7 +385,28 @@ func normalizeAskUserResponse(resp AskUserResponse, args askUserArgs, questionTy
 	return AskUserResponse{Answers: valid, Free: strings.TrimSpace(resp.Free)}, true
 }
 
+type explicitAskUserKey struct{}
+
+// RequireExplicitAskUser disables unattended defaults and automatic approval
+// when a runtime input must come directly from the person running Hufu.
+func RequireExplicitAskUser(ctx context.Context) context.Context {
+	ctx = context.WithValue(ctx, AutoApproveKey, false)
+	return context.WithValue(ctx, explicitAskUserKey{}, true)
+}
+
+func explicitAskUserRequired(ctx context.Context) bool {
+	explicit, _ := ctx.Value(explicitAskUserKey{}).(bool)
+	return explicit
+}
+
+func mustDeclineUnattendedQuestion(ctx context.Context) bool {
+	return IsUnattended(ctx) && explicitAskUserRequired(ctx)
+}
+
 func executeAskUser(ctx context.Context, call fantasy.ToolCall) (response fantasy.ToolResponse, runErr error) {
+	if mustDeclineUnattendedQuestion(ctx) {
+		return marshalAskUserResponse(AskUserResponse{Declined: true})
+	}
 	if IsInteractiveAbortRequested() {
 		return fantasy.NewTextErrorResponse("ask_user cancelled during shutdown"), nil
 	}

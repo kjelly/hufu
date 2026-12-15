@@ -697,6 +697,10 @@ func validateTaskResultAssertion(index int, assertion TaskResultAssertion) error
 		if assertion.Value != nil {
 			return fmt.Errorf("task_result_assert assertion %d op %q does not accept value", index, assertion.Op)
 		}
+	case "equals_input":
+		if name, ok := assertion.Value.(string); !ok || !runInputNamePattern.MatchString(name) {
+			return fmt.Errorf("task_result_assert assertion %d equals_input requires a frozen input name", index)
+		}
 	case "equals", "contains_scalar":
 		if assertion.Value == nil && assertion.Op == "equals" {
 			return nil
@@ -1170,6 +1174,8 @@ func evaluateTaskResultAssertions(document any, assertions []TaskResultAssertion
 			if !taskResultValueNonEmpty(value) {
 				failures = append(failures, fmt.Sprintf("assertion %d: pointer %q is empty", i, assertion.Pointer))
 			}
+		case "equals_input":
+			failures = append(failures, fmt.Sprintf("assertion %d: frozen input was not bound to task", i))
 		case "equals":
 			if !equalJSONValues(value, assertion.Value) {
 				failures = append(failures, fmt.Sprintf("assertion %d: pointer %q expected %v (%T), got %v (%T)", i, assertion.Pointer, assertion.Value, assertion.Value, value, value))

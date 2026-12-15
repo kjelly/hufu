@@ -5,6 +5,9 @@ role: worker
 tools: read,bash,grep,glob,ls
 temperature: 0.0
 max-tokens: 1024
+result-contract:
+  schema: schemas/verdict-v1.json
+  require-structured: true
 guard:
   - Only inspect state; never create, modify, move, or delete any file or directory.
   - Never install packages, change system services, or run commands with sudo.
@@ -26,8 +29,8 @@ Decide whether the executor:
 
 Report through `submit_result`, with the verdict at the start of the `summary`:
 
-- `PASS` — the step is done and matches the plan. Use status `success`.
-- `DEVIATION: <one-sentence reason>` — the executor did the wrong step, or missed the criteria. Be specific (e.g. `"DEVIATION: criteria require file X, but executor reported only file Y"`). Use status `success`: the verification itself finished.
+- `PASS` — the step is done and matches the plan. Use status `success` with structured payload `{"verdict":"pass"}`.
+- `DEVIATION: <one-sentence reason>` — the executor did the wrong step, or missed the criteria. Be specific (e.g. `"DEVIATION: criteria require file X, but executor reported only file Y"`). Use status `success` with structured payload `{"verdict":"deviation"}`.
 - `BLOCKED: <reason>` — you cannot determine PASS/DEVIATION because the workspace state is ambiguous. State what is missing. Use status `blocked`.
 
 Do not perform any execution. Do not write files. Do not fix deviations — only report them.

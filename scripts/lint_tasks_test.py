@@ -57,7 +57,7 @@ class LintTasksTest(unittest.TestCase):
                 "./.agent-teams/hufu-dev/diagnostic-pilot/...",
             ],
             "lint-web-research": ["./.agent-teams/web-research/tests"],
-            "lint-taiex-forecast": ["./.agent-teams/taiex-forecast/tests"],
+            "lint-taiex-forecast": ["./.agent-teams/taiex-forecast/tests", "./.agent-teams/taiex-forecast/cutoff"],
         }
         with tempfile.TemporaryDirectory() as temp:
             mise = Path(temp) / "mise"

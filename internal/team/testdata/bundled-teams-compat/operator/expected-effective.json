@@ -6,7 +6,33 @@
     "max_steps": 50,
     "timeout": 1800,
     "verify_timeout": 120,
-    "max_retries": 2
+    "max_retries": 2,
+    "delegation": {
+      "PlanDispatch": {
+        "Parser": "plan-parser",
+        "Executor": "executor",
+        "Verifier": "verifier"
+      },
+      "AllowedWorkers": [
+        "plan-parser",
+        "executor",
+        "verifier"
+      ],
+      "InitialBatch": null,
+      "RequireExactInitialBatch": false,
+      "InitialCoordinatorTool": "",
+      "BindInitialTaskContracts": false,
+      "BindTaskGoalContracts": false,
+      "NoRedispatchAfterSuccess": null,
+      "ForbidContextFiles": false,
+      "TaskGoalInvariants": null,
+      "CapabilityRouting": null,
+      "RequireTaskContract": null,
+      "ShareRequestWith": [
+        "plan-parser",
+        "executor"
+      ]
+    }
   },
   "agents": [
     {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/kjelly/hufu/internal/agent"
 	"github.com/kjelly/hufu/internal/executioncompat"
+	"github.com/kjelly/hufu/internal/tools"
 )
 
 type testRunInputResolverProvider struct {
@@ -696,5 +697,80 @@ func TestAggregateRunResultsFoldsTypedInputMetrics(t *testing.T) {
 	metrics := AggregateRunResults(results, nil, RunStats{}).Metrics
 	if metrics.TypedRunInputsResolved != 3 || metrics.InputBoundActions != 3 || metrics.InputBoundAssertionsPassed != 1 || metrics.InputBoundAssertionsFailed != 1 {
 		t.Fatalf("aggregated typed-input metrics = %#v", metrics)
+	}
+}
+
+func TestClarificationFreezesUserAnswerBeforeDispatch(t *testing.T) {
+	c := newExecutionPolicySnapshotCoordinator(t, t.TempDir(), 2, 1)
+	c.session.RunInputDefinitions = []RunInputDefinition{{
+		Name: "forecast.cutoff", Required: true, Schema: RunInputSchema{Type: "string"},
+		Resolver: &RunInputResolverSpec{
+			ID: "cutoff", Capability: "resolve-cutoff", Type: "resolve_cutoff",
+			Mode: runInputResolverModeDeterministic, Source: "invocation_prompt", SideEffect: "none",
+			Timeout: 10, Clarification: "Which cutoff?", ShareWithRequest: true,
+		},
+	}}
+	c.session.Config.Delegation.ShareRequestWith = []string{"worker"}
+	const answer = "2026-12-02T17:00:00+08:00"
+	resolver := &testRunInputResolverProvider{resolve: func(req RunInputResolverRequest) (RunInputResolverResponse, error) {
+		if req.Prompt == answer {
+			return RunInputResolverResponse{Status: "matched", ResolverVersion: "1", Value: json.RawMessage(`"` + answer + `"`)}, nil
+		}
+		return RunInputResolverResponse{Status: "ambiguous", Diagnostic: "two timestamps"}, nil
+	}}
+	c.session.ProviderRegistry = NewProviderRegistry()
+	c.session.ProviderRegistry.Register("resolve-cutoff", resolver)
+
+	asks := 0
+	tools.SetOnAskUserTUI(func(_ context.Context, question, kind string, _ []tools.AskUserTUIOption, _ bool) (string, bool) {
+		asks++
+		if question != "Which cutoff?" || kind != "free_text" {
+			t.Errorf("question = %q, kind = %q", question, kind)
+		}
+		return `{"free_text":"` + answer + `"}`, true
+	})
+	t.Cleanup(func() { tools.SetOnAskUserTUI(nil) })
+	ctx, endRun := c.beginInvocationExecutionRun(t.Context())
+	defer endRun()
+	if err := c.resolveRunInputsForInvocation(ctx, "either of two cutoffs"); err != nil {
+		t.Fatal(err)
+	}
+	frozen := c.RunInputSnapshot()
+	if asks != 1 || len(resolver.requests) != 2 || frozen == nil || string(frozen.Inputs[0].CanonicalValue) != `"`+answer+`"` {
+		t.Fatalf("asks=%d requests=%d snapshot=%+v", asks, len(resolver.requests), frozen)
+	}
+	c.phaseWorkflow = &runtimeWorkflow{enabled: true, state: PhaseVerify}
+	c.taskTracker.TodoList().Restore([]*TodoItem{{ID: "1", Status: TaskDone, RunInputSnapshotID: frozen.ID, RunInputSnapshotHash: frozen.SnapshotHash}})
+	if err := c.resolveRunInputsForInvocation(ctx, "continue across the phase boundary"); err != nil {
+		t.Fatal(err)
+	}
+	resumeCtx := context.WithValue(ctx, sessionResumeKey{}, true)
+	if err := c.resolveRunInputsForInvocation(resumeCtx, ResumeInstruction); err != nil {
+		t.Fatal(err)
+	}
+	if asks != 1 || len(resolver.requests) != 2 || c.RunInputSnapshot().SnapshotHash != frozen.SnapshotHash {
+		t.Fatal("resume re-resolved the frozen cutoff")
+	}
+	items := c.sharedRunInputContext("worker")
+	if len(items) != 1 || !strings.Contains(items[0].Content, answer) {
+		t.Fatalf("worker lacks the frozen cutoff: %+v", items)
+	}
+}
+
+func TestFrozenInputBindsTaskResultAssertion(t *testing.T) {
+	const cutoff = "2026-12-02T17:00:00+08:00"
+	declared := TaskDef{VerifySpec: &VerificationSpec{Type: VerifyTaskResultAssert, TaskResultAssertions: []TaskResultAssertion{{
+		Pointer: "/structured_payload/value/cutoff", Op: "equals_input", Value: "forecast.cutoff",
+	}}}}
+	snapshot := &RunInputSnapshot{Inputs: []ResolvedRunInput{{Name: "forecast.cutoff", CanonicalValue: json.RawMessage(`"` + cutoff + `"`)}}}
+	bound, err := materializeFrozenTaskAssertions(declared, snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := func(value string) []string {
+		return evaluateTaskResultAssertions(map[string]any{"structured_payload": map[string]any{"value": map[string]any{"cutoff": value}}}, bound.VerifySpec.TaskResultAssertions)
+	}
+	if len(f(cutoff)) != 0 || len(f("2026-12-03T17:00:00+08:00")) == 0 || declared.VerifySpec.TaskResultAssertions[0].Op != "equals_input" {
+		t.Fatal("verification did not preserve and enforce the original input binding")
 	}
 }

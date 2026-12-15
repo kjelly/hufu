@@ -100,6 +100,7 @@ type RunInputResolverSpec struct {
 	SemanticGuidance    string          `json:"semantic_guidance,omitempty" yaml:"semantic-guidance,omitempty"`
 	LookupSchema        *RunInputSchema `json:"lookup_schema,omitempty" yaml:"-"`
 	UseCoordinatorModel bool            `json:"use_coordinator_model,omitempty" yaml:"use-coordinator-model,omitempty"`
+	Clarification       string          `json:"clarification,omitempty" yaml:"clarification,omitempty"`
 	ShareWithRequest    bool            `json:"share_with_request,omitempty" yaml:"share-with-request,omitempty"`
 	// ContextInputs names other inputs whose explicit or default values the
 	// resolver receives, so it can reject a cross-input combination before
@@ -418,6 +419,9 @@ func validateRunInputResolver(resolver *RunInputResolverSpec) error {
 	}
 	if resolver.Mode != runInputResolverModeSemanticJSON && strings.TrimSpace(resolver.SemanticGuidance) != "" {
 		return errors.New("semantic-guidance requires mode semantic_json")
+	}
+	if resolver.Clarification != "" && (resolver.LookupSchema != nil || len(resolver.Clarification) > 2048) {
+		return errors.New("clarification requires a non-lookup resolver and must not exceed 2048 bytes")
 	}
 	if resolver.LookupSchema != nil && resolver.Mode != runInputResolverModeSemanticJSON {
 		return errors.New("lookup-schema requires mode semantic_json")

@@ -12,6 +12,29 @@ spec:
   max-concurrent: 3
   max-retries: 1
   allow-free-text-results: false
+  inputs:
+    forecast.cutoff:
+      type: string
+      required: true
+      min-length: 25
+      max-length: 35
+      resolver:
+        id: taiex-cutoff-v1
+        capability: resolve-forecast-cutoff
+        type: resolve_forecast_cutoff
+        source: invocation_prompt
+        side_effect: none
+        timeout: 5
+        share-with-request: true
+        clarification: "請提供唯一的預測截止時間，使用含 UTC offset 的 ISO 8601 格式，例如 2026-12-02T17:00:00+08:00。"
+  capabilities:
+    required: [resolve-forecast-cutoff]
+  action-providers:
+    resolve-forecast-cutoff:
+      runtime: golang
+      source: ./cutoff
+      mode: trusted-static
+      timeout: 10
   workflow:
     phases: [prepare, verify]
   policies:
@@ -109,3 +132,4 @@ spec:
         type: task_result_assert
         task-result-assertions:
           - {pointer: /structured_payload/value/input_review, op: min_items, value: 3}
+          - {pointer: /structured_payload/value/cutoff, op: equals_input, value: forecast.cutoff}

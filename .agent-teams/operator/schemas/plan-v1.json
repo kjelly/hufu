@@ -1,0 +1,24 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["steps", "clarification", "options"],
+  "properties": {
+    "steps": {
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "description", "depends_on", "done_criteria"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^[a-zA-Z0-9_-]{1,64}$"},
+          "description": {"type": "string", "minLength": 1, "maxLength": 4000},
+          "depends_on": {"type": "array", "maxItems": 49, "items": {"type": "string", "pattern": "^[a-zA-Z0-9_-]{1,64}$"}},
+          "done_criteria": {"type": "string", "minLength": 1, "maxLength": 2000}
+        }
+      }
+    },
+    "clarification": {"type": "string", "maxLength": 2000},
+    "options": {"type": "array", "maxItems": 8, "items": {"type": "string", "minLength": 1, "maxLength": 500}}
+  }
+}
