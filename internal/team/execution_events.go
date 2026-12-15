@@ -269,6 +269,7 @@ func (c *Coordinator) beginInvocationExecutionRunWithLease(parent context.Contex
 	watchdog := c.newInvocationWatchdog(invocationCtx, owner.cancel)
 	watchdog.owner = owner
 	owner.start()
+	c.repairBudget.reset()
 	c.coordinatorPolicyRepairsAttempt.Store(0)
 	c.teamActionRejections.Store(0)
 	c.coordinatorPolicyRepairsSuccess.Store(0)

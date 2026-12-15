@@ -514,6 +514,7 @@ type Coordinator struct {
 	requestContractInput              string
 	coordinatorProtocolRepairsAttempt atomic.Int32
 	coordinatorProtocolRepairsSuccess atomic.Int32
+	repairBudget                      coordinatorRepairBudget
 	coordinatorPolicyRepairsAttempt   atomic.Int32
 	coordinatorPolicyRepairsSuccess   atomic.Int32
 	coordinatorPolicyRepairPending    atomic.Bool
