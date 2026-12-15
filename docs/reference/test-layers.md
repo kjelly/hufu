@@ -16,7 +16,7 @@ promise that every short test is a pure unit test.
 
 | Entry | Local command | Required CI coverage |
 | --- | --- | --- |
-| Short, including pure unit tests | `mise run test-short` | Four race package groups: cli, team (three ordinary and three bounded-parts lifecycle shards), improver, other |
+| Short, including pure unit tests | `mise run test-short` | Four race package groups: cli, team (four ordinary and three bounded-parts lifecycle shards), improver, other |
 | Reviewed process/PTY, persistence, architecture/generator cases | `mise run test-integration` | Three ordinary shards with race and no short flag |
 | Complete offline regression | `mise exec -- go run ./scripts/testlayers -layer full` | Two `cgo-free` shards execute all tests with `CGO_ENABLED=0`, a 20-minute package deadline, and no short flag |
 | Active test inventory | `mise run test-inventory` | Every short/integration invocation validates the same discovered sources |
@@ -68,7 +68,7 @@ The team short/race job exceeded its 30-minute package deadline in
 The timeout occurred during a newly started recovery subtest after many earlier
 cases had completed. It did not identify that recovery subtest as a hang.
 
-CI now uses three team partitions, with zero-based indices 0, 1 and 2. Each keeps
+CI now uses four ordinary team partitions, with indices 0 through 3. Each keeps
 the 30-minute package and 40-minute job limits. Other package groups use one
 partition. Every matrix partition must pass for the existing `ci-success` gate.
 No test or integration guard was removed, and no timeout was increased.
@@ -183,6 +183,13 @@ own compatibility and integrity acceptance and is not covered here.
 
 ### Dispatch and result repair regressions
 
+The cross-batch finding review uses eight candidates from two models, filling
+two batches of four. The localized case checks a partial third batch with nine
+candidates. Set `HUFU_FULL_SCALE_PR_REVIEW=1` to exercise 60 candidates in
+15 batches. The mapping limit test keeps all 12 submission cases and only
+schedules the parent in parallel, so short nested cases do not repeatedly wait
+behind unrelated tests for a parallel slot.
+
 Use these offline cases from distinct project histories to check the boundary
 where each failure occurred. They use synthetic inputs and local providers.
 
@@ -199,7 +206,7 @@ mise exec -- go test -p 2 ./internal/team -run '^(TestHufuPRFindingReview|TestPi
 
 ### Running shards locally
 
-`-shard-index` and `-shard-count` also work locally. The runner assigns each
+`-shard-index` and `-shard-count` also work locally. By default the runner assigns each
 package/test-name pair using FNV-1a 64-bit modulo the shard count. Assignment is
 independent of discovery order and unrelated test additions. Changing the count
 can repartition tests. Default count 1 preserves the original unfiltered
@@ -212,19 +219,30 @@ filters fall back to separate package commands when a name could select a test
 assigned to another layer or shard. Tests verify disjoint/complete assignment
 and run a real Go fixture to check example and fuzz-seed execution.
 
-For example, execute the second team partition from the repository root:
+For four shards, the three slowest ordinary `internal/team` tests in
+[run 49464785590](https://github.com/kjelly/hufu/actions/runs/49464785590)
+all hash to shard 2. Keep `TestHufuPRFindingReview` (361 s) there and assign
+`TestHufuPRLegacyRuntimeCollection` (248 s) to shard 3 and
+`TestPinnedCandidateMappingValueLimit` (209 s) to shard 1. These two fixed
+exceptions keep discovery and execution reproducible without downloading logs.
+
+To recalibrate, sum the top-level test pass events' `Elapsed` values from
+the ordinary team JSONL artifacts by their four-way hash, excluding the three
+slowest tests. Place those three in descending order on the lightest shard
+at each step. Parallel tests overlap, so compare actual job times and total
+runner minutes before adopting a new allocation.
+
+For example, execute the second ordinary team partition from the repository root:
 
 ```bash
-mise exec -- go run ./scripts/testlayers -layer short -scope team -shard-index 1 -shard-count 3 -- -race -timeout 30m
+mise exec -- go run ./scripts/testlayers -layer short -scope team -shard-index 1 -shard-count 4 -- -race -timeout 30m -skip '^TestHufuPRReviewsBoundedPartsForEveryModel$'
 ```
 
 Each CI partition uploads the complete `inventory.json` plus its selected
-`shard-inventory.json` and actual JSONL results. Artifact and build-cache names
-include the partition, preventing upload collisions and shared immutable cache
-saves between shards. Package elapsed/deadline ratios describe the selected
-partition. The two additional team runners can increase compilation, cache
-transfers and total runner seconds; the workflow cost report remains the source
-for observed cost, rather than assuming CPU savings from a shorter job.
+`shard-inventory.json` and actual JSONL results. Artifact names include the partition to
+prevent upload collisions. Package elapsed/deadline ratios describe the selected
+partition. Compare workflow wall time and total runner seconds separately,
+since additional runners can increase compilation and cache transfers.
 
 ## Membership and coverage
 
@@ -385,9 +403,13 @@ Deltas are unavailable when no matching baseline measurement exists. CI emits
 rankings automatically; it does not silently choose a historical comparison.
 
 CI pins setup-go v5.6.0, which bundles the cache v4 client instead of v5.0.0's
-cache v3 client. Each short race scope and integration uses a distinct `GOCACHE`
-path: cache archive paths participate in the cache version, preventing a normal
-build job or another scope from populating the same immutable race cache.
+cache v3 client. Ordinary team and bounded-parts runners all compile
+`./internal/team` with `-race` and use the same `go-race-team` cache path.
+Each runner restores its own copy. A successful save can warm later runs for
+all team partitions, including new shards. Cold jobs still compile independently,
+and each runner still transfers the archive. Go test uses `-count=1` so every
+selected case executes. Other short scopes, integration shards and CGO-free
+jobs retain separate paths, which participate in the cache version.
 Module-cache paths stay unchanged. The summary/artifact records setup-go's
 `cache-hit`; a hit does not prove every compilation action was cached. The first
 run with the new client/paths may miss, and transfer results must be checked in

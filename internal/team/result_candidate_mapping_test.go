@@ -132,7 +132,8 @@ func testPinnedMappingValueLimit(t *testing.T, schema, valueFormat, pointer stri
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
+			// The parent already runs in parallel. Queueing each small case
+			// again makes every shape wait for unrelated package tests.
 			c, item, ctx, _ := resultCandidateFixtureWithSchema(t, schema)
 			tool := &submitResultTool{coordinator: c, todoID: item.ID}
 			raw := `{"status":"success","summary":"audit","structured_payload":{"summary":"review",` +

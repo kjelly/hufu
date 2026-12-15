@@ -31,18 +31,23 @@ class PackageBudgetTests(unittest.TestCase):
         self.assertIn('scope: improver\n            package-timeout: 30m\n            job-timeout: 40', test_job)
         self.assertEqual(test_job.count('package-timeout: 20m'), 2)
         self.assertIn('timeout-minutes: ${{ matrix.job-timeout }}', test_job)
-        # Three hash shards plus three dedicated bounded-parts lifecycle shards.
-        self.assertEqual(test_job.count('scope: team\n'), 3)
-        self.assertEqual(test_job.count('shard-count: 3'), 6)
-        self.assertEqual(test_job.count('package-timeout: 30m\n            job-timeout: 40'), 7)
+        self.assertEqual(test_job.count('scope: team\n'), 4)
+        self.assertEqual(test_job.count('shard-count: 4'), 4)
+        self.assertEqual(test_job.count('shard-count: 3'), 3)
+        self.assertEqual(test_job.count('package-timeout: 30m\n            job-timeout: 40'), 8)
+        for index in range(4):
+            self.assertIn(f'partition: team-{index}\n            shard-index: {index}\n            shard-count: 4', test_job)
         for index in range(3):
-            self.assertIn(f'partition: team-{index}\n            shard-index: {index}\n            shard-count: 3', test_job)
             self.assertIn(f'partition: team-bounded-parts-{index}\n            shard-index: {index}\n            shard-count: 3', test_job)
         self.assertIn('BOUNDED_PARTS_CASE: TestHufuPRReviewsBoundedPartsForEveryModel', test_job)
         self.assertIn('TEST_SHARD_INDEX: ${{ matrix.shard-index }}', test_job)
         self.assertIn('TEST_SHARD_COUNT: ${{ matrix.shard-count }}', test_job)
         self.assertIn('name: short-${{ matrix.partition }}', test_job)
-        self.assertIn('.cache/go-race-${{ matrix.partition }}', test_job)
+        self.assertIn(
+            "GOCACHE: ${{ github.workspace }}/.cache/go-race-${{ (matrix.scope == 'team' || "
+            "matrix.scope == 'team-bounded-parts') && 'team' || matrix.partition }}",
+            test_job,
+        )
         self.assertIn('-shard-count "$TEST_SHARD_COUNT" -list', test_job)
         self.assertIn('.short -= [$test]', test_job)
         # Dedicated partitions run their assigned lifecycle cases; the rest skip them.
