@@ -289,6 +289,8 @@ contracts:
     phase: execute
     side_effect: external_write
     recovery: manual
+    evidence-inventory:
+      contracts: [finish-finding-review]
     action:
       capability: publish-github-pr-review
       type: publish_github_pr_review

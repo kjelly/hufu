@@ -188,3 +188,18 @@ func TestStaticContractEdgesAdmissionPersistsResolvedGraph(t *testing.T) {
 		t.Fatal("durable graph lost during restore")
 	}
 }
+
+func TestPhaseEvidenceSources(t *testing.T) {
+	t.Parallel()
+	s := staticEdgesFixture()
+	s.Config.Workflow.Phases = []string{"prepare", "verify"}
+	s.ContractTasks[1] = TaskDef{ID: "check", Agent: "checker", Phase: PhaseVerify,
+		EvidenceInventory: &EvidenceInventorySpec{Contracts: []string{"draft"}}}
+	if err := validateStaticContractEdges(s); err == nil {
+		t.Fatal("required batch accepted a source that cannot yet have a receipt")
+	}
+	s.ContractTasks[0].Optional = true
+	if err := validateStaticContractEdges(s); err != nil {
+		t.Fatalf("separate prerequisite batch: %v", err)
+	}
+}

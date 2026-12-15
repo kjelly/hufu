@@ -15,13 +15,13 @@ Wait for every `analyze-pr` item to finish; the workflow advances to EXECUTE.
 In EXECUTE, first dispatch `reviewer` with
 `contract_id="collect-finding-context"`. If the accepted `finding_count` is
 positive, dispatch `finding-verifier` with `contract_id="verify-findings"` and
-wait for all verification items to finish. Next, dispatch `reviewer` with
+wait for all verification items to finish. Even with zero findings or publication disabled, always dispatch `reviewer` with
 `contract_id="finish-finding-review"`. Never supply `evidence_from` for
 any of these contracts: the runtime derives and binds the sources from accepted
 results, and rejects any source ID you supply.
 
 After `finish-finding-review` succeeds, still in EXECUTE dispatch `reviewer`
-with `contract_id="publish-pr-review"`. The action reads the frozen
+with `contract_id="publish-pr-review"` and omit `evidence_from`. The action reads the frozen
 `pr.publish-review` input and skips all GitHub writes when it is false.
 Finally, in VERIFY dispatch `reviewer` with
 `contract_id="verify-pr-publication"`. Use the actual completed task IDs,

@@ -326,6 +326,14 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 			}
 		}
 	}
+	if action == "review" && wantCount == 0 {
+		if _, err := dispatch(ctx, "publish-pr-review"); err == nil || !strings.Contains(err.Error(), "finish-finding-review") {
+			t.Fatalf("early publication did not identify the missing report: %v", err)
+		}
+		if len(taskIDs("publish-pr-review")) != 0 {
+			t.Fatal("early publication created a task")
+		}
+	}
 	prerequisites := append(slices.Clone(collectorIDs), taskIDs("verify-findings")...)
 	// A model-supplied source list, even the correct one, cannot override the
 	// runtime binding.
@@ -396,7 +404,7 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 			!strings.Contains(rejected.Content, completionID+`: agent="reviewer" contract_id="finish-finding-review"`) {
 			t.Fatalf("phase rejection did not supply the completed report's task ID: %s", rejected.Content)
 		}
-		if repair := delegate("publish-pr-review", completionID); repair.IsError {
+		if repair := delegate("publish-pr-review"); repair.IsError {
 			t.Fatalf("read-only closeout repair: %s", repair.Content)
 		}
 		if verified := delegate("verify-pr-publication"); verified.IsError {
@@ -435,6 +443,10 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 				t.Fatalf("%s: %v (%s)", stage, err, output)
 			}
 		}
+	}
+	publications := taskIDs("publish-pr-review")
+	if len(publications) != 1 || !slices.Equal(c.todoItemByID(publications[0]).EvidenceFrom, []string{completionID}) {
+		t.Fatalf("publication must bind exactly the accepted report: %v", publications)
 	}
 	if action == "assess_readiness" {
 		c.runOrchestratorOverride = func(context.Context, *agent.AgentDef, string) (string, []fantasy.StepResult, error) {

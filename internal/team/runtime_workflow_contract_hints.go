@@ -12,12 +12,16 @@ type phaseContractHint struct {
 	ID       string
 	Agent    string
 	Optional bool
+	Sources  string
 }
 
 func (h phaseContractHint) describe() string {
 	optional := ""
 	if h.Optional {
 		optional = ", optional"
+	}
+	if h.Sources != "" {
+		return fmt.Sprintf("%s (agent %s%s, requires accepted results from %s)", h.ID, h.Agent, optional, h.Sources)
 	}
 	return fmt.Sprintf("%s (agent %s%s)", h.ID, h.Agent, optional)
 }
@@ -27,9 +31,13 @@ func (w *runtimeWorkflow) addPhaseContractHint(task TaskDef) {
 	if w.phaseContractHints == nil {
 		w.phaseContractHints = make(map[Phase][]phaseContractHint)
 	}
+	var sources string
+	if task.EvidenceInventory.fromContracts() {
+		sources = strings.Join(task.EvidenceInventory.Contracts, ", ")
+	}
 	hints := append(w.phaseContractHints[task.Phase], phaseContractHint{
 		ID: runtimeContractID(task), Agent: strings.ToLower(strings.TrimSpace(task.Agent)),
-		Optional: task.Optional,
+		Optional: task.Optional, Sources: sources,
 	})
 	sort.Slice(hints, func(i, j int) bool { return hints[i].ID < hints[j].ID })
 	w.phaseContractHints[task.Phase] = hints
@@ -44,11 +52,23 @@ func (w *runtimeWorkflow) phaseContractGuideLocked() string {
 	if len(hints) == 0 {
 		return ""
 	}
-	parts := make([]string, 0, len(hints))
+	var required, optional []string
 	for _, hint := range hints {
-		parts = append(parts, hint.describe())
+		if hint.Optional {
+			optional = append(optional, hint.describe())
+		} else {
+			required = append(required, hint.describe())
+		}
 	}
-	return fmt.Sprintf("; phase %s dispatches these static contracts together in one batch: %s", w.state, strings.Join(parts, "; "))
+	var guide strings.Builder
+	fmt.Fprintf(&guide, "; phase %s", w.state)
+	if len(optional) > 0 {
+		fmt.Fprintf(&guide, " allows separate prerequisite batches before the required batch: %s. Reuse accepted results;", strings.Join(optional, "; "))
+	}
+	if len(required) > 0 {
+		fmt.Fprintf(&guide, " required batch after prerequisites: %s", strings.Join(required, "; "))
+	}
+	return guide.String()
 }
 
 // missingPhaseContractsLocked reports every required contract of the current
