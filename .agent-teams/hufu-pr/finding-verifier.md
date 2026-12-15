@@ -48,11 +48,10 @@ After reading every assigned artifact, call `submit_result` with `status`
 decision contains `id`, `disposition`, `reason`, and `evidence` with one
 observed key. Omit the runtime-owned `files_read`.
 
-Each `reason` has at most 700 Unicode characters; the contract rejects a
-longer one. Keep only the decisive evidence or gap that supports the
+Keep each `reason` to the key evidence or gap that supports the
 disposition, not a walkthrough of every excerpt. In `actionable` decisions,
-`title` has at most 200 characters, and `trigger` and `impact` at most 500
-each. For example, one decision may be:
+keep `title`, `trigger`, and `impact` specific. For example, one decision may
+be:
 
 ```json
 {"id": "<candidate ID>", "disposition": "inconclusive", "reason": "The artifact reports gap_kind patch_budget, so no hunk links the change to the claimed failure.", "evidence": ["<artifact key you read>"]}

@@ -108,7 +108,7 @@
       "type": "object",
       "maxProperties": 8,
       "propertyNames": {"$ref": "#/$defs/evidence_gap_kind"},
-      "additionalProperties": {"type": "string", "minLength": 1, "maxLength": 180}
+      "additionalProperties": {"type": "string", "minLength": 1}
     },
     "labels": {
       "type": "object",
@@ -170,7 +170,7 @@
     "limitations": {
       "type": "array",
       "maxItems": 30,
-      "items": {"type": "string", "minLength": 1, "maxLength": 500}
+      "items": {"type": "string", "minLength": 1}
     }
   },
   "x-hufu-final-report-workset": "analyze-pr",
