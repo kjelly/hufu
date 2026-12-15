@@ -6,7 +6,6 @@ import (
 	"regexp"
 	"strings"
 	"testing"
-	"unicode/utf8"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
@@ -73,7 +72,7 @@ func TestReviewerPromptSubmissionExamplesMatchContract(t *testing.T) {
 		"detail":   "A nil result reaches the caller. The caller dereferences it and panics.",
 		"evidence": []any{"sha256-" + strings.Repeat("c", 8)},
 	}
-	longLabel := strings.Repeat("缺", 181)
+	longLabel := strings.Repeat("缺", 228)
 	examples := promptSubmissions(t)
 	if len(examples) != 3 {
 		t.Fatalf("reviewer prompt has %d submission examples, want 3", len(examples))
@@ -98,8 +97,18 @@ func TestReviewerPromptSubmissionExamplesMatchContract(t *testing.T) {
 			mutate: func(p map[string]any) { delete(p, "gap_labels") },
 		},
 		{
-			name: "over-long gap label", example: examples[2], language: "zh-TW", gaps: true,
+			// A label that exceeded the former 180-character limit (issue #168).
+			name: "long gap label", example: examples[2], language: "zh-TW", gaps: true, valid: true,
 			mutate: func(p map[string]any) { p["gap_labels"] = map[string]any{"evidence_redaction": longLabel} },
+		},
+		{
+			// A limitation that exceeded the former 500-character limit.
+			name: "long limitation", example: examples[0], language: "en", valid: true,
+			mutate: func(p map[string]any) { p["limitations"] = []any{strings.Repeat("缺", 593)} },
+		},
+		{
+			name: "empty limitation", example: examples[0], language: "en",
+			mutate: func(p map[string]any) { p["limitations"] = []any{""} },
 		},
 	}
 	for _, test := range tests {
@@ -121,13 +130,6 @@ func TestReviewerPromptSubmissionExamplesMatchContract(t *testing.T) {
 			}
 			if test.mutate != nil {
 				test.mutate(payload)
-			}
-			if labels, ok := payload["gap_labels"].(map[string]any); ok && test.valid {
-				for kind, label := range labels {
-					if n := utf8.RuneCountInString(label.(string)); n > 180 {
-						t.Fatalf("example gap label %s has %d characters", kind, n)
-					}
-				}
 			}
 			payload["scope"] = reviewScopeFixture(test.language, test.gaps)
 			if err := schema.Validate(payload); (err == nil) != test.valid {
@@ -151,7 +153,7 @@ func TestReviewerPromptGapLabelGuidance(t *testing.T) {
 	prompt := string(data)
 	for _, want := range []string{
 		"omit `structured_payload.labels` and\n`structured_payload.gap_labels` entirely",
-		"at most 180 characters",
+		"Keep each translated value short.",
 		"exactly one entry per\ndistinct `kind`",
 		"single label that covers all of them",
 		"Omit `gap_labels` when there are no evidence gaps.",

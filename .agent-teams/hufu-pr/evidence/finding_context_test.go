@@ -110,9 +110,10 @@ func TestFindingReportFitsRuntimeOutput(t *testing.T) {
 			ID: id, Model: strings.Repeat("<", 160),
 			Item: finding{Path: path, Line: "2147483647", Side: "old", Summary: strings.Repeat("<", 200)},
 		})
-		discovery.Limitations = append(discovery.Limitations, id+strings.Repeat("<", 497))
-		decisions[id] = findingDecision{ID: id, Disposition: "actionable", Reason: strings.Repeat("<", 700),
-			Title: id + strings.Repeat("<", 195), Trigger: strings.Repeat("<", 500), Impact: strings.Repeat("<", 500),
+		// Every prose field is several times its former contract limit (issue #168).
+		discovery.Limitations = append(discovery.Limitations, id+strings.Repeat("<", 2997))
+		decisions[id] = findingDecision{ID: id, Disposition: "actionable", Reason: strings.Repeat("<", 3000),
+			Title: id + strings.Repeat("<", 1000), Trigger: strings.Repeat("<", 3000), Impact: strings.Repeat("<", 3000),
 			Evidence: []string{"artifact:sha256:" + strings.Repeat("a", 64)}}
 	}
 	report, err := renderFindingReview(scope, discovery, decisions)
@@ -681,11 +682,11 @@ func TestFindingReviewCapsMultiPartCandidatesAboveBatchLimit(t *testing.T) {
 				ID: id, Model: strings.Repeat("<", 160),
 				Item: finding{Path: path, Line: "2147483647", Side: "old", Severity: "error", Summary: strings.Repeat("<", 200)},
 			})
-			worstDiscovery.Limitations = append(worstDiscovery.Limitations, fmt.Sprintf("%03d", i)+strings.Repeat("<", 497))
+			worstDiscovery.Limitations = append(worstDiscovery.Limitations, fmt.Sprintf("%03d", i)+strings.Repeat("<", 2997))
 			if i < maxVerificationCandidates {
 				worstDecisions[id] = findingDecision{
-					ID: id, Disposition: "actionable", Reason: strings.Repeat("<", 700),
-					Title: id + strings.Repeat("<", 190), Trigger: strings.Repeat("<", 500), Impact: strings.Repeat("<", 500),
+					ID: id, Disposition: "actionable", Reason: strings.Repeat("<", 3000),
+					Title: id + strings.Repeat("<", 1000), Trigger: strings.Repeat("<", 3000), Impact: strings.Repeat("<", 3000),
 					Evidence: []string{"artifact:sha256:" + strings.Repeat("a", 64)},
 				}
 			}

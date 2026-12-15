@@ -164,3 +164,42 @@ func TestFindingReviewKeepsLineStartMarkersLiteral(t *testing.T) {
 		})
 	}
 }
+
+// TestLongLimitationsAndGapLabelsKeepGapCounts covers the submissions that
+// blocked reviews before issue #168: a 593-character limitation and a
+// 228-character gap label. The kind and counts still come from the verified
+// scope, and the report keeps its bounded presentation.
+func TestLongLimitationsAndGapLabelsKeepGapCounts(t *testing.T) {
+	t.Parallel()
+	scope := prScope{Requested: target{Action: operationReview, Repository: "octo/project", Number: 42}, URL: "https://github.com/octo/project/pull/42",
+		HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40), ResponseLanguage: "zh-TW"}
+	addEvidenceGap(&scope, "evidence_redaction", "Evidence was redacted in 2 of 5 sections.", 2, 5)
+	longLabel := strings.Repeat("缺", 228)
+	labels := map[string]string{}
+	for _, key := range []string{"head", "base", "old", "source_paths", "actionable", "no_actionable", "low_priority",
+		"inconclusive", "refuted", "limitations", "trigger", "impact", "evidence", "readiness"} {
+		labels[key] = key
+	}
+	labels["limitations"] = "證據限制"
+	discovery := discoveryResults{
+		Labels:      labels,
+		GapLabels:   map[string]string{"evidence_redaction": longLabel},
+		Limitations: []string{strings.Repeat("路徑", 296) + "。"},
+	}
+	limits, err := reviewLimitations(scope, discovery)
+	if err != nil || len(limits) != 2 || limits[0] != longLabel+" · 2 · 5" || limits[1] != discovery.Limitations[0] {
+		t.Fatalf("limitations = %q, %v; want the complete label with its verified counts and the complete limitation", limits, err)
+	}
+	report, err := renderFindingReview(scope, discovery, map[string]findingDecision{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(report, "\n") {
+		if strings.HasPrefix(line, "- ") && len(line) > 440+len("- ")+len("\"\"") {
+			t.Errorf("report line exceeds the presentation budget: %d bytes", len(line))
+		}
+	}
+	if !strings.Contains(report, "## 證據限制") || !strings.Contains(report, "缺缺缺") {
+		t.Fatalf("report lost its limitations section: %s", report)
+	}
+}
