@@ -2,6 +2,8 @@
 name: coordinator
 description: Coordinates analysis, finding verification, and optional review publication for a single GitHub PR
 role: coordinator
+# Dispatch and finish use short tool calls. Leave room for the accepted receipts.
+max-tokens: "8192"
 tools: ask_user
 side_effect: none
 ---
