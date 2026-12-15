@@ -383,7 +383,7 @@ func TestFindingReviewAt60CandidateLimit(t *testing.T) {
 		})
 	}
 	finishID := "20"
-	current := reviewSource{ID: finishID, ContractID: "finish-finding-review", EvidenceFrom: finishEvidence}
+	current := reviewSource{ID: finishID, ContractID: "finish-finding-review", EvidenceFrom: emptyFollowups(t, &view, finishEvidence)}
 	view.Tasks = append(view.Tasks, current)
 	gotScope, discovery, err := reviewCandidates(view, requested)
 	if err != nil {
@@ -619,14 +619,14 @@ func TestFindingReviewCapsMultiPartCandidatesAboveBatchLimit(t *testing.T) {
 				}{Payload: makePayload(map[string]any{"decisions": decisions})},
 			})
 		}
-		current := reviewSource{ID: fmt.Sprint(nextID + len(planOverride.Batches) + 1), ContractID: "finish-finding-review", EvidenceFrom: finishEvidence}
+		current := reviewSource{ID: fmt.Sprint(nextID + len(planOverride.Batches) + 1), ContractID: "finish-finding-review", EvidenceFrom: emptyFollowups(t, &view, finishEvidence)}
 		view.Tasks = append(view.Tasks, current)
 		return view, current
 	}
 
 	view, current := buildCompletionView(plan)
-	if len(current.EvidenceFrom) != 16 {
-		t.Fatalf("finish EvidenceFrom = %d, want 16", len(current.EvidenceFrom))
+	if len(current.EvidenceFrom) != 18 {
+		t.Fatalf("finish EvidenceFrom = %d, want 18", len(current.EvidenceFrom))
 	}
 	res, err := processReview(t.Context(), view, current, gotScope, discovery, "", nil)
 	if err != nil {

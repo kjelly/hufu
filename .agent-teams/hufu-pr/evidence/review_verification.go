@@ -353,12 +353,10 @@ func processReview(ctx context.Context, view reviewSourceView, current reviewSou
 			}
 		}
 	}
-	if current.ContractID == "finish-finding-review" && !sameReviewSources(current.EvidenceFrom, reviewSources) {
-		return result{}, fmt.Errorf("completion must bind the context task and every accepted verification task")
-	}
 	state := followupState{plan: plan, sources: reviewSources, decisions: decisions}
 	return state.advance(ctx, view, current, scope, discovery, workspace, run)
 }
+
 func finishDecisions(scope prScope, discovery discoveryResults, decisions map[string]findingDecision) (result, error) {
 	text, err := renderFindingReview(scope, discovery, decisions)
 	if err != nil {

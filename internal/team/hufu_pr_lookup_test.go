@@ -732,10 +732,7 @@ func testHufuPRDualReview(t *testing.T, tc dualReviewCase) {
 	if output, err := dispatch(ctx, "collect-finding-context"); err != nil {
 		t.Fatalf("collect-finding-context: %v (%s)", err, output)
 	}
-	if output, err := dispatch(ctx, "finish-finding-review"); err != nil {
-		t.Fatalf("finish-finding-review: %v (%s)", err, output)
-	}
-	for _, stage := range []string{"publish-pr-review", "verify-pr-publication"} {
+	for _, stage := range []string{"collect-more-1", "collect-more-2", "finish-finding-review", "publish-pr-review", "verify-pr-publication"} {
 		if output, err := dispatch(ctx, stage); err != nil {
 			t.Fatalf("%s: %v (%s)", stage, err, output)
 		}

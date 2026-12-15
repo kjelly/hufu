@@ -82,6 +82,7 @@ type followupState struct {
 }
 
 func (state *followupState) advance(ctx context.Context, view reviewSourceView, current reviewSource, scope prScope, discovery discoveryResults, workspace string, run githubCommand) (result, error) {
+	allSources := append([]string{}, state.sources...)
 	for round := 1; round <= 2; round++ {
 		collect := fmt.Sprintf("collect-more-%d", round)
 		verify := fmt.Sprintf("recheck-%d", round)
@@ -91,24 +92,23 @@ func (state *followupState) advance(ctx context.Context, view reviewSourceView, 
 				selected = append(selected, candidate)
 			}
 		}
-		if len(selected) == 0 {
-			for _, task := range view.Tasks {
-				if task.ContractID == collect || task.ContractID == verify {
-					return result{}, fmt.Errorf("unexpected follow-up without a request")
-				}
-			}
-			continue
-		}
 		collector, err := view.unique(collect)
 		if err != nil || !sameReviewSources(collector.EvidenceFrom, state.sources) {
 			return result{}, fmt.Errorf("missing requested %s with its accepted sources", collect)
 		}
 		if current.ID == collector.ID {
+			if len(selected) == 0 {
+				return result{Outputs: map[string]any{"finding_count": 0}}, nil
+			}
 			return state.collect(ctx, workspace, scope, selected, view.ArtifactDirectory, round, run)
 		}
 		if err := state.accept(view, collector, verify, selected); err != nil {
 			return result{}, err
 		}
+		allSources = append(allSources, state.sources...)
+	}
+	if !sameReviewSources(current.EvidenceFrom, allSources) {
+		return result{}, fmt.Errorf("completion must bind every collection and verification task")
 	}
 	if current.ContractID != "finish-finding-review" {
 		return result{}, fmt.Errorf("unrequested finding collection")
@@ -140,8 +140,22 @@ func (state *followupState) accept(view reviewSourceView, collector reviewSource
 	var plan findingPlan
 	var count int
 	if !collector.VerifiedOutputs || collector.Result == nil ||
-		json.Unmarshal(collector.Result.Outputs["finding_count"], &count) != nil || count != len(selected) ||
-		json.Unmarshal(collector.Result.Outputs["finding_plan"], &plan) != nil ||
+		json.Unmarshal(collector.Result.Outputs["finding_count"], &count) != nil || count != len(selected) {
+		return fmt.Errorf("invalid follow-up collection count")
+	}
+	state.sources = []string{collector.ID}
+	for _, task := range view.Tasks {
+		if task.ContractID == verify {
+			state.sources = append(state.sources, task.ID)
+		}
+	}
+	if count == 0 {
+		if len(state.sources) != 1 || collector.Result.Outputs["finding_plan"] != nil {
+			return fmt.Errorf("unexpected workset for empty follow-up")
+		}
+		return nil
+	}
+	if json.Unmarshal(collector.Result.Outputs["finding_plan"], &plan) != nil ||
 		plan.ManifestID == "" || plan.HeadSHA != state.plan.HeadSHA || plan.BaseSHA != state.plan.BaseSHA ||
 		plan.VerifierModel != state.plan.VerifierModel || plan.Language != state.plan.Language || len(plan.Batches) > maxVerificationBatches {
 		return fmt.Errorf("invalid follow-up verification plan")
@@ -161,11 +175,5 @@ func (state *followupState) accept(view reviewSourceView, collector reviewSource
 		state.decisions[candidate.ID] = decision
 	}
 	state.plan = plan
-	state.sources = []string{collector.ID}
-	for _, task := range view.Tasks {
-		if task.ContractID == verify {
-			state.sources = append(state.sources, task.ID)
-		}
-	}
 	return nil
 }

@@ -342,6 +342,13 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 			}
 		}
 	}
+	if wantCount != 7 {
+		for _, id := range []string{"collect-more-1", "collect-more-2"} {
+			if output, err := dispatch(ctx, id); err != nil {
+				t.Fatalf("%s: %v (%s)", id, err, output)
+			}
+		}
+	}
 	if action == "review" && wantCount == 0 {
 		if _, err := dispatch(ctx, "publish-pr-review"); err == nil || !strings.Contains(err.Error(), "finish-finding-review") {
 			t.Fatalf("early publication did not identify the missing report: %v", err)
@@ -351,6 +358,9 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 		}
 	}
 	prerequisites := append(slices.Clone(collectorIDs), taskIDs("verify-findings")...)
+	for _, id := range []string{"collect-more-1", "recheck-1", "collect-more-2", "recheck-2"} {
+		prerequisites = append(prerequisites, taskIDs(id)...)
+	}
 	// A model-supplied source list, even the correct one, cannot override the
 	// runtime binding.
 	if _, err := dispatch(ctx, "finish-finding-review", prerequisites...); err == nil || !strings.Contains(err.Error(), "owns evidence_from") {
@@ -489,7 +499,7 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 	case ordinaryBatchCandidates, fullBatchCandidates:
 		wantBatches := wantCount / 4
 		wantRows := wantCount / 2
-		if len(prerequisites) != 1+wantBatches || strings.Count(final, "Verification evidence") != wantRows || strings.Count(final, "`sha256-") != wantCount {
+		if len(prerequisites) != 3+wantBatches || strings.Count(final, "Verification evidence") != wantRows || strings.Count(final, "`sha256-") != wantCount {
 			t.Fatalf("batch review lost accepted findings: %d sources, %d findings, %d evidence", len(prerequisites), strings.Count(final, "Verification evidence"), strings.Count(final, "`sha256-"))
 		}
 	case 9:
@@ -588,7 +598,7 @@ func assertHufuPRReportRecovery(t *testing.T, c *Coordinator, providerURL string
 	cloned.ContractTasks = slices.Clone(cloned.ContractTasks)
 	for i := range cloned.ContractTasks {
 		task := &cloned.ContractTasks[i]
-		if task.ID == "verify-findings" {
+		if task.ID == "recheck-2" {
 			ref := revised.ref(true)
 			task.ResultContract = &ref
 		}

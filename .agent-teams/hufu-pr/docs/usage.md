@@ -99,8 +99,10 @@ bounded window around the physical source line.
 The read-only `finding-verifier` tests each candidate independently. When
 a material premise needs another caller, callee, guard, producer or test,
 an `inconclusive` decision can request up to two additional locations.
-Only those candidates go to `collect-more-1` and `recheck-1`. A second
-request uses `collect-more-2` and `recheck-2`. Each pass carries forward
+Two local actions, `collect-more-1` and `collect-more-2`, record the
+request count even when it is zero so the final report can bind every
+pass on replay. Only requested candidates trigger GitHub lookups and
+`recheck-1` or `recheck-2` verification. Each pass carries forward
 the original change and the verified excerpts. The latest accepted decision
 replaces only its own candidate. After two passes any outstanding request
 remains inconclusive. Both actionable and low-priority observations require

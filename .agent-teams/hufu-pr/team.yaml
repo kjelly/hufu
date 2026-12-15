@@ -353,9 +353,9 @@ contracts:
     optional: true
     side_effect: none
     evidence-inventory:
-      contracts: [collect-finding-context, verify-findings]
+      contracts: [collect-finding-context, verify-findings, collect-more-1, recheck-1, collect-more-2, recheck-2]
     execution:
-      # One collector and up to 63 batches of four findings.
+      # Three collectors and up to fifteen batches per pass.
       max-evidence-sources: 64
     action:
       capability: read-github-pr

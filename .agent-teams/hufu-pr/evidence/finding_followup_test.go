@@ -98,3 +98,20 @@ func TestFollowupPreservesAnchorAndBoundsSource(t *testing.T) {
 		})
 	}
 }
+
+func emptyFollowups(t *testing.T, view *reviewSourceView, initial []string) []string {
+	t.Helper()
+	sources := initial
+	all := append([]string{}, initial...)
+	for _, id := range []string{"collect-more-1", "collect-more-2"} {
+		var task reviewSource
+		if err := json.Unmarshal([]byte(`{"verified_outputs":true,"typed_result":{"runtime_outputs":{"finding_count":0}}}`), &task); err != nil {
+			t.Fatal(err)
+		}
+		task.ID, task.ContractID, task.EvidenceFrom = id, id, sources
+		view.Tasks = append(view.Tasks, task)
+		all = append(all, id)
+		sources = []string{id}
+	}
+	return all
+}

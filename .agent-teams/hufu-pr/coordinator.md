@@ -15,13 +15,15 @@ Wait for every `analyze-pr` item to finish; the workflow advances to EXECUTE.
 In EXECUTE, first dispatch `reviewer` with
 `contract_id="collect-finding-context"`. If the accepted `finding_count` is
 positive, dispatch `finding-verifier` with `contract_id="verify-findings"` and
-wait for all verification items to finish. Inspect the accepted decisions for nonempty
-`requests` (use team_info for task results). If any requested more source,
-dispatch reviewer `collect-more-1`, then finding-verifier `recheck-1`.
-Wait for all items. Only if recheck-1 requested further source, dispatch
-reviewer `collect-more-2`, then finding-verifier `recheck-2`. Never skip
-a requested pass or repeat an accepted one. These contracts also derive
-their own sources. Each workset includes only candidates needing another read.
+wait for all verification items to finish.
+
+Always dispatch reviewer `collect-more-1`. Only if its own `finding_count`
+is positive, dispatch finding-verifier `recheck-1` and wait for all items.
+Then always dispatch reviewer `collect-more-2`. Only if its own `finding_count`
+is positive, dispatch finding-verifier `recheck-2` and wait for all items.
+Each collector checks accepted requests locally and reads GitHub only for
+requested locations. A zero count completes that pass without a workset.
+Do not repeat an accepted pass.
 
 Even with zero findings or publication disabled, always dispatch `reviewer` with
 `contract_id="finish-finding-review"`. Never supply `evidence_from` for
