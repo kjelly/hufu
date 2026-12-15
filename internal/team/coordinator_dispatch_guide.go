@@ -37,6 +37,8 @@ func (c *Coordinator) dispatchGuide() string {
 			}
 		}
 	}
+	// VERIFY can stay open for optional work after its finish gate is met.
+	verified := phase == PhaseVerify && w.verificationSatisfied()
 	var required, optional []string
 	blocked := false
 	for _, group := range phaseDispatchGroups(c.session, hints) {
@@ -54,6 +56,9 @@ func (c *Coordinator) dispatchGuide() string {
 			}
 			lines = append(lines, line)
 		}
+		if mandatory && verified {
+			continue
+		}
 		if !ready {
 			blocked = blocked || mandatory
 			continue
@@ -70,7 +75,9 @@ func (c *Coordinator) dispatchGuide() string {
 	if len(optional) > 0 {
 		fmt.Fprintf(&guide, "\nOptional batch (dispatch all members together): %s", strings.Join(optional, "\nOptional batch (dispatch all members together): "))
 	}
-	if blocked {
+	if verified {
+		guide.WriteString("\nRequired verification complete. Call finish when no more optional work is needed.")
+	} else if blocked {
 		guide.WriteString("\nRequired batch awaits prerequisite results.")
 	} else if len(required) > 0 {
 		fmt.Fprintf(&guide, "\nRequired batch together: %s", strings.Join(required, "; "))

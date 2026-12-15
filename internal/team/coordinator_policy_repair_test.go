@@ -283,6 +283,60 @@ func TestCoordinatorDispatchGuide(t *testing.T) {
 	}
 }
 
+func TestCoordinatorDispatchGuideAfterRequiredVerification(t *testing.T) {
+	t.Parallel()
+	c := newTestCoordinator(t)
+	w := &runtimeWorkflow{
+		enabled: true, state: PhaseVerify, results: map[Phase]PhaseResult{},
+		phaseContracts:         map[Phase]map[string]bool{PhaseVerify: {"verify": true}},
+		phaseOptionalContracts: map[Phase]map[string]bool{PhaseVerify: {"critic": true}},
+	}
+	c.phaseWorkflow = w
+	c.session.ContractTasks = []TaskDef{
+		{ID: "verify", Agent: "worker", Phase: PhaseVerify},
+		{ID: "critic", Agent: "worker", Phase: PhaseVerify, Optional: true, EvidenceInventory: &EvidenceInventorySpec{Contracts: []string{"verify"}}},
+	}
+	for _, task := range c.session.ContractTasks {
+		w.addPhaseContractHint(task)
+	}
+	complete := func(contract string) {
+		t.Helper()
+		tl := c.taskTracker.TodoList()
+		item := tl.AddBatch([]TodoSpec{{Agent: "worker", ContractID: contract, Phase: PhaseVerify, Desc: contract}})[0]
+		if err := tl.SetTypedResult(item.ID, &TaskResult{Status: TaskResultStatusSuccess}); err != nil {
+			t.Fatal(err)
+		}
+		if err := tl.TryUpdateStatusAndOutput(item.ID, TaskDone, "done", "result"); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.observe(tl.Items()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.requireFinished(); err == nil {
+		t.Fatal("finish accepted before required verification")
+	}
+	if guide := c.dispatchGuide(); !strings.Contains(guide, `contract_id="verify"`) || strings.Contains(guide, "Call finish") || strings.Contains(guide, `contract_id="critic"`) {
+		t.Fatalf("before verification: %q", guide)
+	}
+	complete("verify")
+	for _, wantCritic := range []bool{true, false} {
+		guide := c.dispatchGuide()
+		if w.State() != PhaseVerify || !w.verificationSatisfied() {
+			t.Fatal("VERIFY should remain open but eligible for finish")
+		}
+		if strings.Contains(guide, "Required batch") || strings.Contains(guide, `contract_id="verify"`) || !strings.Contains(guide, "Call finish") || strings.Contains(guide, `contract_id="critic"`) != wantCritic {
+			t.Errorf("optional critic available=%t: %q", wantCritic, guide)
+		}
+		if wantCritic {
+			complete("critic")
+		}
+	}
+	if err := w.requireFinished(); err != nil || w.State() != PhaseDone {
+		t.Fatalf("finish after optional critic: phase=%s err=%v", w.State(), err)
+	}
+}
+
 func TestCoordinatorDispatchGuideKeepsStaticPeersTogether(t *testing.T) {
 	t.Parallel()
 	for _, optional := range []bool{true, false} {
