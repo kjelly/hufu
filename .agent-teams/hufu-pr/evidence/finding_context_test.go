@@ -389,7 +389,7 @@ func TestFindingReviewAt60CandidateLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := completeFindingReview(view, current, gotScope, discovery)
+	res, err := processReview(t.Context(), view, current, gotScope, discovery, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -628,7 +628,7 @@ func TestFindingReviewCapsMultiPartCandidatesAboveBatchLimit(t *testing.T) {
 	if len(current.EvidenceFrom) != 16 {
 		t.Fatalf("finish EvidenceFrom = %d, want 16", len(current.EvidenceFrom))
 	}
-	res, err := completeFindingReview(view, current, gotScope, discovery)
+	res, err := processReview(t.Context(), view, current, gotScope, discovery, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -643,7 +643,7 @@ func TestFindingReviewCapsMultiPartCandidatesAboveBatchLimit(t *testing.T) {
 	tamperedPlan := plan
 	tamperedPlan.OmittedCount = 0
 	tamperedView, tamperedCurrent := buildCompletionView(tamperedPlan)
-	if _, err := completeFindingReview(tamperedView, tamperedCurrent, gotScope, discovery); err == nil {
+	if _, err := processReview(t.Context(), tamperedView, tamperedCurrent, gotScope, discovery, "", nil); err == nil {
 		t.Fatal("completeFindingReview accepted tampered plan.OmittedCount")
 	}
 
@@ -661,7 +661,7 @@ func TestFindingReviewCapsMultiPartCandidatesAboveBatchLimit(t *testing.T) {
 	}
 	unselectedPlan.Batches = unselectedBatches
 	unselectedView, unselectedCurrent := buildCompletionView(unselectedPlan)
-	if _, err := completeFindingReview(unselectedView, unselectedCurrent, gotScope, discovery); err == nil {
+	if _, err := processReview(t.Context(), unselectedView, unselectedCurrent, gotScope, discovery, "", nil); err == nil {
 		t.Fatal("completeFindingReview accepted decisions missing a selected candidate")
 	}
 

@@ -159,7 +159,7 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 	}
 	dispatch := func(ctx context.Context, id string, sources ...string) (string, error) {
 		agent := "reviewer"
-		if id == "verify-findings" {
+		if id == "verify-findings" || strings.HasPrefix(id, "recheck-") {
 			agent = "finding-verifier"
 		}
 		return c.ExecuteTasks(ctx, []TaskDef{{Agent: agent, ContractID: id, Goal: id, EvidenceFrom: sources}})
@@ -212,12 +212,12 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 		switch item.ContractID {
 		case "analyze-pr":
 			payload = hufuPRDiscoveryFixture(item, wantCount, dual, localized)
-		case "verify-findings":
+		case "verify-findings", "recheck-1", "recheck-2":
 			if dual && wantCount > 0 && item.ExecutionTarget.String() != "ollama/verifier" {
 				return nil, fmt.Errorf("verify-findings used target %s, want ollama/verifier", item.ExecutionTarget.String())
 			}
 			var err error
-			payload, err = hufuPRVerificationFixture(ctx, c, item)
+			payload, err = hufuPRVerificationFixture(ctx, c, item, wantCount == 7)
 			if err != nil {
 				return nil, err
 			}
@@ -309,6 +309,14 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 			t.Fatalf("verify-findings: %v (%s)", err, output)
 		}
 		if wantCount == 7 {
+			for _, contract := range []string{"collect-more-1", "recheck-1", "collect-more-2", "recheck-2"} {
+				if output, err := dispatch(ctx, contract); err != nil {
+					t.Fatalf("%s: %v (%s)", contract, err, output)
+				}
+				if len(taskIDs(contract)) != 1 {
+					t.Fatalf("unexpected follow-up fanout for %s", contract)
+				}
+			}
 			ids := taskIDs("verify-findings")
 			first, second := c.todoItemByID(ids[0]), c.todoItemByID(ids[1])
 			checkWorkset := func(sources ...*TodoItem) error {
@@ -548,8 +556,10 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 	switch wantCount {
 	case ordinaryBatchCandidates, fullBatchCandidates:
 		wantReads = 1
-	case 6, 7, 9:
+	case 6, 9:
 		wantReads = 4
+	case 7:
+		wantReads = 6
 	}
 	if got := strings.Count(string(calls), "/contents/"); got != wantReads {
 		t.Fatalf("got %d context lookups, want %d: %s", got, wantReads, calls)
@@ -651,7 +661,7 @@ func hufuPRDiscoveryFixture(item *TodoItem, wantCount int, dual, localized bool)
 	return report
 }
 
-func hufuPRVerificationFixture(ctx context.Context, c *Coordinator, item *TodoItem) (map[string]any, error) {
+func hufuPRVerificationFixture(ctx context.Context, c *Coordinator, item *TodoItem, followup bool) (map[string]any, error) {
 	var decisions []map[string]any
 	for _, ref := range item.WorksetBinding.Inputs {
 		reader, err := c.openArtifactRef(ctx, ref.ID)
@@ -709,11 +719,32 @@ func hufuPRVerificationFixture(ctx context.Context, c *Coordinator, item *TodoIt
 			disposition, reason = "actionable", "清理程序沒有檢查錯誤"
 			decision["title"], decision["trigger"], decision["impact"] = "子程序清理失敗", "清理程序傳回錯誤", "程序資源未釋放"
 		case summary == "Low-impact follow-up":
-			if len(contents.Excerpts) != 2 || contents.Excerpts[0].SHA != strings.Repeat("c", 40) || contents.Excerpts[1].Text == "" ||
+			if followup {
+				switch item.ContractID {
+				case "verify-findings":
+					decision["requests"] = []map[string]any{{"path": "source.go", "side": "new", "match": "subprocess()"}}
+					reason = "Check the caller"
+				case "recheck-1":
+					if len(contents.Excerpts) != 3 || !strings.Contains(contents.Excerpts[2].Text, "subprocess()") {
+						return nil, fmt.Errorf("first follow-up missing caller")
+					}
+					decision["requests"] = []map[string]any{{"path": "source.go", "side": "new", "line": 2}}
+					reason = "Check the producer"
+				case "recheck-2":
+					if len(contents.Excerpts) != 4 || !strings.Contains(contents.Excerpts[3].Text, "preserve()") {
+						return nil, fmt.Errorf("second follow-up missing producer")
+					}
+				}
+				if item.ContractID != "recheck-2" {
+					break
+				}
+			}
+			if len(contents.Excerpts) < 2 || contents.Excerpts[0].SHA != strings.Repeat("c", 40) || contents.Excerpts[1].Text == "" ||
 				contents.Change.Status != "removed" || !strings.Contains(contents.Change.Patch, "-if quote") {
 				return nil, fmt.Errorf("deleted file was not read at the merge base: %+v", contents.Excerpts)
 			}
 			disposition, reason = "low_priority", "The observation has limited scope"
+			decision["trigger"], decision["impact"] = "Caller uses the removed fallback", "A redundant lookup is performed"
 		case summary == "Pre-existing issue" || summary == "Contradictory anchor":
 			if len(contents.Excerpts) == 0 || contents.Excerpts[0].Gap != "" || contents.Change.Gap == "" {
 				return nil, fmt.Errorf("readable source passed without matching PR change evidence: %+v", contents)

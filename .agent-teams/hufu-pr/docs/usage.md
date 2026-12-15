@@ -91,8 +91,21 @@ to the selected model when discovery reports candidates.
 When discovery identifies candidates, the GitHub adapter collects bounded
 source excerpts at the frozen head and the merge base of the frozen
 comparison. It checks each candidate's location against the frozen patch
-and can read up to two requested callers, guards, or tests. The read-only
-`finding-verifier` tests each candidate independently. A supported finding can
+and can read up to two requested callers, guards, or tests. For a Go line or
+unique match the collector prefers the enclosing function when it fits in
+2,400 bytes. Other files, oversized functions and parse failures use a
+bounded window around the physical source line.
+
+The read-only `finding-verifier` tests each candidate independently. When
+a material premise needs another caller, callee, guard, producer or test,
+an `inconclusive` decision can request up to two additional locations.
+Only those candidates go to `collect-more-1` and `recheck-1`. A second
+request uses `collect-more-2` and `recheck-2`. Each pass carries forward
+the original change and the verified excerpts. The latest accepted decision
+replaces only its own candidate. After two passes any outstanding request
+remains inconclusive. Both actionable and low-priority observations require
+a concrete trigger and impact. A direct contradiction is refuted.
+A supported finding can
 be `actionable` even if a single model found it. The final review includes
 the verifier's `title`, `trigger`, and `impact` for actionable findings and
 identifies low-priority, inconclusive, and refuted candidates. When the
@@ -106,8 +119,9 @@ truncated, `patch_budget` for a patch beyond the evidence budget,
 `patch_redaction` for a patch withheld after credential masking, and
 `no_matching_changed_line` when the patch is available and the line or its
 content differs. The adapter attempts each merge-base and file lookup up to
-three times when GitHub times out or returns a 5xx response. All lookups
-share a budget of 48 requests and 60 seconds. A response for another base
+three times when GitHub times out or returns a 5xx response. All passes
+share 24 file lookups (including rereads between passes), 48 requests
+and 60 seconds of collection time. Model time between passes is excluded. A response for another base
 SHA or path is rejected without a retry.
 The bounded lookups can be exhausted on larger reviews. Hufu renders the
 final report directly from the verified completion result, including

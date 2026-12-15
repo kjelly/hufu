@@ -15,7 +15,15 @@ Wait for every `analyze-pr` item to finish; the workflow advances to EXECUTE.
 In EXECUTE, first dispatch `reviewer` with
 `contract_id="collect-finding-context"`. If the accepted `finding_count` is
 positive, dispatch `finding-verifier` with `contract_id="verify-findings"` and
-wait for all verification items to finish. Even with zero findings or publication disabled, always dispatch `reviewer` with
+wait for all verification items to finish. Inspect the accepted decisions for nonempty
+`requests` (use team_info for task results). If any requested more source,
+dispatch reviewer `collect-more-1`, then finding-verifier `recheck-1`.
+Wait for all items. Only if recheck-1 requested further source, dispatch
+reviewer `collect-more-2`, then finding-verifier `recheck-2`. Never skip
+a requested pass or repeat an accepted one. These contracts also derive
+their own sources. Each workset includes only candidates needing another read.
+
+Even with zero findings or publication disabled, always dispatch `reviewer` with
 `contract_id="finish-finding-review"`. Never supply `evidence_from` for
 any of these contracts: the runtime derives and binds the sources from accepted
 results, and rejects any source ID you supply.

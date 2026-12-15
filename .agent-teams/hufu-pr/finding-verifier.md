@@ -26,9 +26,22 @@ Use these exact dispositions:
 
 - `actionable` when the source supports a concrete, reachable problem relevant
   to the PR and the impact merits a fix
-- `low_priority` when the source supports a real observation with limited impact
+- `low_priority` when a reachable trigger has a limited, observable impact
 - `refuted` when the source directly contradicts a premise necessary for the claim
 - `inconclusive` when the context has a gap or leaves any material premise open
+
+For both actionable and low_priority supply trigger and impact. A hypothetical
+combination without a producer or a function name without its implementation
+is insufficient. Check which callers require the behavior. If evidence is
+missing, use inconclusive. When the change anchor is verified and a specific
+source lookup can resolve the question, add `requests` to that decision and
+mention the requested pass in your summary. Request up to two NEW locations
+per pass by repository path, side (new or old), and a unique exact match
+(prefer a function signature) or known line. For example
+`"requests":[{"path":"internal/example.go","side":"new","match":"func buildAssessment("}]`.
+Use callers, callees, guards, producers and tests. Round defaults to 0.
+After round 2 or a reported gap, omit requests and decide from available
+evidence. Each later artifact includes the prior excerpts. Cite its new key.
 
 Explain the decisive guard, behavior, or missing context in `reason`, with the
 relevant source path and line when available. Do not invent source or test

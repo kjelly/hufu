@@ -44,7 +44,9 @@ report the gap without opening files from the local checkout.
   Write each `detail` in two or three sentences, aiming for 600 characters
   within the 1,200-character limit. Keep the trigger and impact together.
   Attach an observed evidence key to each finding.
-  If a conclusion depends on code outside the patch, request up to two
+  Check the anchor line against the hunk. If it misses the function in
+  question, include that function by unique signature. For a hypothetical
+  state, trace the producer before claiming any effect. Request up to two
   `context` locations for specific callers, guards, contracts, or tests.
   Each location takes a repository-relative `path`, a `side` of `new` or
   `old`, and exactly one locator. Use a known `line` or a unique exact source
