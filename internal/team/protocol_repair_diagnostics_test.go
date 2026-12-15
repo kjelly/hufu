@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"charm.land/fantasy"
+	"github.com/kjelly/hufu/internal/execution"
 	"github.com/kjelly/hufu/internal/runtimestore"
 )
 
@@ -127,5 +128,34 @@ func TestProtocolRepairGenerationDiagnosticAvailability(t *testing.T) {
 		if d.Steps != len(steps) || (d.FinishReason == "unknown") != (len(steps) > 0) {
 			t.Fatalf("missing generation and unknown termination were conflated: %#v", d)
 		}
+	}
+}
+
+func TestProtocolRepairAfterTruncationReasoning(t *testing.T) {
+	t.Parallel()
+	c := newTestCoordinator(t)
+	def := c.session.Agents["worker"]
+	target := execution.ExecutionTarget{Backend: "ollama", Model: "test"}
+	def.ReasoningEffortByModel = map[string]string{target.String(): "low"}
+	capped := RepairAttemptProvenance{FailureReason: RepairFailureNoToolCall, Generation: RepairGenerationDiagnostic{FinishReason: "length", OutputTokens: 16384, ReasoningBytes: 241}}
+	for _, tc := range []struct {
+		name   string
+		change func(*RepairAttemptProvenance)
+		want   string
+	}{
+		{"reasoning only", func(*RepairAttemptProvenance) {}, "none"},
+		{"text", func(a *RepairAttemptProvenance) { a.Generation.TextBytes = 1 }, "low"},
+		{"schema", func(a *RepairAttemptProvenance) { a.FailureReason = RepairFailureInvalidSchema }, "low"},
+		{"stop", func(a *RepairAttemptProvenance) { a.Generation.FinishReason = "stop" }, "low"},
+		{"unknown", func(a *RepairAttemptProvenance) { a.Generation.ReasoningBytes = 0 }, "low"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			last := capped
+			tc.change(&last)
+			retry := c.repairGenerationDef(def, target, []RepairAttemptProvenance{last})
+			if c.effectiveReasoningEffort(retry, target) != tc.want || c.effectiveReasoningEffort(def, target) != "low" || retry.Generation.MaxTokens != def.Generation.MaxTokens {
+				t.Fatal("incorrect effort, changed worker policy or changed output limit")
+			}
+		})
 	}
 }

@@ -324,7 +324,7 @@ func printResultRecoveryAssessment(cmd *cobra.Command, a *team.ResultCollectionR
 		if err != nil {
 			return err
 		}
-		if a.Checkpoint == nil {
+		if a.Checkpoint == nil && a.Disposition != team.RecoveryRepairSubmission {
 			var fields map[string]jsontext.Value
 			if err := json.Unmarshal(body, &fields); err != nil {
 				return err
@@ -352,6 +352,10 @@ func printResultRecoveryAssessment(cmd *cobra.Command, a *team.ResultCollectionR
 		continuation = "Recovery is blocked; no grant or execution is authorized."
 	}
 	turns := "unknown (no verified collection checkpoint)"
+	if a.Disposition == team.RecoveryRepairSubmission {
+		_, err := fmt.Fprintf(cmd.OutOrStdout(), "Task: %s; branch: %s; source run: %s\nRecovery: %s\nAccepted tasks retained: %s\nDirect submission attempts used: %d; additional maximum: %d. Worker tools will not be replayed.\n%s\n", a.TaskID, a.BranchID, a.SourceRunID, a.Disposition, count, a.TurnsUsed, a.AdditionalTurns, continuation)
+		return err
+	}
 	if a.Checkpoint != nil {
 		turns = fmt.Sprintf("used: %d; remaining: %d; additional maximum: %d", a.TurnsUsed, a.RemainingTurns, a.AdditionalTurns)
 	}

@@ -531,3 +531,89 @@ func TestRequiredArtifactReadHandoffRestoresOriginalLease(t *testing.T) {
 		t.Fatalf("result-only submission: %s, %v", response.Content, err)
 	}
 }
+
+func TestProtocolRepairAfterTruncation(t *testing.T) {
+	t.Parallel()
+	for _, resumed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("resumed=%t", resumed), func(t *testing.T) {
+			c, id, task := toolEvidenceRepairFixture(t)
+			capped := scriptedTurn{stream: func(context.Context, fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
+				return &fantasy.AgentResult{Steps: []fantasy.StepResult{{Response: fantasy.Response{FinishReason: fantasy.FinishReasonLength, Usage: fantasy.Usage{OutputTokens: 16384}}}}}, nil
+			}}
+			repair := scriptWorker(capped, submitEvidenceRepairTurn(t, c, id))
+			c.repairAgentOverride = repair
+			worker := scriptWorker(observedDocumentTurn(t))
+			c.workerAgentOverride = worker
+			ctx := withTestProtocolRepairInvocationContext(t.Context())
+			var err error
+			if resumed {
+				item := interruptedToolEvidenceFixture(t, c, id, task, 1)
+				_, err = c.resumeProtocolIncompleteTask(ctx, task, item)
+			} else {
+				_, err = c.executeTask(ctx, task, id)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			item := todoByID(t, c, id)
+			if item.Status != TaskDone || repair.Calls() != 2 || worker.Calls() != map[bool]int{true: 0, false: 1}[resumed] {
+				t.Fatalf("status=%v repairs=%d worker=%d", item.Status, repair.Calls(), worker.Calls())
+			}
+			if prompt := repair.Prompt(t, 2); !strings.Contains(prompt, "16384") || !strings.Contains(prompt, "the exact words in a document") {
+				t.Fatal("retry did not use the observed output limit and original evidence")
+			}
+		})
+	}
+}
+
+func TestRequiredArtifactReadHandoffDirectRepairGrant(t *testing.T) {
+	c, item, ctx, receipt, view := requiredReadTaskFixture(t, "complete assigned document", false, func(spec *TodoSpec) {
+		spec.Execution.SubmitAfterRequiredReads = true
+		spec.SideEffect = SideEffectNone
+	})
+	call := fantasy.ToolCall{ID: "original-read", Name: view.Info().Name, Input: fmt.Sprintf(`{"artifact_ref":%q}`, item.WorksetBinding.Inputs[0].ID)}
+	response, err := view.Run(ctx, call)
+	if err != nil || response.IsError {
+		t.Fatalf("read: %v %s", err, response.Content)
+	}
+	if err := c.captureRequiredArtifactRead(ctx, view, call, response, ""); err != nil {
+		t.Fatal(err)
+	}
+	work, err := submitResultRuntimeIdentityFromContext(ctx, c, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt.ResultWorkDispatchID, receipt.ResultWorkOccurrenceRevision = work.DispatchID, work.OccurrenceRevision
+	receipt.RepairProvenance = &RepairProvenance{Attempted: true, RepairAttempts: 2, FailureReason: RepairFailureNoToolCall}
+	item.ContextManifests = []ContextInjectionManifest{{RunID: receipt.RunID, TaskID: item.ID, Attempt: 1, Agent: item.Agent, ModelCalled: true, ModelExecutionID: receipt.ModelExecutionID, Trigger: ContextTriggerTaskDispatch, Purpose: contextPurposeForTrigger(ContextTriggerTaskDispatch)}}
+	if err := c.taskTracker.TodoList().SetContextManifest(item.ID, &item.ContextManifests[0]); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.setAttemptReceipt(item.ID, &receipt); err != nil {
+		t.Fatal(err)
+	}
+	item = todoByID(t, c, item.ID)
+	if _, err := c.directRepairGrant(ctx, item); err == nil {
+		t.Fatal("accepted transcript without the required read")
+	}
+	transcript, err := newTaskTranscriptForAttempt(c.session.Workspace, item.ID, receipt.RunID, 1, item.Agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = transcript.Close() })
+	if err := errors.Join(transcript.RecordToolCall(call.ID, call.Name, call.Input), transcript.RecordToolResult(call.ID, call.Name, response.Content, false)); err != nil {
+		t.Fatal(err)
+	}
+	ref, err := sealVerbatimTaskTranscript(transcript)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt.TranscriptRef = ref.ID
+	if err := c.setAttemptReceipt(item.ID, &receipt); err != nil {
+		t.Fatal(err)
+	}
+	grant, err := c.directRepairGrant(ctx, todoByID(t, c, item.ID))
+	if err != nil || grant.AdditionalAttempts != 2 || grant.TranscriptRef != ref.ID {
+		t.Fatalf("required read grant: %+v %v", grant, err)
+	}
+}

@@ -271,3 +271,28 @@ func TestResumeRecoveryAssessmentKeepsAuthorizedProgressSeparate(t *testing.T) {
 		})
 	}
 }
+
+func TestResumeRecoveryAssessmentDirectSubmission(t *testing.T) {
+	original := opts
+	t.Cleanup(func() { opts = original })
+	a := &team.ResultCollectionRecoveryAssessment{TaskID: "2", Disposition: team.RecoveryRepairSubmission, AcceptedTasks: new(1), TurnsUsed: 2, AdditionalTurns: 2, ContinuesWorkflow: true}
+	for _, format := range []string{"text", "json"} {
+		t.Run(format, func(t *testing.T) {
+			opts.outputFormat = format
+			cmd := &cobra.Command{}
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			if err := printResultRecoveryAssessment(cmd, a); err != nil {
+				t.Fatal(err)
+			}
+			if format == "json" {
+				var got team.ResultCollectionRecoveryAssessment
+				if err := json.Unmarshal(out.Bytes(), &got); err != nil || got.Disposition != a.Disposition || got.Checkpoint != nil || got.AdditionalTurns != 2 || got.TurnsUsed != 2 || got.AcceptedTasks == nil || *got.AcceptedTasks != 1 {
+					t.Fatalf("unexpected direct preview %s: %v", out.String(), err)
+				}
+			} else if !strings.Contains(out.String(), "repair_submission") || !strings.Contains(out.String(), "additional maximum: 2") || strings.Contains(out.String(), "Collector turns") {
+				t.Fatalf("unexpected direct preview %s", out.String())
+			}
+		})
+	}
+}

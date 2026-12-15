@@ -1923,7 +1923,7 @@ retryLoop:
 										return nil, fmt.Errorf("admit protocol repair provider access: %w", providerErr)
 									}
 									repairAg, rErr = c.createGatedAgent(workerCtx, provider, agent.AgentConfig{
-										Def:               agentDef,
+										Def:               c.repairGenerationDef(agentDef, task.ResolvedExecutionTarget, history),
 										TeamConfig:        &c.session.Config,
 										WorkDir:           c.projectDir,
 										MaxSteps:          1,
@@ -2046,7 +2046,7 @@ retryLoop:
 								}
 								schemaRepairPrompt := fmt.Sprintf("## Goal\n%s\n\n## Schema-only repair\nThe previous submit_result call was rejected because its arguments did not match the active result schema. Correct the exact runtime validation error below. This is the final repair attempt. Call submit_result exactly once with corrected schema and preserve only the bounded execution evidence below. Do NOT execute work, call any other tools, or emit a prose final response.\n\n## Runtime validation error\n%s\n%s\n## Bounded execution evidence\n%s%s", utils.TruncateRunes(task.Goal, 4000), schemaRepairDiagnostic(repairDiagnostic), schemaRepairRejectionNote(rejectedSubmission), schemaEvidence, finalizationBinding)
 								if repairReason != RepairFailureInvalidSchema && retryFinalization {
-									schemaRepairPrompt = repairPrompt + "\n## Result-only repair retry\nThe previous repair failed before accepting a result. This is the final repair attempt. Preserve the original observations and call submit_result only; do not repeat worker tools.\n" + fenceUntrusted("text", string(repairReason))
+									schemaRepairPrompt = resultOnlyRetryPrompt(repairPrompt, repairReason, repairAttempts, true)
 									if repairErr != nil {
 										schemaRepairPrompt += "\n" + fenceUntrusted("text", schemaRepairDiagnostic(repairErr.Error()))
 									}
@@ -3846,6 +3846,7 @@ func (c *Coordinator) resumeProtocolIncompleteResult(parentCtx context.Context, 
 	}
 	executionEvidence := output + observationText + rejectedSubmission
 	repairPrompt := fmt.Sprintf("## Goal\n%s\n\n## Execution Output\n%s\n\n## Repair Instructions\nThe worker has not supplied an accepted submit_result. Call submit_result exactly once using only the execution facts above and the bound result contract. Do NOT execute work, inspect files, call any other tool, or emit a prose final response.%s%s", task.Goal, executionEvidence, invariantRepairInstructions, finalizationBinding)
+	baseRepairPrompt := repairPrompt
 	if item.ExecutionReceipt != nil && item.ExecutionReceipt.ArtifactScope != nil {
 		workerCtx = context.WithValue(workerCtx, artifactAccessScopeKey, cloneArtifactAccessScope(item.ExecutionReceipt.ArtifactScope))
 		if _, contract, contractErr := c.boundResultContract(item.ID); contractErr != nil {
@@ -3905,7 +3906,7 @@ func (c *Coordinator) resumeProtocolIncompleteResult(parentCtx context.Context, 
 						err = fmt.Errorf("admit protocol repair provider access: %w", providerErr)
 					} else {
 						repairAgent, err = c.createGatedAgent(workerCtx, provider, agent.AgentConfig{
-							Def:               repairDef,
+							Def:               c.repairGenerationDef(repairDef, repairTarget, repairHistory),
 							TeamConfig:        &c.session.Config,
 							WorkDir:           c.projectDir,
 							MaxSteps:          1,
@@ -3951,6 +3952,12 @@ func (c *Coordinator) resumeProtocolIncompleteResult(parentCtx context.Context, 
 			return "", fmt.Errorf("restore work evidence for result repair: %w", manifestErr)
 		}
 		repairCtx = withInvocationMetadata(repairCtx, invocationMetadataFromManifest(manifest))
+	} else if c.phaseWorkflow.State() == PhaseFailed && item.Phase != "" && len(collectionRepairGrants(item.ExecutionReceipt)) > 0 {
+		// The failed workflow remains closed. Compile the authorized submission
+		// in its task's original phase, even without a work manifest.
+		metadata, _ := invocationMetadataFromContext(repairCtx)
+		metadata.Phase = item.Phase
+		repairCtx = withInvocationMetadata(repairCtx, metadata)
 	}
 	repairCtx = withContextWindowRequestDescriptor(repairCtx, c.newContextWindowRequestDescriptorWithContext(repairCtx, resolvedModel, agentDef, repairTools.Tools, agentName, "protocol-repair"))
 	timing := &taskTiming{}
@@ -3987,7 +3994,7 @@ func (c *Coordinator) resumeProtocolIncompleteResult(parentCtx context.Context, 
 		repairCallEvidence := &toolCallEvidence{}
 		attemptCtx = context.WithValue(attemptCtx, toolCallEvidenceKey{}, repairCallEvidence)
 		if attempt > 1 && repairReason != RepairFailureInvalidSchema {
-			repairPrompt += "\n## Final result-only repair\nThe previous repair did not accept a result (" + string(repairReason) + "). This is the final repair attempt. Call submit_result exactly once using the original observations; do not repeat worker tools or emit prose.\n"
+			repairPrompt = resultOnlyRetryPrompt(baseRepairPrompt, repairReason, repairHistory, attempt == taskProtocolRepairAttemptLimit(c.todoItemByID(item.ID)))
 		} else if attempt > 1 {
 			repairPrompt = fmt.Sprintf("## Goal\n%s\n\n## Schema-only repair\nThe previous result-only repair call did not match the active result schema. Correct the exact runtime validation error below. This is the final repair attempt. Call submit_result exactly once with corrected schema and preserve the execution facts below. Do NOT execute work, inspect files, call any other tool, or emit a prose final response.\n\n## Runtime validation error\n%s\n\n## Execution Output\n%s%s%s%s", task.Goal, schemaRepairDiagnostic(latestRepairAttemptError(repairHistory)), executionEvidence, rejectedSubmission, invariantRepairInstructions, finalizationBinding)
 		}
@@ -4181,6 +4188,11 @@ func (c *Coordinator) finishProtocolRepair(ctx context.Context, item *TodoItem, 
 	}
 	if handled, redispatched, err := c.applyIsolatedProtocolRepair(ctx, item, task, agentName, result, output); handled {
 		return redispatched, err
+	}
+	if !collection && task.SideEffect == SideEffectNone {
+		if err := c.recordDirectRepairSuccess(item.ID, result); err != nil {
+			return "", err
+		}
 	}
 	summary := strings.TrimSpace(result.Summary)
 	if summary == "" {

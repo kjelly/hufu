@@ -219,6 +219,10 @@ func (c *Coordinator) admitFailedWorkflowResultRepair(ctx context.Context) error
 	if CollectionOutputRepairLimit(item) != 0 {
 		return c.validateCollectionOutputRepairContinuation(ctx, item)
 	}
+	if item != nil && currentResultCollection(item) == nil {
+		_, err := directRepairPhase(c.collectionWorkflowSnapshot(), id)
+		return err
+	}
 	_, err := resultRepairLocalCommitOnly(c.collectionWorkflowSnapshot(), id, true)
 	return err
 }
@@ -285,7 +289,7 @@ func (c *Coordinator) completedCollectionWorkflowProof(ctx context.Context) (*co
 	items := current.Tasks
 	branchID := c.activeBranchID()
 	if !slices.ContainsFunc(items, func(item *TodoItem) bool {
-		return hasCommittedWorkflowCollectionRepair(item, branchID)
+		return hasCommittedWorkflowCollectionRepair(item, branchID) || directWorkflowGrant(item, branchID) != nil
 	}) {
 		return nil, nil
 	}
@@ -304,6 +308,17 @@ func (c *Coordinator) completedCollectionWorkflowProof(ctx context.Context) (*co
 	if err != nil {
 		return nil, err
 	}
+	if direct, err := c.completedDirectWorkflowProof(ctx, current, events, replayed, failureHeads); err != nil || direct != nil {
+		return direct, err
+	}
+	return c.completedCollectorProof(ctx, current, events, replayed, failureHeads)
+}
+
+// Collector grants carry a checkpoint and may cover multiple parallel tasks
+// or deferred dispatches. Direct submissions never grant that authority.
+func (c *Coordinator) completedCollectorProof(ctx context.Context, current *SessionData, events []RunEvent, replayed []*TodoItem, failureHeads map[string]bool) (*collectionWorkflowProof, error) {
+	items, branchID := current.Tasks, c.activeBranchID()
+	var err error
 	var proof *collectionWorkflowProof
 	var completed []*TodoItem
 	required := make(map[string]bool)
