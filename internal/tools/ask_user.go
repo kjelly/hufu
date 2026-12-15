@@ -281,6 +281,9 @@ func chooseAutoApproveAskUserResponse(args askUserArgs) (AskUserResponse, bool) 
 // error so the agent proceeds on its own judgement rather than waiting.
 // Unanswered prompts fire a needs-human notification.
 func unattendedAskUserResponse(ctx context.Context, args askUserArgs, questionType string) (fantasy.ToolResponse, error) {
+	if explicitAskUserRequired(ctx) {
+		return marshalAskUserResponse(AskUserResponse{Declined: true})
+	}
 	fmt.Fprintf(os.Stderr, "\n%s no human available; auto-answering: %s\n", boldFmt("─── Ask User (unattended) ───"), args.Question)
 
 	if len(args.Options) > 0 {
@@ -391,9 +394,17 @@ func RequireExplicitAskUser(ctx context.Context) context.Context {
 	return context.WithValue(ctx, explicitAskUserKey{}, true)
 }
 
-func executeAskUser(ctx context.Context, call fantasy.ToolCall) (response fantasy.ToolResponse, runErr error) {
+func explicitAskUserRequired(ctx context.Context) bool {
 	explicit, _ := ctx.Value(explicitAskUserKey{}).(bool)
-	if explicit && IsUnattended(ctx) {
+	return explicit
+}
+
+func mustDeclineUnattendedQuestion(ctx context.Context) bool {
+	return IsUnattended(ctx) && explicitAskUserRequired(ctx)
+}
+
+func executeAskUser(ctx context.Context, call fantasy.ToolCall) (response fantasy.ToolResponse, runErr error) {
+	if mustDeclineUnattendedQuestion(ctx) {
 		return marshalAskUserResponse(AskUserResponse{Declined: true})
 	}
 	if IsInteractiveAbortRequested() {
@@ -478,9 +489,6 @@ func executeAskUser(ctx context.Context, call fantasy.ToolCall) (response fantas
 	// Instead return a safe default and fire a needs-human notification so an
 	// operator can follow up out-of-band.
 	if IsUnattended(ctx) || !IsInteractiveEnvironment() {
-		if explicit {
-			return marshalAskUserResponse(AskUserResponse{Declined: true})
-		}
 		if verification, _ := ctx.Value(humanVerificationKey{}).(bool); verification {
 			return fantasy.ToolResponse{}, ErrHumanVerificationUnavailable
 		}

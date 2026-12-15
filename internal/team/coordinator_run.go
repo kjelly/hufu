@@ -1640,16 +1640,8 @@ func (c *Coordinator) continueCoordinatorUntilFinished(ctx context.Context, orch
 		if accErr != nil {
 			acceptanceState = AcceptanceFailed
 		}
-		unresolved := toTaskReferences(allUnresolved)
-		if ctx.Err() == nil {
-			planUnresolved, err := c.unresolvedPlanSteps(ctx)
-			if err != nil {
-				planUnresolved = []TaskReference{{ID: parsedPlanParserTask, Status: string(TaskBlocked), Error: err.Error()}}
-			}
-			unresolved = append(unresolved, planUnresolved...)
-		}
 		evaluated := EvaluateRunOutcome(RunEvaluationInput{
-			UnresolvedTasks: unresolved,
+			UnresolvedTasks: c.eofUnresolvedTasks(ctx, allUnresolved),
 			Acceptance:      acceptanceState,
 			BudgetExceeded:  budgetStopped,
 			Cancelled:       ctx.Err() == context.Canceled,

@@ -368,6 +368,18 @@ func (c *Coordinator) requireNewPlanSession(ctx context.Context) error {
 	return nil
 }
 
+func (c *Coordinator) eofUnresolvedTasks(ctx context.Context, items []*TodoItem) []TaskReference {
+	tasks := toTaskReferences(items)
+	if ctx.Err() != nil {
+		return tasks
+	}
+	steps, err := c.unresolvedPlanSteps(ctx)
+	if err != nil {
+		steps = []TaskReference{{ID: parsedPlanParserTask, Status: string(TaskBlocked), Error: err.Error()}}
+	}
+	return append(tasks, steps...)
+}
+
 func (c *Coordinator) unresolvedPlanSteps(ctx context.Context) ([]TaskReference, error) {
 	policy := c.planDispatchPolicy()
 	if policy == nil {
