@@ -17,6 +17,7 @@ func resumeEvidenceFixture(t *testing.T, includeInputEvent bool) (*Coordinator, 
 	audit := todoByID(t, c, id)
 	audit.ID = "6"
 	audit.Goal = audit.Desc
+	audit.Phase, audit.ContractID = PhaseAudit, "review"
 	audit.EvidenceFrom = []string{"4", "5"}
 	c.taskTracker.TodoList().Restore([]*TodoItem{audit})
 	task = taskDefFromTodoItem(audit)
@@ -28,11 +29,13 @@ func resumeEvidenceFixture(t *testing.T, includeInputEvent bool) (*Coordinator, 
 		t.Fatal(err)
 	}
 	audit.Status = TaskBlocked
+	audit.Output = ""
 	audit.RunInputSnapshotID, audit.RunInputSnapshotHash = snapshot.ID, snapshot.SnapshotHash
 	audit.FailureEvent = &FailureEventPayload{TaskID: audit.ID, FailureClass: FailureProtocol, RetryDisposition: NeedsHuman}
 	audit.ExecutionReceipt.RunInputSnapshotID, audit.ExecutionReceipt.RunInputSnapshotHash = snapshot.ID, snapshot.SnapshotHash
 	audit.ExecutionReceipt.RepairProvenance = &RepairProvenance{Attempted: true, RepairAttempts: 2, FailureReason: RepairFailureNoToolCall,
 		History: []RepairAttemptProvenance{{Attempt: 1, FailureReason: RepairFailureNoToolCall}, {Attempt: 2, FailureReason: RepairFailureNoToolCall}}}
+	audit.ExecutionReceipt.ExitCode = new(1)
 	audit.ExecutionReceipts = []ExecutionReceipt{cloneExecutionReceipt(audit.ExecutionReceipt)}
 	items := []*TodoItem{}
 	for _, sourceID := range audit.EvidenceFrom {
@@ -88,6 +91,11 @@ func resumeEvidenceFixture(t *testing.T, includeInputEvent bool) (*Coordinator, 
 	}
 	if err := c.selectRecoveryRunInputSnapshot(snapshot); err != nil {
 		t.Fatal(err)
+	}
+	for _, item := range items {
+		if err := store.Append(RunEvent{Type: string(EventTaskCreated), TaskID: item.ID, RunID: c.executionRunID, Actor: item.Agent, Payload: mustProjectionJSON(t, item)}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	c.saveCheckpoint()
 	return c, snapshot
@@ -259,5 +267,102 @@ func TestOperatorResultRepairExhaustionDoesNotGrantOrReplayAutomatically(t *test
 	}
 	if n, err := c.ResumeInterruptedTasks(WithSessionResume(t.Context())); err != nil || n != 0 || repair.Calls() != 2 {
 		t.Fatalf("ordinary resume silently granted another cycle: n=%d err=%v", n, err)
+	}
+}
+
+func TestResumePreflightDirectRepair(t *testing.T) {
+	t.Parallel()
+	c, _ := resumeEvidenceFixture(t, true)
+	c.session.Config.Workflow.Phases = []string{"prepare", "audit", "verify"}
+	c.session.Config.Policies.AllowPhaseSkip = true
+	c.session.ContractTasks = []TaskDef{{ID: "prepare", Agent: "worker", Phase: PhasePrepare}, {ID: "review", Agent: "worker", Phase: PhaseAudit}, {ID: "verify", Agent: "worker", Phase: PhaseVerify}}
+	var err error
+	c.phaseWorkflow, err = newRuntimeWorkflow(c.session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.phaseWorkflow.restore(PhaseFailed, map[Phase]PhaseResult{PhasePrepare: {Status: PhaseStatusSuccess}, PhaseAudit: {Status: PhaseStatusBlocked, Errors: []ExecutionError{{Phase: PhaseAudit, Component: "worker", Source: "worker", Category: "TASK_BLOCKED"}}}}, "", NewRetryState()); err != nil {
+		t.Fatal(err)
+	}
+	preview, err := NewDryRunCoordinator(DryRunCoordinatorParams{Session: c.session, DefaultProviderURL: "http://127.0.0.1:1/v1", MaxConcurrent: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.providerManager, c.projectDir, c.maxConcurrent = preview.providerManager, preview.projectDir, preview.maxConcurrent
+	if err := c.prepareRecoveryValidation(nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.FreezeExecutionPolicyAtStartup(); err != nil {
+		t.Fatal(err)
+	}
+	c.saveCheckpoint()
+	source, err := ReadResumeSource(c.session.Workspace, "main", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []string{"other_task", "unrelated_failure", "uncertain_effect"} {
+		t.Run(change, func(t *testing.T) {
+			state := c.collectionWorkflowSnapshot()
+			switch change {
+			case "other_task":
+				state.Tasks = append(state.Tasks, &TodoItem{ID: "other", Status: TaskBlocked})
+			case "unrelated_failure":
+				state.PhaseResults[PhaseAudit] = PhaseResult{Status: PhaseStatusFailure}
+			case "uncertain_effect":
+				todoItemByID(state.Tasks, "6").RecoveryState = RecoveryStateUnknown
+			}
+			if _, err := directRepairPhase(state, "6"); err == nil {
+				t.Fatal("unrelated or uncertain workflow admitted")
+			}
+		})
+	}
+	before := source.eventHead
+	a, err := preview.AssessResumeResultCollection(t.Context(), source, "6")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Disposition != "repair_submission" || a.AdditionalTurns != 2 || a.AcceptedTasks == nil || *a.AcceptedTasks != 2 {
+		t.Fatalf("preview=%+v", a)
+	}
+	after, err := ReadResumeSource(c.session.Workspace, "main", "")
+	if err != nil || after.eventHead != before || preview.eventStore != nil {
+		t.Fatalf("preview modified source: %v", err)
+	}
+
+	ctx := WithResultOnlyRepair(withTestProtocolRepairInvocationContext(t.Context()), "6")
+	if err := c.admitFailedWorkflowResultRepair(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.authorizeOperatorResultRepair(ctx); err != nil {
+		t.Fatal(err)
+	}
+	c.repairAgentOverride = scriptWorker(submitEvidenceRepairTurn(t, c, "6"))
+	item := todoByID(t, c, "6")
+	if _, err := c.resumeProtocolIncompleteTask(ctx, taskDefFromTodoItem(item), item); err != nil {
+		t.Fatalf("%v: %s", err, todoByID(t, c, "6").ExecutionReceipt.RepairProvenance.Error)
+	}
+	c = reopenCollectedWorkflowCoordinator(t, c)
+	events, err := c.readActiveLineageEvents(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) <= len(source.lineage) || !sameCanonicalEvidence(events[:len(source.lineage)], source.lineage) {
+		t.Fatal("repair changed original history")
+	}
+	original := todoItemByID(source.Session.Tasks, "6").ExecutionReceipt
+	accepted := todoByID(t, c, "6").ExecutionReceipt
+	if original.ExitCode == nil || *original.ExitCode != 1 || !accepted.Succeeded() || original.TranscriptRef != accepted.TranscriptRef {
+		t.Fatal("lost failed receipt or accepted result")
+	}
+	proof, err := c.completedCollectionWorkflowProof(ctx)
+	if err != nil || proof == nil {
+		t.Fatalf("missing durable completion proof: %v", err)
+	}
+	if err := c.reconcileCollectedWorkflow(ctx); err != nil || c.phaseWorkflow.State() != PhaseAudit {
+		t.Fatalf("failure still active: %v", err)
+	}
+
+	if err := c.phaseWorkflow.observe(c.taskTracker.TodoList().Items()); err != nil || c.phaseWorkflow.State() != PhaseVerify {
+		t.Fatalf("repaired phase did not advance: %v", err)
 	}
 }

@@ -150,8 +150,28 @@ func (c *Coordinator) authorizeOperatorResultRepair(ctx context.Context) error {
 		return c.CommitTaskTransition(ctx, taskID, item.Status, TaskProtocolIncomplete,
 			fmt.Sprintf("operator authorized %s after %s; at most %d additional collector turns; worker replay forbidden", assessment.Disposition, assessment.OriginalReason, assessment.AdditionalTurns), "", map[string]any{"result_repair_grant": grant})
 	}
-	if _, err := c.restoreProtocolRepairToolEvidence(ctx, item); err != nil {
-		return fmt.Errorf("task %q evidence: %w", taskID, err)
+	grant, err := c.directRepairGrant(ctx, item)
+	if err != nil {
+		return err
+	}
+	return c.CommitTaskTransition(ctx, taskID, item.Status, TaskProtocolIncomplete,
+		"operator authorized result-only continuation; worker replay forbidden", "",
+		map[string]any{"result_repair_grant": grant})
+}
+
+func (c *Coordinator) directRepairGrant(ctx context.Context, item *TodoItem) (*ResultRepairGrant, error) {
+	taskID := item.ID
+	if _, err := directRepairPhase(c.collectionWorkflowSnapshot(), taskID); err != nil {
+		return nil, err
+	}
+	transcript, err := c.restoreProtocolRepairToolEvidence(ctx, item)
+	if err != nil {
+		return nil, fmt.Errorf("task %q evidence: %w", taskID, err)
+	}
+	if item.Execution.SubmitAfterRequiredReads {
+		if _, _, err := c.protocolRepairObservations(ctx, item.ID, transcript, nil); err != nil {
+			return nil, fmt.Errorf("task %q required reads: %w", taskID, err)
+		}
 	}
 	grant := &ResultRepairGrant{
 		RunID: c.executionRunID, BranchID: c.activeBranchID(),
@@ -160,25 +180,27 @@ func (c *Coordinator) authorizeOperatorResultRepair(ctx context.Context) error {
 	}
 	if canResumeDirectNormalization(item) {
 		if _, err := c.loadDirectNormalizationRecovery(ctx, item); err != nil {
-			return err
+			return nil, err
 		}
 		grant.AdditionalAttempts = 0
 	} else if item.ResultCandidate != nil && item.ResultCandidate.Prepared {
 		if _, err := c.loadResultCandidate(ctx, item, item.ResultCandidate); err != nil {
-			return err
+			return nil, err
 		}
 		grant.AdditionalAttempts = 0
 	} else if hasBoundProtocolSchemaRepair(item.ExecutionReceipt) {
 		grant.AdditionalAttempts = 0
 	} else if model, _ := ctx.Value(resultRepairModelKey{}).(string); model != "" {
 		if _, err := c.resultRepairTarget(model); err != nil {
-			return err
+			return nil, err
 		}
 		grant.Model = model
 	}
-	return c.CommitTaskTransition(ctx, taskID, item.Status, TaskProtocolIncomplete,
-		"operator authorized result-only continuation; worker replay forbidden", "",
-		map[string]any{"result_repair_grant": grant})
+	if grant.AdditionalAttempts > 0 && item.ExecutionReceipt.RepairProvenance.FailureReason != RepairFailureInvalidSchema &&
+		!c.protocolRepairCanRetryFinalization(taskDefFromTodoItem(item), item.ID, item.ExecutionReceipt.RepairProvenance.FailureReason) {
+		return nil, fmt.Errorf("task %q cannot repeat submission without a read-only evidence contract", item.ID)
+	}
+	return grant, nil
 }
 
 func (c *Coordinator) collectionResultRepairGrant(a *ResultCollectionRecoveryAssessment) *ResultRepairGrant {

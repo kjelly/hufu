@@ -499,6 +499,9 @@ func (c *Coordinator) AssessResumeResultCollection(ctx context.Context, source *
 		return nil, err
 	}
 	item := c.todoItemByID(taskID)
+	if item != nil && item.ExecutionReceipt != nil && item.ExecutionReceipt.ResultCollection == nil && item.ExecutionReceipt.RepairProvenance != nil {
+		return c.previewDirectRepair(WithResultOnlyRepair(ctx, taskID), source, item)
+	}
 	if CollectionOutputRepairLimit(item) != 0 {
 		ctx = WithSessionResume(WithResultOnlyRepair(ctx, taskID))
 		if err := c.validateResumeSources(ctx); err != nil {

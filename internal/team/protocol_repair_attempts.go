@@ -4,6 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/kjelly/hufu/internal/agent"
+	"github.com/kjelly/hufu/internal/execution"
 )
 
 // A missing/preparation-only generation must not consume the one correction
@@ -147,4 +150,47 @@ func (c *Coordinator) checkpointProtocolRepairAttempt(item *TodoItem, agentName,
 		return fmt.Errorf("commit result repair attempt: %w", err)
 	}
 	return nil
+}
+
+// Only the previous completed generation can establish truncation. Keep
+// observations intact and never adapt a schema correction from usage data.
+func resultOnlyRetryPrompt(base string, reason RepairFailureReason, history []RepairAttemptProvenance, final bool) string {
+	prompt := base + "\n## Result-only repair retry\n"
+	if final {
+		prompt += "This is the final repair attempt. "
+	}
+	if reason == RepairFailureNoToolCall && len(history) > 0 {
+		last := history[len(history)-1]
+		g := last.Generation
+		if last.FailureReason == reason && g.FinishReason == "length" && g.ToolCalls == 0 {
+			prompt += "The previous submission attempt reached its output limit"
+			if g.OutputTokens > 0 {
+				prompt += fmt.Sprintf(" (%d output tokens)", g.OutputTokens)
+			}
+			return prompt + ". Start the submit_result call immediately. Use the shortest schema-valid representation of every supported claim, preserve all judgments, citations and limitations, and remove only redundant narration. Do not repeat the analysis, emit prose or use other tools.\n"
+		}
+	}
+	return prompt + "Preserve the original observations and call submit_result only; do not repeat worker tools.\n" + fenceUntrusted("text", string(reason))
+}
+
+// When reasoning alone exhausted a submission turn, reserve the next turn
+// for the tool arguments. Only adapt a configured effort on a private copy.
+// Unconfigured models may reject reasoning parameters altogether.
+func (c *Coordinator) repairGenerationDef(def *agent.AgentDef, target execution.ExecutionTarget, history []RepairAttemptProvenance) *agent.AgentDef {
+	if len(history) == 0 || def == nil {
+		return def
+	}
+	last := history[len(history)-1]
+	g := last.Generation
+	if last.FailureReason != RepairFailureNoToolCall || g.FinishReason != "length" || g.ToolCalls != 0 || g.TextBytes != 0 || (g.ReasoningBytes == 0 && g.ReasoningTokens == 0) {
+		return def
+	}
+	effort := c.effectiveReasoningEffort(def, target)
+	if effort != "low" && effort != "medium" && effort != "high" {
+		return def
+	}
+	retry := cloneAgentDef(def)
+	retry.Generation.ReasoningEffort = "none"
+	retry.ReasoningEffortByModel = nil
+	return retry
 }
