@@ -20,6 +20,20 @@ description = "Run hufu; forward additional arguments to the CLI"
 run = "go run -buildvcs=true -p 2 ./cmd/hufu"
 raw = true
 
+[tasks.review-pr]
+description = "Review the current branch's GitHub PR with hufu-pr"
+raw = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+number=$(gh pr view --json number --jq .number)
+if [[ ! $number =~ ^[1-9][0-9]*$ ]]; then
+  echo "Expected a PR number for the current branch" >&2
+  exit 1
+fi
+exec mise exec -- go run ./cmd/hufu run --team hufu-pr --new "review #$number"
+'''
+
 [tasks.test]
 description = "Run the Go test suite (30m per package)"
 # The complete persistence/protocol suite needs more headroom than focused gates.
