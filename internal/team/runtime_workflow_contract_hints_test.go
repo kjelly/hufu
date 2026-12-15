@@ -44,7 +44,7 @@ func TestPhaseDispatchRejectionsListEveryContract(t *testing.T) {
 	primary := TaskDef{Agent: "executor", ContractID: "review-primary", Phase: PhaseExecute}
 	docs := TaskDef{Agent: "auditor", ContractID: "review-docs", Phase: PhaseExecute}
 	escalation := TaskDef{Agent: "verifier", ContractID: "review-escalation", Phase: PhaseExecute}
-	guide := `phase EXECUTE dispatches these static contracts together in one batch: ` +
+	guide := `phase EXECUTE required batch after prerequisites: ` +
 		`review-docs (agent auditor); review-escalation (agent verifier); review-primary (agent executor)`
 	tests := []struct {
 		name  string
@@ -100,7 +100,7 @@ func TestOptionalPrerequisitesBeforeRequiredPhaseContracts(t *testing.T) {
 		{ID: "audit", Agent: "auditor", Phase: PhaseAudit},
 		{ID: "opt-a", Agent: "executor", Phase: PhaseExecute, Optional: true},
 		{ID: "opt-b", Agent: "auditor", Phase: PhaseExecute, Optional: true},
-		{ID: "req-a", Agent: "executor", Phase: PhaseExecute},
+		{ID: "req-a", Agent: "executor", Phase: PhaseExecute, EvidenceInventory: &EvidenceInventorySpec{Contracts: []string{"opt-a"}}},
 		{ID: "req-b", Agent: "verifier", Phase: PhaseExecute},
 		{ID: "verify", Agent: "verifier", Phase: PhaseVerify},
 	}
@@ -121,6 +121,11 @@ func TestOptionalPrerequisitesBeforeRequiredPhaseContracts(t *testing.T) {
 	}
 	if w.State() != PhaseExecute {
 		t.Fatalf("workflow state = %s, want EXECUTE", w.State())
+	}
+	err = w.validateTasks([]TaskDef{{Agent: "verifier", ContractID: "verify", Phase: PhaseVerify}})
+	if err == nil || !strings.Contains(err.Error(), "requires accepted results from opt-a") ||
+		!strings.Contains(err.Error(), "separate prerequisite batches") || strings.Contains(err.Error(), "together in one batch") {
+		t.Fatalf("phase rejection lost prerequisite ordering: %v", err)
 	}
 	if err := w.validateTasks([]TaskDef{{Agent: "executor", ContractID: "opt-a", Phase: PhaseExecute}}); err != nil {
 		t.Fatalf("optional prerequisite rejected before required contracts: %v", err)

@@ -181,6 +181,22 @@ was delivered separately in [PR #151](https://github.com/kjelly/hufu/pull/151);
 [#117](https://github.com/kjelly/hufu/issues/117) (SQLite compression) has its
 own compatibility and integrity acceptance and is not covered here.
 
+### Dispatch and result repair regressions
+
+Use these offline cases from distinct project histories to check the boundary
+where each failure occurred. They use synthetic inputs and local providers.
+
+| Failure | Regression in `internal/team` | Evidence to check |
+| --- | --- | --- |
+| Early publication after zero findings ([#164](https://github.com/kjelly/hufu/issues/164)) | `TestHufuPRFindingReview/dual_review_without_findings` | No premature task, one report source, unchanged prior receipts after phase repair, zero GitHub writes. |
+| Extra source IDs at closeout ([#162](https://github.com/kjelly/hufu/issues/162)) | `TestHufuPRFindingReview` | Reject supplied IDs, bind the collector and complete verification workset, reject truncated replay. |
+| Overlong mapped text and ambiguous locator | `TestPinnedCandidateMappingValueLimit`, `TestHufuPRReviewerContextLocatorExclusivity` | Check the mapped value limit and exclusive locator choices. |
+| Rejected submission after completed work | `TestFantasySubmitResultLoopRepairsWithoutWorkerReplay` | Repair the result without repeating worker execution. |
+
+```sh
+mise exec -- go test -p 2 ./internal/team -run '^(TestHufuPRFindingReview|TestPinnedCandidateMappingValueLimit|TestHufuPRReviewerContextLocatorExclusivity|TestFantasySubmitResultLoopRepairsWithoutWorkerReplay)$'
+```
+
 ### Running shards locally
 
 `-shard-index` and `-shard-count` also work locally. The runner assigns each

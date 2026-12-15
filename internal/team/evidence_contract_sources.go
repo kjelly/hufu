@@ -26,6 +26,11 @@ func validateContractSources(session *TeamSession, declared map[string]TaskDef, 
 		if !ok || seen[key] || key == contractEdgeKey(task.ID) || source.EvidenceInventory.isExpansion() {
 			return fmt.Errorf("contract %q evidence-inventory names a missing, repeated, self or inventory-expanded contract %q", task.ID, id)
 		}
+		// Required phase contracts run together. Their results cannot
+		// already be accepted when that batch is admitted.
+		if len(session.Config.Workflow.Phases) > 0 && task.Phase != "" && task.Phase == source.Phase && !source.Optional && !task.Optional {
+			return fmt.Errorf("contract %q needs accepted evidence from %q before their shared required phase batch", task.ID, id)
+		}
 		if source.FanOut != nil {
 			producer := source.FanOut.SourceArtifact
 			if producer.Artifact == "" || !required[contractEdgeKey(producer.TaskID)] {
