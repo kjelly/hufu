@@ -183,6 +183,13 @@ own compatibility and integrity acceptance and is not covered here.
 
 ### Dispatch and result repair regressions
 
+The cross-batch finding review uses eight candidates from two models, filling
+two batches of four. The localized case checks a partial third batch with nine
+candidates. Set `HUFU_FULL_SCALE_PR_REVIEW=1` to exercise 60 candidates in
+15 batches. The mapping limit test keeps all 12 submission cases and only
+schedules the parent in parallel, so short nested cases do not repeatedly wait
+behind unrelated tests for a parallel slot.
+
 Use these offline cases from distinct project histories to check the boundary
 where each failure occurred. They use synthetic inputs and local providers.
 
@@ -232,12 +239,10 @@ mise exec -- go run ./scripts/testlayers -layer short -scope team -shard-index 1
 ```
 
 Each CI partition uploads the complete `inventory.json` plus its selected
-`shard-inventory.json` and actual JSONL results. Artifact and build-cache names
-include the partition, preventing upload collisions and shared immutable cache
-saves between shards. Package elapsed/deadline ratios describe the selected
-partition. The two additional team runners can increase compilation, cache
-transfers and total runner seconds; the workflow cost report remains the source
-for observed cost, rather than assuming CPU savings from a shorter job.
+`shard-inventory.json` and actual JSONL results. Artifact names include the partition to
+prevent upload collisions. Package elapsed/deadline ratios describe the selected
+partition. Compare workflow wall time and total runner seconds separately,
+since additional runners can increase compilation and cache transfers.
 
 ## Membership and coverage
 
@@ -398,9 +403,13 @@ Deltas are unavailable when no matching baseline measurement exists. CI emits
 rankings automatically; it does not silently choose a historical comparison.
 
 CI pins setup-go v5.6.0, which bundles the cache v4 client instead of v5.0.0's
-cache v3 client. Each short race scope and integration uses a distinct `GOCACHE`
-path: cache archive paths participate in the cache version, preventing a normal
-build job or another scope from populating the same immutable race cache.
+cache v3 client. Ordinary team and bounded-parts runners all compile
+`./internal/team` with `-race` and use the same `go-race-team` cache path.
+Each runner restores its own copy. A successful save can warm later runs for
+all team partitions, including new shards. Cold jobs still compile independently,
+and each runner still transfers the archive. Go test uses `-count=1` so every
+selected case executes. Other short scopes, integration shards and CGO-free
+jobs retain separate paths, which participate in the cache version.
 Module-cache paths stay unchanged. The summary/artifact records setup-go's
 `cache-hit`; a hit does not prove every compilation action was cached. The first
 run with the new client/paths may miss, and transfer results must be checked in

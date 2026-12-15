@@ -22,11 +22,19 @@ import (
 	"github.com/kjelly/hufu/internal/tools"
 )
 
+// Two full verification batches are enough to check that the report merges
+// findings across batches. The localized nine-candidate case covers a partial
+// third batch, and the opt-in run exercises the full fifteen batches.
+const (
+	ordinaryBatchCandidates = 8
+	fullBatchCandidates     = 60
+)
+
 func testHufuPRScaleCandidates() int {
 	if os.Getenv("HUFU_FULL_SCALE_PR_REVIEW") == "1" {
-		return 60
+		return fullBatchCandidates
 	}
-	return 12
+	return ordinaryBatchCandidates
 }
 
 func TestHufuPRFindingReview(t *testing.T) {
@@ -470,13 +478,16 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 		t.Fatalf("finish accepted contradictory coordinator prose: %s", final)
 	}
 	switch wantCount {
-	case 12, 60:
+	case ordinaryBatchCandidates, fullBatchCandidates:
 		wantBatches := wantCount / 4
 		wantRows := wantCount / 2
 		if len(prerequisites) != 1+wantBatches || strings.Count(final, "Verification evidence") != wantRows || strings.Count(final, "`sha256-") != wantCount {
 			t.Fatalf("batch review lost accepted findings: %d sources, %d findings, %d evidence", len(prerequisites), strings.Count(final, "Verification evidence"), strings.Count(final, "`sha256-"))
 		}
 	case 9:
+		if got := len(taskIDs("verify-findings")); got != 3 {
+			t.Fatalf("localized verification batches = %d, want 3", got)
+		}
 		actionable, _, found := strings.Cut(final, "## 低優先觀察")
 		beforeTimeout, afterTimeout, hasTimeout := strings.Cut(actionable, "- **子程序缺少逾時**")
 		timeout, _, _ := strings.Cut(afterTimeout, "\n- **")
@@ -535,7 +546,7 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 	assertPRPublicationCalls(t, logPath, false)
 	wantReads := 0
 	switch wantCount {
-	case 12, 60:
+	case ordinaryBatchCandidates, fullBatchCandidates:
 		wantReads = 1
 	case 6, 7, 9:
 		wantReads = 4
@@ -602,7 +613,7 @@ func hufuPRDiscoveryFixture(item *TodoItem, wantCount int, dual, localized bool)
 			findings = append(findings, finding)
 			return finding
 		}
-		if wantCount == 12 || wantCount == 60 {
+		if wantCount == ordinaryBatchCandidates || wantCount == fullBatchCandidates {
 			for index := range wantCount / 2 {
 				add("source.go", fmt.Sprintf("Subprocess can run without a timeout (%d)", index+1))
 			}

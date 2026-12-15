@@ -199,9 +199,9 @@ jobs:
       GOTOOLCHAIN: local
       PACKAGE_TIMEOUT: ${{ matrix.package-timeout }}
       BOUNDED_PARTS_CASE: TestHufuPRReviewsBoundedPartsForEveryModel
-      # Cache versions include the archived paths. Distinct race paths keep
-      # immutable non-race caches and other scopes from winning the save race.
-      GOCACHE: ${{ github.workspace }}/.cache/go-race-${{ matrix.partition }}
+      # All team jobs compile the same race binary. Share one archive across
+      # their isolated runners, keeping other package groups and modes separate.
+      GOCACHE: ${{ github.workspace }}/.cache/go-race-${{ (matrix.scope == 'team' || matrix.scope == 'team-bounded-parts') && 'team' || matrix.partition }}
     steps:
       - name: Checkout
         uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1

@@ -43,7 +43,11 @@ class PackageBudgetTests(unittest.TestCase):
         self.assertIn('TEST_SHARD_INDEX: ${{ matrix.shard-index }}', test_job)
         self.assertIn('TEST_SHARD_COUNT: ${{ matrix.shard-count }}', test_job)
         self.assertIn('name: short-${{ matrix.partition }}', test_job)
-        self.assertIn('.cache/go-race-${{ matrix.partition }}', test_job)
+        self.assertIn(
+            "GOCACHE: ${{ github.workspace }}/.cache/go-race-${{ (matrix.scope == 'team' || "
+            "matrix.scope == 'team-bounded-parts') && 'team' || matrix.partition }}",
+            test_job,
+        )
         self.assertIn('-shard-count "$TEST_SHARD_COUNT" -list', test_job)
         self.assertIn('.short -= [$test]', test_job)
         # Dedicated partitions run their assigned lifecycle cases; the rest skip them.
