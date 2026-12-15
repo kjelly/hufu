@@ -16,7 +16,7 @@ promise that every short test is a pure unit test.
 
 | Entry | Local command | Required CI coverage |
 | --- | --- | --- |
-| Short, including pure unit tests | `mise run test-short` | Four race package groups: cli, team (three ordinary and three bounded-parts lifecycle shards), improver, other |
+| Short, including pure unit tests | `mise run test-short` | Four race package groups: cli, team (four ordinary and three bounded-parts lifecycle shards), improver, other |
 | Reviewed process/PTY, persistence, architecture/generator cases | `mise run test-integration` | Three ordinary shards with race and no short flag |
 | Complete offline regression | `mise exec -- go run ./scripts/testlayers -layer full` | Two `cgo-free` shards execute all tests with `CGO_ENABLED=0`, a 20-minute package deadline, and no short flag |
 | Active test inventory | `mise run test-inventory` | Every short/integration invocation validates the same discovered sources |
@@ -68,7 +68,7 @@ The team short/race job exceeded its 30-minute package deadline in
 The timeout occurred during a newly started recovery subtest after many earlier
 cases had completed. It did not identify that recovery subtest as a hang.
 
-CI now uses three team partitions, with zero-based indices 0, 1 and 2. Each keeps
+CI now uses four ordinary team partitions, with indices 0 through 3. Each keeps
 the 30-minute package and 40-minute job limits. Other package groups use one
 partition. Every matrix partition must pass for the existing `ci-success` gate.
 No test or integration guard was removed, and no timeout was increased.
@@ -199,7 +199,7 @@ mise exec -- go test -p 2 ./internal/team -run '^(TestHufuPRFindingReview|TestPi
 
 ### Running shards locally
 
-`-shard-index` and `-shard-count` also work locally. The runner assigns each
+`-shard-index` and `-shard-count` also work locally. By default the runner assigns each
 package/test-name pair using FNV-1a 64-bit modulo the shard count. Assignment is
 independent of discovery order and unrelated test additions. Changing the count
 can repartition tests. Default count 1 preserves the original unfiltered
@@ -212,10 +212,23 @@ filters fall back to separate package commands when a name could select a test
 assigned to another layer or shard. Tests verify disjoint/complete assignment
 and run a real Go fixture to check example and fuzz-seed execution.
 
-For example, execute the second team partition from the repository root:
+For four shards, the three slowest ordinary `internal/team` tests in
+[run 49464785590](https://github.com/kjelly/hufu/actions/runs/49464785590)
+all hash to shard 2. Keep `TestHufuPRFindingReview` (361 s) there and assign
+`TestHufuPRLegacyRuntimeCollection` (248 s) to shard 3 and
+`TestPinnedCandidateMappingValueLimit` (209 s) to shard 1. These two fixed
+exceptions keep discovery and execution reproducible without downloading logs.
+
+To recalibrate, sum the top-level test pass events' `Elapsed` values from
+the ordinary team JSONL artifacts by their four-way hash, excluding the three
+slowest tests. Place those three in descending order on the lightest shard
+at each step. Parallel tests overlap, so compare actual job times and total
+runner minutes before adopting a new allocation.
+
+For example, execute the second ordinary team partition from the repository root:
 
 ```bash
-mise exec -- go run ./scripts/testlayers -layer short -scope team -shard-index 1 -shard-count 3 -- -race -timeout 30m
+mise exec -- go run ./scripts/testlayers -layer short -scope team -shard-index 1 -shard-count 4 -- -race -timeout 30m -skip '^TestHufuPRReviewsBoundedPartsForEveryModel$'
 ```
 
 Each CI partition uploads the complete `inventory.json` plus its selected
