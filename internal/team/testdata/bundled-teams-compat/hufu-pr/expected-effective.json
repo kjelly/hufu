@@ -2,7 +2,7 @@
   "team": {
     "name": "hufu-pr",
     "description": "Summarize GitHub pull requests, diagnose CI, review changes, verify findings, and optionally publish verified reviews",
-    "max_rounds": 16,
+    "max_rounds": 18,
     "max_steps": 60,
     "timeout": 1200,
     "verify_timeout": 120,
@@ -148,6 +148,7 @@
     "delegation": {
       "AllowedWorkers": [
         "reviewer",
+        "integrator",
         "finding-verifier"
       ],
       "InitialBatch": null,
@@ -186,6 +187,14 @@
       "max_retries": -1
     },
     {
+      "name": "integrator",
+      "role": "worker",
+      "tools": "view_artifact",
+      "side_effect": "none",
+      "max_retries": -1,
+      "no_net": true
+    },
+    {
       "name": "reviewer",
       "role": "worker",
       "tools": "view_artifact",
@@ -206,6 +215,20 @@
       "agent": "reviewer",
       "phase": "AUDIT",
       "side_effect": "none"
+    },
+    {
+      "id": "prepare-discovery",
+      "agent": "reviewer",
+      "phase": "EXECUTE",
+      "side_effect": "none",
+      "optional": true
+    },
+    {
+      "id": "integrate-pr",
+      "agent": "integrator",
+      "phase": "EXECUTE",
+      "side_effect": "none",
+      "optional": true
     },
     {
       "id": "collect-finding-context",

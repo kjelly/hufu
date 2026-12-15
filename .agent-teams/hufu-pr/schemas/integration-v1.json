@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["report", "findings", "limitations"],
+  "properties": {
+    "report": {"type": "string", "pattern": "\\S", "minLength": 1, "maxLength": 4000},
+    "duplicates": {
+      "type": "array",
+      "maxItems": 60,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["note", "same_as"],
+        "properties": {
+          "note": {"type": "integer", "minimum": 1},
+          "same_as": {"type": "integer", "minimum": 1}
+        }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "maxItems": 30,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "severity", "summary", "detail", "evidence"],
+        "dependentRequired": {"line": ["side"]},
+        "properties": {
+          "path": {"type": "string", "minLength": 1, "maxLength": 1024},
+          "line": {"type": "number", "multipleOf": 1, "minimum": 1, "maximum": 2147483647},
+          "side": {"type": "string", "enum": ["new", "old"]},
+          "severity": {"type": "string", "enum": ["error", "warning", "info"]},
+          "summary": {"type": "string", "minLength": 1, "maxLength": 200},
+          "detail": {"type": "string", "minLength": 1, "maxLength": 1200},
+          "context": {
+            "type": "array",
+            "maxItems": 2,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["path", "side"],
+              "oneOf": [{"required": ["line"]}, {"required": ["match"]}],
+              "properties": {
+                "path": {"type": "string", "minLength": 1, "maxLength": 1024},
+                "side": {"type": "string", "enum": ["new", "old"]},
+                "line": {"type": "number", "multipleOf": 1, "minimum": 1, "maximum": 2147483647},
+                "match": {"type": "string", "minLength": 1, "maxLength": 160}
+              }
+            }
+          },
+          "evidence": {"type": "array", "minItems": 1, "maxItems": 1, "items": {"type": "string", "minLength": 1}}
+        }
+      }
+    },
+    "limitations": {
+      "type": "array",
+      "maxItems": 30,
+      "items": {"type": "string", "minLength": 1}
+    }
+  },
+  "x-hufu-pinned-candidate-repair": true,
+  "x-hufu-submission-fields": ["status", "summary", "structured_payload"],
+  "x-hufu-evidence-keys": {
+    "runtime_owned_files_read": true,
+    "pointers": ["/findings/*/evidence/*"]
+  }
+}

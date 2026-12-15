@@ -1,0 +1,106 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestDiscoveryWithNoCandidate(t *testing.T) {
+	reader, calls := fixtureReader(nil, []sourceStep{{raw: fixtureFileResponse("caller.go", "invoke()\n")}}, sourceLimits{})
+	scope := reader.scope
+	scope.EvidenceParts = 1
+	d := discoveryResults{Parts: []discoveryPart{{Report: "trace caller"}}}
+	dir := t.TempDir()
+	result, err := prepareDiscovery(t.Context(), dir, scope, d, reader.run)
+	if err != nil || len(result.Artifacts) != 0 || result.Outputs["integration_required"] != false {
+		t.Fatalf("empty review: %+v %v", result, err)
+	}
+	a := codeLocation{Path: "caller.go", Side: "new", Line: "1.0"}
+	b := a
+	b.Line = "1e0"
+	d.Parts[0].Requests = []codeLocation{a, b}
+	result, err = prepareDiscovery(t.Context(), dir, scope, d, reader.run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := result.Outputs["discovery_plan"].(discoveryPlan)
+	if calls[1] != 1 || plan.Budget.Requests != 1 || plan.Budget.Files != 1 || plan.Budget.Remaining > sourceTimeBudget || plan.Budget.Remaining < sourceTimeBudget/2 {
+		t.Fatalf("shared budget: %+v, calls %v", plan, *calls)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "discovery.json"))
+	var input integrationEvidence
+	if err != nil || json.Unmarshal(data, &input) != nil || len(input.Excerpts) != 1 || !strings.Contains(input.Excerpts[0].Text, "invoke()") {
+		t.Fatalf("missing caller: %s %v", data, err)
+	}
+	scope.Requested.Action = "summarize"
+	if needsIntegration(scope, d) {
+		t.Error("summary triggered integration")
+	}
+}
+
+func TestDiscoveryBoundedAcrossParts(t *testing.T) {
+	reader, calls := fixtureReader(nil, nil, sourceLimits{})
+	scope := reader.scope
+	scope.EvidenceParts = maxReviewParts
+	d := discoveryResults{}
+	if !needsIntegration(scope, d) {
+		t.Fatal("split review skipped integration")
+	}
+	for i := 0; i < 2*maxReviewParts; i++ {
+		d.Parts = append(d.Parts, discoveryPart{Part: fmt.Sprint(i), Report: strings.Repeat("字<&", 1000), Requests: []codeLocation{
+			{Path: fmt.Sprintf("../%d", i), Side: "new", Line: "1"}, {Path: "../last", Side: "new", Line: "2"},
+		}})
+	}
+	dir := t.TempDir()
+	_, err := prepareDiscovery(t.Context(), dir, scope, d, reader.run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "discovery.json"))
+	var input integrationEvidence
+	if err != nil || json.Unmarshal(data, &input) != nil || len(data) > maxReviewPartBytes || input.Clipped != len(d.Parts) || len(input.Parts) != len(d.Parts) || input.Missing != len(d.Parts)+1 || len(input.Excerpts) != discoveryLookupLimit || input.Excerpts[1].Location.Path != "../1" || *calls != [2]int{} {
+		t.Fatalf("bad handoff: %d bytes, clipped=%d missing=%d reads=%v %v", len(data), input.Clipped, input.Missing, *calls, err)
+	}
+}
+
+func TestDiscoveryKeepsDistinctLimitations(t *testing.T) {
+	scope := prScope{Requested: target{Action: operationReview}, ChangedFiles: 1, ResponseLanguage: "en"}
+	const token = "gho_" + "abcdefghijklmnopqrstuvwx0123456789ABCDEF"
+	_, _, _, err := prepareReviewEvidence(&scope, pullRequest{}, [][]changedFile{{{Path: "sample.txt", Status: "added", Additions: 1, Patch: "@@ -0,0 +1 @@\n+" + token}}})
+	if err != nil || len(scope.Gaps) != 1 || scope.GapFacts[0].Kind != gapPatchRedaction {
+		t.Fatalf("patch-only masking: %+v %v", scope.Gaps, err)
+	}
+	d := discoveryResults{Limitations: []string{"Same masking", "Another wording", "Different path", "Different   path", strings.Repeat("x", 6000)}}
+	err = mergeNotes(scope, &d, []duplicateNote{{"2.0", "1"}, {"3", "1e0"}, {"4", "2"}, {"6", "1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	limits, err := boundedReportLimitations(scope, d, 0, 0)
+	if err != nil || len(limits) != 3 || limits[0] != scope.Gaps[0] || limits[1] != "Different path" || len(limits[2]) != 6000 {
+		t.Fatalf("lost distinct or invisible limitation: %d %v", len(limits), err)
+	}
+}
+
+func TestDiscoveryBindsFrozenIntegration(t *testing.T) {
+	scope := prScope{Requested: target{Action: operationReview}, URL: "pr", HeadSHA: fixtureHead, BaseSHA: fixtureBase, EvidenceParts: 2, ResponseLanguage: "en"}
+	var view reviewSourceView
+	err := json.Unmarshal([]byte(fmt.Sprintf(`{"tasks":[
+ {"ID":"prepare","contract_id":"prepare-discovery","verified_outputs":true,"evidence_from":["part"],"typed_result":{"runtime_outputs":{"integration_required":true,"discovery_plan":{"head":%q,"base":%q,"manifest":"manifest","evidence":"input","missing":1}}}},
+ {"ID":"integrate","contract_id":"integrate-pr","verified_result":true,"evidence_from":["prepare"],"workset_binding":{"item_key":"integration","source_artifact_id":"manifest","source_artifact":{"task_id":"prepare"},"bindings":{"pr_url":"pr","report_language":"en"}},"typed_result":{"structured_payload":{"value":{"report":"review","findings":[{"summary":"cross-file","evidence":["input"]}]}}}}
+ ]}`, fixtureHead, fixtureBase)), &view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := discoveryResults{SourceIDs: []string{"part"}}
+	if err := bindDiscovery(view, scope, &d); err != nil || len(d.Candidates) != 1 || len(d.CollectionGaps) != 1 {
+		t.Fatalf("valid integration: %+v %v", d, err)
+	}
+	view.Tasks[1].Binding.SourceArtifactID = "unrelated"
+	if bindDiscovery(view, scope, &discoveryResults{SourceIDs: []string{"part"}}) == nil {
+		t.Fatal("accepted a different workset")
+	}
+}

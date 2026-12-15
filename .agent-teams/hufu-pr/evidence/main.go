@@ -439,7 +439,7 @@ func canonicalBoolHash(value bool) string {
 	return "sha256:" + hex.EncodeToString(digest[:])
 }
 
-func renderDiff(scope *prScope, pages [][]changedFile, budget int, redact func(string) string) ([]reviewFile, []changedFile, error) {
+func renderDiff(scope *prScope, pages [][]changedFile, budget int, redact, redactPatch func(string) string) ([]reviewFile, []changedFile, error) {
 	type entry struct {
 		file   changedFile
 		path   string
@@ -480,7 +480,7 @@ func renderDiff(scope *prScope, pages [][]changedFile, budget int, redact func(s
 	githubGaps, budgetGaps, redactionGaps, redactedPatches := 0, 0, 0, 0
 	for _, entry := range entries {
 		redacted := entry.file
-		redacted.Patch = redact(redacted.Patch)
+		redacted.Patch = redactPatch(redacted.Patch)
 		patchCost := len(redacted.Patch) + 1 - len(missingPatch)
 		var patchGap string
 		switch {

@@ -12,7 +12,11 @@ with `contract_id="analyze-pr"`. The runtime binds the declared action and
 GitHub evidence parts from the manifest. Use the fixed contracts as written.
 
 Wait for every `analyze-pr` item to finish; the workflow advances to EXECUTE.
-In EXECUTE, first dispatch `reviewer` with
+In EXECUTE always dispatch `reviewer` with `contract_id="prepare-discovery"`,
+even when there are no findings. If its accepted `integration_required` is
+true, dispatch `integrator` with `contract_id="integrate-pr"` and wait for
+completion. When false there is no integration workset. Never supply source IDs.
+Then always dispatch `reviewer` with
 `contract_id="collect-finding-context"`. If the accepted `finding_count` is
 positive, dispatch `finding-verifier` with `contract_id="verify-findings"` and
 wait for all verification items to finish.

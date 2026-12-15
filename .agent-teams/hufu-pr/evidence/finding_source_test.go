@@ -331,7 +331,7 @@ func TestMissingPatchLeavesCandidateIncomplete(t *testing.T) {
 				path = "other.go"
 			}
 			return fixtureFileResponse(path, "added()\nkeep()\n"), nil
-		})
+		}, lookupBudget{})
 	if err != nil {
 		t.Fatal(err)
 	}

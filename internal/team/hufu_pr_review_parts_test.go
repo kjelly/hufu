@@ -266,6 +266,9 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 				task := map[string]any{
 					"agent": "reviewer", "goal": goal, "contract_id": contract,
 				}
+				if contract == "integrate-pr" {
+					task["agent"] = "integrator"
+				}
 				if len(evidence) > 0 {
 					task["evidence_from"] = evidence
 				}
@@ -273,16 +276,30 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 				return string(payload)
 			}
 			stage := call
+			if call == 4 {
+				writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("prepare-discovery", "Prepare discovery"), call)
+				return
+			}
+			if call > 4 {
+				stage--
+				if !readiness && !largeInventory {
+					if call == 5 {
+						writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("integrate-pr", "Review interactions"), call)
+						return
+					}
+					stage--
+				}
+			}
 			firstCheck := int64(5)
 			if hasFindings() {
 				firstCheck++
 			}
-			if call == firstCheck || call == firstCheck+1 {
-				contract := fmt.Sprintf("collect-more-%d", call-firstCheck+1)
+			if stage == firstCheck || stage == firstCheck+1 {
+				contract := fmt.Sprintf("collect-more-%d", stage-firstCheck+1)
 				writePRCoordinatorTool(t, w, request.Model, "agent", agentTask(contract, "Check follow-up requests"), call)
 				return
 			}
-			if call > firstCheck+1 {
+			if stage > firstCheck+1 {
 				stage -= 2
 			}
 			switch stage {
@@ -536,6 +553,10 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 			"limitations": "證據限制", "trigger": "觸發條件", "impact": "影響", "evidence": "驗證證據", "readiness": "GitHub 合併就緒判定",
 		}
 		switch {
+		case item.ContractID == "integrate-pr":
+			if strings.Count(artifactContents.String(), `"pass":`) < fileCount {
+				t.Error("missing discovery reports")
+			}
 		case largeInventory:
 			rawPayload, _ := json.Marshal(map[string]any{
 				"status": "success", "summary": "Reviewed the assigned source part",

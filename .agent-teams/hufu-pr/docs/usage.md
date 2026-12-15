@@ -88,6 +88,21 @@ To use a separate model for finding verification, add
 target registered in `model-list`. This input pins the verification pass
 to the selected model when discovery reports candidates.
 
+For `review`, each pass can request up to two source locations in
+`requests` even with an empty `findings` array. Use a repository-relative
+path, side (`new` or `old`) and a line number or unique exact match.
+`prepare-discovery` interleaves the requests across passes, deduplicates
+locations, and considers up to eight. Its 16 requests and 20 seconds of
+source lookup time count against the shared verification budget.
+
+Split reviews and reviews with requests run one read-only `integrate-pr`
+pass. It reads a 32 KiB artifact with bounded summaries, candidate references,
+numbered limitations and requested excerpts. The report discloses missing
+reads and truncation. The integrator can link equivalent reviewer limitations
+to earlier visible notes. Scope facts remain mandatory. Original candidates
+and new cross-file candidates go through the same independent verification.
+A single part with no requests skips this model call.
+
 When discovery identifies candidates, the GitHub adapter collects bounded
 source excerpts at the frozen head and the merge base of the frozen
 comparison. It checks each candidate's location against the frozen patch

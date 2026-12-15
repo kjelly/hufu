@@ -88,6 +88,9 @@ func renderFindingReviewLayout(scope prScope, discovery discoveryResults, decisi
 				}
 			}
 		}
+		if discovery.Integration != "" && len(discovery.Candidates) == 0 {
+			fmt.Fprintf(&report, "\n%s", literalBlock(discovery.Integration))
+		}
 		rows, err := groupedReviewFindings(selected, decisions)
 		if err != nil {
 			return "", err
@@ -141,6 +144,7 @@ func boundedReportLimitations(scope prScope, discovery discoveryResults, verifie
 	if err != nil {
 		return nil, err
 	}
+	required = append(required, discovery.CollectionGaps...)
 	if omittedCount > 0 {
 		required = append(required, fmt.Sprintf(
 			"Finding verification budget cap reached: verified %d of %d discovery candidates (%d unverified).",
@@ -150,8 +154,9 @@ func boundedReportLimitations(scope prScope, discovery discoveryResults, verifie
 	seen := make(map[string]bool, len(required)+maxReportLimitations)
 	var limits []string
 	for _, item := range required {
-		if !seen[item] {
-			seen[item] = true
+		key := strings.Join(strings.Fields(item), " ")
+		if !seen[key] {
+			seen[key] = true
 			limits = append(limits, item)
 		}
 	}
@@ -159,10 +164,11 @@ func boundedReportLimitations(scope prScope, discovery discoveryResults, verifie
 		kept := 0
 		omittedLimits := 0
 		for _, item := range discovery.Limitations {
-			if seen[item] {
+			key := strings.Join(strings.Fields(item), " ")
+			if seen[key] {
 				continue
 			}
-			seen[item] = true
+			seen[key] = true
 			if kept < maxReportLimitations {
 				limits = append(limits, item)
 				kept++

@@ -132,6 +132,22 @@
       }
     },
     "report": {"type": "string", "pattern": "\\S", "minLength": 1, "maxLength": 8000},
+    "requests": {
+      "type": "array",
+      "maxItems": 2,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "side"],
+        "oneOf": [{"required": ["line"]}, {"required": ["match"]}],
+        "properties": {
+          "path": {"type": "string", "minLength": 1, "maxLength": 1024},
+          "side": {"type": "string", "enum": ["new", "old"]},
+          "line": {"type": "number", "multipleOf": 1, "minimum": 1, "maximum": 2147483647},
+          "match": {"type": "string", "minLength": 1, "maxLength": 160}
+        }
+      }
+    },
     "findings": {
       "type": "array",
       "maxItems": 30,

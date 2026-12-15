@@ -159,6 +159,9 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 	}
 	dispatch := func(ctx context.Context, id string, sources ...string) (string, error) {
 		agent := "reviewer"
+		if id == "integrate-pr" {
+			agent = "integrator"
+		}
 		if id == "verify-findings" || strings.HasPrefix(id, "recheck-") {
 			agent = "finding-verifier"
 		}
@@ -212,6 +215,15 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 		switch item.ContractID {
 		case "analyze-pr":
 			payload = hufuPRDiscoveryFixture(item, wantCount, dual, localized)
+			if wantCount == 6 {
+				payload["findings"] = []any{}
+				payload["requests"] = []map[string]any{{"path": "source.go", "side": "new", "match": "subprocess()"}}
+			}
+		case "integrate-pr":
+			if !strings.Contains(artifactText.String(), "subprocess()") || !strings.Contains(artifactText.String(), " report") {
+				return nil, fmt.Errorf("missing discovery source or report")
+			}
+			payload = hufuPRDiscoveryFixture(item, 6, false, false)
 		case "verify-findings", "recheck-1", "recheck-2":
 			if dual && wantCount > 0 && item.ExecutionTarget.String() != "ollama/verifier" {
 				return nil, fmt.Errorf("verify-findings used target %s, want ollama/verifier", item.ExecutionTarget.String())
@@ -292,6 +304,14 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 	}
 	if acceptance, _ := c.runTeamAcceptance(ctx); acceptance == nil || acceptance.Passed {
 		t.Fatalf("review bypassed finding completion: %+v", acceptance)
+	}
+	if output, err := dispatch(ctx, "prepare-discovery"); err != nil {
+		t.Fatalf("prepare discovery: %v %s", err, output)
+	}
+	if wantCount == 6 {
+		if output, err := dispatch(ctx, "integrate-pr"); err != nil {
+			t.Fatalf("integrate: %v %s", err, output)
+		}
 	}
 	output, err := dispatch(ctx, "collect-finding-context")
 	if err != nil || !strings.Contains(output, fmt.Sprintf(`"finding_count":%d`, wantCount)) {
@@ -566,7 +586,9 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 	switch wantCount {
 	case ordinaryBatchCandidates, fullBatchCandidates:
 		wantReads = 1
-	case 6, 9:
+	case 6:
+		wantReads = 5
+	case 9:
 		wantReads = 4
 	case 7:
 		wantReads = 6

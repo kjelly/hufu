@@ -57,9 +57,11 @@ func prepareReviewEvidence(scope *prScope, metadata pullRequest, pages [][]chang
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	files, changes, err := renderDiff(scope, pages, maxEvidenceBytes-len(header), redact)
+	// renderDiff records its own patch-specific counts. Keep a separate
+	// general notice only for masking outside those patches.
+	files, changes, err := renderDiff(scope, pages, maxEvidenceBytes-len(header), redact, func(value string) string { return secrets.RedactText(value) })
 	if masked {
-		addEvidenceGap(scope, "evidence_redaction", "Recognizable credentials were masked before publication.")
+		addEvidenceGap(scope, "evidence_redaction", "Recognizable credentials were masked in PR metadata or file headers.")
 	}
 	return header, files, changes, err
 }
