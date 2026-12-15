@@ -282,3 +282,44 @@ func TestCoordinatorDispatchGuide(t *testing.T) {
 		complete(id)
 	}
 }
+
+func TestCoordinatorDispatchGuideKeepsStaticPeersTogether(t *testing.T) {
+	t.Parallel()
+	for _, optional := range []bool{true, false} {
+		t.Run(fmt.Sprintf("optional=%t", optional), func(t *testing.T) {
+			c := newTestCoordinator(t)
+			w := &runtimeWorkflow{enabled: true, state: PhaseVerify}
+			c.phaseWorkflow = w
+			c.session.ContractTasks = []TaskDef{
+				{ID: "make", Agent: "worker", Phase: PhaseVerify, Optional: optional},
+				{ID: "check", Agent: "worker", Phase: PhaseVerify, Optional: optional, DependsOnContracts: []string{"make"}, OnFailureContract: "make"},
+				{ID: "audit", Agent: "worker", Phase: PhaseVerify, Optional: optional, DependsOnContracts: []string{"check"}},
+				{ID: "other", Agent: "worker", Phase: PhaseVerify, Optional: true},
+			}
+			for _, task := range c.session.ContractTasks {
+				w.addPhaseContractHint(task)
+			}
+			guide := c.dispatchGuide()
+			label := "Required batch together: "
+			if optional {
+				label = "Optional batch (dispatch all members together): "
+			}
+			if !strings.Contains(guide, label+`contract_id="audit" agent="worker" + contract_id="check" agent="worker" + contract_id="make" agent="worker"`) {
+				t.Fatalf("split batch: %s", guide)
+			}
+			groups := phaseDispatchGroups(c.session, w.phaseContractHints[w.state])
+			if len(groups) != 2 {
+				t.Fatalf("unexpected groups %v", groups)
+			}
+			for _, group := range groups {
+				var tasks []TaskDef
+				for _, h := range group {
+					tasks = append(tasks, TaskDef{ContractID: h.ID})
+				}
+				if err := bindStaticContractEdges(c.session, tasks); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}

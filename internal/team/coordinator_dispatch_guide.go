@@ -3,7 +3,9 @@ package team
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/kjelly/hufu/internal/utils"
 )
@@ -37,38 +39,47 @@ func (c *Coordinator) dispatchGuide() string {
 	}
 	var required, optional []string
 	blocked := false
-	for _, h := range hints {
-		if done[contractEdgeKey(h.ID)] {
-			continue
-		}
-		task := c.inventoryContract(h.ID)
-		if !c.dispatchSourcesPresent(task, accepted) {
-			if !h.Optional {
-				blocked = true
+	for _, group := range phaseDispatchGroups(c.session, hints) {
+		var lines []string
+		ready, mandatory := true, false
+		for _, h := range group {
+			mandatory = mandatory || !h.Optional
+			task := c.inventoryContract(h.ID)
+			if done[contractEdgeKey(h.ID)] || !c.dispatchSourcesPresent(task, accepted) {
+				ready = false
 			}
+			line := fmt.Sprintf("contract_id=%q agent=%q", h.ID, h.Agent)
+			if task.EvidenceInventory != nil || task.FanOut != nil && task.FanOut.BindSourceEvidence {
+				line += " (runtime binds sources; omit evidence_from)"
+			}
+			lines = append(lines, line)
+		}
+		if !ready {
+			blocked = blocked || mandatory
 			continue
 		}
-		line := fmt.Sprintf("contract_id=%q agent=%q", h.ID, h.Agent)
-		if task.EvidenceInventory != nil || task.FanOut != nil && task.FanOut.BindSourceEvidence {
-			line += " (runtime binds sources; omit evidence_from)"
-		}
-		if h.Optional {
-			optional = append(optional, line)
+		batch := strings.Join(lines, " + ")
+		if mandatory {
+			required = append(required, batch)
 		} else {
-			required = append(required, line)
+			optional = append(optional, batch)
 		}
 	}
 	var guide strings.Builder
 	fmt.Fprintf(&guide, "\n\nCurrent phase %s. Dispatch candidates based on completed tasks (subject to admission checks):", phase)
 	if len(optional) > 0 {
-		fmt.Fprintf(&guide, "\nOptional prerequisites in separate batches: %s", strings.Join(optional, "; "))
+		fmt.Fprintf(&guide, "\nOptional batch (dispatch all members together): %s", strings.Join(optional, "\nOptional batch (dispatch all members together): "))
 	}
 	if blocked {
 		guide.WriteString("\nRequired batch awaits prerequisite results.")
 	} else if len(required) > 0 {
 		fmt.Fprintf(&guide, "\nRequired batch together: %s", strings.Join(required, "; "))
 	}
-	return utils.TruncateRunes(utils.RedactSecrets(guide.String()), statusToolArgsMaxRunes)
+	// A truncated batch could instruct the model to omit a required peer.
+	if utf8.RuneCountInString(guide.String()) > statusToolArgsMaxRunes {
+		return ""
+	}
+	return utils.RedactSecrets(guide.String())
 }
 
 func (c *Coordinator) dispatchSourcesPresent(task TaskDef, accepted map[string]*TaskResult) bool {
@@ -103,4 +114,51 @@ func (c *Coordinator) dispatchSourcesPresent(task TaskDef, accepted map[string]*
 		}
 	}
 	return true
+}
+
+// Resolve the same edges as admission on disposable selectors. Traverse
+// both directions because either endpoint requires the whole component.
+func phaseDispatchGroups(session *TeamSession, hints []phaseContractHint) [][]phaseContractHint {
+	tasks := make([]TaskDef, len(hints))
+	for i, h := range hints {
+		tasks[i].ContractID = h.ID
+	}
+	if bindStaticContractEdges(session, tasks) != nil {
+		return nil
+	}
+	peers := make([][]int, len(tasks))
+	for i, task := range tasks {
+		targets := task.DependsOn
+		if task.OnFailure != nil {
+			targets = append(targets, *task.OnFailure)
+		}
+		for _, j := range targets {
+			peers[i] = append(peers[i], j)
+			peers[j] = append(peers[j], i)
+		}
+	}
+	var groups [][]phaseContractHint
+	seen := make([]bool, len(tasks))
+	for i := range tasks {
+		if seen[i] {
+			continue
+		}
+		seen[i] = true
+		indices := []int{i}
+		for n := 0; n < len(indices); n++ {
+			for _, j := range peers[indices[n]] {
+				if !seen[j] {
+					seen[j] = true
+					indices = append(indices, j)
+				}
+			}
+		}
+		slices.Sort(indices)
+		group := make([]phaseContractHint, len(indices))
+		for n, j := range indices {
+			group[n] = hints[j]
+		}
+		groups = append(groups, group)
+	}
+	return groups
 }
