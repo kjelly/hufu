@@ -220,7 +220,7 @@ func (t *runAgentsTool) Run(ctx context.Context, call fantasy.ToolCall) (fantasy
 		t.coordinator.coordinatorPolicyRepairPending.Store(false)
 		t.coordinator.coordinatorPolicyRepairsSuccess.Add(1)
 	}
-	return fantasy.NewTextResponse(result), nil
+	return fantasy.NewTextResponse(result + t.coordinator.dispatchGuide()), nil
 }
 
 // decodeModelTaskDefs is the model-facing task ingress boundary. Runtime

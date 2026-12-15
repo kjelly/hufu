@@ -1,6 +1,8 @@
 package team
 
 import (
+	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -178,5 +180,200 @@ func TestCoordinatorPolicyRepairFinalSummaryUsesTodoEvidence(t *testing.T) {
 	summary := c.finalizeCoordinatorPolicyRepairRun()
 	if !strings.Contains(summary, "authoritative result") || strings.Contains(summary, "LLM") {
 		t.Fatalf("summary=%q, want deterministic Todo evidence without LLM wording", summary)
+	}
+}
+
+func TestCoordinatorPolicyRepairProgress(t *testing.T) {
+	t.Parallel()
+	c := newTestCoordinator(t)
+	reject := func(want int, stop bool) {
+		t.Helper()
+		prompt, exhausted := c.coordinatorPolicyRepairPrompt(&delegationPolicyViolation{message: "invalid dispatch"})
+		if exhausted != stop || !stop && !strings.Contains(prompt, fmt.Sprintf("Attempt %d/2", want)) {
+			t.Fatalf("want streak %d, exhausted=%v, got %q", want, stop, prompt)
+		}
+	}
+	complete := func() {
+		t.Helper()
+		id := addTodo(t, c, "verified work")
+		if err := c.taskTracker.TodoList().TryUpdateStatusAndOutput(id, TaskDone, "done", "output"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Two corrected prerequisite dispatches, then a wrong phase and a
+	// wrong evidence selector before the required batch finally succeeds.
+	reject(1, false)
+	complete()
+	reject(1, false)
+	complete()
+	reject(1, false)
+	reject(2, false)
+	for range 4 {
+		complete()
+		reject(1, false)
+	}
+	complete()
+	reject(1, true)
+	reject(1, true)
+	if got := c.coordinatorPolicyRepairsAttempt.Load(); got != 9 {
+		t.Fatalf("latched attempt count = %d", got)
+	}
+}
+
+func TestCoordinatorPolicyRepairPhaseProgress(t *testing.T) {
+	t.Parallel()
+	c := newTestCoordinator(t)
+	w := &runtimeWorkflow{enabled: true, state: PhaseExecute, results: map[Phase]PhaseResult{}}
+	c.phaseWorkflow = w
+	violation := &delegationPolicyViolation{message: "invalid batch"}
+	for range 2 {
+		c.coordinatorPolicyRepairPrompt(violation)
+	}
+	w.results[PhaseExecute] = PhaseResult{Status: PhaseStatusSuccess}
+	w.state = PhaseVerify
+	addTodo(t, c, "pending")
+	for i := 1; i <= 3; i++ {
+		_, stop := c.coordinatorPolicyRepairPrompt(violation)
+		if stop != (i == 3) {
+			t.Fatalf("rejection %d: exhausted=%v", i, stop)
+		}
+	}
+}
+
+func TestCoordinatorDispatchGuide(t *testing.T) {
+	t.Parallel()
+	c := newTestCoordinator(t)
+	w := &runtimeWorkflow{enabled: true, state: PhaseExecute}
+	c.phaseWorkflow = w
+	c.session.ContractTasks = []TaskDef{
+		{ID: "collect", Agent: "worker", Phase: PhaseExecute, Optional: true},
+		{ID: "check", Agent: "worker", Phase: PhaseExecute, Optional: true, FanOut: &FanOutSpec{SourceArtifact: FactRef{TaskID: "collect", Artifact: "parts"}, BindSourceEvidence: true}},
+		{ID: "close", Agent: "worker", Phase: PhaseExecute, Optional: true, EvidenceInventory: &EvidenceInventorySpec{Contracts: []string{"collect", "check"}}},
+		{ID: "deliver", Agent: "worker", Phase: PhaseExecute, EvidenceInventory: &EvidenceInventorySpec{Contracts: []string{"close"}}},
+		{ID: "verify", Agent: "worker", Phase: PhaseVerify},
+	}
+	for _, task := range c.session.ContractTasks {
+		w.addPhaseContractHint(task)
+	}
+	complete := func(contract string) {
+		t.Helper()
+		tl := c.taskTracker.TodoList()
+		item := tl.AddBatch([]TodoSpec{{Agent: "worker", ContractID: contract, Desc: contract}})[0]
+		if err := tl.SetTypedResult(item.ID, &TaskResult{Status: TaskResultStatusSuccess}); err != nil {
+			t.Fatal(err)
+		}
+		if err := tl.TryUpdateStatusAndOutput(item.ID, TaskDone, "done", "result"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"collect", "close", "deliver", "verify"} {
+		guide := c.dispatchGuide()
+		if strings.Count(guide, "contract_id=") != 1 || !strings.Contains(guide, "contract_id="+strconv.Quote(id)) || strings.Contains(guide, "omit evidence_from") != (id == "close" || id == "deliver") {
+			t.Fatalf("next %s: %q", id, guide)
+		}
+		if id == "deliver" {
+			prompt, _ := c.coordinatorPolicyRepairPrompt(&delegationPolicyViolation{message: "wrong phase"})
+			if !strings.Contains(prompt, guide) {
+				t.Fatalf("missing current guidance: %q", prompt)
+			}
+			w.state = PhaseVerify
+		}
+		complete(id)
+	}
+}
+
+func TestCoordinatorDispatchGuideAfterRequiredVerification(t *testing.T) {
+	t.Parallel()
+	c := newTestCoordinator(t)
+	w := &runtimeWorkflow{
+		enabled: true, state: PhaseVerify, results: map[Phase]PhaseResult{},
+		phaseContracts:         map[Phase]map[string]bool{PhaseVerify: {"verify": true}},
+		phaseOptionalContracts: map[Phase]map[string]bool{PhaseVerify: {"critic": true}},
+	}
+	c.phaseWorkflow = w
+	c.session.ContractTasks = []TaskDef{
+		{ID: "verify", Agent: "worker", Phase: PhaseVerify},
+		{ID: "critic", Agent: "worker", Phase: PhaseVerify, Optional: true, EvidenceInventory: &EvidenceInventorySpec{Contracts: []string{"verify"}}},
+	}
+	for _, task := range c.session.ContractTasks {
+		w.addPhaseContractHint(task)
+	}
+	complete := func(contract string) {
+		t.Helper()
+		tl := c.taskTracker.TodoList()
+		item := tl.AddBatch([]TodoSpec{{Agent: "worker", ContractID: contract, Phase: PhaseVerify, Desc: contract}})[0]
+		if err := tl.SetTypedResult(item.ID, &TaskResult{Status: TaskResultStatusSuccess}); err != nil {
+			t.Fatal(err)
+		}
+		if err := tl.TryUpdateStatusAndOutput(item.ID, TaskDone, "done", "result"); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.observe(tl.Items()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.requireFinished(); err == nil {
+		t.Fatal("finish accepted before required verification")
+	}
+	if guide := c.dispatchGuide(); !strings.Contains(guide, `contract_id="verify"`) || strings.Contains(guide, "Call finish") || strings.Contains(guide, `contract_id="critic"`) {
+		t.Fatalf("before verification: %q", guide)
+	}
+	complete("verify")
+	for _, wantCritic := range []bool{true, false} {
+		guide := c.dispatchGuide()
+		if w.State() != PhaseVerify || !w.verificationSatisfied() {
+			t.Fatal("VERIFY should remain open but eligible for finish")
+		}
+		if strings.Contains(guide, "Required batch") || strings.Contains(guide, `contract_id="verify"`) || !strings.Contains(guide, "Call finish") || strings.Contains(guide, `contract_id="critic"`) != wantCritic {
+			t.Errorf("optional critic available=%t: %q", wantCritic, guide)
+		}
+		if wantCritic {
+			complete("critic")
+		}
+	}
+	if err := w.requireFinished(); err != nil || w.State() != PhaseDone {
+		t.Fatalf("finish after optional critic: phase=%s err=%v", w.State(), err)
+	}
+}
+
+func TestCoordinatorDispatchGuideKeepsStaticPeersTogether(t *testing.T) {
+	t.Parallel()
+	for _, optional := range []bool{true, false} {
+		t.Run(fmt.Sprintf("optional=%t", optional), func(t *testing.T) {
+			c := newTestCoordinator(t)
+			w := &runtimeWorkflow{enabled: true, state: PhaseVerify}
+			c.phaseWorkflow = w
+			c.session.ContractTasks = []TaskDef{
+				{ID: "make", Agent: "worker", Phase: PhaseVerify, Optional: optional},
+				{ID: "check", Agent: "worker", Phase: PhaseVerify, Optional: optional, DependsOnContracts: []string{"make"}, OnFailureContract: "make"},
+				{ID: "audit", Agent: "worker", Phase: PhaseVerify, Optional: optional, DependsOnContracts: []string{"check"}},
+				{ID: "other", Agent: "worker", Phase: PhaseVerify, Optional: true},
+			}
+			for _, task := range c.session.ContractTasks {
+				w.addPhaseContractHint(task)
+			}
+			guide := c.dispatchGuide()
+			label := "Required batch together: "
+			if optional {
+				label = "Optional batch (dispatch all members together): "
+			}
+			if !strings.Contains(guide, label+`contract_id="audit" agent="worker" + contract_id="check" agent="worker" + contract_id="make" agent="worker"`) {
+				t.Fatalf("split batch: %s", guide)
+			}
+			groups := phaseDispatchGroups(c.session, w.phaseContractHints[w.state])
+			if len(groups) != 2 {
+				t.Fatalf("unexpected groups %v", groups)
+			}
+			for _, group := range groups {
+				var tasks []TaskDef
+				for _, h := range group {
+					tasks = append(tasks, TaskDef{ContractID: h.ID})
+				}
+				if err := bindStaticContractEdges(c.session, tasks); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
 	}
 }
