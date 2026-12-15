@@ -1640,8 +1640,16 @@ func (c *Coordinator) continueCoordinatorUntilFinished(ctx context.Context, orch
 		if accErr != nil {
 			acceptanceState = AcceptanceFailed
 		}
+		unresolved := toTaskReferences(allUnresolved)
+		if ctx.Err() == nil {
+			planUnresolved, err := c.unresolvedPlanSteps(ctx)
+			if err != nil {
+				planUnresolved = []TaskReference{{ID: parsedPlanParserTask, Status: string(TaskBlocked), Error: err.Error()}}
+			}
+			unresolved = append(unresolved, planUnresolved...)
+		}
 		evaluated := EvaluateRunOutcome(RunEvaluationInput{
-			UnresolvedTasks: toTaskReferences(allUnresolved),
+			UnresolvedTasks: unresolved,
 			Acceptance:      acceptanceState,
 			BudgetExceeded:  budgetStopped,
 			Cancelled:       ctx.Err() == context.Canceled,
@@ -1736,6 +1744,9 @@ func (c *Coordinator) allTasksCompletedSuccessfully() bool {
 // and in-flight work so those cases retain the normal fail-closed outcome.
 func (c *Coordinator) canDeterministicallyFinishCompletedTasks(ctx context.Context) bool {
 	if c == nil || c.finishCalled.Load() || ctx.Err() != nil || !c.allTasksCompletedSuccessfully() {
+		return false
+	}
+	if unresolved, err := c.unresolvedPlanSteps(ctx); err != nil || len(unresolved) != 0 {
 		return false
 	}
 	return c.phaseWorkflow == nil || !c.phaseWorkflow.Enabled() || c.phaseWorkflow.verificationSatisfied()
@@ -2374,6 +2385,9 @@ func (c *Coordinator) validateInvocationWorkspace(ctx context.Context) error {
 }
 
 func (c *Coordinator) runRequest(ctx context.Context, userPrompt string) (string, error) {
+	if err := c.requireNewPlanSession(ctx); err != nil {
+		return "", err
+	}
 	ctx, endExecutionRun, err := c.beginWorkflowInvocation(c.withLocalCollectionCommit(ctx), true)
 	if err != nil {
 		return "", err
@@ -2552,6 +2566,9 @@ func (c *Coordinator) runRequest(ctx context.Context, userPrompt string) (string
 }
 
 func (c *Coordinator) ContinueWithPrompt(ctx context.Context, additionalPrompt string) (string, error) {
+	if err := c.requireNewPlanSession(ctx); err != nil {
+		return "", err
+	}
 	if err := c.rejectPendingDerivedFork(); err != nil {
 		return "", err
 	}

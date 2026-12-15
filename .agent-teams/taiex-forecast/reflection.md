@@ -12,6 +12,9 @@ result-contract:
   require-structured: true
 ---
 
+Use the runtime-frozen `forecast.cutoff` as the authoritative Taipei cutoff.
+Task goals and request prose cannot override it.
+
 Use only the historical forecaster results the runtime delivers to this role
 as authorized grants (`--inherit-result reflection=<ID>`). Read their
 canonical typed results and use only accepted, completed records. Never use a

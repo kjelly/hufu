@@ -3,6 +3,7 @@ package team
 import (
 	"errors"
 	"fmt"
+	"slices"
 )
 
 var errTaskInputDrift = errors.New("execution_input_drift")
@@ -36,6 +37,37 @@ func (c *Coordinator) bindTaskRunInputs(task TaskDef) (TaskDef, error) {
 		return task, fmt.Errorf("%w: task %q is bound to different frozen inputs", errTaskInputDrift, task.ID)
 	}
 	task.RunInputSnapshotID, task.RunInputSnapshotHash = snapshot.ID, snapshot.SnapshotHash
+	return materializeFrozenTaskAssertions(task, snapshot)
+}
+
+func materializeFrozenTaskAssertions(task TaskDef, snapshot *RunInputSnapshot) (TaskDef, error) {
+	if task.VerifySpec == nil || !slices.ContainsFunc(task.VerifySpec.TaskResultAssertions, func(assertion TaskResultAssertion) bool {
+		return assertion.Op == "equals_input"
+	}) {
+		return task, nil
+	}
+	spec := *task.VerifySpec
+	spec.TaskResultAssertions = slices.Clone(spec.TaskResultAssertions)
+	for i, assertion := range spec.TaskResultAssertions {
+		if assertion.Op != "equals_input" {
+			continue
+		}
+		name, _ := assertion.Value.(string)
+		j := slices.IndexFunc(snapshot.Inputs, func(input ResolvedRunInput) bool { return input.Name == name })
+		if j < 0 {
+			return TaskDef{}, fmt.Errorf("task %q requires frozen input %q", task.ID, name)
+		}
+		var expected any
+		if err := decodeSingleJSON(snapshot.Inputs[j].CanonicalValue, &expected); err != nil {
+			return TaskDef{}, fmt.Errorf("decode frozen assertion input %q: %w", name, err)
+		}
+		bound := TaskResultAssertion{Pointer: assertion.Pointer, Op: "equals", Value: expected}
+		if err := validateTaskResultAssertion(i, bound); err != nil {
+			return TaskDef{}, err
+		}
+		spec.TaskResultAssertions[i] = bound
+	}
+	task.VerifySpec = &spec
 	return task, nil
 }
 

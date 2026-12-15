@@ -56,6 +56,7 @@ type ExecutionPolicySnapshot struct {
 	ResultCollection *ExecutionResultCollectionPolicySnapshot `json:"result_collection,omitempty"`
 	// StaticWorkflowHash pins opt-in named contract edges and their contracts.
 	StaticWorkflowHash string `json:"static_workflow_hash,omitempty"`
+	PlanDispatchHash   string `json:"plan_dispatch_hash,omitempty"`
 	// ExecutionRoutes pins every worker's bound execution route by digest.
 	// It is omitted when no worker binds a route.
 	ExecutionRoutes []ExecutionRoutePolicySnapshot `json:"execution_routes,omitempty"`
@@ -295,6 +296,13 @@ func populateRunContractPolicySnapshot(snapshot *ExecutionPolicySnapshot, sessio
 		return err
 	}
 	snapshot.StaticWorkflowHash = workflowHash
+	if plan := session.Config.Delegation.PlanDispatch; plan != nil {
+		raw, err := json.Marshal(plan)
+		if err != nil {
+			return fmt.Errorf("hash plan dispatch policy: %w", err)
+		}
+		snapshot.PlanDispatchHash = sha256HexBytes(raw)
+	}
 	if snapshot.Version >= executionPolicyPreviousSnapshotVersion && len(session.RunInputDefinitions) > 0 {
 		schemaHash, err := RunInputSchemaHash(session.RunInputDefinitions)
 		if err != nil {
@@ -1127,6 +1135,9 @@ func validateOptionalPolicyFields(snapshot *ExecutionPolicySnapshot) error {
 	}
 	if snapshot.DecisionPrimitiveHash != "" && !decisionDigestPattern.MatchString(snapshot.DecisionPrimitiveHash) {
 		return fmt.Errorf("invalid decision primitive policy hash")
+	}
+	if snapshot.PlanDispatchHash != "" && !decisionDigestPattern.MatchString(snapshot.PlanDispatchHash) {
+		return fmt.Errorf("invalid plan dispatch policy hash")
 	}
 	if snapshot.StaticWorkflowHash != "" && !decisionDigestPattern.MatchString(snapshot.StaticWorkflowHash) {
 		return fmt.Errorf("invalid static workflow policy hash")

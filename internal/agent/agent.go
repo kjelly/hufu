@@ -717,6 +717,8 @@ func (d DeclaredCapability) Validate() error {
 // It is deliberately expressed in terms of configured worker names rather
 // than provider, project, or task-domain concepts.
 type DelegationPolicy struct {
+	// PlanDispatch binds worker dispatch to a validated parser result.
+	PlanDispatch *PlanDispatchPolicy `json:",omitempty"`
 	// AllowedWorkers limits which configured workers the coordinator may
 	// dispatch. An empty list preserves the legacy behavior of allowing every
 	// configured worker; a non-empty list is both a schema and runtime boundary.
@@ -766,6 +768,12 @@ type DelegationPolicy struct {
 	// request as reference context, so they can check the task they were given
 	// against what was actually asked.
 	ShareRequestWith []string
+}
+
+type PlanDispatchPolicy struct {
+	Parser   string `yaml:"parser"`
+	Executor string `yaml:"executor"`
+	Verifier string `yaml:"verifier"`
 }
 
 // CapabilityRoutingRule is one maintainer-authored routing requirement.

@@ -48,6 +48,11 @@
       "require_phase_success": true,
       "allow_phase_skip": true
     },
+    "capabilities": {
+      "required": [
+        "resolve-forecast-cutoff"
+      ]
+    },
     "verification": {
       "required": true
     },

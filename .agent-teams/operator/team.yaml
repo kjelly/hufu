@@ -4,6 +4,13 @@ metadata:
   name: operator
 spec:
   description: "Strict plan-execution team — decomposes a user plan into sub-tasks and executes them faithfully without deviation"
+  delegation:
+    allowed-workers: [plan-parser, executor, verifier]
+    share-request-with: [plan-parser, executor]
+    plan-dispatch:
+      parser: plan-parser
+      executor: executor
+      verifier: verifier
   max-rounds: 30
   max-steps: 50
   timeout: 1800

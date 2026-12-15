@@ -782,7 +782,9 @@ func (c *Coordinator) findExistingTodoDuplicate(ctx context.Context, agentKey, d
 }
 
 func (c *Coordinator) taskRequiresOwnEvidence(ctx context.Context, task TaskDef) bool {
-	return task.WorksetBinding != nil || task.EvidenceInventoryBinding != nil ||
+	ownedPlanTask := c.planDispatchPolicy() != nil &&
+		(task.ID == parsedPlanParserTask || strings.HasPrefix(task.ID, parsedPlanParserTask+"/"))
+	return ownedPlanTask || task.WorksetBinding != nil || task.EvidenceInventoryBinding != nil ||
 		c.runInputWorkerRequiresEvidence(task.Agent) || c.taskNeedsOwnMediaExecution(ctx, task)
 }
 

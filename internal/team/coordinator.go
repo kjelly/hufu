@@ -621,6 +621,7 @@ type Coordinator struct {
 	resultValidationFailures    map[string]int
 	delegatedTasks              map[string]int
 	evidenceInventoryDispatchMu sync.Mutex
+	parsedPlanDispatchMu        sync.Mutex
 	delegatedTasksMu            sync.Mutex
 	taskCache                   TaskCache
 	evidenceService             EvidenceService

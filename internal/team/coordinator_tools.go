@@ -29,6 +29,9 @@ type runAgentsTool struct {
 }
 
 func (t *runAgentsTool) Info() fantasy.ToolInfo {
+	if t.coordinator.planDispatchPolicy() != nil {
+		return planDispatchToolInfo()
+	}
 	workerNames := t.coordinator.workerNameList()
 	allowContextFiles := !t.coordinator.session.Config.Delegation.ForbidContextFiles
 	taskProperties := portableProviderTaskProperties(buildAgentTaskProperties(workerNames, len(t.coordinator.modelList) > 0, filepath.Join(t.coordinator.session.Workspace, sharedDir), t.coordinator.taskCapabilityNames(), allowContextFiles))
@@ -164,7 +167,15 @@ var portableProviderTaskFields = []string{
 }
 
 func (t *runAgentsTool) Run(ctx context.Context, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
-	tasks, err := decodeModelTaskDefsForMode([]byte(call.Input), t.coordinator.phaseWorkflow != nil && t.coordinator.phaseWorkflow.Enabled())
+	var tasks []TaskDef
+	var err error
+	if t.coordinator.planDispatchPolicy() != nil {
+		t.coordinator.parsedPlanDispatchMu.Lock()
+		defer t.coordinator.parsedPlanDispatchMu.Unlock()
+		tasks, err = t.coordinator.compilePlanDispatch(ctx, call.Input)
+	} else {
+		tasks, err = decodeModelTaskDefsForMode([]byte(call.Input), t.coordinator.phaseWorkflow != nil && t.coordinator.phaseWorkflow.Enabled())
+	}
 	if dispatchErr, ok := errors.AsType[*teamActionDispatchError](err); ok {
 		return t.catalogDispatchRejected(dispatchErr)
 	}
@@ -400,6 +411,17 @@ func (t *finishTool) run(ctx context.Context, call fantasy.ToolCall) (fantasy.To
 	}
 
 	todoList := t.coordinator.taskTracker.TodoList()
+	if t.coordinator.planDispatchPolicy() != nil {
+		t.coordinator.parsedPlanDispatchMu.Lock()
+		defer t.coordinator.parsedPlanDispatchMu.Unlock()
+	}
+	planUnresolved, err := t.coordinator.unresolvedPlanSteps(ctx)
+	if err != nil {
+		return fantasy.NewTextErrorResponse(err.Error()), nil
+	}
+	if len(planUnresolved) > 0 && !args.AcknowledgeFailedTasks {
+		return fantasy.NewTextErrorResponse("cannot finish: unverified plan steps " + formatPlanStepReferences(planUnresolved)), nil
+	}
 	if response, handled, err := t.finishWorkflow(ctx, args.AcknowledgeFailedTasks); handled {
 		return response, err
 	}
@@ -461,6 +483,9 @@ func (t *finishTool) run(ctx context.Context, call fantasy.ToolCall) (fantasy.To
 	// surfaced in the result and via a notifiable event so an unattended run's
 	// failure is not silent.
 	response := args.Response
+	if len(planUnresolved) > 0 {
+		response += "\n\nUnverified plan steps: " + formatPlanStepReferences(planUnresolved)
+	}
 	if rendered, configured, err := t.coordinator.renderedContractFinalReport(ctx); configured || err != nil {
 		if err != nil {
 			if !args.AcknowledgeFailedTasks || len(failedTasks) == 0 {
@@ -564,7 +589,7 @@ func (t *finishTool) run(ctx context.Context, call fantasy.ToolCall) (fantasy.To
 		acceptanceState = accRes.State
 	}
 	evaluated := EvaluateRunOutcome(RunEvaluationInput{
-		UnresolvedTasks: toTaskReferences(allUnresolved),
+		UnresolvedTasks: append(toTaskReferences(allUnresolved), planUnresolved...),
 		Acceptance:      acceptanceState,
 		Response:        response,
 		Stats:           SummarizeRunStats(todoList.Items()),

@@ -382,7 +382,20 @@ func normalizeAskUserResponse(resp AskUserResponse, args askUserArgs, questionTy
 	return AskUserResponse{Answers: valid, Free: strings.TrimSpace(resp.Free)}, true
 }
 
+type explicitAskUserKey struct{}
+
+// RequireExplicitAskUser disables unattended defaults and automatic approval
+// when a runtime input must come directly from the person running Hufu.
+func RequireExplicitAskUser(ctx context.Context) context.Context {
+	ctx = context.WithValue(ctx, AutoApproveKey, false)
+	return context.WithValue(ctx, explicitAskUserKey{}, true)
+}
+
 func executeAskUser(ctx context.Context, call fantasy.ToolCall) (response fantasy.ToolResponse, runErr error) {
+	explicit, _ := ctx.Value(explicitAskUserKey{}).(bool)
+	if explicit && IsUnattended(ctx) {
+		return marshalAskUserResponse(AskUserResponse{Declined: true})
+	}
 	if IsInteractiveAbortRequested() {
 		return fantasy.NewTextErrorResponse("ask_user cancelled during shutdown"), nil
 	}
@@ -465,6 +478,9 @@ func executeAskUser(ctx context.Context, call fantasy.ToolCall) (response fantas
 	// Instead return a safe default and fire a needs-human notification so an
 	// operator can follow up out-of-band.
 	if IsUnattended(ctx) || !IsInteractiveEnvironment() {
+		if explicit {
+			return marshalAskUserResponse(AskUserResponse{Declined: true})
+		}
 		if verification, _ := ctx.Value(humanVerificationKey{}).(bool); verification {
 			return fantasy.ToolResponse{}, ErrHumanVerificationUnavailable
 		}

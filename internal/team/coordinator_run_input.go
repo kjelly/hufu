@@ -10,6 +10,9 @@ import (
 	"strings"
 	"time"
 
+	"charm.land/fantasy"
+
+	"github.com/kjelly/hufu/internal/tools"
 	"github.com/kjelly/hufu/internal/utils"
 	"github.com/kjelly/hufu/internal/waitbudget"
 )
@@ -125,6 +128,12 @@ func (c *Coordinator) resolveRunInputsForInvocation(ctx context.Context, prompt 
 		}
 		return c.selectRecoveryRunInputSnapshot(frozen)
 	}
+	if frozen := c.unfinishedWorkflowRunInputSnapshot(); frozen != nil {
+		if err := validateResumeRunInputAssignments(c.session.RunInputDefinitions, assignments, frozen, c.session.Config.Name); err != nil {
+			return err
+		}
+		return c.selectRecoveryRunInputSnapshot(frozen)
+	}
 	if frozen, interrupted := c.interruptedRunInputSnapshot(); interrupted {
 		if frozen == nil {
 			return errors.New("resume_input_conflict: interrupted typed-input run has no frozen input snapshot; start with --new")
@@ -176,6 +185,24 @@ func (c *Coordinator) resolveRunInputsForInvocation(ctx context.Context, prompt 
 		session.ActiveRunInputSnapshotID = snapshot.ID
 		return nil
 	})
+}
+
+// Preserve the cutoff and other frozen values across a workflow phase boundary
+// even when all current tasks are done and there is no interrupted Todo.
+func (c *Coordinator) unfinishedWorkflowRunInputSnapshot() *RunInputSnapshot {
+	if len(c.session.RunInputDefinitions) == 0 || !c.canResumeInterruptedWorkflow() {
+		return nil
+	}
+	frozen := c.RunInputSnapshot()
+	if frozen == nil {
+		return nil
+	}
+	if slices.ContainsFunc(c.taskTracker.TodoList().Items(), func(item *TodoItem) bool {
+		return item.RunInputSnapshotID == frozen.ID && item.RunInputSnapshotHash == frozen.SnapshotHash
+	}) {
+		return frozen
+	}
+	return nil
 }
 
 func (c *Coordinator) interruptedRunInputSnapshot() (*RunInputSnapshot, bool) {
@@ -256,11 +283,30 @@ func (c *Coordinator) resolveRunInputCandidates(ctx context.Context, prompt stri
 		if err != nil {
 			return nil, err
 		}
+		clarified := allowSemantic && resolver.Clarification != "" && (response.Status == "no_match" || response.Status == "ambiguous")
+		if clarified {
+			answer, err := c.clarifyRunInput(ctx, definition.Name, resolver.Clarification)
+			if err != nil {
+				return nil, err
+			}
+			response, err = c.callRunInputResolver(ctx, answer, nil, nil, definition, resolver, resolverProvider, schemaHash, runID, "clarification")
+			if err != nil {
+				return nil, err
+			}
+			// The clarification response is separate from the invocation prompt.
+			response.Evidence = nil
+			if response.Status != "matched" {
+				return nil, fmt.Errorf("input_invalid: %s: %s", definition.Name, resolver.Clarification)
+			}
+		}
 		assignment, matched, err := resolverResponseAssignment(definition, resolver, prompt, response)
 		if err != nil {
 			return nil, err
 		}
 		if matched {
+			if clarified {
+				assignment.Evidence = []InputEvidence{{Source: RunInputSourceResolver, Location: "clarification", Kind: "user_answer"}}
+			}
 			assignments = append(assignments, assignment)
 			continue
 		}
@@ -275,6 +321,26 @@ func (c *Coordinator) resolveRunInputCandidates(ctx context.Context, prompt stri
 		}
 	}
 	return assignments, nil
+}
+
+func (c *Coordinator) clarifyRunInput(ctx context.Context, name, question string) (string, error) {
+	args, err := json.Marshal(map[string]string{"question": question, "type": "free_text"})
+	if err != nil {
+		return "", err
+	}
+	tool := c.gatePolicyTools([]fantasy.AgentTool{tools.NewAskUserTool()})[0]
+	if c.IsUnattended() {
+		ctx = context.WithValue(ctx, tools.UnattendedKey, true)
+	}
+	response, err := tool.Run(tools.RequireExplicitAskUser(ctx), fantasy.ToolCall{ID: "clarify-run-input-" + name, Name: "ask_user", Input: string(args)})
+	if err != nil {
+		return "", err
+	}
+	var answer tools.AskUserResponse
+	if response.IsError || json.Unmarshal([]byte(response.Content), &answer) != nil || answer.Cancelled || answer.Declined || strings.TrimSpace(answer.Free) == "" {
+		return "", fmt.Errorf("input_missing: %s: %s", name, question)
+	}
+	return answer.Free, nil
 }
 
 func (p *runInputProperty) presentIn(explicit map[string]json.RawMessage) bool {

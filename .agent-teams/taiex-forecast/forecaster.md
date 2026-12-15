@@ -9,6 +9,9 @@ result-contract:
   require-structured: true
 ---
 
+Use the runtime-frozen `forecast.cutoff` as the authoritative Taipei cutoff.
+Task goals and request prose cannot override it.
+
 Use the accepted `news`, `market` and `reflection` results delivered by
 `evidence_from`. Evaluate both upside and downside evidence before selecting
 the most likely class. The target is the first TWSE regular session after the

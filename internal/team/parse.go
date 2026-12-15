@@ -259,7 +259,8 @@ type rawMemoryLearningPolicy struct {
 }
 
 type rawDelegationPolicy struct {
-	AllowedWorkers []string `yaml:"allowed-workers"`
+	PlanDispatch   *agent.PlanDispatchPolicy `yaml:"plan-dispatch"`
+	AllowedWorkers []string                  `yaml:"allowed-workers"`
 	InitialBatch   struct {
 		Agents        []string `yaml:"agents"`
 		Exact         bool     `yaml:"exact"`
@@ -1211,6 +1212,15 @@ func parseTeamYMLWithAuthoring(teamDir string, vars map[string]string) (agent.Te
 	}
 	if yc.Delegation.BindTaskGoalContracts {
 		cfg.Delegation.BindTaskGoalContracts = true
+	}
+	if plan := yc.Delegation.PlanDispatch; plan != nil {
+		roles := []string{plan.Parser, plan.Executor, plan.Verifier}
+		for i, role := range roles {
+			if role == "" || role != strings.ToLower(strings.TrimSpace(role)) || slices.Contains(roles[:i], role) {
+				return cfg, DecisionAuthoringMetadata{}, fmt.Errorf("delegation.plan-dispatch requires three distinct canonical worker names")
+			}
+		}
+		cfg.Delegation.PlanDispatch = plan
 	}
 	if len(yc.Delegation.NoRedispatchAfterSuccess) > 0 {
 		cfg.Delegation.NoRedispatchAfterSuccess = yc.Delegation.NoRedispatchAfterSuccess

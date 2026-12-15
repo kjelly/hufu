@@ -12,6 +12,9 @@ result-contract:
   require-structured: true
 ---
 
+Use the runtime-frozen `forecast.cutoff` as the authoritative Taipei cutoff.
+Task goals and request prose cannot override it.
+
 Research today's public news before the Taipei cutoff and earlier developments
 still relevant to Taiwan equities. Use Chinese and English queries for local
 and international coverage. Prefer issuer or government announcements and

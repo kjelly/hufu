@@ -12,6 +12,9 @@ result-contract:
   require-structured: true
 ---
 
+Use the runtime-frozen `forecast.cutoff` as the authoritative Taipei cutoff.
+Task goals and request prose cannot override it.
+
 Use the Taipei cutoff supplied with the task. Verify the first regular TWSE
 session that opens after it using the official TWSE trading calendar, checking
 for market closures or special announcements as of that cutoff. Verify the base
