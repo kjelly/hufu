@@ -146,15 +146,15 @@ go() {
         )
 
     def test_full_test_task_partitions_team_once(self):
-        result = self.run_test_task("-count=1", "-json")
+        result = self.run_test_task("-count=1", "-json", "-v", "-race")
         self.assertEqual(result.returncode, 0, result.stderr)
         commands = [line.rstrip("\t").split("\t") for line in result.stdout.splitlines()]
         base = ["test", "-p", "2", "-timeout", "30m"]
         for command in commands:
             self.assertEqual(command[:5], base)
-            self.assertEqual(command[-2:], ["-count=1", "-json"])
+            self.assertEqual(command[-4:], ["-count=1", "-json", "-v", "-race"])
             self.assertNotIn("-short", command)
-        other, *team = [command[5:-2] for command in commands]
+        other, *team = [command[5:-4] for command in commands]
         self.assertEqual(other, ["example/first", "github.com/kjelly/hufu/internal/team/process",
                                  *team_patterns(other)])
         multipart = "TestHufuPRReviewsBoundedPartsForEveryModel"
@@ -178,10 +178,15 @@ go() {
         result = self.run_test_task(fail_at=3)
         self.assertEqual(result.returncode, 12)
         self.assertEqual(len(result.stdout.splitlines()), 3)
-        for arg in ("-run=TestOne", "-skip", "--test.run=TestFoo"):
-            result = self.run_test_task(arg)
-            self.assertEqual(result.returncode, 2)
-            self.assertEqual(result.stdout, "")
+        for args in (
+            ("-run=TestOne",), ("-skip", "TestOne"), ("--test.run=TestFoo",),
+            ("-short",), ("-list=.",), ("-list", "."), ("-count=0",), ("-count", "0"),
+            ("-timeout=0",), ("-timeout", "1h"), ("-p=8",), ("-p", "8"),
+        ):
+            with self.subTest(args=args):
+                result = self.run_test_task(*args)
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stdout, "")
 
     def test_lint_task_runs_every_lint_scope(self):
         tasks = tomllib.loads((ROOT / ".mise.toml").read_text())["tasks"]

@@ -32,7 +32,9 @@ includes examples, fuzz seeds and any other names. The final group runs
 
 Each invocation retains `-p 2` and `-timeout 30m`. The task stops on the first
 failure. This split limits cumulative time per group without promising a
-shorter total run. Use `mise run test -- -count=1 -json` for uncached timing
+shorter total run. The task accepts only `-count=1`, `-json`, `-v` and `-race`
+so extra flags cannot override coverage or deadlines.
+Use `mise run test -- -count=1 -json` for uncached timing
 and `mise exec -- go test -p 2 ./internal/team -run ...` for targeted tests.
 
 Live Codex smoke tests report

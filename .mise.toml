@@ -41,8 +41,9 @@ run = '''
 set -eu
 for arg in "$@"; do
   case "$arg" in
-    -run|-run=*|-skip|-skip=*|--run|--run=*|--skip|--skip=*|-test.run*|-test.skip*|--test.run*|--test.skip*)
-      echo "Use mise exec -- go test for targeted -run or -skip filters" >&2
+    -count=1|-json|-v|-race) ;;
+    *)
+      echo "Full suite accepts -count=1, -json, -v and -race. Use mise exec -- go test for other options." >&2
       exit 2 ;;
   esac
 done
