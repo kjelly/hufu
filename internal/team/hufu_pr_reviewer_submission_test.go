@@ -429,6 +429,7 @@ func assertPRReviewerPrompt(t *testing.T, messages jsontext.Value, info fantasy.
 		"Legal top-level submit_result fields for this task: `" + strings.Join(properties, "`, `") + "`.",
 		"`evidence` is not a legal field for this task at the top level.",
 		jsonStringContent(`use status "success" when the array at canonical result path "/structured_payload/value/limitations" is empty and "completed_with_gaps" when it has items`),
+		"Pass `structured_payload` as a JSON object.",
 		jsonStringContent("Keep each limitation to\none concise sentence."),
 		jsonStringContent("state their count and effect instead of listing\npaths."),
 	} {
@@ -454,6 +455,12 @@ func assertPRReviewerPrompt(t *testing.T, messages jsontext.Value, info fantasy.
 	if !strings.Contains(structured, `"report"`) || !strings.Contains(structured, `"limitations"`) ||
 		strings.Contains(structured, `"scope"`) || payload["files_read"] != nil {
 		t.Errorf("example misrepresents model-owned review fields: %s", example)
+	}
+	for _, invalid := range []string{`null`, `[]`, fmt.Sprintf("%q", structured)} {
+		bad := strings.Replace(example, structured, invalid, 1)
+		if validateToolArguments(bad, info) == nil {
+			t.Errorf("reviewer schema accepted a non-object structured payload: %s", invalid)
+		}
 	}
 	structuredParam, _ := info.Parameters["structured_payload"].(map[string]any)
 	contextItems, _ := structuredParam["properties"].(map[string]any)["findings"].(map[string]any)["items"].(map[string]any)["properties"].(map[string]any)["context"].(map[string]any)["items"].(map[string]any)

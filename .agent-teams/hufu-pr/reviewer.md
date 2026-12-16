@@ -80,8 +80,9 @@ report the gap without opening files from the local checkout.
   readiness at collection time. Clarify material evidence gaps.
 
 After the last artifact read, call `submit_result` with `status`, `summary`,
-and `structured_payload`. The accepted call completes the assignment. Supply
-`report`, `findings`, and `limitations` in the payload. Hufu binds the PR scope
+and `structured_payload`. The accepted call completes the assignment. Pass `structured_payload` as a JSON object.
+Never quote it, wrap it in an array, or send null. Nest the report string
+and the findings, requests and limitations arrays inside that object. Hufu binds the PR scope
 and records the actual files read. Always provide both `context_status` AND `requests` in
 `structured_payload`. Write the requests array first. With `insufficient`
 it MUST contain one or two locators. Otherwise send `requests: []`.
@@ -154,8 +155,7 @@ Keep each translated value short. Do not add detail, paths, or
 explanations to a label: put those in `limitations`. The runtime prints the
 counts separately. Omit `gap_labels` when there are no evidence gaps.
 
-An English review with an evidence gap omits `gap_labels` and states the gap
-in `limitations`:
+An English review with a local context gap requests its source and omits `gap_labels`.
 
 ```json
 {
