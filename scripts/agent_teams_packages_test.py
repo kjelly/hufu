@@ -8,6 +8,7 @@ compares each list with the Go package directories that actually exist.
 
 import re
 import shlex
+import subprocess
 import tempfile
 import tomllib
 import unittest
@@ -123,18 +124,64 @@ class AgentTeamsPackageListTest(unittest.TestCase):
                 self.assertEqual(stale, [], f"{name} names patterns matching no Go package")
                 self.assertEqual(sorted(packages - covered), [], f"{name} misses .agent-teams packages")
 
-    def test_full_test_task_isolates_only_the_multipart_lifecycle(self):
-        tasks = tomllib.loads((ROOT / ".mise.toml").read_text())["tasks"]
-        full, multipart = mise_test_commands(tasks)
-        case = "TestHufuPRReviewsBoundedPartsForEveryModel"
-        base = ["go", "test", "-p", "2", "-timeout", "30m"]
-        self.assertEqual(full[:9], [*base, "-skip", f"^{case}$", "./..."])
-        self.assertNotIn("-run", full)
-        self.assertNotIn("-short", full)
-        self.assertEqual(full[-1], "$@")
-        self.assertEqual(multipart, [*base, "-run", f"^{case}$", "./internal/team", "$@"])
-        fixture = ROOT / "internal/team/hufu_pr_review_parts_test.go"
-        self.assertRegex(fixture.read_text(), rf"(?m)^func {case}\(")
+    def run_test_task(self, *args, fail_at=0):
+        script = tomllib.loads((ROOT / ".mise.toml").read_text())["tasks"]["test"]["run"]
+        stub = r"""
+calls=0
+go() {
+    if [[ "$1" == list ]]; then
+        [[ "$*" == "list -p 2 ./..." ]] || return 11
+        printf '%s\n' example/first github.com/kjelly/hufu/internal/team github.com/kjelly/hufu/internal/team/process
+        return
+    fi
+    printf '%s\t' "$@"
+    echo
+    calls=$((calls+1))
+    [[ $calls != $fail_at ]] || return 12
+}
+"""
+        return subprocess.run(
+            ["bash", "-c", f"fail_at={fail_at}\n" + stub + script, "test", *args],
+            text=True, capture_output=True, check=False,
+        )
+
+    def test_full_test_task_partitions_team_once(self):
+        result = self.run_test_task("-count=1", "-json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        commands = [line.rstrip("\t").split("\t") for line in result.stdout.splitlines()]
+        base = ["test", "-p", "2", "-timeout", "30m"]
+        for command in commands:
+            self.assertEqual(command[:5], base)
+            self.assertEqual(command[-2:], ["-count=1", "-json"])
+            self.assertNotIn("-short", command)
+        other, *team = [command[5:-2] for command in commands]
+        self.assertEqual(other, ["example/first", "github.com/kjelly/hufu/internal/team/process",
+                                 *team_patterns(other)])
+        multipart = "TestHufuPRReviewsBoundedPartsForEveryModel"
+        self.assertEqual(len(team), 5)
+        self.assertEqual(team[-1], ["-run", f"^{multipart}$", "./internal/team"])
+        names = {"Example", "FuzzInput", "Test", "Test_Extra", "Test中文", multipart + "Extra"}
+        names.update("Test" + letter for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+        for path in (ROOT / "internal/team").glob("*_test.go"):
+            names.update(re.findall(r"(?m)^func (Test\w*)\(", path.read_text()))
+        self.assertIn(multipart, names)
+        for name in names:
+            matches = 0
+            for command in team:
+                self.assertEqual(command[-1], "./internal/team")
+                flags = dict(zip(command[:-1:2], command[1:-1:2], strict=True))
+                if re.search(flags.get("-run", ""), name) and not re.search(flags.get("-skip", "(?!)"), name):
+                    matches += 1
+            self.assertEqual(matches, 1, name)
+
+    def test_full_test_task_stops_on_failure_and_rejects_filter_overrides(self):
+        result = self.run_test_task(fail_at=3)
+        self.assertEqual(result.returncode, 12)
+        self.assertEqual(len(result.stdout.splitlines()), 3)
+        for arg in ("-run=TestOne", "-skip", "--test.run=TestFoo"):
+            result = self.run_test_task(arg)
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(result.stdout, "")
 
     def test_lint_task_runs_every_lint_scope(self):
         tasks = tomllib.loads((ROOT / ".mise.toml").read_text())["tasks"]
