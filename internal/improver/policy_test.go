@@ -306,3 +306,30 @@ func TestPolicyControlPointOverrideIsFixedDuringComparison(t *testing.T) {
 		digests = append(digests, projection.ComparisonDigest)
 	}
 }
+
+func TestPolicyFixesResultRepairFallback(t *testing.T) {
+	project := t.TempDir()
+	roots, err := RegisterRoots(map[string]string{"subject_root": project})
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := testPolicy(t, project, "hufu-local/submitter")
+	before, err := ProjectPolicy(policy, roots)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy.ResultRepairFallbackModel = "hufu-local/submitter"
+	policy.ConfigurationHash = ""
+	raw, err := json.Marshal(policy, json.FormatNilSliceAsNull(true), json.FormatNilMapAsNull(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy.ConfigurationHash = paired.BytesDigest(raw)
+	after, err := ProjectPolicy(policy, roots)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.ComparisonDigest == after.ComparisonDigest {
+		t.Fatal("comparison erased result repair fallback authorization")
+	}
+}

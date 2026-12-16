@@ -1070,6 +1070,7 @@ retryLoop:
 
 		var output string
 		var steps []fantasy.StepResult
+		var workLimit outputLimitObservation
 		var err error
 		// attemptProviderTurnID is this attempt's diagnostic provider turn
 		// identity (§20), captured only when dispatch went through an external
@@ -1118,7 +1119,7 @@ retryLoop:
 			defer func() { attemptContextErr = taskCtx.Err() }()
 			c.registerTerminalRound(todoID, roundCancel)
 			defer c.unregisterTerminalRound(todoID)
-			taskCtx = context.WithValue(taskCtx, todoIDKey{}, todoID)
+			taskCtx = context.WithValue(workLimit.bind(taskCtx), todoIDKey{}, todoID)
 			taskCtx = context.WithValue(taskCtx, executionAttemptKey{}, attempt)
 			taskCtx = context.WithValue(taskCtx, workerAttemptStartedAtKey{}, attemptStarted)
 			taskCtx = context.WithValue(taskCtx, modelKey{}, resolvedModel)
@@ -1521,6 +1522,7 @@ retryLoop:
 			receipt.ResultWorkDispatchID = attemptIdentity.DispatchID
 			receipt.ResultWorkOccurrenceRevision = attemptIdentity.OccurrenceRevision
 		}
+		receipt.WorkEmptyOutputLimit = !runtimeCollection && err == nil && workLimit.confirmed(steps)
 		receipt.WorkSubmissionFailure = submissionFailure.Reason
 		receipt.InterruptedResultNormalization = submissionFailure.Normalization
 		receipt.RepairProvenance = externalCorrection
@@ -1865,7 +1867,10 @@ retryLoop:
 							repairAttempts := make([]RepairAttemptProvenance, 0, 2)
 							var repairTools ResolvedWorkerTools
 							var repairCallEvidence *toolCallEvidence
+							repairTarget, repairModel, repairDef := attemptTarget, resolvedModel, agentDef
+							var repairLimit *outputLimitObservation
 							runRepair := func(prompt, rejected string, correction bool, history []RepairAttemptProvenance) ([]fantasy.StepResult, error) {
+								repairLimit = new(outputLimitObservation)
 								if observationErr != nil {
 									return nil, observationErr
 								}
@@ -1885,18 +1890,18 @@ retryLoop:
 								}
 								var repairInvocation providerBoundInvocationContext
 								if c.repairAgentOverride == nil {
-									if task.ResolvedExecutionTarget.IsZero() {
+									if repairTarget.IsZero() {
 										return nil, fmt.Errorf("protocol repair requires an admitted execution target")
 									}
-									backend, backendErr := c.ExecutionRegistry().ResolveBackend(task.ResolvedExecutionTarget.Backend)
+									backend, backendErr := c.ExecutionRegistry().ResolveBackend(repairTarget.Backend)
 									if backendErr != nil {
 										return nil, fmt.Errorf("resolve protocol repair backend: %w", backendErr)
 									}
 									if backend.Kind() != execution.BackendKindLLM {
-										return nil, fmt.Errorf("protocol result repair is unsupported for agent execution backend %q", task.ResolvedExecutionTarget.Backend)
+										return nil, fmt.Errorf("protocol result repair is unsupported for agent execution backend %q", repairTarget.Backend)
 									}
 									var bindErr error
-									workerCtx, repairInvocation, bindErr = c.resolveProviderBoundInvocationContext(workerCtx, resolvedModel, agentDef)
+									workerCtx, repairInvocation, bindErr = c.resolveProviderBoundInvocationContext(workerCtx, repairModel, repairDef)
 									if bindErr != nil {
 										c.report(c.newEvent("step").withAgent(agentName).withMessage(fmt.Sprintf("failed to resolve protocol repair provider context: %v", bindErr)).withTodoID(todoID))
 										return nil, fmt.Errorf("resolve protocol repair provider context: %w", bindErr)
@@ -1906,7 +1911,7 @@ retryLoop:
 									repairAg = c.repairAgentOverride
 								} else if c.providerManager != nil {
 									var rErr error
-									resolvedRepairTools, resolveErr := c.ToolResolver().ResolveTaskTools(workerCtx, agentDef, WorkerToolResolutionRequest{
+									resolvedRepairTools, resolveErr := c.ToolResolver().ResolveTaskTools(workerCtx, repairDef, WorkerToolResolutionRequest{
 										Task: task, TodoID: todoID, Mode: WorkerToolResolutionResultRepair,
 									})
 									if resolveErr != nil {
@@ -1914,7 +1919,7 @@ retryLoop:
 										return nil, fmt.Errorf("resolve protocol repair tools: %w", resolveErr)
 									}
 									repairTools = resolvedRepairTools
-									gatedBackend, executionTarget, gatedErr := c.gatedAgentBackendForTarget(task.ResolvedExecutionTarget)
+									gatedBackend, executionTarget, gatedErr := c.gatedAgentBackendForTarget(repairTarget)
 									if gatedErr != nil {
 										return nil, fmt.Errorf("resolve protocol repair execution backend: %w", gatedErr)
 									}
@@ -1923,11 +1928,11 @@ retryLoop:
 										return nil, fmt.Errorf("admit protocol repair provider access: %w", providerErr)
 									}
 									repairAg, rErr = c.createGatedAgent(workerCtx, provider, agent.AgentConfig{
-										Def:               c.repairGenerationDef(agentDef, task.ResolvedExecutionTarget, history),
+										Def:               c.repairGenerationDef(repairDef, repairTarget, history),
 										TeamConfig:        &c.session.Config,
 										WorkDir:           c.projectDir,
 										MaxSteps:          1,
-										InvocationModelID: resolvedModel,
+										InvocationModelID: repairModel,
 										AdmissionContext:  repairInvocation.AdmissionContext,
 									}, resolvedRepairTools.Tools)
 									if rErr != nil {
@@ -1950,7 +1955,7 @@ retryLoop:
 								repairCtx = context.WithValue(repairCtx, todoIDKey{}, todoID)
 								repairCtx = context.WithValue(repairCtx, executionAttemptKey{}, attempt)
 								repairCtx = context.WithValue(repairCtx, protocolRepairAttemptKey{}, len(history)+1)
-								repairCtx = context.WithValue(repairCtx, modelKey{}, resolvedModel)
+								repairCtx = context.WithValue(repairCtx, modelKey{}, repairModel)
 								repairCtx = context.WithValue(repairCtx, tools.AgentNameKey, agentName)
 								// The protocol_incomplete transition above revoked the
 								// worker's dispatch lease. Repair is the same attempt
@@ -1967,7 +1972,7 @@ retryLoop:
 									attemptIdentity, attemptIdentityOK = identity, true
 									activeOccurrence, activeOccurrenceOK = identity, true
 								}
-								repairCtx = withContextWindowRequestDescriptor(repairCtx, c.newContextWindowRequestDescriptorWithContext(repairCtx, resolvedModel, agentDef, repairTools.Tools, agentName, "protocol-repair"))
+								repairCtx = withContextWindowRequestDescriptor(repairCtx, c.newContextWindowRequestDescriptorWithContext(repairCtx, repairModel, repairDef, repairTools.Tools, agentName, "protocol-repair"))
 								repairCtx = context.WithValue(repairCtx, hooks.AgentNameKey, agentName)
 								repairCtx = context.WithValue(repairCtx, hooks.TeamNameKey, c.session.Config.Name)
 								repairCtx = context.WithValue(repairCtx, hooks.TaskDescKey, taskDesc)
@@ -1982,7 +1987,7 @@ retryLoop:
 										return nil, err
 									}
 								}
-								_, repairSteps, callErr := c.runAgentWithStatusAndHistory(repairCtx, repairAg, agentName, preparedPrompt, nil, timing, fantasy.StepCountIs(1))
+								_, repairSteps, callErr := c.runAgentWithStatusAndHistory(repairLimit.bind(repairCtx), repairAg, agentName, preparedPrompt, nil, timing, fantasy.StepCountIs(1))
 								typedRes = c.GetTaskResult(todoID)
 								return repairSteps, callErr
 							}
@@ -2019,6 +2024,8 @@ retryLoop:
 								SubmittedResult:                typedRes,
 								FailureReason:                  repairReason,
 								Error:                          repairDiagnostic,
+								Model:                          repairModel,
+								EmptyOutputLimit:               repairLimit.confirmed(repairSteps),
 								Generation:                     protocolRepairGenerationDiagnostic(repairSteps),
 								InterruptedResultNormalization: repairSubmissionFailure.Normalization,
 								SubmissionReceiptID:            repairSubmissionFailure.receiptID(todoID, attempt, 1),
@@ -2029,6 +2036,23 @@ retryLoop:
 							// Retain the original observations and never replay tools.
 							retryFinalization := hasSuccessfulObservation &&
 								c.protocolRepairCanRetryFinalization(task, todoID, repairReason) && parentCtx.Err() == nil
+							if retryFinalization {
+								decision, target := c.emptyLimitDecision(&receipt, repairAttempts[0], attemptTarget)
+								repairAttempts[0].RetryDecision = decision
+								if decision == switchEmptyLimit {
+									repairTarget, repairModel = target, target.String()
+									copyDef := *agentDef
+									copyDef.Generation.Model = repairModel
+									repairDef = &copyDef
+									if reserveErr := c.reserveEmptyLimitFallback(c.todoItemByID(todoID), agentName, repairModel, repairAttempts); reserveErr != nil {
+										closeTranscript()
+										return "", reserveErr
+									}
+								}
+								if decision != "" {
+									c.report(c.newEvent("step").withAgent(agentName).withMessage(decision).withTodoID(todoID))
+								}
+							}
 							for !repairSuccess && len(repairAttempts) < protocolRepairLimit(receipt.WorkSubmissionFailure, repairAttempts) &&
 								(repairReason == RepairFailureInvalidSchema || retryFinalization) {
 								typedRes = nil
@@ -2073,6 +2097,8 @@ retryLoop:
 									SubmittedResult:                typedRes,
 									FailureReason:                  repairReason,
 									Error:                          repairValidationError(schemaRepairSteps),
+									Model:                          repairModel,
+									EmptyOutputLimit:               repairLimit.confirmed(schemaRepairSteps),
 									Generation:                     protocolRepairGenerationDiagnostic(schemaRepairSteps),
 									InterruptedResultNormalization: repairSubmissionFailure.Normalization,
 									SubmissionReceiptID:            repairSubmissionFailure.receiptID(todoID, attempt, len(repairAttempts)+1),
@@ -3556,6 +3582,16 @@ func (c *Coordinator) materializeCheckpointedProtocolRepair(item *TodoItem, agen
 			provenance.Prompt = prior.Prompt
 		}
 	}
+	if n := len(provenance.History); n > 0 && provenance.History[n-1].FallbackReserved && provenance.History[n-1].Attempt == provenance.RepairAttempts && len(provenance.OperatorGrants) == 0 {
+		last := &provenance.History[n-1]
+		last.FallbackReserved = false
+		last.Success = true
+		last.FailureReason = ""
+		last.SubmittedResult = result
+		receipt.RepairProvenance = provenance
+		c.applyResultContractReceipt(item.ID, result, &receipt)
+		return c.setAttemptReceipt(item.ID, &receipt)
+	}
 	if provenance.RepairAttempts == 0 {
 		provenance.RepairAttempts = 1
 	} else if prior == nil || !prior.Success {
@@ -3783,7 +3819,20 @@ func (c *Coordinator) resumeProtocolIncompleteResult(parentCtx context.Context, 
 	}
 	repairTarget := task.ResolvedExecutionTarget
 	repairDef := agentDef
-	if model := grantedResultRepairModel(item); model != "" {
+	model := grantedResultRepairModel(item)
+	automatic := false
+	if receipt := item.ExecutionReceipt; receipt != nil && receipt.WorkEmptyOutputLimit && len(collectionRepairGrants(receipt)) == 0 {
+		history := protocolRepairHistory(receipt)
+		if len(history) == 1 && history[0].RetryDecision == switchEmptyLimit && history[0].EmptyOutputLimit && history[0].FailureReason == RepairFailureNoToolCall {
+			target, ok := c.automaticRepairTarget(repairTarget)
+			if !ok {
+				return "", errors.New("automatic result repair target is no longer admitted")
+			}
+			model = target.String()
+			automatic = true
+		}
+	}
+	if model != "" {
 		repairTarget, err = c.resultRepairTarget(model)
 		if err != nil {
 			return "", err
@@ -3870,7 +3919,7 @@ func (c *Coordinator) resumeProtocolIncompleteResult(parentCtx context.Context, 
 			} else if backend.Kind() != execution.BackendKindLLM {
 				bindErr = fmt.Errorf("protocol result repair is unsupported for agent execution backend %q", repairTarget.Backend)
 			} else {
-				workerCtx, repairInvocation, bindErr = c.resolveProviderBoundInvocationContext(workerCtx, resolvedModel, agentDef)
+				workerCtx, repairInvocation, bindErr = c.resolveProviderBoundInvocationContext(workerCtx, resolvedModel, repairDef)
 			}
 		}
 	}
@@ -3959,7 +4008,7 @@ func (c *Coordinator) resumeProtocolIncompleteResult(parentCtx context.Context, 
 		metadata.Phase = item.Phase
 		repairCtx = withInvocationMetadata(repairCtx, metadata)
 	}
-	repairCtx = withContextWindowRequestDescriptor(repairCtx, c.newContextWindowRequestDescriptorWithContext(repairCtx, resolvedModel, agentDef, repairTools.Tools, agentName, "protocol-repair"))
+	repairCtx = withContextWindowRequestDescriptor(repairCtx, c.newContextWindowRequestDescriptorWithContext(repairCtx, resolvedModel, repairDef, repairTools.Tools, agentName, "protocol-repair"))
 	timing := &taskTiming{}
 	timing.reset()
 	c.report(c.newEvent("step").withAgent(agentName).withMessage("resuming protocol task through result-only repair").withTodoID(item.ID))
@@ -3976,7 +4025,7 @@ func (c *Coordinator) resumeProtocolIncompleteResult(parentCtx context.Context, 
 			if err != nil || repairAgent == nil {
 				return "", fmt.Errorf("prepare next candidate repair: %w", err)
 			}
-			repairCtx = withContextWindowRequestDescriptor(repairCtx, c.newContextWindowRequestDescriptorWithContext(repairCtx, resolvedModel, agentDef, repairTools.Tools, agentName, "protocol-repair"))
+			repairCtx = withContextWindowRequestDescriptor(repairCtx, c.newContextWindowRequestDescriptorWithContext(repairCtx, resolvedModel, repairDef, repairTools.Tools, agentName, "protocol-repair"))
 		}
 		workerAttempt := attempt
 		if item.ExecutionReceipt != nil && item.ExecutionReceipt.Attempt > 0 {
@@ -4019,7 +4068,13 @@ func (c *Coordinator) resumeProtocolIncompleteResult(parentCtx context.Context, 
 				return "", err
 			}
 		}
-		_, steps, callErr := c.runAgentWithStatusAndHistory(attemptCtx, repairAgent, agentName, preparedPrompt, nil, timing, fantasy.StepCountIs(1))
+		if automatic {
+			if err := c.reserveEmptyLimitFallback(item, agentName, resolvedModel, repairHistory); err != nil {
+				return "", err
+			}
+		}
+		var repairLimit outputLimitObservation
+		_, steps, callErr := c.runAgentWithStatusAndHistory(repairLimit.bind(attemptCtx), repairAgent, agentName, preparedPrompt, nil, timing, fantasy.StepCountIs(1))
 		promptForReceipt := omitRejectedSubmission(repairPrompt, rejectedSubmission)
 		if latest := protocolRepairRejectedSubmission(repairCallEvidence, steps); latest != "" {
 			rejectedSubmission = latest
@@ -4043,14 +4098,22 @@ func (c *Coordinator) resumeProtocolIncompleteResult(parentCtx context.Context, 
 			SubmittedResult:                typedRes,
 			FailureReason:                  repairReason,
 			Error:                          repairDiagnostic,
+			EmptyOutputLimit:               repairLimit.confirmed(steps),
 			Generation:                     protocolRepairGenerationDiagnostic(steps),
 			InterruptedResultNormalization: repairSubmissionFailure.Normalization,
 			SubmissionReceiptID:            repairSubmissionFailure.receiptID(item.ID, workerAttempt, attempt),
 		})
+		retryFinalization := hasSuccessfulObservation && c.protocolRepairCanRetryFinalization(task, item.ID, repairReason) && parentCtx.Err() == nil
+		if attempt == 1 && retryFinalization {
+			repairHistory[0].RetryDecision, _ = c.emptyLimitDecision(item.ExecutionReceipt, repairHistory[0], repairTarget)
+		}
 		if err := c.checkpointProtocolRepairAttempt(item, agentName, repairPrompt, repairHistory, typedRes, repairSuccess, repairReason, runErr); err != nil {
 			return "", err
 		}
-		retryFinalization := hasSuccessfulObservation && c.protocolRepairCanRetryFinalization(task, item.ID, repairReason) && parentCtx.Err() == nil
+		// Rebuild provider admission and tools from the durable first turn.
+		if attempt == 1 && repairHistory[0].RetryDecision == switchEmptyLimit {
+			return c.resumeProtocolIncompleteResult(parentCtx, task, c.todoItemByID(item.ID))
+		}
 		if repairSuccess || (repairReason != RepairFailureInvalidSchema && !retryFinalization) {
 			break
 		}

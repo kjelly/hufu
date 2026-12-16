@@ -341,3 +341,21 @@ func TestShouldDisableColor(t *testing.T) {
 		})
 	}
 }
+
+func TestRepairCompletionStatus(t *testing.T) {
+	event := team.StatusEvent{Type: "done", Agent: "worker", Model: "original", ExecutionTarget: "ollama/original", RepairModel: "ollama/fallback"}
+	w := &testStatusWriter{}
+	dispatchStatusEvent(w, &reporterState{}, event)
+	if !strings.Contains(w.b.String(), event.RepairModel) || !strings.Contains(w.b.String(), event.Model) {
+		t.Fatalf("completion: %q", w.b.String())
+	}
+	encoded, err := json.Marshal(projectStatusEvent(event))
+	if err != nil || !strings.Contains(string(encoded), `"repair_model":"ollama/fallback"`) || !strings.Contains(string(encoded), `"model":"original"`) {
+		t.Fatalf("status: %s, %v", encoded, err)
+	}
+	event.RepairModel = ""
+	encoded, err = json.Marshal(projectStatusEvent(event))
+	if err != nil || strings.Contains(string(encoded), "repair_model") || completionLabel(event) != "done" {
+		t.Fatal("ordinary completion changed")
+	}
+}

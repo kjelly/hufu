@@ -28,6 +28,9 @@ func TestHufuPRReviewerUsesBoundSubmissionContractWithIndependentEffort(t *testi
 	const deepseek = "deepseek-v4.1-flash:cloud"
 	const glm = "glm-5.3-flash:cloud"
 	const namespaced = "vendor/reviewer:tag"
+	t.Run("repeated empty output uses only the final repair slot", func(t *testing.T) {
+		testHufuPRReviewerSubmissions(t, []string{"limited", glm}, map[string]string{"limited": "low", glm: "low", "primary": "low"}, true, "exhausted", func(session *TeamSession, _ string) { session.Config.ResultRepairFallbackModel = "ollama/primary" })
+	})
 	t.Run("cloud pair", func(t *testing.T) {
 		testHufuPRReviewerSubmissions(t, []string{deepseek, glm}, map[string]string{deepseek: "none", glm: "low"}, true, "")
 	})
@@ -109,6 +112,13 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 		requests[request.Model]++
 		turn := requests[request.Model]
 		requestsMu.Unlock()
+		if repairMode == "exhausted" && request.Model == "primary" {
+			if turn != 1 || len(request.Tools) != 1 || request.Tools[0].Function.Name != submitResultToolName || !strings.Contains(string(request.Messages), "package example") {
+				t.Errorf("fallback lost evidence or submission-only scope")
+			}
+			writePRCoordinatorTool(t, w, request.Model, submitResultToolName, reviewerSubmission(t, TaskResultStatusSuccess, []string{}), 5)
+			return
+		}
 		if turn >= 3 && (len(request.Tools) != 1 || request.Tools[0].Function.Name != submitResultToolName) {
 			t.Errorf("turn %d after complete coverage advertised tools %v", turn, request.Tools)
 		}
@@ -121,6 +131,13 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 			if err := json.Unmarshal(request.ToolChoice, &choice); err != nil || choice.Function.Name != submitResultToolName {
 				t.Errorf("post-coverage tool choice = %s", request.ToolChoice)
 			}
+		}
+		if repairMode == "exhausted" && request.Model == models[0] && turn >= 3 {
+			if turn > 4 {
+				t.Errorf("repeated empty length retried on original model")
+			}
+			writeNativeRepairStream(t, w, map[string]any{"role": "assistant", "reasoning": "reasoning only"}, "length", request.Model)
+			return
 		}
 		switch turn {
 		case 1, 2:
@@ -301,7 +318,7 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 			continue
 		}
 		record, err := decodeProviderInvocationSettlement(event)
-		if err != nil || event.Attempt == 0 || (record.FinishReason != fantasy.FinishReasonToolCalls && record.FinishReason != fantasy.FinishReasonStop) {
+		if err != nil || event.Attempt == 0 || (record.FinishReason != fantasy.FinishReasonToolCalls && record.FinishReason != fantasy.FinishReasonStop && !(repairMode == "exhausted" && record.FinishReason == fantasy.FinishReasonLength)) {
 			t.Fatalf("settlement for task %s = %+v, %v (attempt %d)", event.TaskID, record, err, event.Attempt)
 		}
 		settlements[event.TaskID]++
@@ -314,6 +331,13 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 		items++
 		wantCalls, wantStatus := 4, TaskResultStatusSuccess
 		needsRepair := item.WorksetBinding.Bindings["review_model"] == selectors[1]
+		if repairMode == "exhausted" && !needsRepair {
+			wantCalls = 5
+			history := protocolRepairHistory(item.ExecutionReceipt)
+			if len(history) != 2 || !item.ExecutionReceipt.WorkEmptyOutputLimit || history[0].RetryDecision != switchEmptyLimit || history[1].Model != "ollama/primary" || !history[1].Success || item.ExecutionReceipt.ExecutionTarget.String() != selectors[0] {
+				t.Fatalf("unexpected repair history: work limit=%v, turns=%d, target=%v", item.ExecutionReceipt.WorkEmptyOutputLimit, len(history), item.ExecutionReceipt.ExecutionTarget)
+			}
+		}
 		if needsRepair || repairLength {
 			wantCalls, wantStatus = 4, TaskResultStatusCompletedWithGaps
 		}

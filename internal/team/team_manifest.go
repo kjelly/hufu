@@ -139,9 +139,12 @@ type teamManifestSpecFields struct {
 	// MaxRetries is a pointer so an omitted key (built-in default) can be
 	// distinguished from an explicit "max-retries: 0" override; the zero
 	// value of a plain int is indistinguishable from an explicit 0.
-	MaxRetries           *int                              `yaml:"max-retries,omitempty"`
-	AutoReport           bool                              `yaml:"auto-report,omitempty"`
-	ExecutionReport      agent.ExecutionReportConfig       `yaml:"execution-report,omitempty"`
+	MaxRetries      *int                        `yaml:"max-retries,omitempty"`
+	AutoReport      bool                        `yaml:"auto-report,omitempty"`
+	ExecutionReport agent.ExecutionReportConfig `yaml:"execution-report,omitempty"`
+
+	ResultRepairFallbackModel string `yaml:"result-repair-fallback-model,omitempty"`
+
 	AllowFreeTextResults bool                              `yaml:"allow-free-text-results,omitempty"`
 	Model                string                            `yaml:"model,omitempty"`
 	WorkerModel          string                            `yaml:"worker-model,omitempty"`

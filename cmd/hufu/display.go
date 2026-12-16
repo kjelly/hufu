@@ -346,14 +346,14 @@ func dispatchStatusEvent(w statusWriter, st *reporterState, event team.StatusEve
 			w.write(fmt.Sprintf("%s %s %s %s\n",
 				doneStyle.Render("✓"),
 				formatAgentLabel(event),
-				doneStyle.Render("done"),
+				doneStyle.Render(completionLabel(event)),
 				dimStyle.Render(timingStr),
 			))
 		} else {
 			w.write(fmt.Sprintf("%s %s %s\n",
 				doneStyle.Render("✓"),
 				formatAgentLabel(event),
-				doneStyle.Render("done"),
+				doneStyle.Render(completionLabel(event)),
 			))
 		}
 		flushThink(w, st)
@@ -750,6 +750,13 @@ func (d *taskDisplay) refreshIfDirty() {
 		d.clear()
 		d.render()
 	}
+}
+
+func completionLabel(event team.StatusEvent) string {
+	if event.RepairModel != "" && event.RepairModel != event.Model && event.RepairModel != event.ExecutionTarget {
+		return "done (result submitted by " + event.RepairModel + ")"
+	}
+	return "done"
 }
 
 func formatAgentLabel(event team.StatusEvent) string {
@@ -1419,6 +1426,7 @@ func loadTUIOperatorDetails(ctx context.Context, workspace string, snapshot oper
 }
 
 type jsonStatusEvent struct {
+	RepairModel     string                            `json:"repair_model,omitempty"`
 	Type            string                            `json:"type"`
 	Team            string                            `json:"team,omitempty"`
 	InvocationID    string                            `json:"invocation_id,omitempty"`
@@ -1465,14 +1473,18 @@ func makeJSONLReporter(notifier *notify.Notifier) team.StatusReporter {
 		if notifier != nil {
 			notifier.NotifyWithData(event.Type, event.Agent, event.Message, event.Output, event.Data)
 		}
-		encoded := jsonStatusEvent{Type: event.Type, Team: event.TeamName, InvocationID: opts.invocationID, Agent: event.Agent, TodoID: event.TodoID, Model: event.Model, ExecutionTarget: event.ExecutionTarget, Backend: event.Backend, BackendKind: event.BackendKind, Message: event.Message, Tool: event.ToolName, Time: time.Now().UTC().Format(time.RFC3339Nano), ContextWindow: event.ContextWindowTelemetry, ModelProfile: event.ModelProfile}
-		encoded.Result = resultStatusIdentity(event)
-		encoded.Validation = validationStatusIdentity(event)
-		if encoded.Result != nil {
-			encoded.RunID = encoded.Result.RunID
-		}
-		writeJSONLStatusEvent(os.Stderr, encoded)
+		writeJSONLStatusEvent(os.Stderr, projectStatusEvent(event))
 	}
+}
+
+func projectStatusEvent(event team.StatusEvent) jsonStatusEvent {
+	encoded := jsonStatusEvent{Type: event.Type, Team: event.TeamName, InvocationID: opts.invocationID, Agent: event.Agent, TodoID: event.TodoID, Model: event.Model, RepairModel: event.RepairModel, ExecutionTarget: event.ExecutionTarget, Backend: event.Backend, BackendKind: event.BackendKind, Message: event.Message, Tool: event.ToolName, Time: time.Now().UTC().Format(time.RFC3339Nano), ContextWindow: event.ContextWindowTelemetry, ModelProfile: event.ModelProfile}
+	encoded.Result = resultStatusIdentity(event)
+	encoded.Validation = validationStatusIdentity(event)
+	if encoded.Result != nil {
+		encoded.RunID = encoded.Result.RunID
+	}
+	return encoded
 }
 
 // emitJSONLCommandError keeps Cobra's terminal error from corrupting a JSONL
@@ -1850,7 +1862,7 @@ func makeTUIReporter(p *tea.Program) (team.StatusReporter, func()) {
 				}
 				_ = model
 			}
-			p.Send(tuipkg.TaskLogMsg{TodoID: event.TodoID, Line: doneStyle.Render("✓ done"), Model: event.Model})
+			p.Send(tuipkg.TaskLogMsg{TodoID: event.TodoID, Line: doneStyle.Render("✓ " + completionLabel(event)), Model: event.Model})
 			p.Send(tuipkg.StatusBarMsg{Text: agentStyle.Render(event.Agent) + "  " + doneStyle.Render("✓ done")})
 			if event.TodoID == team.CoordTodoID {
 				p.Send(tuipkg.CoordStatusMsg{Status: team.TaskDone})
