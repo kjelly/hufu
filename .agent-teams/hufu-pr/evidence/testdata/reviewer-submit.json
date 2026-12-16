@@ -18,7 +18,7 @@
         },
         "structured_payload": {
           "additionalProperties": false,
-          "description": "Structured payload that must satisfy result contract schemas/pr-report-v2.json (sha256 c35e92fe19cc).",
+          "description": "Structured payload that must satisfy result contract schemas/pr-report-v2.json (sha256 207fc35d6876).",
           "properties": {
             "context_status": {
               "enum": [
@@ -232,6 +232,10 @@
                   }
                 ],
                 "properties": {
+                  "hypothesis": {
+                    "description": "An unverified premise to test at this source location. Keep it out of findings.",
+                    "type": "string"
+                  },
                   "line": {
                     "type": "number"
                   },

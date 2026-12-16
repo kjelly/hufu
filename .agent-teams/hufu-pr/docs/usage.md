@@ -345,6 +345,10 @@ or acceptance by the full workflow. Treat a failed stream as missing data.
 
 #### Observations on 2026-12-16
 
+These observations used the tool snapshot at `8ef5612b` (before #188 added
+`requests[].hypothesis`). The command above uses the current snapshot;
+the updated tool was checked offline, not rerun on the cloud models.
+
 All 36 streams completed. The last column lists completion tokens in round
 order. All 31 tool finishes contained one schema-valid submission. The five
 `stop` finishes did not yield a qualifying submission.
