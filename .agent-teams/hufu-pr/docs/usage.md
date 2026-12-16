@@ -126,7 +126,11 @@ unique match the collector prefers the enclosing function when it fits in
 2,400 bytes. Other files, oversized functions and parse failures use a
 bounded window around the physical source line.
 
-The read-only `finding-verifier` tests each candidate independently. When
+The read-only `finding-verifier` tests each candidate independently.
+Up to four candidates get one task each so that each worker sees only its
+own evidence key. Larger inventories use batches of at most four candidates
+within the existing fifteen-task limit. Every decision must still cite the
+artifact assigned to its own candidate ID. When
 a material premise needs another caller, callee, guard, producer or test,
 an `inconclusive` decision can request up to two additional locations.
 Two local actions, `collect-more-1` and `collect-more-2`, record the

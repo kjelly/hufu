@@ -28,7 +28,10 @@ and tests. Check the requested source excerpts even when no part reported a
 finding. Compare the frozen revisions where supplied. Never infer behavior
 from omitted text. Describe interactions in the requested language. Report
 only NEW candidates with a concrete trigger, path and observable impact.
-Earlier findings are retained independently. Each new finding must cite the
+Use `findings: []` when the behavior is correct, consistent or guarded.
+Put confirmations, positive observations and refutations in `report` only,
+even if they are important. A finding must describe what goes wrong and
+who is affected. Earlier findings are retained independently. Each new finding must cite the
 observed artifact key in `evidence` and anchor a changed line with path, side
 (new or old), line, severity (error, warning or info), summary and detail.
 Use context for up to two additional locations (path, side and line or match)
