@@ -11,13 +11,13 @@ import (
 
 func TestFindingFunctionContext(t *testing.T) {
 	source := "package team\n//line other.go:200\nfunc (c *Coordinator) recordDirectRepairSuccess() {\n" + strings.Repeat("// check\n", 40) + "}\nfunc unrelated() {}\n"
-	text, first, last := targetedSource("repair.go", source, 39)
+	text, first, last := (contextFile{text: source, functions: sourceFunctions("repair.go", source, nil)}).targetedSource(39)
 	if first != 3 || last != 44 || !strings.HasPrefix(text, "func (c *Coordinator)") || !strings.HasSuffix(text, "}") {
 		t.Fatalf("function lines %d-%d: %q", first, last, text)
 	}
 	for _, path := range []string{"repair.go", "other.txt"} {
-		large := strings.ReplaceAll(source, "// check", strings.Repeat(" ", 70))
-		text, first, last = targetedSource(path, large, 39)
+		large := strings.ReplaceAll(source, "// check", strings.Repeat(" ", maxExcerptBytes/40+1))
+		text, first, last = (contextFile{text: large, functions: sourceFunctions(path, large, nil)}).targetedSource(39)
 		if first <= 3 || first > 39 || last < 39 || len(text) > maxExcerptBytes {
 			t.Fatalf("invalid fallback %s: %d-%d", path, first, last)
 		}

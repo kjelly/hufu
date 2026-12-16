@@ -36,7 +36,14 @@ report the gap without opening files from the local checkout.
 - `triage_ci`: Report failing or cancelled jobs with their links, failed
   steps, and relevant log evidence. Distinguish confirmed failures from
   suspected causes. Missing or bounded logs constrain conclusions.
-- `review`: Identify candidates with a concrete trigger, observable impact,
+- `review`: Separate hypotheses from findings. When a failure depends on
+  an unobserved premise, put the question in the optional
+  `requests[].hypothesis` field (at most 180 characters) alongside the
+  location. Keep the question out of the public report. Use findings: []
+  for that hypothesis until a reachable trigger and impact are supported.
+  An unchecked assertion alone does not establish that its input can lack
+  a value. Correct behavior with hidden literals belongs in limitations.
+  Identify candidates with a concrete trigger, observable impact,
   and source evidence. Anchor each candidate to the PR change that introduces
   or worsens it. Use `new` for an added or context line and `old` for a
   deleted line, using the original path on the old side for renames. Supply

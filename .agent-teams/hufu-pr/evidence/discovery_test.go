@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestDiscoveryWithNoCandidate(t *testing.T) {
@@ -159,7 +160,7 @@ func TestIntegrationDiffSamplingKeepsWholeLines(t *testing.T) {
 	}
 	diff, missing := diffExcerpts(changes)
 	encoded, err := json.Marshal(diff)
-	if err != nil || len(encoded) > 10<<10 || missing != 40 || len(diff) != 16 || diff[0].Path != "0" || diff[len(diff)-1].Path != "39" {
+	if err != nil || len(encoded) > maxIntegrationDiffBytes || missing != 40 || len(diff) != 32 || diff[0].Path != "0" || diff[len(diff)-1].Path != "39" {
 		t.Fatalf("diff=%d missing=%d bytes=%d", len(diff), missing, len(encoded))
 	}
 	for _, item := range diff {
@@ -199,5 +200,49 @@ func TestIntegrationFollowupKeepsQuestionsAndPriorCandidates(t *testing.T) {
 	plan := result.Outputs["discovery_plan"].(discoveryPlan)
 	if err != nil || json.Unmarshal(raw, &input) != nil || plan.Clipped != 1 || input.Clipped != 1 || len(input.Questions) != 1 || input.Questions[0] != "What does invoke do?" || len(input.PriorFindings) != 1 || input.PriorFindings[0].Summary != "Prior claim" || plan.Budget.Requests != 2 || plan.Budget.Files != 2 {
 		t.Fatalf("followup handoff: %+v %v", plan, err)
+	}
+}
+
+func TestIntegrationPreservesUnevenPatches(t *testing.T) {
+	changes := []changedFile{{Path: "main.go", Patch: strings.Repeat("+code\n", 6000)}}
+	for i := range 20 {
+		changes = append(changes, changedFile{Path: fmt.Sprint(i), Patch: "+short\n"})
+	}
+	diff, missing := diffExcerpts(changes)
+	if missing != 0 || len(diff) != len(changes) || diff[0].Patch != changes[0].Patch {
+		t.Fatal("clipped patches that fit in aggregate")
+	}
+}
+
+func TestHypothesesShareLookupWithoutBecomingFindings(t *testing.T) {
+	a := codeLocation{Path: "stream.go", Side: "new", Line: "12", Hypothesis: "Can the key be absent?"}
+	b := a
+	b.Hypothesis = "Who initializes it?"
+	parts := []discoveryPart{{Requests: []codeLocation{a}}, {Requests: []codeLocation{b}}}
+	loc := discoveryLocations(parts)
+	briefs, clipped := integrationBriefs(parts, 2048)
+	if len(loc) != 1 || loc[0].Hypothesis != "" || clipped != 0 || !strings.Contains(briefs[0].Summary, a.Hypothesis) || !strings.Contains(briefs[1].Summary, b.Hypothesis) {
+		t.Fatal("lost questions or charged a duplicate lookup")
+	}
+}
+
+func TestDiscoveryFragmentsPreserveEvidence(t *testing.T) {
+	data := []byte(strings.Repeat("審查", 16000))
+	var joined []byte
+	seen := map[string]bool{}
+	for i, b := range discoveryFragments(data) {
+		header, content, ok := strings.Cut(string(b), "\n")
+		if !ok || header != fmt.Sprintf("Discovery fragment %d", i+1) || len(b) > maxReviewPartBytes || !utf8.Valid(b) || seen[string(b)] {
+			t.Fatalf("invalid fragment %d", i)
+		}
+		seen[string(b)] = true
+		joined = append(joined, content...)
+	}
+	if string(joined) != string(data) {
+		t.Fatal("lost integration source")
+	}
+	plan := discoveryPlan{Evidence: "first", Continuations: []string{"second"}}
+	if !includesEvidence(plan, "second") || includesEvidence(plan, "unassigned") {
+		t.Fatal("wrong discovery evidence membership")
 	}
 }

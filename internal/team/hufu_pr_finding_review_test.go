@@ -223,6 +223,18 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 				payload["requests"] = []map[string]any{{"path": "source.go", "side": "new", "match": "subprocess()"}}
 			}
 		case "integrate-pr":
+			if dual {
+				if !strings.Contains(artifactText.String(), `"claims":`) {
+					return nil, fmt.Errorf("missing candidates for semantic comparison")
+				}
+				payload = hufuPRDiscoveryFixture(item, 0, false, false)
+				if wantCount == 7 {
+					id := taskIDs("analyze-pr")[0] + "/0"
+					payload["findings"] = []map[string]any{{"path": "source.go", "line": 1, "side": "new", "severity": "warning", "summary": "An empty quote can match", "detail": "Empty quote may match", "evidence": []string{item.WorksetBinding.Inputs[0].ID}}}
+					payload["candidate_duplicates"] = []map[string]string{{"candidate": "new/0", "same_as": id}}
+				}
+				break
+			}
 			if !strings.Contains(artifactText.String(), "subprocess()") || !strings.Contains(artifactText.String(), " report") {
 				return nil, fmt.Errorf("missing discovery source or report")
 			}
@@ -338,6 +350,9 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 		t.Fatalf("prepare discovery: %v %s", err, output)
 	}
 	steps := []string{"prepare-followup"}
+	if dual && wantCount > 0 {
+		steps = []string{"integrate-pr", "prepare-followup"}
+	}
 	if wantCount == 6 {
 		steps = []string{"integrate-pr", "prepare-followup", "integrate-followup"}
 	}
@@ -620,7 +635,7 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 	case ordinaryBatchCandidates, fullBatchCandidates:
 		wantReads = 1
 	case 6:
-		wantReads = 6
+		wantReads = 4 // reuse both pinned source.go lines from the first discovery lookup
 	case 9:
 		wantReads = 4
 	case 7:

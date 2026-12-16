@@ -15,12 +15,14 @@
         "if": {"properties": {"disposition": {"const": "actionable"}}},
         "then": {"required": ["title", "trigger", "impact"]},
         "allOf": [
+          {"if": {"required": ["refutes_anchor"]}, "then": {"properties": {"disposition": {"const": "refuted"}}}},
           {"if": {"properties": {"disposition": {"const": "low_priority"}}}, "then": {"required": ["trigger", "impact"]}},
           {"if": {"required": ["requests"]}, "then": {"properties": {"disposition": {"const": "inconclusive"}}}}
         ],
         "properties": {
           "id": {"type": "string", "minLength": 3, "maxLength": 128},
           "disposition": {"type": "string", "enum": ["actionable", "low_priority", "inconclusive", "refuted"]},
+          "refutes_anchor": {"type": "boolean", "description": "Only for refuted. The verified anchor itself disproves a necessary premise independently of all omitted context."},
           "reason": {"type": "string", "minLength": 1, "description": "State the key evidence or gap that supports the disposition."},
           "title": {"type": "string", "minLength": 1, "description": "Actionable only. The verified claim."},
           "trigger": {"type": "string", "minLength": 1, "description": "The concrete failing condition."},

@@ -5,9 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"io/fs"
 	"net/url"
 	"strings"
@@ -24,7 +21,7 @@ const (
 	maxVerificationBatches    = 15
 	maxVerificationCandidates = maxVerificationBatches * findingsPerBatch
 	maxContextFiles           = 24
-	maxExcerptBytes           = 2400
+	maxExcerptBytes           = 8192
 	excerptRadius             = 16
 )
 
@@ -41,12 +38,15 @@ type findingPlan struct {
 }
 
 type plannedFinding struct {
-	ArtifactID string `json:"artifact_id"`
-	Complete   bool   `json:"complete"`
+	ArtifactID     string `json:"artifact_id"`
+	Complete       bool   `json:"complete"`
+	AnchorVerified bool   `json:"anchor_verified,omitempty"`
 }
 
 type findingContext struct {
-	Round int `json:"round,omitempty"`
+	Inherited []sourceExcerpt `json:"inherited,omitempty"`
+	Round     int             `json:"round,omitempty"`
+	Related   []sourceExcerpt `json:"related,omitempty"`
 
 	Candidate         reviewCandidate `json:"candidate"`
 	PRURL             string          `json:"pr_url"`
@@ -58,12 +58,13 @@ type findingContext struct {
 }
 
 type sourceExcerpt struct {
-	Location codeLocation `json:"location"`
-	SHA      string       `json:"sha,omitempty"`
-	First    int          `json:"first_line,omitempty"`
-	Last     int          `json:"last_line,omitempty"`
-	Text     string       `json:"text,omitempty"`
-	Gap      string       `json:"gap,omitempty"`
+	Declaration string       `json:"go_declaration,omitempty"`
+	Location    codeLocation `json:"location"`
+	SHA         string       `json:"sha,omitempty"`
+	First       int          `json:"first_line,omitempty"`
+	Last        int          `json:"last_line,omitempty"`
+	Text        string       `json:"text,omitempty"`
+	Gap         string       `json:"gap,omitempty"`
 }
 
 type contextFileKey struct {
@@ -72,11 +73,15 @@ type contextFileKey struct {
 }
 
 type contextFile struct {
-	text string
-	gap  string
+	functions []functionRange
+	text      string
+	masked    map[int]bool
+	gap       string
 }
 
 type contextReader struct {
+	symbols    map[string]goIndex
+	inherited  []sourceExcerpt
 	previous   map[string]findingContext
 	requests   map[string][]codeLocation
 	priorFiles int
@@ -120,7 +125,7 @@ func selectVerificationCandidates(candidates []reviewCandidate) ([]reviewCandida
 	}
 	var buckets [4][]reviewCandidate
 	for _, candidate := range candidates {
-		rank := candidateSeverityRank(candidate.Item.Severity)
+		rank := candidateSeverityRank(strongestSeverity(candidate))
 		buckets[rank] = append(buckets[rank], candidate)
 	}
 	selected := make([]reviewCandidate, 0, maxVerificationCandidates)
@@ -138,13 +143,13 @@ func selectVerificationCandidates(candidates []reviewCandidate) ([]reviewCandida
 }
 
 func prepareFindingContext(ctx context.Context, workspace string, scope prScope, changes []changedFile, candidates []reviewCandidate,
-	verifier string, run githubCommand, budget lookupBudget) (result, error) {
+	verifier string, run githubCommand, budget lookupBudget, inherited []sourceExcerpt) (result, error) {
 	output := result{Outputs: map[string]any{"finding_count": len(candidates)}}
 	if len(candidates) == 0 {
 		return output, nil
 	}
 	selected, omitted := selectVerificationCandidates(candidates)
-	reader := contextReader{scope: scope, workspace: workspace, run: run, files: make(map[contextFileKey]contextFile), changes: changes}
+	reader := contextReader{inherited: inherited, scope: scope, workspace: workspace, run: run, files: make(map[contextFileKey]contextFile), changes: changes}
 	if budget.Requests > 0 {
 		reader.priorFiles = budget.Files
 		reader.sourceRequests = budget.Requests
@@ -182,7 +187,7 @@ func (reader *contextReader) workset(ctx context.Context, selected []reviewCandi
 			end = len(selected)
 		}
 		for i := start; i < end; i++ {
-			evidence, complete, err := reader.writeCandidate(ctx, selected[i], i+1)
+			evidence, planned, err := reader.writeCandidate(ctx, selected[i], i+1)
 			if err != nil {
 				return result{}, err
 			}
@@ -191,7 +196,7 @@ func (reader *contextReader) workset(ctx context.Context, selected []reviewCandi
 				ArtifactID: evidence.ID, SHA256: evidence.SHA256, ByteSize: int64(evidence.Bytes),
 				Ranges: []tools.ArtifactByteRange{{Start: 0, End: int64(evidence.Bytes)}},
 			})
-			batch[selected[i].ID] = plannedFinding{ArtifactID: evidence.ID, Complete: complete}
+			batch[selected[i].ID] = planned
 		}
 		output.Artifacts = append(output.Artifacts, inputs...)
 		plan.Batches[key] = batch
@@ -215,13 +220,16 @@ func (reader *contextReader) workset(ctx context.Context, selected []reviewCandi
 	return output, nil
 }
 
-func (reader *contextReader) writeCandidate(ctx context.Context, candidate reviewCandidate, number int) (artifact, bool, error) {
+func (reader *contextReader) writeCandidate(ctx context.Context, candidate reviewCandidate, number int) (artifact, plannedFinding, error) {
 	anchor := codeLocation{Path: candidate.Item.Path, Side: candidate.Item.Side, Line: candidate.Item.Line}
 	if anchor.Side == "" {
 		anchor.Side = "new"
 	}
 	source := findingContext{Candidate: candidate, PRURL: reader.scope.URL, HeadSHA: reader.scope.HeadSHA, BaseSHA: reader.scope.BaseSHA}
 	locations := append([]codeLocation{anchor}, candidate.Item.Context...)
+	for _, alias := range candidate.Aliases {
+		locations = append(locations, alias.Item.Context...)
+	}
 	if previous, ok := reader.previous[candidate.ID]; ok {
 		source = previous
 		source.Round++
@@ -240,7 +248,7 @@ func (reader *contextReader) writeCandidate(ctx context.Context, candidate revie
 		seen[location] = true
 		excerpt := reader.excerpt(ctx, location)
 		if err := ctx.Err(); err != nil {
-			return artifact{}, false, err
+			return artifact{}, plannedFinding{}, err
 		}
 		complete = complete && excerpt.Gap == ""
 		source.Excerpts = append(source.Excerpts, excerpt)
@@ -248,18 +256,51 @@ func (reader *contextReader) writeCandidate(ctx context.Context, candidate revie
 	source.ComparisonBaseSHA = reader.comparisonBaseSHA
 	if source.Round == 0 {
 		source.Change = relevantChange(reader.changes, source.Excerpts[0])
+		if source.Change.Gap == "" {
+			source.Related = reader.relatedFunctions(source.Excerpts)
+			source.Inherited = inheritSources(reader.inherited, source.Excerpts)
+		}
 	}
 	complete = complete && source.Change.Gap == ""
 	data, err := json.Marshal(source)
+	// Leave room for the next two rounds even with heavily escaped source.
+	limit := maxEvidenceBytes - (2-source.Round)*(16<<10)
+	if len(data) > limit && source.Round == 0 && err == nil {
+		source.Related = nil
+		data, err = json.Marshal(source)
+		if err == nil && len(data) > limit {
+			source.Inherited = nil
+			data, err = json.Marshal(source)
+		}
+	}
+	for i := len(source.Excerpts) - 1; err == nil && len(data) > limit && i >= 0; i-- {
+		if source.Round > 0 && i < len(reader.previous[candidate.ID].Excerpts) {
+			break
+		}
+		e := &source.Excerpts[i]
+		if e.Text == "" {
+			continue
+		}
+		e.Text, e.First, e.Last, e.Gap = "", 0, 0, "Source omitted to fit the verification artifact budget."
+		complete = false
+		if i == 0 {
+			source.Change = relevantChange(reader.changes, *e)
+		}
+		data, err = json.Marshal(source)
+	}
+	if len(data) > maxEvidenceBytes {
+		return artifact{}, plannedFinding{}, fmt.Errorf("finding context exceeds evidence budget")
+	}
 	if err != nil {
-		return artifact{}, false, err
+		return artifact{}, plannedFinding{}, err
 	}
 	evidence, err := writeArtifact(reader.workspace, fmt.Sprintf("finding-context-%d.json", number),
 		"github_pr_finding_context", fmt.Sprintf("Targeted context for candidate %s", candidate.ID), data)
-	return evidence, complete, err
+	return evidence, plannedFinding{ArtifactID: evidence.ID, Complete: complete, AnchorVerified: source.Change.Gap == "" && source.Change.Line > 0 && source.Excerpts[0].Gap == ""}, err
 }
 
-func (reader *contextReader) excerpt(ctx context.Context, location codeLocation) sourceExcerpt {
+// resolveExcerpt returns done when inherited evidence or a gap settles the request.
+func (reader *contextReader) resolveExcerpt(ctx context.Context, location codeLocation) (sourceExcerpt, bool) {
 	excerpt := sourceExcerpt{Location: location}
 	switch location.Side {
 	case "new":
@@ -271,17 +312,56 @@ func (reader *contextReader) excerpt(ctx context.Context, location codeLocation)
 			if excerpt.Gap == "" {
 				excerpt.Gap = comparisonRejectedGap
 			}
-			return excerpt
+			return excerpt, true
 		}
 	default:
 		excerpt.Gap = "Invalid snapshot side."
-		return excerpt
+		return excerpt, true
 	}
 	if !fs.ValidPath(location.Path) || location.Path == "." || len(location.Path) > 1024 ||
 		strings.Contains(location.Path, "\\") || strings.ContainsFunc(location.Path, unicode.IsControl) {
 		excerpt.Gap = "Invalid repository-relative source path."
+		return excerpt, true
+	}
+	if line, valid := sourceLine(location.Line); valid && line > 0 && location.Match == "" {
+		for _, prior := range reader.inherited {
+			if prior.SHA == excerpt.SHA && prior.Location.Side == location.Side && prior.Location.Path == location.Path && prior.Gap == "" && prior.First <= line && line <= prior.Last {
+				prior.Location = location
+				return prior, true
+			}
+		}
+	}
+	original := location
+	if location.Match != "" && location.Line == "" && len(location.Match) <= 640 && !strings.ContainsFunc(location.Match, unicode.IsControl) {
+		resolved, gap := reader.resolveSymbol(location, excerpt.SHA)
+		if gap != "" {
+			excerpt.Gap = gap
+			return excerpt, true
+		}
+		location = resolved
+		excerpt.Location = resolved
+		for _, prior := range reader.inherited {
+			if prior.SHA != excerpt.SHA || prior.Gap != "" || prior.Location.Path != location.Path || prior.Location.Side != location.Side {
+				continue
+			}
+			// A corrected filename needs a declaration from the original AST.
+			// Matching text alone could be inside a raw string or comment.
+			if (original == location && prior.Location.Match == location.Match) ||
+				(prior.Declaration != "" && prior.Declaration == symbolRequest(location.Match) && strings.HasPrefix(prior.Text, location.Match)) {
+				prior.Location = location
+				return prior, true
+			}
+		}
+	}
+	return excerpt, false
+}
+
+func (reader *contextReader) excerpt(ctx context.Context, original codeLocation) sourceExcerpt {
+	excerpt, done := reader.resolveExcerpt(ctx, original)
+	if done {
 		return excerpt
 	}
+	location := excerpt.Location
 	key := contextFileKey{path: location.Path, sha: excerpt.SHA}
 	file, cached := reader.files[key]
 	if !cached {
@@ -316,10 +396,37 @@ func (reader *contextReader) excerpt(ctx context.Context, location codeLocation)
 			return excerpt
 		}
 		line = strings.Count(file.text[:offset], "\n") + 1
+		if original != location {
+			verified := false
+			for _, decl := range file.functions {
+				if decl.first == line && decl.symbol == symbolRequest(location.Match) {
+					verified = true
+					break
+				}
+			}
+			if !verified {
+				excerpt.Gap = "Indexed Go declaration could not be verified at the frozen revision."
+				return excerpt
+			}
+		}
 	}
-	excerpt.Text, excerpt.First, excerpt.Last = targetedSource(location.Path, file.text, line)
+	excerpt.Text, excerpt.First, excerpt.Last = file.targetedSource(line)
+	for n := excerpt.First; n <= excerpt.Last; n++ {
+		if file.masked[n] {
+			excerpt.Gap = "Source excerpt contains masked lines. The omitted lines cannot establish a claim."
+			break
+		}
+	}
 	if excerpt.First <= 0 || excerpt.Last < excerpt.First {
 		excerpt.Gap = "Source is empty or the requested line or file-wide excerpt is unavailable within the byte limit."
+	}
+	if excerpt.Gap == "" {
+		for _, decl := range file.functions {
+			if decl.first == excerpt.First && decl.last == excerpt.Last {
+				excerpt.Declaration = decl.symbol
+				break
+			}
+		}
 	}
 	return excerpt
 }
@@ -400,10 +507,33 @@ func parseContextFile(raw []byte, key contextFileKey) contextFile {
 		return contextFile{gap: "GitHub source is malformed or binary."}
 	}
 	text := string(data)
-	if utils.RedactSecrets(text) != text {
+	var secrets utils.SecretRedactionScope
+	secrets.DiscoverText(text)
+	safe := secrets.RedactText(text)
+	if safe != text || !secrets.Complete() {
+		// Never clip raw source first. Only unchanged physical lines can be
+		// reused, and only if masking preserved the full line map.
+		if secrets.Complete() && strings.HasSuffix(key.path, ".go") && strings.Count(safe, "\n") == strings.Count(text, "\n") {
+			lines := strings.Split(safe, "\n")
+			masked := map[int]bool{}
+			for i, line := range strings.Split(text, "\n") {
+				if line != lines[i] {
+					lines[i] = "// [REDACTED]"
+					masked[i+1] = true
+				}
+			}
+			if functions := sourceFunctions(key.path, text, masked); functions != nil {
+				return contextFile{text: strings.Join(lines, "\n"), masked: masked, functions: functions}
+			}
+		}
 		return contextFile{gap: "Source file withheld because it contains a recognizable credential."}
 	}
-	return contextFile{text: text}
+	functions := sourceFunctions(key.path, text, nil)
+	// Unterminated literal values may not match the credential scanner.
+	if functions == nil && strings.HasSuffix(key.path, ".go") && strings.ContainsAny(text, "`\"") && !validSourceTokens(text) {
+		return contextFile{gap: "Cannot establish safe string boundaries in malformed Go source."}
+	}
+	return contextFile{text: text, functions: functions}
 }
 
 func boundedSource(source string, line int) (string, int, int) {
@@ -444,30 +574,15 @@ func boundedSource(source string, line int) (string, int, int) {
 	return strings.Join(lines[first-1:end], "\n"), first, end
 }
 
-// Resolve physical line numbers even in files with //line directives.
-// Never drop the anchor to fit a large declaration into an excerpt.
-func targetedSource(path, source string, line int) (string, int, int) {
-	if line > 0 && strings.HasSuffix(path, ".go") {
-		set := token.NewFileSet()
-		file, err := parser.ParseFile(set, path, source, parser.SkipObjectResolution)
-		if err == nil {
-			for _, decl := range file.Decls {
-				fn, ok := decl.(*ast.FuncDecl)
-				if !ok {
-					continue
-				}
-				first := set.PositionFor(fn.Pos(), false).Line
-				last := set.PositionFor(fn.End(), false).Line
-				if first <= line && line <= last {
-					lines := strings.Split(source, "\n")
-					text := strings.Join(lines[first-1:last], "\n")
-					if len(text) <= maxExcerptBytes {
-						return text, first, last
-					}
-					break
-				}
+func (file contextFile) targetedSource(line int) (string, int, int) {
+	for _, fn := range file.functions {
+		if fn.first <= line && line <= fn.last {
+			text := strings.Join(strings.Split(file.text, "\n")[fn.first-1:fn.last], "\n")
+			if len(text) <= maxExcerptBytes {
+				return text, fn.first, fn.last
 			}
+			break
 		}
 	}
-	return boundedSource(source, line)
+	return boundedSource(file.text, line)
 }
