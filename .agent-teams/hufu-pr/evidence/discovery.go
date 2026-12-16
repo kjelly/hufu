@@ -1,19 +1,24 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kjelly/hufu/internal/tools"
 )
 
-// Keep the handoff within one review part and leave source budget for verification.
+// Bound the integration handoff separately from individual review parts.
 const discoveryLookupLimit = 8
+const maxIntegrationBytes = 96 << 10
 
 type discoveryPlan struct {
+	SourceCount    int          `json:"source_count,omitempty"`
+	Continuations  []string     `json:"continuations,omitempty"`
 	IncompleteDiff int          `json:"incomplete_diffs"`
 	Head           string       `json:"head"`
 	Base           string       `json:"base"`
@@ -47,28 +52,29 @@ type integrationRequest struct {
 }
 
 type integrationEvidence struct {
-	PriorFindings []finding       `json:"previous_findings,omitempty"`
-	Questions     []string        `json:"questions,omitempty"`
-	Diff          []diffExcerpt   `json:"diff"`
-	Followup      bool            `json:"followup"`
-	Previous      string          `json:"previous_report,omitempty"`
-	OmittedDiff   int             `json:"incomplete_diffs"`
-	URL           string          `json:"pr_url"`
-	Head          string          `json:"head_sha"`
-	Base          string          `json:"base_sha"`
-	Language      string          `json:"response_language"`
-	Parts         []partBrief     `json:"reports"`
-	Notes         []discoveryNote `json:"notes"`
-	Excerpts      []sourceExcerpt `json:"source"`
-	Missing       int             `json:"missing_reads"`
-	Clipped       int             `json:"clipped_entries"`
+	Claims        []candidateOrigin `json:"claims,omitempty"`
+	PriorFindings []finding         `json:"previous_findings,omitempty"`
+	Questions     []string          `json:"questions,omitempty"`
+	Diff          []diffExcerpt     `json:"diff"`
+	Followup      bool              `json:"followup"`
+	Previous      string            `json:"previous_report,omitempty"`
+	OmittedDiff   int               `json:"incomplete_diffs"`
+	URL           string            `json:"pr_url"`
+	Head          string            `json:"head_sha"`
+	Base          string            `json:"base_sha"`
+	Language      string            `json:"response_language"`
+	Parts         []partBrief       `json:"reports"`
+	Notes         []discoveryNote   `json:"notes"`
+	Excerpts      []sourceExcerpt   `json:"source"`
+	Missing       int               `json:"missing_reads"`
+	Clipped       int               `json:"clipped_entries"`
 }
 
 func needsIntegration(scope prScope, d discoveryResults) bool {
 	if scope.Requested.Action != operationReview {
 		return false
 	}
-	if scope.EvidenceParts > 1 {
+	if scope.EvidenceParts > 1 || overlappingCandidates(d.Candidates) {
 		return true
 	}
 	for _, part := range d.Parts {
@@ -109,7 +115,13 @@ func integrationBriefs(parts []discoveryPart, budget int) ([]partBrief, int) {
 	var briefs []partBrief
 	clipped := 0
 	for i, part := range parts {
-		brief := partBrief{ContextStatus: part.ContextStatus, Pass: i + 1, Part: part.Part, Summary: part.Report}
+		brief := partBrief{ContextStatus: part.ContextStatus, Pass: i + 1, Part: part.Part}
+		for _, req := range part.Requests {
+			if req.Hypothesis != "" {
+				brief.Summary += "Hypothesis: " + req.Hypothesis + "\n"
+			}
+		}
+		brief.Summary += part.Report
 		for _, issue := range part.Findings {
 			brief.Summary += fmt.Sprintf("\nCandidate %s %s %s: %s", issue.Path, issue.Side, issue.Line, issue.Summary)
 		}
@@ -134,6 +146,7 @@ func discoveryLocations(parts []discoveryPart) []codeLocation {
 				continue
 			}
 			loc := part.Requests[index]
+			loc.Hypothesis = "" // The question is preserved in the brief, not part of source identity.
 			if loc.Line != "" {
 				if line, ok := sourceLine(loc.Line); ok {
 					loc.Line = json.Number(fmt.Sprint(line))
@@ -164,6 +177,7 @@ func prepareDiscovery(ctx context.Context, workspace string, scope prScope, d di
 	}
 	briefs, clipped := integrationBriefs(d.Parts, budgetBytes)
 	data := integrationEvidence{URL: scope.URL, Head: scope.HeadSHA, Base: scope.BaseSHA, Language: effectiveResponseLanguage(scope), Parts: briefs, Notes: notes, Clipped: clipped + omitted}
+	data.Claims = visibleClaims(d.Candidates)
 	data.Followup = d.Followup
 	data.Diff, data.OmittedDiff = diffExcerpts(d.Changes)
 	locations := discoveryLocations(d.Parts)
@@ -195,7 +209,7 @@ func prepareDiscovery(ctx context.Context, workspace string, scope prScope, d di
 			data.Questions = append(data.Questions, req.Question)
 		}
 	}
-	reader := contextReader{scope: scope, workspace: workspace, run: run, files: make(map[contextFileKey]contextFile),
+	reader := contextReader{changes: d.Changes, inherited: d.Sources, scope: scope, workspace: workspace, run: run, files: make(map[contextFileKey]contextFile),
 		limits: &sourceLimits{requests: 16, total: 20 * time.Second, retryDelay: sourceRetryDelay}}
 	baseTime := sourceTimeBudget
 	if d.Followup {
@@ -221,7 +235,7 @@ func prepareDiscovery(ctx context.Context, workspace string, scope prScope, d di
 		if err != nil {
 			return result{}, err
 		}
-		if len(encoded) > maxReviewPartBytes-128 {
+		if len(encoded) > maxIntegrationBytes-128 {
 			data.Excerpts = data.Excerpts[:len(data.Excerpts)-1]
 			data.Missing++
 		} else if excerpt.Gap != "" {
@@ -229,16 +243,29 @@ func prepareDiscovery(ctx context.Context, workspace string, scope prScope, d di
 		}
 	}
 	encoded, err := json.Marshal(data)
-	if err != nil || len(encoded) > maxReviewPartBytes {
+	if err != nil || len(encoded) > maxIntegrationBytes {
 		return result{}, fmt.Errorf("invalid discovery evidence size")
 	}
-	evidence, err := writeArtifact(workspace, "discovery.json", "github_pr_discovery", "Discovery reports and requested source", encoded)
-	if err != nil {
-		return result{}, err
+	var inputs []artifact
+	var reads []tools.ArtifactReadCoverage
+	var continuationIDs []string
+	for i, part := range discoveryFragments(encoded) {
+		name := "discovery.json"
+		if len(encoded) > maxReviewPartBytes {
+			name = fmt.Sprintf("discovery-%d.txt", i+1)
+		}
+		evidence, err := writeArtifact(workspace, name, "github_pr_discovery", fmt.Sprintf("Discovery reports and requested source, part %d", i+1), part)
+		if err != nil {
+			return result{}, err
+		}
+		size := int64(evidence.Bytes)
+		inputs = append(inputs, evidence)
+		if i > 0 {
+			continuationIDs = append(continuationIDs, evidence.ID)
+		}
+		reads = append(reads, tools.ArtifactReadCoverage{ArtifactID: evidence.ID, SHA256: evidence.SHA256, ByteSize: size, Ranges: []tools.ArtifactByteRange{{Start: 0, End: size}}})
 	}
-	size := int64(evidence.Bytes)
-	reads := []tools.ArtifactReadCoverage{{ArtifactID: evidence.ID, SHA256: evidence.SHA256, ByteSize: size, Ranges: []tools.ArtifactByteRange{{Start: 0, End: size}}}}
-	item := map[string]any{"key": "integration", "bindings": map[string]string{"pr_url": scope.URL, "report_language": data.Language}, "inputs": []artifact{evidence}, "required_reads": reads}
+	item := map[string]any{"key": "integration", "bindings": map[string]string{"pr_url": scope.URL, "report_language": data.Language}, "inputs": inputs, "required_reads": reads}
 	manifestData, err := json.Marshal(map[string]any{"schema_version": 2, "items": []map[string]any{item}})
 	if err != nil {
 		return result{}, err
@@ -253,9 +280,52 @@ func prepareDiscovery(ctx context.Context, workspace string, scope prScope, d di
 	} else {
 		budget.Remaining = baseTime
 	}
-	out.Outputs["discovery_plan"] = discoveryPlan{Head: scope.HeadSHA, Base: scope.BaseSHA, Manifest: manifest.ID, Evidence: evidence.ID, Budget: budget, Missing: data.Missing, Clipped: data.Clipped, IncompleteDiff: data.OmittedDiff}
-	out.Artifacts = []artifact{evidence, manifest}
+	out.Outputs["discovery_plan"] = discoveryPlan{SourceCount: len(data.Excerpts), Head: scope.HeadSHA, Base: scope.BaseSHA, Manifest: manifest.ID, Evidence: inputs[0].ID, Continuations: continuationIDs, Budget: budget, Missing: data.Missing, Clipped: data.Clipped, IncompleteDiff: data.OmittedDiff}
+	out.Artifacts = append(inputs, manifest)
 	return out, nil
+}
+
+// Keep each required read within the worker artifact limit. The ordinal
+// makes identical stretches of a generated patch distinct content IDs.
+// Strip the header and concatenate in order to recover the original JSON.
+func discoveryFragments(data []byte) [][]byte {
+	if len(data) <= maxReviewPartBytes {
+		return [][]byte{data}
+	}
+	var parts [][]byte
+	for len(data) > 0 {
+		header := []byte(fmt.Sprintf("Discovery fragment %d\n", len(parts)+1))
+		n := maxReviewPartBytes - len(header)
+		if n >= len(data) {
+			n = len(data)
+		} else {
+			// Prefer a file boundary, then an escaped source newline.
+			if i := bytes.LastIndex(data[:n], []byte(`},{"path":`)); i >= n*3/4 {
+				n = i + 2
+			} else if i := bytes.LastIndex(data[:n], []byte(`\n`)); i >= n*3/4 {
+				n = i + 2
+			} else {
+				for !utf8.RuneStart(data[n]) {
+					n--
+				}
+			}
+		}
+		parts = append(parts, append(header, data[:n]...))
+		data = data[n:]
+	}
+	return parts
+}
+
+func includesEvidence(plan discoveryPlan, id string) bool {
+	if id == plan.Evidence {
+		return true
+	}
+	for _, other := range plan.Continuations {
+		if id == other {
+			return true
+		}
+	}
+	return false
 }
 
 type duplicateNote struct {
@@ -264,6 +334,7 @@ type duplicateNote struct {
 }
 
 type integrationReport struct {
+	Links       []candidateLink      `json:"candidate_duplicates"`
 	Report      string               `json:"report"`
 	Findings    []finding            `json:"findings"`
 	Limitations []reviewLimitation   `json:"limitations"`
@@ -342,8 +413,11 @@ func bindIntegration(view reviewSourceView, scope prScope, d *discoveryResults, 
 		return nil
 	}
 	var plan discoveryPlan
-	if json.Unmarshal(collector.Result.Outputs["discovery_plan"], &plan) != nil || plan.Head != scope.HeadSHA || plan.Base != scope.BaseSHA || plan.Manifest == "" || plan.Evidence == "" {
-		return fmt.Errorf("invalid frozen discovery plan")
+	if err := json.Unmarshal(collector.Result.Outputs["discovery_plan"], &plan); err != nil {
+		return fmt.Errorf("invalid frozen discovery plan encoding: %w", err)
+	}
+	if plan.Head != scope.HeadSHA || plan.Base != scope.BaseSHA || plan.Manifest == "" || plan.Evidence == "" {
+		return fmt.Errorf("invalid frozen discovery plan (head matches %t, base matches %t, manifest present %t, evidence present %t)", plan.Head == scope.HeadSHA, plan.Base == scope.BaseSHA, plan.Manifest != "", plan.Evidence != "")
 	}
 	source, err := view.unique(integrate)
 	if err != nil || !source.VerifiedResult || source.Result == nil || source.Result.Payload == nil ||
@@ -352,6 +426,11 @@ func bindIntegration(view reviewSourceView, scope prScope, d *discoveryResults, 
 		source.Binding.Bindings["pr_url"] != scope.URL || source.Binding.Bindings["report_language"] != effectiveResponseLanguage(scope) {
 		return fmt.Errorf("missing accepted integration for this discovery workset")
 	}
+	sources, err := verifiedDiscoverySources(view.ArtifactDirectory, plan, scope, followup)
+	if err != nil {
+		return err
+	}
+	d.Sources = append(d.Sources, sources...)
 	var report integrationReport
 	if json.Unmarshal(source.Result.Payload.Value, &report) != nil || strings.TrimSpace(report.Report) == "" {
 		return fmt.Errorf("invalid discovery integration report")
@@ -383,12 +462,14 @@ func bindIntegration(view reviewSourceView, scope prScope, d *discoveryResults, 
 	if plan.Clipped > 0 {
 		d.CollectionGaps = append(d.CollectionGaps, fmt.Sprintf("Reports shortened or entries omitted from the integration input: %d.", plan.Clipped))
 	}
+	prior := len(d.Candidates)
 	for i, item := range report.Findings {
-		if len(item.Evidence) != 1 || item.Evidence[0] != plan.Evidence {
+		if len(item.Evidence) != 1 || !includesEvidence(plan, item.Evidence[0]) {
 			return fmt.Errorf("integration finding must cite its assigned evidence")
 		}
 		item.Evidence = nil
 		d.Candidates = append(d.Candidates, reviewCandidate{ID: fmt.Sprintf("%s/%d", source.ID, i), Item: item})
 	}
+	d.Candidates = mergeCandidateLinks(d.Candidates, prior, report.Links)
 	return nil
 }

@@ -44,10 +44,11 @@ type reviewSource struct {
 }
 
 type codeLocation struct {
-	Path  string      `json:"path"`
-	Side  string      `json:"side"`
-	Line  json.Number `json:"line,omitempty"`
-	Match string      `json:"match,omitempty"`
+	Hypothesis string      `json:"hypothesis,omitempty"`
+	Path       string      `json:"path"`
+	Side       string      `json:"side"`
+	Line       json.Number `json:"line,omitempty"`
+	Match      string      `json:"match,omitempty"`
 }
 
 type finding struct {
@@ -74,9 +75,10 @@ func sourceLine(number json.Number) (int, bool) {
 }
 
 type reviewCandidate struct {
-	ID    string  `json:"id"`
-	Model string  `json:"model"`
-	Item  finding `json:"finding"`
+	Aliases []candidateOrigin `json:"aliases,omitempty"`
+	ID      string            `json:"id"`
+	Model   string            `json:"model"`
+	Item    finding           `json:"finding"`
 }
 
 func runFindingAction(ctx context.Context, kind, payload, workspace, taskID string) (result, error) {
@@ -131,6 +133,16 @@ func runFindingAction(ctx context.Context, kind, payload, workspace, taskID stri
 	if err := bindDiscovery(view, scope, &discovery); err != nil {
 		return result{}, err
 	}
+	if len(discovery.Candidates) > 0 && (kind == collectFindingContext || kind == "collect_more_1" || kind == "collect_more_2") {
+		fetch, err := view.unique("fetch-pr")
+		if err != nil {
+			return result{}, err
+		}
+		discovery.Changes, err = readFrozenChanges(view.ArtifactDirectory, fetch.Result.Outputs["frozen_changes"], scope)
+		if err != nil {
+			return result{}, err
+		}
+	}
 	if kind == collectFindingContext {
 		if !sameReviewSources(current.EvidenceFrom, discovery.SourceIDs) {
 			return result{}, fmt.Errorf("context collection must bind the frozen fetch task and every accepted discovery task")
@@ -139,18 +151,7 @@ func runFindingAction(ctx context.Context, kind, payload, workspace, taskID stri
 		if arguments.VerifierModel != "" && (verifier == "" || scope.Requested.Action != operationReview) {
 			return result{}, fmt.Errorf("pr.verifier-model requires a backend-qualified model and the review action")
 		}
-		var changes []changedFile
-		if len(discovery.Candidates) > 0 {
-			fetch, err := view.unique("fetch-pr")
-			if err != nil {
-				return result{}, err
-			}
-			changes, err = readFrozenChanges(view.ArtifactDirectory, fetch.Result.Outputs["frozen_changes"], scope)
-			if err != nil {
-				return result{}, err
-			}
-		}
-		return prepareFindingContext(ctx, workspace, scope, changes, discovery.Candidates, verifier, runGitHub, discovery.Budget)
+		return prepareFindingContext(ctx, workspace, scope, discovery.Changes, discovery.Candidates, verifier, runGitHub, discovery.Budget, discovery.Sources)
 	}
 
 	return processReview(ctx, view, current, scope, discovery, workspace, runGitHub)
@@ -185,6 +186,7 @@ type discoveryPart struct {
 }
 
 type discoveryResults struct {
+	Sources        []sourceExcerpt
 	Changes        []changedFile
 	Followup       bool
 	Supplemental   []integrationRequest
@@ -353,14 +355,15 @@ func reviewCandidates(view reviewSourceView, requested target) (prScope, discove
 }
 
 type findingDecision struct {
-	Requests    []codeLocation `json:"requests,omitempty"`
-	ID          string         `json:"id"`
-	Disposition string         `json:"disposition"`
-	Title       string         `json:"title,omitempty"`
-	Reason      string         `json:"reason"`
-	Trigger     string         `json:"trigger,omitempty"`
-	Impact      string         `json:"impact,omitempty"`
-	Evidence    []string       `json:"evidence"`
+	RefutesAnchor bool           `json:"refutes_anchor,omitempty"`
+	Requests      []codeLocation `json:"requests,omitempty"`
+	ID            string         `json:"id"`
+	Disposition   string         `json:"disposition"`
+	Title         string         `json:"title,omitempty"`
+	Reason        string         `json:"reason"`
+	Trigger       string         `json:"trigger,omitempty"`
+	Impact        string         `json:"impact,omitempty"`
+	Evidence      []string       `json:"evidence"`
 }
 
 func processReview(ctx context.Context, view reviewSourceView, current reviewSource, scope prScope, discovery discoveryResults, workspace string, run githubCommand) (result, error) {
@@ -394,7 +397,7 @@ func processReview(ctx context.Context, view reviewSourceView, current reviewSou
 			}
 		}
 	}
-	state := followupState{plan: plan, sources: reviewSources, decisions: decisions}
+	state := followupState{discovery: discovery, plan: plan, sources: reviewSources, decisions: decisions}
 	return state.advance(ctx, view, current, scope, discovery, workspace, run)
 }
 
@@ -452,6 +455,9 @@ func validFindingDecision(decision findingDecision, evidence plannedFinding) boo
 	if len(decision.Requests) > 2 || (len(decision.Requests) > 0 && decision.Disposition != "inconclusive") {
 		return false
 	}
+	if decision.RefutesAnchor && decision.Disposition != "refuted" {
+		return false
+	}
 	switch decision.Disposition {
 	case "inconclusive":
 		return true
@@ -461,7 +467,7 @@ func validFindingDecision(decision findingDecision, evidence plannedFinding) boo
 	case "low_priority":
 		return evidence.Complete && strings.TrimSpace(decision.Trigger) != "" && strings.TrimSpace(decision.Impact) != ""
 	case "refuted":
-		return evidence.Complete
+		return evidence.Complete || (evidence.AnchorVerified && decision.RefutesAnchor)
 	default:
 		return false
 	}

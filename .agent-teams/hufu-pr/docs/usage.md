@@ -97,14 +97,31 @@ and request one or two source locations in
 `unlocatable` and explain why in a `missing_context` limitation.
 Use a repository-relative
 path, side (`new` or `old`) and a line number or unique exact match.
+For Go lookups, prefer a declaration such as `func resolveMode(` or
+`type StreamDiagnostics struct`. The collector indexes declarations from
+frozen diff hunks, verified excerpts and parsed source files by snapshot.
+It can correct a guessed filename within the same directory. Multiple
+possible files leave a gap. A hint from a patch requires confirmation
+against the pinned source. This index does not scan the entire repository
+or change the reported finding's anchor.
+A reviewer may attach a `hypothesis` of up to 180 characters to a request.
+The integrator receives the question in the review brief. A hypothesis
+does not create a finding or consume a verification slot. Record missing
+evidence in limitations when there is no reachable failure to report.
 `prepare-discovery` interleaves the requests across passes, deduplicates
 locations, and considers up to eight. Its 16 requests and 20 seconds of
 source lookup time count against the shared verification budget.
 
-Split reviews and reviews with insufficient or unlocatable context run a read-only `integrate-pr`
-pass. It reads a 32 KiB artifact with bounded summaries, candidate references,
-numbered limitations, requested excerpts and up to 10 KiB of redacted
-diff excerpts from the frozen PR (up to 16 files). The integrator may request
+Split reviews, reviews with overlapping candidate anchors and reviews
+with insufficient or unlocatable context run a read-only `integrate-pr`
+pass. It reads up to 96 KiB of integration data with bounded summaries, candidate references,
+numbered limitations, requested excerpts and up to 64 KiB of redacted
+diff excerpts from the frozen PR. All available patches are included when
+they fit. Otherwise the collector samples up to 32 files, sizes small patches
+first and prefers complete hunks. The report counts clipped and omitted
+patches. The collector splits larger inputs into ordered fragments of at most
+32 KiB each for the same integrator. All fragments require complete read
+coverage. Each finding cites one of their observed evidence keys. The integrator may request
 two additional locations in one `integrate-followup` pass. Each request
 includes a short question. The handoff keeps those questions separately
 from the bounded report and prior candidate summaries. Its collector
@@ -116,15 +133,35 @@ Each limitation has a `kind` and an `impact`. The report appends unique
 impacts of `patch_redaction` and `evidence_redaction` to their corresponding
 verified notices. Unmatched impacts remain visible as separate limitations. Original candidates
 and new cross-file candidates go through the same independent verification.
+The integrator receives up to 8 KiB of complete candidate claims. It may
+link candidates through `candidate_duplicates` when they describe the
+same trigger, cause and impact at the same file, side and line. The
+collector verifies references and keeps up to three aliases per
+representative before applying the verification cap. Verification retains
+the original claims and attribution, and the strongest severity applies.
+Unlinked candidates remain independent even on the same line.
 Both collectors always run to record their decisions. A self-contained single
-part skips both integrator workers and performs no discovery source reads.
+part without overlapping candidates skips both integrator workers and performs no discovery source reads.
 
 When discovery identifies candidates, the GitHub adapter collects bounded
 source excerpts at the frozen head and the merge base of the frozen
 comparison. It checks each candidate's location against the frozen patch
 and can read up to two requested callers, guards, or tests. For a Go line or
 unique match the collector prefers the enclosing function when it fits in
-2,400 bytes. Other files, oversized functions and parse failures use a
+8,192 bytes. The verifier can also receive up to three complete
+same-file callers or callees found by name, including guards and tests.
+These hints require checking receiver identity. Cross-file dependencies
+can be requested explicitly.
+The collector checks the hashes, order, review identity, pass and
+revision of prior discovery artifacts before reusing successful excerpts.
+Covered lines and identical source requests can reuse those reads.
+The verifier receives up to 24 KiB of additional excerpts, prioritizing
+the anchor directory and yielding space to requested evidence.
+The source reader scans each entire file for credentials before extracting
+any lines. For Go source, it replaces affected lines with placeholders
+when masking preserves physical line numbers. An excerpt touching any
+such line records a gap. A changed line count or incomplete credential
+scan withholds the entire file, as does a mask inside a multi-line Go string or block comment. Other files, oversized functions and parse failures use a
 bounded window around the physical source line.
 
 The read-only `finding-verifier` tests each candidate independently.
@@ -141,15 +178,22 @@ pass on replay. Only requested candidates trigger GitHub lookups and
 the original change and the verified excerpts. The latest accepted decision
 replaces only its own candidate. After two passes any outstanding request
 remains inconclusive. Both actionable and low-priority observations require
-a concrete trigger and impact. A direct contradiction is refuted.
+a concrete trigger and impact. A direct contradiction is refuted. When only secondary context has a
+gap, the verifier can set `refutes_anchor: true` on a refutation if the
+verified anchor alone disproves a necessary premise. This exception
+cannot authorize an actionable or low-priority decision.
 A supported finding can
 be `actionable` even if a single model found it. The final review includes
 the verifier's `title`, `trigger`, and `impact` for actionable findings and
-identifies low-priority, inconclusive, and refuted candidates. When the
+lists low-priority observations. In Markdown viewers supporting details,
+inconclusive and refuted candidates appear in collapsed sections.
+Each reason can display up to 2,000 Unicode characters before escaping.
+Large reports shorten explanations to respect publication and runtime
+budgets. The stored decisions retain the complete reasons. When the
 verifier gives actionable candidates at the same source location the same
 `title`, `trigger`, and `impact`, the report shows them once with all of
 their discovery models and verification evidence. A missing or inconsistent
-changed line or missing source context leaves a candidate `inconclusive`.
+changed line or missing material source context leaves a candidate `inconclusive`.
 The candidate evidence states why the change could not be checked. Its
 `gap_kind` is `github_patch_gaps` for a patch that GitHub omitted or
 truncated, `patch_budget` for a patch beyond the evidence budget,

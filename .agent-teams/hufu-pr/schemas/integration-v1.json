@@ -5,6 +5,17 @@
   "required": ["report", "findings", "limitations"],
   "properties": {
     "report": {"type": "string", "pattern": "\\S", "minLength": 1, "maxLength": 4000},
+    "candidate_duplicates": {
+      "type": "array", "maxItems": 60, "uniqueItems": true,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["candidate", "same_as"],
+        "properties": {
+          "candidate": {"type": "string", "minLength": 1, "maxLength": 160},
+          "same_as": {"type": "string", "minLength": 1, "maxLength": 160}
+        }
+      }
+    },
     "duplicates": {
       "type": "array",
       "maxItems": 60,

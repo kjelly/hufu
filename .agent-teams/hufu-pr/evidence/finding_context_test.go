@@ -290,7 +290,7 @@ func TestFindingReviewAt60CandidateLimit(t *testing.T) {
 		func(_ context.Context, _ string, args []string) ([]byte, error) {
 			lookups++
 			return []byte(`{"path":"source.go","type":"file","encoding":"base64","size":24,"content":"c3VicHJvY2VzcygpCnByZXNlcnZlKCkK"}`), nil
-		}, lookupBudget{})
+		}, lookupBudget{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -533,7 +533,7 @@ func TestFindingReviewCapsMultiPartCandidatesAboveBatchLimit(t *testing.T) {
 	ctxOut, err := prepareFindingContext(t.Context(), t.TempDir(), gotScope, changes, discovery.Candidates, "ollama/verifier",
 		func(_ context.Context, _ string, args []string) ([]byte, error) {
 			return []byte(`{"path":"source.go","type":"file","encoding":"base64","size":24,"content":"c3VicHJvY2VzcygpCnByZXNlcnZlKCkK"}`), nil
-		}, lookupBudget{})
+		}, lookupBudget{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -704,4 +704,45 @@ func TestFindingReviewCapsMultiPartCandidatesAboveBatchLimit(t *testing.T) {
 			t.Fatalf("worst-case native outputs are %d bytes (limit %d): %v", len(data), 256<<10, err)
 		}
 	})
+}
+
+func TestMaskedSourcePreservesIndependentFunctions(t *testing.T) {
+	const path = "source.go"
+	const secret = "synthetic-private-value-4321"
+	source := "package test\nfunc usage(){\n if s.tokens == 0 {\n return\n }\n}\n" +
+		"func setup(){ install() }\nfunc stream(){ setup() }\nfunc TestCaller(){ stream() }\n" +
+		"var x = cfg{MaxOutputTokens: obj.MaxOutputTokens}\nvar password = \"" + secret + "\"\n// " + secret + "\n"
+	key := contextFileKey{path: path, sha: fixtureHead}
+	file := parseContextFile(fixtureFileResponse(path, source), key)
+	if file.gap != "" || strings.Contains(file.text, secret) || !file.masked[3] || !file.masked[10] {
+		t.Fatalf("unsafe or unusable source: gap=%q masked=%v", file.gap, file.masked)
+	}
+	reader := contextReader{scope: prScope{HeadSHA: fixtureHead}, files: map[contextFileKey]contextFile{key: file}}
+	loc := codeLocation{Path: path, Side: "new", Line: "8"}
+	excerpt := reader.excerpt(t.Context(), loc)
+	related := reader.relatedFunctions([]sourceExcerpt{excerpt})
+	if excerpt.Gap != "" || excerpt.First != 8 || excerpt.Last != 8 || len(related) != 2 || related[0].First != 7 || related[1].First != 9 {
+		t.Fatalf("incomplete source: %+v related=%+v", excerpt, related)
+	}
+	loc.Line = "3"
+	if e := reader.excerpt(t.Context(), loc); e.Gap == "" || !strings.Contains(e.Text, "[REDACTED]") {
+		t.Fatal("masked anchor admitted")
+	}
+	raw := "package test\n// -----BEGIN PRIVATE KEY-----\n// " + secret + "\n// -----END PRIVATE KEY-----\n"
+	if f := parseContextFile(fixtureFileResponse(path, raw), key); f.gap == "" || f.text != "" {
+		t.Fatal("multiline mask retained source")
+	}
+}
+
+func TestMaskedGoSourceRejectsUncertainBoundaries(t *testing.T) {
+	for index, src := range []string{
+		"package p\nvar password = `first-line\nmore-private-data`\n",
+		"package p\n/* password = private-value\nmore-private-data */\n",
+		"package p\nvar password = \"unterminated\nmore-private-data",
+	} {
+		file := parseContextFile(fixtureFileResponse("sample.go", src), contextFileKey{path: "sample.go"})
+		if file.text != "" || file.gap == "" {
+			t.Errorf("unsafe multiline or malformed file admitted in case %d", index)
+		}
+	}
 }

@@ -49,30 +49,37 @@ func (reader *contextReader) budget() lookupBudget {
 	return lookupBudget{Files: reader.priorFiles + len(reader.files), Requests: reader.sourceRequests, Remaining: remaining, MergeBase: reader.comparisonBaseSHA}
 }
 
+func readEvidenceBlob(directory, id string, limit int) ([]byte, error) {
+	if directory == "" || len(id) != 71 || id[:7] != "sha256-" {
+		return nil, fmt.Errorf("invalid finding context reference")
+	}
+	if _, err := hex.DecodeString(id[7:]); err != nil {
+		return nil, err
+	}
+	name := filepath.Join(directory, id)
+	info, err := os.Lstat(name)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > int64(limit) {
+		return nil, fmt.Errorf("invalid prior finding artifact")
+	}
+	file, err := os.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	data, err := io.ReadAll(io.LimitReader(file, int64(limit)+1))
+	digest := sha256.Sum256(data)
+	if err != nil || len(data) > limit || hex.EncodeToString(digest[:]) != id[7:] {
+		return nil, fmt.Errorf("evidence digest mismatch")
+	}
+	return data, nil
+}
+
 // Each pass augments the last receipt-bound artifact. Never refetch or
 // reconstruct previously observed source from the model's description.
 func priorContext(directory, id string, scope prScope, candidate string, round int) (findingContext, error) {
 	var source findingContext
-	if directory == "" || len(id) != 71 || id[:7] != "sha256-" {
-		return source, fmt.Errorf("invalid finding context reference")
-	}
-	if _, err := hex.DecodeString(id[7:]); err != nil {
-		return source, err
-	}
-	name := filepath.Join(directory, id)
-	info, err := os.Lstat(name)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > maxEvidenceBytes {
-		return source, fmt.Errorf("invalid prior finding artifact")
-	}
-	file, err := os.Open(name)
-	if err != nil {
-		return source, err
-	}
-	defer func() { _ = file.Close() }()
-	data, err := io.ReadAll(io.LimitReader(file, maxEvidenceBytes+1))
-	digest := sha256.Sum256(data)
-	if err != nil || len(data) > maxEvidenceBytes || hex.EncodeToString(digest[:]) != id[7:] ||
-		json.Unmarshal(data, &source) != nil || source.HeadSHA != scope.HeadSHA || source.BaseSHA != scope.BaseSHA ||
+	data, err := readEvidenceBlob(directory, id, maxEvidenceBytes)
+	if err != nil || json.Unmarshal(data, &source) != nil || source.HeadSHA != scope.HeadSHA || source.BaseSHA != scope.BaseSHA ||
 		source.PRURL != scope.URL || source.Candidate.ID != candidate || source.Round != round || len(source.Excerpts) == 0 {
 		return source, fmt.Errorf("prior finding artifact differs from accepted evidence")
 	}
@@ -80,6 +87,7 @@ func priorContext(directory, id string, scope prScope, candidate string, round i
 }
 
 type followupState struct {
+	discovery discoveryResults
 	plan      findingPlan
 	sources   []string
 	decisions map[string]findingDecision
@@ -123,7 +131,7 @@ func (state *followupState) advance(ctx context.Context, view reviewSourceView, 
 func (state *followupState) collect(ctx context.Context, workspace string, scope prScope, selected []reviewCandidate, directory string, round int, run githubCommand) (result, error) {
 	budget := state.plan.Budget
 	reader := contextReader{scope: scope, workspace: workspace, run: run, files: make(map[contextFileKey]contextFile),
-		priorFiles: budget.Files, sourceRequests: budget.Requests, sourceDeadline: time.Now().Add(budget.Remaining),
+		changes: state.discovery.Changes, inherited: state.discovery.Sources, priorFiles: budget.Files, sourceRequests: budget.Requests, sourceDeadline: time.Now().Add(budget.Remaining),
 		comparisonBaseSHA: budget.MergeBase, comparisonChecked: budget.MergeBase != "",
 		previous: make(map[string]findingContext), requests: make(map[string][]codeLocation)}
 	for _, candidate := range selected {
