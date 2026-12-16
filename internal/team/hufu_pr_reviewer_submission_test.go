@@ -4,9 +4,13 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
 	"regexp"
 	"runtime"
 	"slices"
@@ -97,7 +101,12 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 			} `json:"tools"`
 			ReasoningEffort string `json:"reasoning_effort"`
 		}
-		if err := json.UnmarshalRead(r.Body, &request); err != nil {
+		body, readErr := io.ReadAll(r.Body)
+		if readErr != nil {
+			t.Error(readErr)
+			return
+		}
+		if err := json.Unmarshal(body, &request); err != nil {
 			t.Error(err)
 			http.Error(w, "invalid request", http.StatusBadRequest)
 			return
@@ -176,6 +185,20 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 				}
 			}
 		case 3:
+			if repairMode == "" {
+				var wire struct {
+					Tools []any `json:"tools"`
+				}
+				if err := json.Unmarshal(body, &wire); err != nil || len(wire.Tools) != 1 {
+					t.Error("expected one submission tool")
+					return
+				}
+				fixture, err := os.ReadFile(filepath.Join("..", "..", ".agent-teams", "hufu-pr", "evidence", "testdata", "reviewer-submit.json"))
+				var want any
+				if err != nil || json.Unmarshal(fixture, &want) != nil || !reflect.DeepEqual(wire.Tools[0], want) {
+					t.Errorf("reviewer-submit.json must match the provider-facing submission tool (read error %v)", err)
+				}
+			}
 			if !strings.Contains(string(request.Messages), "review-call-1") {
 				t.Error("the submission turn did not retain the artifact read")
 			}

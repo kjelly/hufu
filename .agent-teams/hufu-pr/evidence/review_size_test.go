@@ -9,12 +9,17 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
 var liveSizeProbe = flag.Bool("live-review-size", false, "send nine synthetic reviews to local Ollama ergo:cloud (uses cloud quota)")
+
+var liveMatrix = flag.Bool("live-review-matrix", false, "send 36 synthetic reviews to two Ollama cloud models (uses cloud quota)")
 
 // Use nested prefixes of one fictional, behavior-preserving diff. Each record
 // fits a whole number of bytes so the request never ends mid-hunk.
@@ -31,13 +36,17 @@ const reviewProbeTool = `{"type":"function","function":{"name":"submit_result","
 
 type reviewSample struct {
 	finish    string
+	input     int
+	valid     bool
 	tokens    int
 	submitted bool
 }
 
-func readReviewSample(r io.Reader) (reviewSample, error) {
+func readReviewSample(r io.Reader, schema *jsonschema.Schema) (reviewSample, error) {
 	var s reviewSample
 	var name, args strings.Builder
+	multiple := false
+	ids := 0
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(nil, 1<<20)
 	for scanner.Scan() {
@@ -50,28 +59,34 @@ func readReviewSample(r io.Reader) (reviewSample, error) {
 			if s.finish == "" || s.tokens == 0 {
 				return s, fmt.Errorf("missing terminal usage or reason")
 			}
-			s.submitted = s.finish == "tool_calls" && name.String() == "submit_result" && json.Valid([]byte(args.String()))
+			var result any
+			s.submitted = !multiple && s.finish == "tool_calls" && name.String() == "submit_result" && json.Unmarshal([]byte(args.String()), &result) == nil
+			s.valid = s.submitted && schema.Validate(result) == nil
 			return s, nil
 		}
 		var chunk struct {
 			Error json.RawMessage
 			Usage struct {
+				Input  int `json:"prompt_tokens"`
 				Output int `json:"completion_tokens"`
 			}
 			Choices []struct {
 				Finish string `json:"finish_reason"`
 				Delta  struct {
 					Tools []struct {
+						Index    int
+						ID       string
 						Function struct{ Name, Arguments string }
 					} `json:"tool_calls"`
 				}
 			}
 		}
-		if json.Unmarshal([]byte(data), &chunk) != nil || len(chunk.Error) > 0 {
+		if json.Unmarshal([]byte(data), &chunk) != nil || len(chunk.Error) > 0 || len(chunk.Choices) > 1 || (s.finish != "" && len(chunk.Choices) > 0) {
 			return s, fmt.Errorf("invalid or failed stream")
 		}
 		if chunk.Usage.Output > 0 {
 			s.tokens = chunk.Usage.Output
+			s.input = chunk.Usage.Input
 		}
 		for _, c := range chunk.Choices {
 			switch c.Finish {
@@ -82,6 +97,10 @@ func readReviewSample(r io.Reader) (reviewSample, error) {
 				return s, fmt.Errorf("unexpected finish reason")
 			}
 			for _, tool := range c.Delta.Tools {
+				if tool.ID != "" {
+					ids++
+				}
+				multiple = multiple || ids > 1 || tool.Index != 0 || len(c.Delta.Tools) > 1
 				name.WriteString(tool.Function.Name)
 				args.WriteString(tool.Function.Arguments)
 			}
@@ -90,13 +109,13 @@ func readReviewSample(r io.Reader) (reviewSample, error) {
 	return s, io.ErrUnexpectedEOF
 }
 
-func runReviewSample(ctx context.Context, part string) (reviewSample, error) {
+func runReviewSample(ctx context.Context, trial reviewTrial, tool reviewTool) (reviewSample, error) {
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	payload, err := json.Marshal(map[string]any{
-		"model": "ergo:cloud", "reasoning_effort": "low", "max_tokens": 16384, "stream": true, "stream_options": map[string]bool{"include_usage": true},
-		"messages": []map[string]string{{"role": "user", "content": "Review this assigned fictional Go PR evidence for concrete regressions. Call submit_result immediately after review. Keep report brief. Use empty findings and limitations when appropriate. No prose.\n" + part}},
-		"tools":    []json.RawMessage{json.RawMessage(reviewProbeTool)}, "tool_choice": map[string]any{"type": "function", "function": map[string]string{"name": "submit_result"}},
+		"model": trial.model, "reasoning_effort": "low", "max_tokens": 16384, "stream": true, "stream_options": map[string]bool{"include_usage": true},
+		"messages": []map[string]string{{"role": "user", "content": "Review this assigned fictional Go PR evidence for concrete regressions. Call submit_result immediately after review. Keep report brief. Use empty findings and limitations when appropriate. No prose.\n" + syntheticReviewPart(trial.size)}},
+		"tools":    []json.RawMessage{tool.raw}, "tool_choice": map[string]any{"type": "function", "function": map[string]string{"name": "submit_result"}},
 	})
 	if err != nil {
 		return reviewSample{}, err
@@ -109,47 +128,154 @@ func runReviewSample(ctx context.Context, part string) (reviewSample, error) {
 	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Do(req)
 	if err != nil {
-		return reviewSample{}, err
+		return reviewSample{}, fmt.Errorf("request failed or timed out")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return reviewSample{}, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	return readReviewSample(io.LimitReader(resp.Body, 32<<20))
+	return readReviewSample(io.LimitReader(resp.Body, 32<<20), tool.schema)
+}
+
+type reviewTool struct {
+	raw    json.RawMessage
+	schema *jsonschema.Schema
+}
+
+func compileReviewTool(t *testing.T, raw []byte) reviewTool {
+	t.Helper()
+	var tool struct {
+		Function struct {
+			Name       string
+			Parameters map[string]any
+		}
+	}
+	if json.Unmarshal(raw, &tool) != nil || tool.Function.Name != "submit_result" || tool.Function.Parameters == nil {
+		t.Fatal("invalid review tool")
+	}
+	c := jsonschema.NewCompiler()
+	const url = "urn:hufu:review"
+	if err := c.AddResource(url, tool.Function.Parameters); err != nil {
+		t.Fatal(err)
+	}
+	schema, err := c.Compile(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return reviewTool{raw, schema}
+}
+
+type reviewTrial struct {
+	round, size   int
+	model, format string
+}
+
+func reviewTrials(matrix bool) []reviewTrial {
+	sizes := []int{2048, 16384, 32768}
+	models := []string{"ergo:cloud", "deepseek-v4.1-flash:cloud"}
+	formats := []string{"simple", "reviewer"}
+	var trials []reviewTrial
+	for round := range 3 {
+		for j := range sizes {
+			for k := range 4 {
+				if !matrix && k != 0 {
+					continue
+				}
+				i := k
+				if matrix {
+					i = (k + j + round) % 4
+				}
+				trials = append(trials, reviewTrial{round + 1, sizes[(round+j)%3], models[i%2], formats[i/2]})
+			}
+		}
+	}
+	return trials
 }
 
 func TestReviewEvidenceSizeComparison(t *testing.T) {
-	sizes := []int{2 << 10, 16 << 10, maxReviewPartBytes}
+	if *liveSizeProbe && *liveMatrix {
+		t.Fatal("select only one live probe")
+	}
+	raw, err := os.ReadFile("testdata/reviewer-submit.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools := map[string]reviewTool{"simple": compileReviewTool(t, []byte(reviewProbeTool)), "reviewer": compileReviewTool(t, raw)}
 	full := syntheticReviewPart(maxReviewPartBytes)
-	for _, size := range sizes {
-		part := syntheticReviewPart(size)
-		if len(part) != size || !strings.HasPrefix(full, part) || !json.Valid([]byte(reviewProbeTool)) {
-			t.Fatal("invalid controlled input")
+	if len(full) != 32768 {
+		t.Fatal("recheck the synthetic evidence limit")
+	}
+	for _, matrix := range []bool{false, true} {
+		seen := map[reviewTrial]bool{}
+		for _, trial := range reviewTrials(matrix) {
+			part := syntheticReviewPart(trial.size)
+			if seen[trial] || len(part) != trial.size || !strings.HasPrefix(full, part) || (!matrix && (trial.model != "ergo:cloud" || trial.format != "simple")) {
+				t.Fatal("invalid controlled trial", trial)
+			}
+			seen[trial] = true
+		}
+		if matrix && len(seen) != 36 || !matrix && len(seen) != 9 {
+			t.Fatal("unexpected request count")
 		}
 	}
-	for _, reason := range []string{"length", "tool_calls"} {
-		stream := fmt.Sprintf("data: "+`{"choices":[{"delta":{"tool_calls":[{"function":{"name":"submit_result","arguments":"{}"}}]},"finish_reason":"%s"}],"usage":{"completion_tokens":42}}`+"\n\ndata: [DONE]\n", reason)
-		s, err := readReviewSample(strings.NewReader(stream))
-		if err != nil || s.finish != reason || s.tokens != 42 || s.submitted != (reason == "tool_calls") {
+	const simple = `{"status":"success","summary":"ok","structured_payload":{"report":"ok","findings":[],"limitations":[]}}`
+	const official = `{"status":"success","summary":"ok","structured_payload":{"report":"ok","findings":[],"limitations":[],"context_status":"sufficient","requests":[]}}`
+	for _, tc := range []struct {
+		format, reason, args string
+		submitted, valid     bool
+	}{
+		{"simple", "tool_calls", simple, true, true},
+		{"reviewer", "tool_calls", official, true, true},
+		{"reviewer", "tool_calls", simple, true, false},
+		{"reviewer", "tool_calls", strings.Replace(official, `"requests"`, `"scope":{},"requests"`, 1), true, false},
+		{"reviewer", "tool_calls", "{", false, false},
+		{"reviewer", "length", official, false, false},
+		{"reviewer", "stop", "", false, false},
+	} {
+		stream := ""
+		for i, fragment := range []string{tc.args[:len(tc.args)/2], tc.args[len(tc.args)/2:]} {
+			name := ""
+			if i == 0 {
+				name = "submit_result"
+			}
+			stream += fmt.Sprintf("data: "+`{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":%q,"arguments":%q}}]}}]}`+"\n", name, fragment)
+		}
+		stream += fmt.Sprintf("data: "+`{"choices":[{"finish_reason":%q}],"usage":{"completion_tokens":42}}`+"\ndata: [DONE]\n", tc.reason)
+		s, err := readReviewSample(strings.NewReader(stream), tools[tc.format].schema)
+		if err != nil || s.finish != tc.reason || s.tokens != 42 || s.submitted != tc.submitted || s.valid != tc.valid {
 			t.Fatalf("sample=%+v err=%v", s, err)
 		}
 	}
-	if _, err := readReviewSample(strings.NewReader("data: [DONE]\n")); err == nil {
+	if _, err := readReviewSample(strings.NewReader("data: [DONE]\n"), tools["simple"].schema); err == nil {
 		t.Fatal("missing observations counted as successful")
 	}
-	if !*liveSizeProbe {
+	if !*liveSizeProbe && !*liveMatrix {
 		return
 	}
-	// Rotate order to avoid tying a size to the same position in every round.
-	for round := range 3 {
-		for j := range sizes {
-			size := sizes[(round+j)%len(sizes)]
-			s, err := runReviewSample(t.Context(), syntheticReviewPart(size))
-			if err != nil {
-				t.Errorf("round=%d bytes=%d failed: %v", round+1, size, err)
-				continue
-			}
-			t.Logf("round=%d bytes=%d output_tokens=%d finish=%s submitted=%t", round+1, size, s.tokens, s.finish, s.submitted)
+	for _, trial := range reviewTrials(*liveMatrix) {
+		s, err := runReviewSample(t.Context(), trial, tools[trial.format])
+		if err != nil {
+			t.Errorf("trial=%+v failed: %v", trial, err)
+			continue
+		}
+		t.Logf("round=%d model=%s schema=%s bytes=%d input_tokens=%d output_tokens=%d finish=%s submitted=%t schema_valid=%t", trial.round, trial.model, trial.format, trial.size, s.input, s.tokens, s.finish, s.submitted, s.valid)
+	}
+}
+
+func TestReviewSampleRejectsAmbiguousStreams(t *testing.T) {
+	schema := compileReviewTool(t, []byte(reviewProbeTool)).schema
+	const tool = `{"index":0,"function":{"name":"submit_result","arguments":"{}"}}`
+	const terminal = `data: {"choices":[{"finish_reason":"tool_calls"}],"usage":{"completion_tokens":42}}` + "\n"
+	const done = "data: [DONE]\n"
+	for _, calls := range []string{tool + ",{}", strings.Replace(tool, `"index":0`, `"index":1`, 1)} {
+		stream := `data: {"choices":[{"delta":{"tool_calls":[` + calls + `]}}]}` + "\n" + terminal + done
+		if s, err := readReviewSample(strings.NewReader(stream), schema); err != nil || s.submitted || s.valid {
+			t.Fatalf("ambiguous calls: %+v err=%v", s, err)
+		}
+	}
+	for _, stream := range []string{terminal, terminal + terminal + done, `data: {"choices":[{"finish_reason":"stop"}]}` + "\n" + done} {
+		if _, err := readReviewSample(strings.NewReader(stream), schema); err == nil {
+			t.Fatal("accepted an incomplete or conflicting terminal stream")
 		}
 	}
 }

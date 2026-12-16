@@ -309,3 +309,67 @@ from `stop` without a tool call. A submitted sample means the stream ended
 with a `submit_result` call containing JSON. This probe uses a simplified
 schema and executes no tools or workflow validation. It cannot establish
 that a real PR or a repair turn will succeed.
+
+### Comparing reviewer tools across models
+
+Run the offline checks first. The mock reviewer test compares the complete
+submission tool sent to the provider after the evidence reads with
+`evidence/testdata/reviewer-submit.json`. If that snapshot drifts, inspect
+the mock request and update the fixture before comparing models. The stored
+report schema includes runtime-owned fields that the model never sees.
+
+```bash
+mise exec -- go test -p 2 -count=1 -timeout 15m ./.agent-teams/hufu-pr/evidence ./internal/team -run '^(TestReviewEvidenceSizeComparison|TestHufuPRReviewerUsesBoundSubmissionContractWithIndependentEffort)$'
+```
+
+The following **opt-in** command consumes cloud quota through local Ollama.
+It sends 36 sequential requests with a combined output ceiling of 589,824
+tokens. Use it separately from `-live-review-size`. A failed request counts
+as a trial and is never retried by the harness.
+
+```bash
+mise exec -- go test -p 2 -count=1 -timeout 60m -v ./.agent-teams/hufu-pr/evidence -run '^TestReviewEvidenceSizeComparison$' -args -live-review-matrix
+```
+
+Each of three rounds covers both models, both tool definitions and all three
+prefix sizes. The order rotates. The user prompt and requested reasoning
+effort (`low`) stay fixed, including on DeepSeek, whose reviewer default is
+`none`. The tool definition varies as a whole, including its description.
+The only advertised tool is inert. The probe records counts and finish
+reasons without logging generated text or arguments.
+
+`submitted` requires a single JSON submission ending in `tool_calls`.
+`schema_valid` additionally checks those arguments against the advertised
+parameters. It says nothing about review quality, runtime-owned bindings
+or acceptance by the full workflow. Treat a failed stream as missing data.
+
+#### Observations on 2026-12-16
+
+These observations used the tool snapshot at `8ef5612b` (before #188 added
+`requests[].hypothesis`). The command above uses the current snapshot;
+the updated tool was checked offline, not rerun on the cloud models.
+
+All 36 streams completed. The last column lists completion tokens in round
+order. All 31 tool finishes contained one schema-valid submission. The five
+`stop` finishes did not yield a qualifying submission.
+
+| Model | Tool | KiB | length | stop | tool_calls | Valid | Output tokens |
+|---|---|---:|---:|---:|---:|---:|---|
+| deepseek-v4.1-flash:cloud | reviewer | 2 | 0 | 0 | 3 | 3 | 324, 291, 336 |
+| deepseek-v4.1-flash:cloud | reviewer | 16 | 0 | 0 | 3 | 3 | 402, 300, 439 |
+| deepseek-v4.1-flash:cloud | reviewer | 32 | 0 | 0 | 3 | 3 | 404, 341, 668 |
+| deepseek-v4.1-flash:cloud | simple | 2 | 0 | 0 | 3 | 3 | 195, 245, 202 |
+| deepseek-v4.1-flash:cloud | simple | 16 | 0 | 0 | 3 | 3 | 298, 214, 236 |
+| deepseek-v4.1-flash:cloud | simple | 32 | 0 | 0 | 3 | 3 | 240, 507, 305 |
+| ergo:cloud | reviewer | 2 | 0 | 0 | 3 | 3 | 297, 404, 412 |
+| ergo:cloud | reviewer | 16 | 0 | 0 | 3 | 3 | 310, 476, 423 |
+| ergo:cloud | reviewer | 32 | 0 | 0 | 3 | 3 | 297, 873, 289 |
+| ergo:cloud | simple | 2 | 0 | 1 | 2 | 2 | 437, 378, 219 |
+| ergo:cloud | simple | 16 | 0 | 2 | 1 | 1 | 294, 353, 798 |
+| ergo:cloud | simple | 32 | 0 | 2 | 1 | 1 | 394, 348, 311 |
+
+The larger prefixes did not reproduce exhaustion in these single-turn
+trials. Only the simple tool on Ergo produced `stop`, including at 2 KiB.
+With three trials per cell, a fictional repetitive diff and no prior tool
+history, the experiment cannot identify the cause of exhaustion during
+a real review or establish a safe evidence size.
