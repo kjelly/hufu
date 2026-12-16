@@ -96,8 +96,20 @@ def mise_lists():
     return {
         ".mise.toml lint task (lint-* scopes it runs)": lint,
         ".mise.toml vet task": team_patterns(shlex.split(tasks["vet"]["run"])),
-        ".mise.toml test task": team_patterns(shlex.split(tasks["test"]["run"])),
+        ".mise.toml test task": [
+            pattern
+            for command in mise_test_commands(tasks)
+            for pattern in team_patterns(command)
+        ],
     }
+
+
+def mise_test_commands(tasks):
+    return [
+        shlex.split(line)
+        for line in tasks["test"]["run"].splitlines()
+        if line.startswith("go test ")
+    ]
 
 
 class AgentTeamsPackageListTest(unittest.TestCase):
@@ -110,6 +122,19 @@ class AgentTeamsPackageListTest(unittest.TestCase):
                 covered, stale = coverage(patterns, packages)
                 self.assertEqual(stale, [], f"{name} names patterns matching no Go package")
                 self.assertEqual(sorted(packages - covered), [], f"{name} misses .agent-teams packages")
+
+    def test_full_test_task_isolates_only_the_multipart_lifecycle(self):
+        tasks = tomllib.loads((ROOT / ".mise.toml").read_text())["tasks"]
+        full, multipart = mise_test_commands(tasks)
+        case = "TestHufuPRReviewsBoundedPartsForEveryModel"
+        base = ["go", "test", "-p", "2", "-timeout", "30m"]
+        self.assertEqual(full[:9], [*base, "-skip", f"^{case}$", "./..."])
+        self.assertNotIn("-run", full)
+        self.assertNotIn("-short", full)
+        self.assertEqual(full[-1], "$@")
+        self.assertEqual(multipart, [*base, "-run", f"^{case}$", "./internal/team", "$@"])
+        fixture = ROOT / "internal/team/hufu_pr_review_parts_test.go"
+        self.assertRegex(fixture.read_text(), rf"(?m)^func {case}\(")
 
     def test_lint_task_runs_every_lint_scope(self):
         tasks = tomllib.loads((ROOT / ".mise.toml").read_text())["tasks"]

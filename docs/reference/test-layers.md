@@ -22,8 +22,11 @@ promise that every short test is a pure unit test.
 | Active test inventory | `mise run test-inventory` | Every short/integration invocation validates the same discovered sources |
 | Codex App Server integration | Partially active | Hermetic JSON-RPC transport tests run with a fake server; backend integration and live tests remain paused while the backend is temporarily unsupported |
 
-`mise run test` retains its existing full core-suite behavior. The new full
-entry additionally includes diagnostic-pilot. Live Codex smoke tests report
+`mise run test` runs the full local suite without `-short`. The multipart
+PR review lifecycle runs in a second, sequential `internal/team` invocation
+so it does not share the ordinary suite's 30-minute package timer. Both
+invocations retain `-p 2` and `-timeout 30m`; the split is not a speedup claim.
+Live Codex smoke tests report
 skipped even with `HUFU_CODEX_SMOKE=1`. Shared runtime tests continue to run.
 All entry points retain normal Go build tags. Example tests and
 fuzz seed corpora remain in short/full execution; shard zero owns them when

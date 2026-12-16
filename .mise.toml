@@ -35,9 +35,14 @@ exec mise exec -- go run ./cmd/hufu run --team hufu-pr --new "review #$number"
 '''
 
 [tasks.test]
-description = "Run the Go test suite (30m per package)"
-# The complete persistence/protocol suite needs more headroom than focused gates.
-run = "go test -p 2 -timeout 30m ./... ./.agent-teams/hufu-code-review/reviewprep/... ./.agent-teams/hufu-code-review/reviewgate/... ./.agent-teams/hufu-code-review/reports/review-scope ./.agent-teams/hufu-pr/evidence ./.agent-teams/hufu-dev/review-repair ./.agent-teams/hufu-dev/diagnostic-pilot/... ./.agent-teams/web-research/tests ./.agent-teams/taiex-forecast/tests ./.agent-teams/taiex-forecast/cutoff"
+description = "Run the full Go suite (30m per package invocation)"
+run = '''
+#!/usr/bin/env bash
+set -eu
+# Give the costly multipart lifecycle its own timer without dropping it.
+go test -p 2 -timeout 30m -skip '^TestHufuPRReviewsBoundedPartsForEveryModel$' ./... ./.agent-teams/hufu-code-review/reviewprep/... ./.agent-teams/hufu-code-review/reviewgate/... ./.agent-teams/hufu-code-review/reports/review-scope ./.agent-teams/hufu-pr/evidence ./.agent-teams/hufu-dev/review-repair ./.agent-teams/hufu-dev/diagnostic-pilot/... ./.agent-teams/web-research/tests ./.agent-teams/taiex-forecast/tests ./.agent-teams/taiex-forecast/cutoff "$@"
+go test -p 2 -timeout 30m -run '^TestHufuPRReviewsBoundedPartsForEveryModel$' ./internal/team "$@"
+'''
 
 [tasks.vet]
 description = "Run Go static analysis"
