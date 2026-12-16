@@ -1,0 +1,284 @@
+{
+  "function": {
+    "name": "submit_result",
+    "strict": false,
+    "description": "Submit the terminal structured result for your assigned task. Call exactly once when finished. status=success or completed_with_gaps marks the task done; completed_with_gaps means the assigned work is complete but it discovered a target-system limitation. Use partial, failed, or blocked when the assigned work itself was not completed.",
+    "parameters": {
+      "properties": {
+        "status": {
+          "description": "Terminal outcome of the assigned goal",
+          "enum": [
+            "success",
+            "completed_with_gaps",
+            "partial",
+            "failed",
+            "blocked"
+          ],
+          "type": "string"
+        },
+        "structured_payload": {
+          "additionalProperties": false,
+          "description": "Structured payload that must satisfy result contract schemas/pr-report-v2.json (sha256 c35e92fe19cc).",
+          "properties": {
+            "context_status": {
+              "enum": [
+                "sufficient",
+                "insufficient",
+                "unlocatable"
+              ],
+              "type": "string"
+            },
+            "findings": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "context": {
+                    "items": {
+                      "additionalProperties": false,
+                      "description": "Mutually exclusive: provide exactly one of line or match; do not provide more than one.",
+                      "oneOf": [
+                        {
+                          "required": [
+                            "line"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "match"
+                          ]
+                        }
+                      ],
+                      "properties": {
+                        "line": {
+                          "type": "number"
+                        },
+                        "match": {
+                          "type": "string"
+                        },
+                        "path": {
+                          "type": "string"
+                        },
+                        "side": {
+                          "enum": [
+                            "new",
+                            "old"
+                          ],
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "path",
+                        "side"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "detail": {
+                    "type": "string"
+                  },
+                  "evidence": {
+                    "items": {
+                      "description": "Full artifact ID, or an ev_ evidence key issued by a successful view in this task attempt. Runtime resolves keys before canonical validation.",
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "line": {
+                    "type": "number"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "severity": {
+                    "enum": [
+                      "error",
+                      "warning",
+                      "info"
+                    ],
+                    "type": "string"
+                  },
+                  "side": {
+                    "enum": [
+                      "new",
+                      "old"
+                    ],
+                    "type": "string"
+                  },
+                  "summary": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path",
+                  "severity",
+                  "summary",
+                  "detail",
+                  "evidence"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "gap_labels": {
+              "type": "object"
+            },
+            "labels": {
+              "additionalProperties": false,
+              "properties": {
+                "actionable": {
+                  "type": "string"
+                },
+                "base": {
+                  "type": "string"
+                },
+                "evidence": {
+                  "type": "string"
+                },
+                "head": {
+                  "type": "string"
+                },
+                "impact": {
+                  "type": "string"
+                },
+                "inconclusive": {
+                  "type": "string"
+                },
+                "limitations": {
+                  "type": "string"
+                },
+                "low_priority": {
+                  "type": "string"
+                },
+                "no_actionable": {
+                  "type": "string"
+                },
+                "old": {
+                  "type": "string"
+                },
+                "readiness": {
+                  "type": "string"
+                },
+                "refuted": {
+                  "type": "string"
+                },
+                "source_paths": {
+                  "type": "string"
+                },
+                "trigger": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "head",
+                "base",
+                "old",
+                "source_paths",
+                "actionable",
+                "no_actionable",
+                "low_priority",
+                "inconclusive",
+                "refuted",
+                "limitations",
+                "trigger",
+                "impact",
+                "evidence",
+                "readiness"
+              ],
+              "type": "object"
+            },
+            "limitations": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "impact": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "enum": [
+                      "patch_redaction",
+                      "evidence_redaction",
+                      "missing_context",
+                      "other"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "impact"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "report": {
+              "type": "string"
+            },
+            "requests": {
+              "items": {
+                "additionalProperties": false,
+                "description": "Mutually exclusive: provide exactly one of line or match; do not provide more than one.",
+                "oneOf": [
+                  {
+                    "required": [
+                      "line"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "match"
+                    ]
+                  }
+                ],
+                "properties": {
+                  "line": {
+                    "type": "number"
+                  },
+                  "match": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "side": {
+                    "enum": [
+                      "new",
+                      "old"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path",
+                  "side"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "report",
+            "findings",
+            "limitations",
+            "context_status",
+            "requests"
+          ],
+          "type": "object"
+        },
+        "summary": {
+          "description": "High-level summary of the task result and accomplishments.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "summary",
+        "structured_payload"
+      ],
+      "type": "object"
+    }
+  },
+  "type": "function"
+}
