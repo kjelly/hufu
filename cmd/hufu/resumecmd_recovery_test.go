@@ -101,12 +101,14 @@ esac
 			case 3:
 				writeResumeWorksetTurn(t, w, "agent", `{"tasks":[{"agent":"reviewer","goal":"Prepare discovery","contract_id":"prepare-discovery"}]}`)
 			case 4:
+				writeResumeWorksetTurn(t, w, "agent", `{"tasks":[{"agent":"reviewer","goal":"Check integration requests","contract_id":"prepare-followup"}]}`)
+			case 5:
 				writeResumeWorksetTurn(t, w, "agent", `{"tasks":[{"agent":"reviewer","goal":"Collect finding context","contract_id":"collect-finding-context"}]}`)
-			case 5, 6:
-				writeResumeWorksetTurn(t, w, "agent", fmt.Sprintf(`{"tasks":[{"agent":"reviewer","goal":"Check follow-up requests","contract_id":"collect-more-%d"}]}`, coordinatorTurns.Load()-4))
-			case 7:
-				writeResumeWorksetTurn(t, w, "agent", `{"tasks":[{"agent":"reviewer","goal":"Finalize finding review","contract_id":"finish-finding-review"}]}`)
+			case 6, 7:
+				writeResumeWorksetTurn(t, w, "agent", fmt.Sprintf(`{"tasks":[{"agent":"reviewer","goal":"Check follow-up requests","contract_id":"collect-more-%d"}]}`, coordinatorTurns.Load()-5))
 			case 8:
+				writeResumeWorksetTurn(t, w, "agent", `{"tasks":[{"agent":"reviewer","goal":"Finalize finding review","contract_id":"finish-finding-review"}]}`)
+			case 9:
 				if interruptBeforePublication && firstRun.Err() == nil {
 					// The next coordinator turn starts after the report is saved.
 					// Interrupt before returning a publication dispatch.
@@ -115,7 +117,7 @@ esac
 					return
 				}
 				writeResumeWorksetTurn(t, w, "agent", `{"tasks":[{"agent":"reviewer","goal":"Handle optional publication","contract_id":"publish-pr-review"}]}`)
-			case 9:
+			case 10:
 				writeResumeWorksetTurn(t, w, "agent", `{"tasks":[{"agent":"reviewer","goal":"Verify publication status","contract_id":"verify-pr-publication"}]}`)
 			default:
 				if interruptBeforePublication {

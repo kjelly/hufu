@@ -328,11 +328,13 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 	if output, err := dispatch(ctx, "prepare-discovery"); err != nil {
 		t.Fatalf("prepare discovery: %v %s", err, output)
 	}
+	steps := []string{"prepare-followup"}
 	if wantCount == 6 {
-		for _, step := range []string{"integrate-pr", "prepare-followup", "integrate-followup"} {
-			if output, err := dispatch(ctx, step); err != nil {
-				t.Fatalf("%s: %v %s", step, err, output)
-			}
+		steps = []string{"integrate-pr", "prepare-followup", "integrate-followup"}
+	}
+	for _, step := range steps {
+		if output, err := dispatch(ctx, step); err != nil {
+			t.Fatalf("%s: %v %s", step, err, output)
 		}
 	}
 	output, err := dispatch(ctx, "collect-finding-context")

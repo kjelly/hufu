@@ -34,19 +34,34 @@ type publicationAttempt struct {
 }
 
 type reviewReport struct {
-	Scope    prScope `json:"scope"`
-	Status   string  `json:"report_status"`
-	Report   string  `json:"report"`
-	Findings []struct {
-		Path     string      `json:"path"`
-		Line     json.Number `json:"line"`
-		Side     string      `json:"side"`
-		Severity string      `json:"severity"`
-		Summary  string      `json:"summary"`
-		Detail   string      `json:"detail"`
-		Evidence []string    `json:"evidence"`
-	} `json:"findings"`
-	Limitations []string `json:"limitations"`
+	Scope       prScope            `json:"scope"`
+	Status      string             `json:"report_status"`
+	Report      string             `json:"report"`
+	Findings    []finding          `json:"findings"`
+	Limitations []reviewLimitation `json:"limitations"`
+}
+
+func (report *reviewReport) decode(contractID string, raw json.RawMessage) error {
+	// Legacy reports carried plain strings. Only the verified completion
+	// is published, but decode each input using its own wire format.
+	if contractID == "schemas/pr-report-v2.json" {
+		return json.Unmarshal(raw, report)
+	}
+	var legacy struct {
+		Scope       prScope   `json:"scope"`
+		Status      string    `json:"report_status"`
+		Report      string    `json:"report"`
+		Findings    []finding `json:"findings"`
+		Limitations []string  `json:"limitations"`
+	}
+	if err := json.Unmarshal(raw, &legacy); err != nil {
+		return err
+	}
+	*report = reviewReport{Scope: legacy.Scope, Status: legacy.Status, Report: legacy.Report, Findings: legacy.Findings}
+	for _, text := range legacy.Limitations {
+		report.Limitations = append(report.Limitations, reviewLimitation{Kind: "other", Impact: text})
+	}
+	return nil
 }
 
 type reviewCompletion struct {
@@ -155,8 +170,8 @@ func verifiedReviewReports(pr target, sources []publicationSource) (prScope, []r
 		}
 		payload := source.Result.Payload
 		var report reviewReport
-		if len(payload.Value) == 0 || json.Unmarshal(payload.Value, &report) != nil {
-			return prScope{}, nil, nil, fmt.Errorf("publication requires verified reports for the same PR snapshot")
+		if err := report.decode(payload.Contract.ID, payload.Value); err != nil {
+			return prScope{}, nil, nil, fmt.Errorf("decode PR report: %w", err)
 		}
 		delivered := report.Status == "delivered" || (payload.Contract.ID == "schemas/pr-report-v2.json" && report.Status == "")
 		if !source.VerifiedResult || source.Workset == nil || source.Workset.ID == "" ||

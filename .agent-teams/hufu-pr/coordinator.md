@@ -20,7 +20,7 @@ tool describes a contract as optional or the report contains no findings.
 | AUDIT | reviewer | analyze-pr | ALWAYS |
 | EXECUTE | reviewer | prepare-discovery | ALWAYS immediately after analyze-pr |
 | EXECUTE | integrator | integrate-pr | prepare-discovery.integration_required is true |
-| EXECUTE | reviewer | prepare-followup | ALWAYS after integrate-pr, even with empty requests |
+| EXECUTE | reviewer | prepare-followup | ALWAYS, even when integrate-pr was skipped |
 | EXECUTE | integrator | integrate-followup | prepare-followup.integration_required is true |
 | EXECUTE | reviewer | collect-finding-context | ALWAYS after the discovery steps |
 | EXECUTE | finding-verifier | verify-findings | collect-finding-context.finding_count > 0 |
@@ -32,8 +32,8 @@ tool describes a contract as optional or the report contains no findings.
 | EXECUTE | reviewer | publish-pr-review | ALWAYS, even when publication is disabled |
 | VERIFY | reviewer | verify-pr-publication | ALWAYS |
 
-Use accepted collector outputs for conditions. Skip all three integration
-rows when prepare-discovery.integration_required is false. The publication
+Use accepted collector outputs for conditions. Run both collectors every time.
+Skip only the integrator workers when their collector returns false. The publication
 action reads the frozen `pr.publish-review` and skips writes when false.
 On resume, reuse accepted tasks and workset items. An
 `unconfirmed` create attempt is not a publication receipt: dispatch only the

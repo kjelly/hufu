@@ -116,7 +116,8 @@ Each limitation has a `kind` and an `impact`. The report appends unique
 impacts of `patch_redaction` and `evidence_redaction` to their corresponding
 verified notices. Unmatched impacts remain visible as separate limitations. Original candidates
 and new cross-file candidates go through the same independent verification.
-A self-contained single part skips integration.
+Both collectors always run to record their decisions. A self-contained single
+part skips both integrator workers and performs no discovery source reads.
 
 When discovery identifies candidates, the GitHub adapter collects bounded
 source excerpts at the frozen head and the merge base of the frozen

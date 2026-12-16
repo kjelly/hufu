@@ -287,12 +287,13 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 						writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("integrate-pr", "Review interactions"), call)
 						return
 					}
-					if call == 6 {
-						writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("prepare-followup", "Check integration requests"), call)
-						return
-					}
-					stage -= 2
+					stage--
 				}
+				if stage == 4 {
+					writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("prepare-followup", "Check integration requests"), call)
+					return
+				}
+				stage--
 			}
 			firstCheck := int64(5)
 			if hasFindings() {

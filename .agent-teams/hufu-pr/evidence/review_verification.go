@@ -108,9 +108,6 @@ func runFindingAction(ctx context.Context, kind, payload, workspace, taskID stri
 		return result{}, err
 	}
 	if kind == "prepare_followup" {
-		if !needsIntegration(scope, discovery) {
-			return result{}, fmt.Errorf("unexpected integration followup")
-		}
 		if err := bindIntegration(view, scope, &discovery, false); err != nil {
 			return result{}, err
 		}

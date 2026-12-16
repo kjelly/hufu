@@ -85,6 +85,25 @@ func TestDiscoveryKeepsDistinctLimitations(t *testing.T) {
 	}
 }
 
+func TestDiscoveryRequiresBothCollectorReceiptsWithoutIntegration(t *testing.T) {
+	scope := prScope{Requested: target{Action: operationReview}, EvidenceParts: 1}
+	var view reviewSourceView
+	if err := json.Unmarshal([]byte(`{"tasks":[
+ {"ID":"first","contract_id":"prepare-discovery","verified_outputs":true,"evidence_from":["part"],"typed_result":{"runtime_outputs":{"integration_required":false}}},
+ {"ID":"second","contract_id":"prepare-followup","verified_outputs":true,"evidence_from":["part","first"],"typed_result":{"runtime_outputs":{"integration_required":false}}}
+ ]}`), &view); err != nil {
+		t.Fatal(err)
+	}
+	d := discoveryResults{SourceIDs: []string{"part"}}
+	if err := bindDiscovery(view, scope, &d); err != nil || !sameReviewSources(d.SourceIDs, []string{"part", "first", "second"}) {
+		t.Fatalf("collector chain: %v, %v", d.SourceIDs, err)
+	}
+	view.Tasks[1].EvidenceFrom = []string{"part"}
+	if bindDiscovery(view, scope, &discoveryResults{SourceIDs: []string{"part"}}) == nil {
+		t.Fatal("accepted a second collector that omitted its predecessor")
+	}
+}
+
 func TestDiscoveryBindsFrozenIntegration(t *testing.T) {
 	scope := prScope{Requested: target{Action: operationReview}, URL: "pr", HeadSHA: fixtureHead, BaseSHA: fixtureBase, EvidenceParts: 2, ResponseLanguage: "en"}
 	var view reviewSourceView

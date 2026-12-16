@@ -309,15 +309,9 @@ func bindDiscovery(view reviewSourceView, scope prScope, d *discoveryResults) er
 	if err := bindIntegration(view, scope, d, false); err != nil {
 		return err
 	}
-	if d.Followup {
-		return bindIntegration(view, scope, d, true)
-	}
-	for _, task := range view.Tasks {
-		if task.ContractID == "prepare-followup" || task.ContractID == "integrate-followup" {
-			return fmt.Errorf("unexpected discovery followup")
-		}
-	}
-	return nil
+	// The evidence inventory requires both collector receipts, even
+	// when the first collector produced no integration workset.
+	return bindIntegration(view, scope, d, true)
 }
 
 func discoveryRequired(scope prScope, d discoveryResults) bool {
