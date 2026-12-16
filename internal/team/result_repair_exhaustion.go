@@ -12,7 +12,13 @@ import (
 // A worker can have multiple provider steps. Only its last settlement and
 // the corresponding last SDK step may establish a silent output limit.
 type outputLimitKey struct{}
-type outputLimitObservation struct{ empty atomic.Bool }
+type outputLimitObservation struct{ last atomic.Uint32 }
+
+const (
+	noEmptyLimit uint32 = iota
+	emptyLimit
+	reasoningOnlyLimit
+)
 
 func (o *outputLimitObservation) bind(ctx context.Context) context.Context {
 	return context.WithValue(ctx, outputLimitKey{}, o)
@@ -24,18 +30,33 @@ func observeOutputLimit(ctx context.Context, result agent.ProviderInvocationResu
 		return
 	}
 	s := result.StreamDiagnostics
-	o.empty.Store(result.Outcome == agent.ProviderInvocationSuccess && result.FinishReason == fantasy.FinishReasonLength &&
+	state := noEmptyLimit
+	if result.Outcome == agent.ProviderInvocationSuccess && result.FinishReason == fantasy.FinishReasonLength &&
 		s != nil && s.WireEvents > 0 && s.WireDone && s.WireLength && s.WireUnparsed == 0 && s.WireErrors == 0 &&
 		s.WireTextBytes == 0 && s.WireToolFragments == 0 && s.WireArgumentBytes == 0 &&
-		s.SDKTextBytes == 0 && s.SDKToolCalls == 0 && s.SDKArgumentBytes == 0)
+		s.SDKTextBytes == 0 && s.SDKToolCalls == 0 && s.SDKArgumentBytes == 0 {
+		state = emptyLimit
+		if s.WireReasoningBytes > 0 && s.SDKReasoningBytes > 0 {
+			state = reasoningOnlyLimit
+		}
+	}
+	o.last.Store(state)
 }
 
 func (o *outputLimitObservation) confirmed(steps []fantasy.StepResult) bool {
-	if !o.empty.Load() || len(steps) == 0 {
-		return false
+	return o.confirmedLimit(steps) != noEmptyLimit
+}
+
+func (o *outputLimitObservation) confirmedLimit(steps []fantasy.StepResult) uint32 {
+	state := o.last.Load()
+	if state == noEmptyLimit || len(steps) == 0 {
+		return noEmptyLimit
 	}
 	d := protocolRepairGenerationDiagnostic(steps[len(steps)-1:])
-	return d.FinishReason == "length" && d.ToolCalls == 0 && d.TextBytes == 0
+	if d.FinishReason != "length" || d.ToolCalls != 0 || d.TextBytes != 0 {
+		return noEmptyLimit
+	}
+	return state
 }
 
 const (

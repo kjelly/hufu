@@ -235,3 +235,31 @@ func TestFallbackSubmissionSurvivesRestart(t *testing.T) {
 		t.Fatalf("restart changed submission: status %s, attempts %d, model %s", accepted.Status, p.RepairAttempts, completed.RepairModel)
 	}
 }
+
+func TestWorkerLimitUsesLastSettlement(t *testing.T) {
+	t.Parallel()
+	var observation outputLimitObservation
+	ctx := observation.bind(t.Context())
+	steps := []fantasy.StepResult{{Response: fantasy.Response{FinishReason: fantasy.FinishReasonLength}}}
+	for _, tc := range []struct {
+		name      string
+		wire, sdk int64
+		text      string
+		want      uint32
+	}{
+		{"reasoning only", 12, 12, "", reasoningOnlyLimit},
+		{"wire only", 12, 0, "", emptyLimit},
+		{"SDK only", 0, 12, "", emptyLimit},
+		{"no reasoning", 0, 0, "", emptyLimit},
+		{"partial answer", 12, 12, "partial", noEmptyLimit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &agent.StreamDiagnostics{WireEvents: 2, WireDone: true, WireLength: true, WireReasoningBytes: tc.wire, SDKReasoningBytes: tc.sdk}
+			observeOutputLimit(ctx, agent.ProviderInvocationResult{StreamDiagnostics: s, FinishReason: fantasy.FinishReasonLength, Outcome: agent.ProviderInvocationSuccess})
+			steps[0].Content = fantasy.ResponseContent{fantasy.TextContent{Text: tc.text}}
+			if got := observation.confirmedLimit(steps); got != tc.want {
+				t.Fatalf("limit = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}

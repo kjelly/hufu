@@ -1522,7 +1522,11 @@ retryLoop:
 			receipt.ResultWorkDispatchID = attemptIdentity.DispatchID
 			receipt.ResultWorkOccurrenceRevision = attemptIdentity.OccurrenceRevision
 		}
-		receipt.WorkEmptyOutputLimit = !runtimeCollection && err == nil && workLimit.confirmed(steps)
+		if !runtimeCollection && err == nil {
+			limit := workLimit.confirmedLimit(steps)
+			receipt.WorkEmptyOutputLimit = limit != noEmptyLimit
+			receipt.WorkReasoningOnlyLimit = limit == reasoningOnlyLimit
+		}
 		receipt.WorkSubmissionFailure = submissionFailure.Reason
 		receipt.InterruptedResultNormalization = submissionFailure.Normalization
 		receipt.RepairProvenance = externalCorrection
@@ -1928,7 +1932,7 @@ retryLoop:
 										return nil, fmt.Errorf("admit protocol repair provider access: %w", providerErr)
 									}
 									repairAg, rErr = c.createGatedAgent(workerCtx, provider, agent.AgentConfig{
-										Def:               c.repairGenerationDef(repairDef, repairTarget, history),
+										Def:               c.repairGenerationDef(repairDef, repairTarget, &receipt, history),
 										TeamConfig:        &c.session.Config,
 										WorkDir:           c.projectDir,
 										MaxSteps:          1,
@@ -3955,7 +3959,7 @@ func (c *Coordinator) resumeProtocolIncompleteResult(parentCtx context.Context, 
 						err = fmt.Errorf("admit protocol repair provider access: %w", providerErr)
 					} else {
 						repairAgent, err = c.createGatedAgent(workerCtx, provider, agent.AgentConfig{
-							Def:               c.repairGenerationDef(repairDef, repairTarget, repairHistory),
+							Def:               c.repairGenerationDef(repairDef, repairTarget, item.ExecutionReceipt, repairHistory),
 							TeamConfig:        &c.session.Config,
 							WorkDir:           c.projectDir,
 							MaxSteps:          1,

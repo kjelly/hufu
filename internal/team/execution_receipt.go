@@ -353,13 +353,14 @@ type ExecutionReceipt struct {
 	// ToolSequence is the order of the tool calls this attempt executed, by
 	// name only. Nil means hufu did not run the attempt's tools itself (an
 	// external agent provider), so the sequence is unknown, not empty.
-	ToolSequence          *ToolSequenceRecord        `json:"tool_sequence,omitempty"`
-	HandoffState          ResultHandoffState         `json:"handoff_state,omitempty"`
-	WorkEmptyOutputLimit  bool                       `json:"work_empty_output_limit,omitempty"`
-	WorkSubmissionFailure RepairFailureReason        `json:"work_submission_failure,omitempty"`
-	Semantic              *SemanticRetrievalIdentity `json:"semantic_retrieval,omitempty"`
-	MemoryManifest        *MemoryInjectionManifest   `json:"memory_manifest,omitempty"`
-	ContextManifest       *ContextInjectionManifest  `json:"context_manifest,omitempty"`
+	ToolSequence           *ToolSequenceRecord        `json:"tool_sequence,omitempty"`
+	HandoffState           ResultHandoffState         `json:"handoff_state,omitempty"`
+	WorkEmptyOutputLimit   bool                       `json:"work_empty_output_limit,omitempty"`
+	WorkReasoningOnlyLimit bool                       `json:"work_reasoning_only_limit,omitempty"`
+	WorkSubmissionFailure  RepairFailureReason        `json:"work_submission_failure,omitempty"`
+	Semantic               *SemanticRetrievalIdentity `json:"semantic_retrieval,omitempty"`
+	MemoryManifest         *MemoryInjectionManifest   `json:"memory_manifest,omitempty"`
+	ContextManifest        *ContextInjectionManifest  `json:"context_manifest,omitempty"`
 }
 
 // Succeeded reports whether the runtime recorded an explicit successful

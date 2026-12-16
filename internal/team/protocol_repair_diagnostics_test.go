@@ -152,9 +152,51 @@ func TestProtocolRepairAfterTruncationReasoning(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			last := capped
 			tc.change(&last)
-			retry := c.repairGenerationDef(def, target, []RepairAttemptProvenance{last})
+			retry := c.repairGenerationDef(def, target, nil, []RepairAttemptProvenance{last})
 			if c.effectiveReasoningEffort(retry, target) != tc.want || c.effectiveReasoningEffort(def, target) != "low" || retry.Generation.MaxTokens != def.Generation.MaxTokens {
 				t.Fatal("incorrect effort, changed worker policy or changed output limit")
+			}
+		})
+	}
+}
+
+func TestFirstRepairReasoningFromWorkerReceipt(t *testing.T) {
+	t.Parallel()
+	c := newTestCoordinator(t)
+	target := execution.ExecutionTarget{Backend: "ollama", Model: "test"}
+	c.session.Config.Generation.ReasoningEffort = ""
+	for _, tc := range []struct {
+		name, effort, want string
+		change             func(*ExecutionReceipt)
+	}{
+		{"confirmed", "low", "none", nil},
+		{"unconfigured", "", "", nil},
+		{"disabled", "none", "none", nil},
+		{"legacy", "medium", "medium", func(r *ExecutionReceipt) { r.WorkReasoningOnlyLimit = false }},
+		{"unconfirmed", "low", "low", func(r *ExecutionReceipt) { r.WorkEmptyOutputLimit = false }},
+		{"schema", "high", "high", func(r *ExecutionReceipt) { r.WorkSubmissionFailure = RepairFailureInvalidSchema }},
+		{"operator", "low", "low", func(r *ExecutionReceipt) {
+			r.RepairProvenance = &RepairProvenance{OperatorGrants: []ResultRepairGrant{{RunID: "grant"}}}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			def := cloneAgentDef(c.session.Agents["worker"])
+			def.Generation.ReasoningEffort = tc.effort
+			receipt := ExecutionReceipt{WorkEmptyOutputLimit: true, WorkReasoningOnlyLimit: true}
+			if tc.change != nil {
+				tc.change(&receipt)
+			}
+			data, err := json.Marshal(receipt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var restored ExecutionReceipt
+			if err := json.Unmarshal(data, &restored); err != nil {
+				t.Fatal(err)
+			}
+			repair := c.repairGenerationDef(def, target, &restored, nil)
+			if got := c.effectiveReasoningEffort(repair, target); got != tc.want || c.effectiveReasoningEffort(def, target) != tc.effort {
+				t.Fatalf("repair effort %q, want %q, worker effort %q", got, tc.want, c.effectiveReasoningEffort(def, target))
 			}
 		})
 	}
