@@ -248,6 +248,17 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 			return nil, err
 		}
 		submit := c.gatePolicyTools([]fantasy.AgentTool{&submitResultTool{coordinator: c, todoID: id}})[0]
+		if item.ContractID == "integrate-pr" || item.ContractID == "integrate-followup" {
+			_, rest, _ := strings.Cut(c.session.Agents["integrator"].System, "```json")
+			example, _, closed := strings.Cut(rest, "```")
+			if !closed || validateToolArguments(example, submit.Info()) != nil {
+				return nil, fmt.Errorf("integrator example violates %s submission contract", item.ContractID)
+			}
+			misplaced := strings.Replace(example, `"structured_payload": {`, `"findings": [], "structured_payload": {`, 1)
+			if validateToolArguments(misplaced, submit.Info()) == nil {
+				return nil, fmt.Errorf("%s accepted findings outside structured_payload", item.ContractID)
+			}
+		}
 		res, err := submit.Run(ctx, fantasy.ToolCall{ID: "submit-" + id, Name: submitResultToolName, Input: string(report)})
 		if err != nil || res.IsError {
 			return nil, fmt.Errorf("submit %s result: %s (%v)", item.ContractID, res.Content, err)

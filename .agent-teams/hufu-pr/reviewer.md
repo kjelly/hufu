@@ -63,7 +63,7 @@ report the gap without opening files from the local checkout.
   missing_context limitation. Use `sufficient` only when you can assess
   the behavior from the patch. For non-review actions use `sufficient`.
   Only `insufficient` permits nonempty requests. Put up to two locations
-  using the same locator format in top-level `structured_payload.requests`,
+  using the same locator format in `structured_payload.requests`,
   even with `findings: []`. Prefer a unique signature or known line for a
   producer, caller, guard or test outside the assigned patch. Begin `report`
   with the changed contract, source path and hunk line, related symbols,
