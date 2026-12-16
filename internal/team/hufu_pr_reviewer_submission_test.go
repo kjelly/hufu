@@ -111,16 +111,19 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 			http.Error(w, "invalid request", http.StatusBadRequest)
 			return
 		}
-		wantEffort := efforts[request.Model]
-		if wantEffort == "" || request.ReasoningEffort != wantEffort {
-			t.Errorf("unexpected reviewer request for %q with effort %q", request.Model, request.ReasoningEffort)
-			http.Error(w, "unexpected request", http.StatusBadRequest)
-			return
-		}
 		requestsMu.Lock()
 		requests[request.Model]++
 		turn := requests[request.Model]
 		requestsMu.Unlock()
+		wantEffort := efforts[request.Model]
+		if repairMode == "exhausted" && request.Model == models[0] && turn == 4 {
+			wantEffort = "none"
+		}
+		if wantEffort == "" || request.ReasoningEffort != wantEffort {
+			t.Errorf("model %q turn %d: effort %q, want %q", request.Model, turn, request.ReasoningEffort, wantEffort)
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+			return
+		}
 		if repairMode == "exhausted" && request.Model == "primary" {
 			if turn != 1 || len(request.Tools) != 1 || request.Tools[0].Function.Name != submitResultToolName || !strings.Contains(string(request.Messages), "package example") {
 				t.Errorf("fallback lost evidence or submission-only scope")

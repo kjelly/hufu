@@ -184,14 +184,23 @@ func resultOnlyRetryPrompt(base string, reason RepairFailureReason, history []Re
 // When reasoning alone exhausted a submission turn, reserve the next turn
 // for the tool arguments. Only adapt a configured effort on a private copy.
 // Unconfigured models may reject reasoning parameters altogether.
-func (c *Coordinator) repairGenerationDef(def *agent.AgentDef, target execution.ExecutionTarget, history []RepairAttemptProvenance) *agent.AgentDef {
-	if len(history) == 0 || def == nil {
+func (c *Coordinator) repairGenerationDef(def *agent.AgentDef, target execution.ExecutionTarget, receipt *ExecutionReceipt, history []RepairAttemptProvenance) *agent.AgentDef {
+	if def == nil {
 		return def
 	}
-	last := history[len(history)-1]
-	g := last.Generation
-	if last.RetryDecision == switchEmptyLimit || last.FailureReason != RepairFailureNoToolCall || g.FinishReason != "length" || g.ToolCalls != 0 || g.TextBytes != 0 || (g.ReasoningBytes == 0 && g.ReasoningTokens == 0) {
-		return def
+	if len(history) == 0 {
+		// A first repair has no repair history. Use only confirmed evidence
+		// from the worker's final generation, including after a restart.
+		if receipt == nil || !receipt.WorkEmptyOutputLimit || !receipt.WorkReasoningOnlyLimit ||
+			receipt.WorkSubmissionFailure != "" || len(collectionRepairGrants(receipt)) != 0 {
+			return def
+		}
+	} else {
+		last := history[len(history)-1]
+		g := last.Generation
+		if last.RetryDecision == switchEmptyLimit || last.FailureReason != RepairFailureNoToolCall || g.FinishReason != "length" || g.ToolCalls != 0 || g.TextBytes != 0 || (g.ReasoningBytes == 0 && g.ReasoningTokens == 0) {
+			return def
+		}
 	}
 	effort := c.effectiveReasoningEffort(def, target)
 	if effort != "low" && effort != "medium" && effort != "high" {
