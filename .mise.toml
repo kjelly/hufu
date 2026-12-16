@@ -35,9 +35,38 @@ exec mise exec -- go run ./cmd/hufu run --team hufu-pr --new "review #$number"
 '''
 
 [tasks.test]
-description = "Run the Go test suite (30m per package)"
-# The complete persistence/protocol suite needs more headroom than focused gates.
-run = "go test -p 2 -timeout 30m ./... ./.agent-teams/hufu-code-review/reviewprep/... ./.agent-teams/hufu-code-review/reviewgate/... ./.agent-teams/hufu-code-review/reports/review-scope ./.agent-teams/hufu-pr/evidence ./.agent-teams/hufu-dev/review-repair ./.agent-teams/hufu-dev/diagnostic-pilot/... ./.agent-teams/web-research/tests ./.agent-teams/taiex-forecast/tests ./.agent-teams/taiex-forecast/cutoff"
+description = "Run the full Go suite (30m per package invocation)"
+run = '''
+#!/usr/bin/env bash
+set -eu
+race=
+for arg in "$@"; do
+  case "$arg" in
+    -count=1|-json|-v) ;;
+    -race) race=-race ;;
+    *)
+      echo "Full suite accepts -count=1, -json, -v and -race. Use mise exec -- go test for other options." >&2
+      exit 2 ;;
+  esac
+done
+# Keep all non-team packages unfiltered, including internal/team subpackages.
+packages=$(go list -p 2 ${race:+"$race"} ./...)
+other=()
+while IFS= read -r pkg; do
+  if [[ "$pkg" != github.com/kjelly/hufu/internal/team ]]; then
+    other+=("$pkg")
+  fi
+done <<< "$packages"
+go test -p 2 -timeout 30m "${other[@]}" ./.agent-teams/hufu-code-review/reviewprep/... ./.agent-teams/hufu-code-review/reviewgate/... ./.agent-teams/hufu-code-review/reports/review-scope ./.agent-teams/hufu-pr/evidence ./.agent-teams/hufu-dev/review-repair ./.agent-teams/hufu-dev/diagnostic-pilot/... ./.agent-teams/web-research/tests ./.agent-teams/taiex-forecast/tests ./.agent-teams/taiex-forecast/cutoff "$@"
+
+# Disjoint top-level filters. The complement includes examples and fuzz seeds.
+multipart='^TestHufuPRReviewsBoundedPartsForEveryModel$'
+go test -p 2 -timeout 30m -run '^Test[A-G]' ./internal/team "$@"
+go test -p 2 -timeout 30m -run '^Test[H-Q]' -skip "$multipart" ./internal/team "$@"
+go test -p 2 -timeout 30m -run '^TestR' ./internal/team "$@"
+go test -p 2 -timeout 30m -skip '^Test[A-R]' ./internal/team "$@"
+go test -p 2 -timeout 30m -run "$multipart" ./internal/team "$@"
+'''
 
 [tasks.vet]
 description = "Run Go static analysis"
