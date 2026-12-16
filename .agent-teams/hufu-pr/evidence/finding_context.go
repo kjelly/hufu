@@ -138,13 +138,20 @@ func selectVerificationCandidates(candidates []reviewCandidate) ([]reviewCandida
 }
 
 func prepareFindingContext(ctx context.Context, workspace string, scope prScope, changes []changedFile, candidates []reviewCandidate,
-	verifier string, run githubCommand) (result, error) {
+	verifier string, run githubCommand, budget lookupBudget) (result, error) {
 	output := result{Outputs: map[string]any{"finding_count": len(candidates)}}
 	if len(candidates) == 0 {
 		return output, nil
 	}
 	selected, omitted := selectVerificationCandidates(candidates)
 	reader := contextReader{scope: scope, workspace: workspace, run: run, files: make(map[contextFileKey]contextFile), changes: changes}
+	if budget.Requests > 0 {
+		reader.priorFiles = budget.Files
+		reader.sourceRequests = budget.Requests
+		reader.sourceDeadline = time.Now().Add(budget.Remaining)
+		reader.comparisonBaseSHA = budget.MergeBase
+		reader.comparisonChecked = budget.MergeBase != ""
+	}
 	plan := findingPlan{
 		Language: scope.ResponseLanguage, VerifierModel: verifier, HeadSHA: scope.HeadSHA, BaseSHA: scope.BaseSHA,
 		OmittedCount: omitted, Batches: make(map[string]map[string]plannedFinding),
@@ -159,12 +166,18 @@ func (reader *contextReader) workset(ctx context.Context, selected []reviewCandi
 	output := result{Outputs: map[string]any{"finding_count": count}}
 	workspace, scope, verifier := reader.workspace, reader.scope, plan.VerifierModel
 	var items []map[string]any
-	for start := 0; start < len(selected); start += findingsPerBatch {
+	// A small review can isolate each evidence key without exceeding the
+	// workset fan-out bound. Retain throughput for larger inventories.
+	batchSize := findingsPerBatch
+	if len(selected) <= findingsPerBatch {
+		batchSize = 1
+	}
+	for start := 0; start < len(selected); start += batchSize {
 		key := fmt.Sprintf("finding-batch-%d", len(items)+1)
 		var inputs []artifact
 		var reads []tools.ArtifactReadCoverage
 		batch := make(map[string]plannedFinding)
-		end := start + findingsPerBatch
+		end := start + batchSize
 		if end > len(selected) {
 			end = len(selected)
 		}

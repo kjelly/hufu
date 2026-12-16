@@ -729,6 +729,12 @@ func testHufuPRDualReview(t *testing.T, tc dualReviewCase) {
 	if acceptance, err := c.runTeamAcceptance(ctx); err == nil || acceptance == nil || acceptance.Passed {
 		t.Fatalf("delivered discovery reports alone satisfied blocking acceptance: %+v (%v)", acceptance, err)
 	}
+	if output, err := dispatch(ctx, "prepare-discovery"); err != nil {
+		t.Fatalf("prepare discovery: %v %s", err, output)
+	}
+	if output, err := dispatch(ctx, "prepare-followup"); err != nil {
+		t.Fatalf("prepare followup: %v %s", err, output)
+	}
 	if output, err := dispatch(ctx, "collect-finding-context"); err != nil {
 		t.Fatalf("collect-finding-context: %v (%s)", err, output)
 	}

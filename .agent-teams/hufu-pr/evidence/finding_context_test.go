@@ -290,7 +290,7 @@ func TestFindingReviewAt60CandidateLimit(t *testing.T) {
 		func(_ context.Context, _ string, args []string) ([]byte, error) {
 			lookups++
 			return []byte(`{"path":"source.go","type":"file","encoding":"base64","size":24,"content":"c3VicHJvY2VzcygpCnByZXNlcnZlKCkK"}`), nil
-		})
+		}, lookupBudget{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -533,7 +533,7 @@ func TestFindingReviewCapsMultiPartCandidatesAboveBatchLimit(t *testing.T) {
 	ctxOut, err := prepareFindingContext(t.Context(), t.TempDir(), gotScope, changes, discovery.Candidates, "ollama/verifier",
 		func(_ context.Context, _ string, args []string) ([]byte, error) {
 			return []byte(`{"path":"source.go","type":"file","encoding":"base64","size":24,"content":"c3VicHJvY2VzcygpCnByZXNlcnZlKCkK"}`), nil
-		})
+		}, lookupBudget{})
 	if err != nil {
 		t.Fatal(err)
 	}

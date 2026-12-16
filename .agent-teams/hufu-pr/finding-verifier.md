@@ -22,7 +22,10 @@ A source location alone cannot establish a reachable failure. Agreement of
 discovery models carries no weight in this decision.
 
 Return one decision per candidate ID with its own observed evidence key.
-Use these exact dispositions:
+Pair each id with the key returned while reading the artifact containing
+that id. Never reuse another candidate's key. If the change or any excerpt
+has a nonempty gap, only `inconclusive` is admissible, even if other source
+suggests the premise is false. Use these exact dispositions:
 
 - `actionable` when the source supports a concrete, reachable problem relevant
   to the PR and the impact merits a fix

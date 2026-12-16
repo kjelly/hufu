@@ -360,11 +360,11 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 
 		if needsRepair || repairLength {
 			var payload struct {
-				Limitations []string `json:"limitations"`
+				Limitations []map[string]string `json:"limitations"`
 			}
 			if item.TypedResult.StructuredPayload == nil || json.Unmarshal(item.TypedResult.StructuredPayload.Value, &payload) != nil ||
-				!slices.Equal(payload.Limitations, limitations) {
-				t.Errorf("task %s limitations after repair = %q, want %q", item.ID, payload.Limitations, limitations)
+				!sameCanonicalEvidence(payload.Limitations, reviewerImpacts(limitations)) {
+				t.Errorf("task %s limitations after repair = %v, want %q", item.ID, payload.Limitations, limitations)
 			}
 		}
 	}
@@ -397,13 +397,21 @@ func assertPinnedPRSeverity(t *testing.T, c *Coordinator, events []RunEvent, ite
 	t.Fatal("replay omitted the rejected reviewer task")
 }
 
+func reviewerImpacts(notes []string) []map[string]string {
+	impacts := make([]map[string]string, 0, len(notes))
+	for _, note := range notes {
+		impacts = append(impacts, map[string]string{"kind": "other", "impact": note})
+	}
+	return impacts
+}
+
 func reviewerSubmission(t *testing.T, status string, limitations []string) string {
 	t.Helper()
-	raw, err := json.Marshal(limitations)
+	raw, err := json.Marshal(reviewerImpacts(limitations))
 	if err != nil {
 		t.Error(err)
 	}
-	return fmt.Sprintf(`{"status":%q,"summary":"Reviewed the assigned source part","structured_payload":{"report":"The reviewed diff has no actionable defect.","findings":[],"limitations":%s}}`, status, raw)
+	return fmt.Sprintf(`{"status":%q,"summary":"Reviewed the assigned source part","structured_payload":{"context_status":"sufficient","requests":[],"report":"The reviewed diff has no actionable defect.","findings":[],"limitations":%s}}`, status, raw)
 }
 
 func assertPRReviewerPrompt(t *testing.T, messages jsontext.Value, info fantasy.ToolInfo) {
@@ -421,6 +429,7 @@ func assertPRReviewerPrompt(t *testing.T, messages jsontext.Value, info fantasy.
 		"Legal top-level submit_result fields for this task: `" + strings.Join(properties, "`, `") + "`.",
 		"`evidence` is not a legal field for this task at the top level.",
 		jsonStringContent(`use status "success" when the array at canonical result path "/structured_payload/value/limitations" is empty and "completed_with_gaps" when it has items`),
+		"Pass `structured_payload` as a JSON object.",
 		jsonStringContent("Keep each limitation to\none concise sentence."),
 		jsonStringContent("state their count and effect instead of listing\npaths."),
 	} {
@@ -446,6 +455,12 @@ func assertPRReviewerPrompt(t *testing.T, messages jsontext.Value, info fantasy.
 	if !strings.Contains(structured, `"report"`) || !strings.Contains(structured, `"limitations"`) ||
 		strings.Contains(structured, `"scope"`) || payload["files_read"] != nil {
 		t.Errorf("example misrepresents model-owned review fields: %s", example)
+	}
+	for _, invalid := range []string{`null`, `[]`, fmt.Sprintf("%q", structured)} {
+		bad := strings.Replace(example, structured, invalid, 1)
+		if validateToolArguments(bad, info) == nil {
+			t.Errorf("reviewer schema accepted a non-object structured payload: %s", invalid)
+		}
 	}
 	structuredParam, _ := info.Parameters["structured_payload"].(map[string]any)
 	contextItems, _ := structuredParam["properties"].(map[string]any)["findings"].(map[string]any)["items"].(map[string]any)["properties"].(map[string]any)["context"].(map[string]any)["items"].(map[string]any)

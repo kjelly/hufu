@@ -266,6 +266,9 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 				task := map[string]any{
 					"agent": "reviewer", "goal": goal, "contract_id": contract,
 				}
+				if contract == "integrate-pr" {
+					task["agent"] = "integrator"
+				}
 				if len(evidence) > 0 {
 					task["evidence_from"] = evidence
 				}
@@ -273,16 +276,35 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 				return string(payload)
 			}
 			stage := call
+			if call == 4 {
+				writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("prepare-discovery", "Prepare discovery"), call)
+				return
+			}
+			if call > 4 {
+				stage--
+				if !readiness && !largeInventory {
+					if call == 5 {
+						writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("integrate-pr", "Review interactions"), call)
+						return
+					}
+					stage--
+				}
+				if stage == 4 {
+					writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("prepare-followup", "Check integration requests"), call)
+					return
+				}
+				stage--
+			}
 			firstCheck := int64(5)
 			if hasFindings() {
 				firstCheck++
 			}
-			if call == firstCheck || call == firstCheck+1 {
-				contract := fmt.Sprintf("collect-more-%d", call-firstCheck+1)
+			if stage == firstCheck || stage == firstCheck+1 {
+				contract := fmt.Sprintf("collect-more-%d", stage-firstCheck+1)
 				writePRCoordinatorTool(t, w, request.Model, "agent", agentTask(contract, "Check follow-up requests"), call)
 				return
 			}
-			if call > firstCheck+1 {
+			if stage > firstCheck+1 {
 				stage -= 2
 			}
 			switch stage {
@@ -529,6 +551,9 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 			}
 		}
 		report := `{"status":"success","summary":"Reviewed the assigned source part","structured_payload":{"report":"Reviewed the assigned source part and found no actionable defect.","findings":[],"limitations":[]}}`
+		if item.ContractID == "analyze-pr" {
+			report = strings.Replace(report, `"report":`, `"context_status":"sufficient","requests":[],"report":`, 1)
+		}
 		zhLabels := map[string]string{
 			"head": "審查版本", "base": "基礎版本", "old": "舊版", "source_paths": "來源路徑",
 			"actionable": "值得修正的問題", "no_actionable": "未確認需要修正的問題。",
@@ -536,11 +561,15 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 			"limitations": "證據限制", "trigger": "觸發條件", "impact": "影響", "evidence": "驗證證據", "readiness": "GitHub 合併就緒判定",
 		}
 		switch {
+		case item.ContractID == "integrate-pr":
+			if !strings.Contains(artifactContents.String(), "@@ -0,0") || strings.Count(artifactContents.String(), `"pass":`) < fileCount {
+				t.Error("missing discovery reports")
+			}
 		case largeInventory:
 			rawPayload, _ := json.Marshal(map[string]any{
 				"status": "success", "summary": "Reviewed the assigned source part",
 				"structured_payload": map[string]any{
-					"report": inventoryReport, "findings": []any{}, "limitations": []any{},
+					"requests": []any{}, "context_status": "sufficient", "report": inventoryReport, "findings": []any{}, "limitations": []any{},
 					"labels":     zhLabels,
 					"gap_labels": map[string]string{"github_patch_gaps": "GitHub 省略或截斷修補檔"},
 				},
@@ -550,7 +579,7 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 			rawPayload, _ := json.Marshal(map[string]any{
 				"status": "completed_with_gaps", "summary": "Reviewed the assigned source part",
 				"structured_payload": map[string]any{
-					"report": readinessReport, "findings": []any{}, "limitations": []string{"GitHub 的檢查和討論串資料不完整。"},
+					"requests": []any{}, "context_status": "sufficient", "report": readinessReport, "findings": []any{}, "limitations": []map[string]string{{"kind": "other", "impact": "GitHub 的檢查和討論串資料不完整。"}},
 					"labels":     zhLabels,
 					"gap_labels": map[string]string{"thread_coverage": "審查討論串涵蓋不完整", "no_checks": "GitHub 未回傳檢查結果"},
 				},
@@ -1015,7 +1044,7 @@ func prReviewResult(t *testing.T, key, path string, firstLine, count int, lastFi
 		"status": "completed_with_gaps", "summary": "Reviewed the assigned source part and found defects",
 		"structured_payload": map[string]any{
 			"report": "Reviewed the added source and found actionable defects.", "findings": findings,
-			"limitations": []string{limitation},
+			"limitations": []map[string]string{{"kind": "other", "impact": limitation}}, "requests": []any{}, "context_status": "sufficient",
 		},
 	})
 	if err != nil {

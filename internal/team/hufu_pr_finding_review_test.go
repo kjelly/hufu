@@ -159,6 +159,9 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 	}
 	dispatch := func(ctx context.Context, id string, sources ...string) (string, error) {
 		agent := "reviewer"
+		if id == "integrate-pr" || id == "integrate-followup" {
+			agent = "integrator"
+		}
 		if id == "verify-findings" || strings.HasPrefix(id, "recheck-") {
 			agent = "finding-verifier"
 		}
@@ -212,6 +215,24 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 		switch item.ContractID {
 		case "analyze-pr":
 			payload = hufuPRDiscoveryFixture(item, wantCount, dual, localized)
+			payload["context_status"] = "sufficient"
+			payload["requests"] = []any{}
+			if wantCount == 6 {
+				payload["findings"] = []any{}
+				payload["context_status"] = "insufficient"
+				payload["requests"] = []map[string]any{{"path": "source.go", "side": "new", "match": "subprocess()"}}
+			}
+		case "integrate-pr":
+			if !strings.Contains(artifactText.String(), "subprocess()") || !strings.Contains(artifactText.String(), " report") {
+				return nil, fmt.Errorf("missing discovery source or report")
+			}
+			payload = hufuPRDiscoveryFixture(item, 0, false, false)
+			payload["requests"] = []map[string]any{{"path": "source.go", "side": "new", "line": 2, "question": "Is cleanup preserved?"}}
+		case "integrate-followup":
+			if !strings.Contains(artifactText.String(), "Is cleanup preserved?") || !strings.Contains(artifactText.String(), "preserve()") || !strings.Contains(artifactText.String(), `"followup":true`) {
+				return nil, fmt.Errorf("missing supplemental source")
+			}
+			payload = hufuPRDiscoveryFixture(item, 6, false, false)
 		case "verify-findings", "recheck-1", "recheck-2":
 			if dual && wantCount > 0 && item.ExecutionTarget.String() != "ollama/verifier" {
 				return nil, fmt.Errorf("verify-findings used target %s, want ollama/verifier", item.ExecutionTarget.String())
@@ -227,6 +248,26 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 			return nil, err
 		}
 		submit := c.gatePolicyTools([]fantasy.AgentTool{&submitResultTool{coordinator: c, todoID: id}})[0]
+		if item.ContractID == "integrate-pr" || item.ContractID == "integrate-followup" {
+			prompt := c.session.Agents["integrator"].System
+			_, rest, _ := strings.Cut(prompt, "```json")
+			example, _, closed := strings.Cut(rest, "```")
+			if !closed || validateToolArguments(example, submit.Info()) != nil {
+				return nil, fmt.Errorf("integrator example violates %s submission contract", item.ContractID)
+			}
+			contract := c.session.ResultContracts["schemas/integration-v1.json"]
+			checkReport := func(size int) error {
+				raw := fmt.Sprintf(`{"report":"%s","findings":[],"limitations":[]}`, strings.Repeat("x", size))
+				return contract.ValidateStructuredPayload([]byte(raw))
+			}
+			if !strings.Contains(prompt, "4000 characters") || checkReport(4000) != nil || checkReport(4815) == nil {
+				return nil, fmt.Errorf("%s must advertise and enforce the integration report limit", item.ContractID)
+			}
+			misplaced := strings.Replace(example, `"structured_payload": {`, `"findings": [], "structured_payload": {`, 1)
+			if validateToolArguments(misplaced, submit.Info()) == nil {
+				return nil, fmt.Errorf("%s accepted findings outside structured_payload", item.ContractID)
+			}
+		}
 		res, err := submit.Run(ctx, fantasy.ToolCall{ID: "submit-" + id, Name: submitResultToolName, Input: string(report)})
 		if err != nil || res.IsError {
 			return nil, fmt.Errorf("submit %s result: %s (%v)", item.ContractID, res.Content, err)
@@ -292,6 +333,18 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 	}
 	if acceptance, _ := c.runTeamAcceptance(ctx); acceptance == nil || acceptance.Passed {
 		t.Fatalf("review bypassed finding completion: %+v", acceptance)
+	}
+	if output, err := dispatch(ctx, "prepare-discovery"); err != nil {
+		t.Fatalf("prepare discovery: %v %s", err, output)
+	}
+	steps := []string{"prepare-followup"}
+	if wantCount == 6 {
+		steps = []string{"integrate-pr", "prepare-followup", "integrate-followup"}
+	}
+	for _, step := range steps {
+		if output, err := dispatch(ctx, step); err != nil {
+			t.Fatalf("%s: %v %s", step, err, output)
+		}
 	}
 	output, err := dispatch(ctx, "collect-finding-context")
 	if err != nil || !strings.Contains(output, fmt.Sprintf(`"finding_count":%d`, wantCount)) {
@@ -566,7 +619,9 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 	switch wantCount {
 	case ordinaryBatchCandidates, fullBatchCandidates:
 		wantReads = 1
-	case 6, 9:
+	case 6:
+		wantReads = 6
+	case 9:
 		wantReads = 4
 	case 7:
 		wantReads = 6
@@ -621,54 +676,6 @@ func assertHufuPRReportRecovery(t *testing.T, c *Coordinator, providerURL string
 	if len(pending) != 0 {
 		t.Fatalf("recovery kept reports derived from superseded verification results: %v", pending)
 	}
-}
-
-func hufuPRDiscoveryFixture(item *TodoItem, wantCount int, dual, localized bool) map[string]any {
-	model := strings.TrimPrefix(item.ExecutionTarget.String(), "ollama/")
-	findings := []map[string]any{}
-	if wantCount > 0 {
-		add := func(path, claim string) map[string]any {
-			finding := map[string]any{"path": path, "line": json.Number("1.0"), "side": "new", "severity": "warning", "summary": claim, "detail": claim,
-				"evidence": []string{item.WorksetBinding.Inputs[0].ID}}
-			findings = append(findings, finding)
-			return finding
-		}
-		if wantCount == ordinaryBatchCandidates || wantCount == fullBatchCandidates {
-			for index := range wantCount / 2 {
-				add("source.go", fmt.Sprintf("Subprocess can run without a timeout (%d)", index+1))
-			}
-			return map[string]any{"report": model + " report", "findings": findings, "limitations": []string{}}
-		}
-		add("source.go", "Empty quote may match")["context"] = []map[string]any{{"path": "old guard.go", "side": "old", "match": `quote != ""`}}
-		if !dual || model == "primary" {
-			add("source.go", "Subprocess can run without a timeout")
-			deleted := add("old guard.go", "Low-impact follow-up")
-			delete(deleted, "line")
-			deleted["side"] = "old"
-			deleted["context"] = []map[string]any{{"path": "old guard.go", "side": "old", "line": json.Number("1e0")}}
-			add("missing.go", "Caller impact unknown")
-			add("source.go", "Pre-existing issue")["line"] = json.Number("2")
-			add("mismatch.go", "Contradictory anchor")
-		}
-		if wantCount == 9 && model == "secondary" {
-			add("source.go", "Every subprocess hangs")
-			add("source.go", "Cleanup error")
-		}
-	}
-	report := map[string]any{"report": model + " report", "findings": findings, "limitations": []string{}}
-	if localized {
-		report["labels"] = map[string]string{
-			"head": "審查版本", "base": "基礎版本", "old": "舊版", "source_paths": "來源路徑",
-			"actionable": "值得修正的問題", "no_actionable": "未確認需要修正的問題。",
-			"low_priority": "低優先觀察", "inconclusive": "證據不足的候選問題", "refuted": "已排除的候選問題",
-			"limitations": "證據限制", "trigger": "觸發條件", "impact": "影響", "evidence": "驗證證據", "readiness": "GitHub 合併就緒判定",
-		}
-	}
-	if item.WorksetBinding.Bindings["pr_action"] == "assess_readiness" {
-		report["report"] = "READY TO MERGE"
-		report["gap_labels"] = map[string]string{"thread_coverage": "審查討論串涵蓋不完整（筆數上限）", "no_checks": "GitHub 未回傳檢查結果"}
-	}
-	return report
 }
 
 func hufuPRVerificationFixture(ctx context.Context, c *Coordinator, item *TodoItem, followup bool) (map[string]any, error) {

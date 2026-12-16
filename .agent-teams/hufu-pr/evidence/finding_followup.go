@@ -14,6 +14,10 @@ import (
 
 func findingContract(kind string) string {
 	switch kind {
+	case "prepare_followup":
+		return "prepare-followup"
+	case "prepare_discovery":
+		return "prepare-discovery"
 	case collectFindingContext:
 		return "collect-finding-context"
 	case finishFindingReview:

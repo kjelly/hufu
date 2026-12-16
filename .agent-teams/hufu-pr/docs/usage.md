@@ -88,6 +88,37 @@ To use a separate model for finding verification, add
 target registered in `model-list`. This input pins the verification pass
 to the selected model when discovery reports candidates.
 
+Each reviewer submits a `context_status` and a `requests` array, empty when
+no lookup is needed. Split patches include a partial index of Go declarations
+from the masked diff whenever it fits without displacing code. Use `sufficient` for a self-contained
+review or a non-review action. For a missing dependency use `insufficient`
+and request one or two source locations in
+`requests` even with an empty `findings` array. If no locator exists, use
+`unlocatable` and explain why in a `missing_context` limitation.
+Use a repository-relative
+path, side (`new` or `old`) and a line number or unique exact match.
+`prepare-discovery` interleaves the requests across passes, deduplicates
+locations, and considers up to eight. Its 16 requests and 20 seconds of
+source lookup time count against the shared verification budget.
+
+Split reviews and reviews with insufficient or unlocatable context run a read-only `integrate-pr`
+pass. It reads a 32 KiB artifact with bounded summaries, candidate references,
+numbered limitations, requested excerpts and up to 10 KiB of redacted
+diff excerpts from the frozen PR (up to 16 files). The integrator may request
+two additional locations in one `integrate-followup` pass. Each request
+includes a short question. The handoff keeps those questions separately
+from the bounded report and prior candidate summaries. Its collector
+charges at most six more HTTP attempts and ten seconds against the same
+source budget. Any remaining requests become explicit gaps. The report discloses missing
+reads and truncation. The integrator can link equivalent reviewer limitations
+to earlier visible notes. Scope facts remain mandatory.
+Each limitation has a `kind` and an `impact`. The report appends unique
+impacts of `patch_redaction` and `evidence_redaction` to their corresponding
+verified notices. Unmatched impacts remain visible as separate limitations. Original candidates
+and new cross-file candidates go through the same independent verification.
+Both collectors always run to record their decisions. A self-contained single
+part skips both integrator workers and performs no discovery source reads.
+
 When discovery identifies candidates, the GitHub adapter collects bounded
 source excerpts at the frozen head and the merge base of the frozen
 comparison. It checks each candidate's location against the frozen patch
@@ -96,7 +127,11 @@ unique match the collector prefers the enclosing function when it fits in
 2,400 bytes. Other files, oversized functions and parse failures use a
 bounded window around the physical source line.
 
-The read-only `finding-verifier` tests each candidate independently. When
+The read-only `finding-verifier` tests each candidate independently.
+Up to four candidates get one task each so that each worker sees only its
+own evidence key. Larger inventories use batches of at most four candidates
+within the existing fifteen-task limit. Every decision must still cite the
+artifact assigned to its own candidate ID. When
 a material premise needs another caller, callee, guard, producer or test,
 an `inconclusive` decision can request up to two additional locations.
 Two local actions, `collect-more-1` and `collect-more-2`, record the

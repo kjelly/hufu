@@ -186,6 +186,21 @@ func reviewSources(t *testing.T, pr target, models []string, parts int) []public
 	return sources
 }
 
+func TestPublicationReportDecodesLimitationsByContract(t *testing.T) {
+	for _, tc := range []struct {
+		contract string
+		raw      string
+	}{
+		{"schemas/pr-report-v1.json", `{"report":"legacy","limitations":["Missing caller."]}`},
+		{"schemas/pr-report-v2.json", `{"report":"current","limitations":[{"kind":"missing_context","impact":"Missing caller."}]}`},
+	} {
+		var report reviewReport
+		if err := report.decode(tc.contract, []byte(tc.raw)); err != nil || report.Report == "" {
+			t.Fatalf("%s: %+v, %v", tc.contract, report, err)
+		}
+	}
+}
+
 func TestVerifiedReviewReportsRequiresEveryDeliveredPass(t *testing.T) {
 	t.Parallel()
 	pr := target{Action: operationReview, Repository: "octo/project", Number: 42}
@@ -211,6 +226,7 @@ func TestVerifiedReviewReportsRequiresEveryDeliveredPass(t *testing.T) {
 					t.Fatal(err)
 				}
 				r.Status = ""
+				r.Limitations = []reviewLimitation{{Kind: "missing_context", Impact: "Caller unavailable."}}
 				raw, err := json.Marshal(r)
 				if err != nil {
 					t.Fatal(err)

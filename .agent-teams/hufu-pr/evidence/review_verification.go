@@ -51,6 +51,7 @@ type codeLocation struct {
 }
 
 type finding struct {
+	Evidence []string       `json:"evidence,omitempty"`
 	Path     string         `json:"path"`
 	Side     string         `json:"side,omitempty"`
 	Line     json.Number    `json:"line,omitempty"`
@@ -106,6 +107,30 @@ func runFindingAction(ctx context.Context, kind, payload, workspace, taskID stri
 	if err != nil {
 		return result{}, err
 	}
+	if kind == "prepare_followup" {
+		if err := bindIntegration(view, scope, &discovery, false); err != nil {
+			return result{}, err
+		}
+	}
+	if kind == "prepare_discovery" || kind == "prepare_followup" {
+		if !sameReviewSources(current.EvidenceFrom, discovery.SourceIDs) {
+			return result{}, fmt.Errorf("discovery must bind every accepted part")
+		}
+		if discoveryRequired(scope, discovery) {
+			fetch, err := view.unique("fetch-pr")
+			if err != nil {
+				return result{}, err
+			}
+			discovery.Changes, err = readFrozenChanges(view.ArtifactDirectory, fetch.Result.Outputs["frozen_changes"], scope)
+			if err != nil {
+				return result{}, err
+			}
+		}
+		return prepareDiscovery(ctx, workspace, scope, discovery, runGitHub)
+	}
+	if err := bindDiscovery(view, scope, &discovery); err != nil {
+		return result{}, err
+	}
 	if kind == collectFindingContext {
 		if !sameReviewSources(current.EvidenceFrom, discovery.SourceIDs) {
 			return result{}, fmt.Errorf("context collection must bind the frozen fetch task and every accepted discovery task")
@@ -125,7 +150,7 @@ func runFindingAction(ctx context.Context, kind, payload, workspace, taskID stri
 				return result{}, err
 			}
 		}
-		return prepareFindingContext(ctx, workspace, scope, changes, discovery.Candidates, verifier, runGitHub)
+		return prepareFindingContext(ctx, workspace, scope, changes, discovery.Candidates, verifier, runGitHub, discovery.Budget)
 	}
 
 	return processReview(ctx, view, current, scope, discovery, workspace, runGitHub)
@@ -149,14 +174,26 @@ func (view reviewSourceView) unique(contract string) (reviewSource, error) {
 }
 
 type discoveryPart struct {
-	Key         string
-	Part        string
-	Model       string
-	Report      string
-	Limitations []string
+	ContextStatus string
+	Issues        []reviewLimitation
+	Requests      []codeLocation
+	Findings      []finding
+	Key           string
+	Part          string
+	Model         string
+	Report        string
 }
 
 type discoveryResults struct {
+	Changes        []changedFile
+	Followup       bool
+	Supplemental   []integrationRequest
+	PriorFindings  []finding
+	Impacts        map[string][]string
+	Budget         lookupBudget
+	Integration    string
+	CollectionGaps []string
+
 	GapLabels   map[string]string
 	Labels      map[string]string
 	SourceIDs   []string
@@ -266,12 +303,14 @@ func reviewCandidates(view reviewSourceView, requested target) (prScope, discove
 		}
 		seen[key] = true
 		var report struct {
-			Status      string            `json:"report_status"`
-			Findings    []finding         `json:"findings"`
-			Report      string            `json:"report"`
-			Limitations []string          `json:"limitations"`
-			Labels      map[string]string `json:"labels"`
-			GapLabels   map[string]string `json:"gap_labels"`
+			ContextStatus string             `json:"context_status"`
+			Requests      []codeLocation     `json:"requests"`
+			Status        string             `json:"report_status"`
+			Findings      []finding          `json:"findings"`
+			Report        string             `json:"report"`
+			Limitations   []reviewLimitation `json:"limitations"`
+			Labels        map[string]string  `json:"labels"`
+			GapLabels     map[string]string  `json:"gap_labels"`
 		}
 		if err := json.Unmarshal(source.Result.Payload.Value, &report); err != nil {
 			return scope, discovery, fmt.Errorf("read findings from review task %s: %w", source.ID, err)
@@ -279,13 +318,13 @@ func reviewCandidates(view reviewSourceView, requested target) (prScope, discove
 		if report.Status != "" && report.Status != "delivered" {
 			return scope, discovery, fmt.Errorf("review task %s was not delivered", source.ID)
 		}
-		if requested.Action != operationReview && len(report.Findings) != 0 {
-			return scope, discovery, fmt.Errorf("non-review action returned review findings")
+		if len(report.Requests) > 2 || (requested.Action != operationReview && (len(report.Findings) != 0 || len(report.Requests) > 0)) {
+			return scope, discovery, fmt.Errorf("unsupported discovery requests or findings")
 		}
 		discovery.SourceIDs = append(discovery.SourceIDs, source.ID)
-		discovery.Limitations = append(discovery.Limitations, report.Limitations...)
+
 		partsByKey[key] = discoveryPart{
-			Key: key, Part: want.part, Model: want.model, Report: report.Report, Limitations: report.Limitations,
+			Findings: report.Findings, Requests: report.Requests, Key: key, Part: want.part, Model: want.model, Report: report.Report, Issues: report.Limitations, ContextStatus: report.ContextStatus,
 		}
 		if effectiveResponseLanguage(scope) != "en" && len(report.Labels) > 0 && (discovery.Labels == nil || want.model == primaryModel) {
 			discovery.Labels = report.Labels
@@ -295,6 +334,7 @@ func reviewCandidates(view reviewSourceView, requested target) (prScope, discove
 			discovery.Report = report.Report
 		}
 		for index, item := range report.Findings {
+			item.Evidence = nil
 			candidatesByKey[key] = append(candidatesByKey[key], reviewCandidate{
 				ID: fmt.Sprintf("%s/%d", source.ID, index), Model: want.model, Item: item,
 			})
@@ -306,6 +346,7 @@ func reviewCandidates(view reviewSourceView, requested target) (prScope, discove
 	discovery.Parts = make([]discoveryPart, 0, len(orderedKeys))
 	for _, key := range orderedKeys {
 		discovery.Parts = append(discovery.Parts, partsByKey[key])
+		discovery.addLimitations(scope, partsByKey[key].Issues)
 		discovery.Candidates = append(discovery.Candidates, candidatesByKey[key]...)
 	}
 	return scope, discovery, nil

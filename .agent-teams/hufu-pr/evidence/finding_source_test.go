@@ -331,11 +331,26 @@ func TestMissingPatchLeavesCandidateIncomplete(t *testing.T) {
 				path = "other.go"
 			}
 			return fixtureFileResponse(path, "added()\nkeep()\n"), nil
-		})
+		}, lookupBudget{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	batch := got.Outputs["finding_plan"].(findingPlan).Batches["finding-batch-1"]
+	batches := got.Outputs["finding_plan"].(findingPlan).Batches
+	if len(batches) != len(candidates) {
+		t.Fatalf("expected one verification per candidate, got %d", len(batches))
+	}
+	batch := map[string]plannedFinding{}
+	for _, single := range batches {
+		if len(single) != 1 {
+			t.Fatal("multiple evidence keys exposed to the same verifier")
+		}
+		for id, item := range single {
+			batch[id] = item
+		}
+	}
+	if validFindingDecision(findingDecision{ID: "2/2", Disposition: "refuted", Reason: "guard", Evidence: []string{batch["2/0"].ArtifactID}}, batch["2/2"]) {
+		t.Fatal("accepted another candidate's evidence")
+	}
 	for _, test := range []struct {
 		id       string
 		complete bool
