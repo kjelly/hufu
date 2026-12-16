@@ -73,7 +73,17 @@ func resumeEvidenceTasks(t *testing.T, includeInputEvent bool, ids ...string) (*
 			ResultContractSHA256: audit.ResultContract.SchemaSHA256, ResultPayloadSHA256: payload.SHA256, ResultValidation: ResultValidationValid}
 		items = append(items, &TodoItem{ID: sourceID, Agent: "worker", Status: TaskDone, ResultContract: audit.ResultContract.clone(),
 			RunInputSnapshotID: snapshot.ID, RunInputSnapshotHash: snapshot.SnapshotHash, ExecutionReceipt: receipt, ExecutionReceipts: []ExecutionReceipt{*receipt},
-			TypedResult: &TaskResult{TaskID: sourceID, Agent: "worker", Source: "submitted", Status: TaskResultStatusSuccess, Summary: "accepted original facts", StructuredPayload: payload}})
+			TypedResult: &TaskResult{Attempt: 1, TaskID: sourceID, Agent: "worker", Source: "submitted", Status: TaskResultStatusSuccess, Summary: "accepted original facts", StructuredPayload: payload}})
+	}
+	if len(ids) > 1 {
+		items[0].VerifyResult = &VerificationResult{ExitCode: 0}
+		old := &TodoItem{ID: "3", RunInputSnapshotID: snapshot.ID, RunInputSnapshotHash: snapshot.SnapshotHash, Agent: "worker", Status: TaskBlocked, ResultContract: audit.ResultContract.clone(),
+			FailureEvent: &FailureEventPayload{TaskID: "3", FailureClass: FailureProtocol, RetryDisposition: NeedsHuman},
+			Resolution:   &TaskResolution{Status: "superseded", ResolvedBy: "4"}}
+		items = append(items, old)
+		if err := ValidateResolution(old.Resolution, old.ID, items, snapshot.RunID); err != nil {
+			t.Fatal(err)
+		}
 	}
 	items = append(items, audits...)
 	session := NewSession()
@@ -313,6 +323,25 @@ func checkDirectRepair(t *testing.T, ids []string) {
 		t.Fatal(err)
 	}
 	c.saveCheckpoint()
+	t.Run("primary decision", func(t *testing.T) {
+		state := c.collectionWorkflowSnapshot()
+		primary, err := ProjectPrimaryDecisionOccurrence(universalDecisionLifecycleEvents(t)[2])
+		if err != nil {
+			t.Fatal(err)
+		}
+		primary.Status = TaskInProgress
+		state.Tasks = append(state.Tasks, primary)
+		if _, err := c.directRepairPhase(state, "6"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if len(ids) > 1 {
+		state := c.collectionWorkflowSnapshot()
+		todoItemByID(state.Tasks, "4").VerifyResult = &VerificationResult{ExitCode: 1}
+		if _, err := c.directRepairPhase(state, "6"); err == nil {
+			t.Fatal("accepted invalid replacement")
+		}
+	}
 	for _, change := range []string{"other_task", "unrelated_failure", "uncertain_effect"} {
 		t.Run(change, func(t *testing.T) {
 			state := c.collectionWorkflowSnapshot()

@@ -282,7 +282,7 @@ func (c *Coordinator) completedCollectionWorkflowProof(ctx context.Context) (*co
 	// An unresolved task that ran still needs its own repair. A deferral
 	// may be cleared only by the later journal proof of the original failure.
 	for _, item := range current.Tasks {
-		if item != nil && isUnresolvedTaskStatus(item.Status) && !collectionDispatchDeferred(item, item) && !collectionDispatchRequeued(item) {
+		if isUnresolvedTask(item, current.Tasks) && !collectionDispatchDeferred(item, item) && !collectionDispatchRequeued(item) {
 			return nil, nil
 		}
 	}

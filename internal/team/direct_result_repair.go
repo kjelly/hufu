@@ -24,6 +24,9 @@ func validateDirectRepairTarget(item *TodoItem) error {
 // peer to qualify independently, even if it isn't named in the phase errors.
 // Earlier repairs can explain those errors but confer no grant on a peer.
 func (c *Coordinator) directRepairPhase(session *SessionData, id string) (Phase, error) {
+	if session != nil && !isUnresolvedTask(todoItemByID(session.Tasks, id), session.Tasks) {
+		return "", errResultCollectionStale
+	}
 	if session == nil || session.WorkflowState != PhaseFailed {
 		return blockedCollectionWorkflowPhase(session, id, validateDirectRepairTarget)
 	}
@@ -34,10 +37,10 @@ func (c *Coordinator) directRepairPhase(session *SessionData, id string) (Phase,
 	branch := c.activeBranchID()
 	var failed []*TodoItem
 	for _, peer := range session.Tasks {
-		if peer == nil {
+		if peer == nil || IsPrimaryOccurrence(peer) {
 			continue
 		}
-		if isUnresolvedTaskStatus(peer.Status) {
+		if isUnresolvedTask(peer, session.Tasks) {
 			if peer.Phase != item.Phase || validateDirectRepairTarget(peer) != nil {
 				return "", fmt.Errorf("failed workflow contains unrelated or ineligible task %q", peer.ID)
 			}
@@ -92,7 +95,7 @@ func (c *Coordinator) previewDirectRepair(ctx context.Context, source *ResumeSou
 		if peer.Status == TaskDone {
 			*a.AcceptedTasks++
 		}
-		if peer.ID != item.ID && isUnresolvedTaskStatus(peer.Status) {
+		if peer.ID != item.ID && isUnresolvedTask(peer, source.Session.Tasks) {
 			a.ContinuesWorkflow = false
 		}
 	}
@@ -184,10 +187,8 @@ func (c *Coordinator) completedDirectWorkflowProof(ctx context.Context, current 
 		if proof != nil && proof.phase != phase {
 			return nil, errResultCollectionStale
 		}
-		for _, peer := range source.Tasks {
-			if peer != nil && isUnresolvedTaskStatus(peer.Status) {
-				required[peer.ID] = true
-			}
+		for _, peer := range UnresolvedTaskReferences(source.Tasks) {
+			required[peer.ID] = true
 		}
 		completed = append(completed, item)
 		proof = &collectionWorkflowProof{taskID: item.ID, phase: phase, results: source.PhaseResults}
