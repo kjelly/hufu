@@ -39,16 +39,18 @@ description = "Run the full Go suite (30m per package invocation)"
 run = '''
 #!/usr/bin/env bash
 set -eu
+race=
 for arg in "$@"; do
   case "$arg" in
-    -count=1|-json|-v|-race) ;;
+    -count=1|-json|-v) ;;
+    -race) race=-race ;;
     *)
       echo "Full suite accepts -count=1, -json, -v and -race. Use mise exec -- go test for other options." >&2
       exit 2 ;;
   esac
 done
 # Keep all non-team packages unfiltered, including internal/team subpackages.
-packages=$(go list -p 2 ./...)
+packages=$(go list -p 2 ${race:+"$race"} ./...)
 other=()
 while IFS= read -r pkg; do
   if [[ "$pkg" != github.com/kjelly/hufu/internal/team ]]; then

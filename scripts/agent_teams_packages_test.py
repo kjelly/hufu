@@ -130,7 +130,11 @@ class AgentTeamsPackageListTest(unittest.TestCase):
 calls=0
 go() {
     if [[ "$1" == list ]]; then
-        [[ "$*" == "list -p 2 ./..." ]] || return 11
+        case "$*" in
+            "list -p 2 -race ./...") echo example/raceonly ;;
+            "list -p 2 ./...") ;;
+            *) return 11 ;;
+        esac
         printf '%s\n' example/first github.com/kjelly/hufu/internal/team github.com/kjelly/hufu/internal/team/process
         return
     fi
@@ -155,7 +159,7 @@ go() {
             self.assertEqual(command[-4:], ["-count=1", "-json", "-v", "-race"])
             self.assertNotIn("-short", command)
         other, *team = [command[5:-4] for command in commands]
-        self.assertEqual(other, ["example/first", "github.com/kjelly/hufu/internal/team/process",
+        self.assertEqual(other, ["example/raceonly", "example/first", "github.com/kjelly/hufu/internal/team/process",
                                  *team_patterns(other)])
         multipart = "TestHufuPRReviewsBoundedPartsForEveryModel"
         self.assertEqual(len(team), 5)
@@ -165,18 +169,23 @@ go() {
         for path in (ROOT / "internal/team").glob("*_test.go"):
             names.update(re.findall(r"(?m)^func (Test\w*)\(", path.read_text()))
         self.assertIn(multipart, names)
+        boundaries = {"TestA": 0, "TestG": 0, "TestH": 1, "TestQ": 1,
+                      "TestR": 2, "TestS": 3, "FuzzInput": 3, multipart: 4}
         for name in names:
-            matches = 0
-            for command in team:
+            matches = []
+            for index, command in enumerate(team):
                 self.assertEqual(command[-1], "./internal/team")
                 flags = dict(zip(command[:-1:2], command[1:-1:2], strict=True))
                 if re.search(flags.get("-run", ""), name) and not re.search(flags.get("-skip", "(?!)"), name):
-                    matches += 1
-            self.assertEqual(matches, 1, name)
+                    matches.append(index)
+            self.assertEqual(len(matches), 1, name)
+            if name in boundaries:
+                self.assertEqual(matches[0], boundaries[name], name)
 
     def test_full_test_task_stops_on_failure_and_rejects_filter_overrides(self):
         result = self.run_test_task(fail_at=3)
         self.assertEqual(result.returncode, 12)
+        self.assertNotIn("example/raceonly", result.stdout)
         self.assertEqual(len(result.stdout.splitlines()), 3)
         for args in (
             ("-run=TestOne",), ("-skip", "TestOne"), ("--test.run=TestFoo",),
