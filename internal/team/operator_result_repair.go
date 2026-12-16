@@ -161,7 +161,7 @@ func (c *Coordinator) authorizeOperatorResultRepair(ctx context.Context) error {
 
 func (c *Coordinator) directRepairGrant(ctx context.Context, item *TodoItem) (*ResultRepairGrant, error) {
 	taskID := item.ID
-	if _, err := directRepairPhase(c.collectionWorkflowSnapshot(), taskID); err != nil {
+	if _, err := c.directRepairPhase(c.collectionWorkflowSnapshot(), taskID); err != nil {
 		return nil, err
 	}
 	transcript, err := c.restoreProtocolRepairToolEvidence(ctx, item)

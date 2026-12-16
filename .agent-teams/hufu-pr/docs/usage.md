@@ -247,3 +247,21 @@ GitHub's successful, skipped, and neutral checks. Cancelled checks count as
 failed and qualify for CI log collection. The team reports its findings in Hufu.
 GitHub's `HAS_HOOKS` state remains `undetermined` when its other signals pass.
 The read-only assessment cannot establish the outcome of a pre-receive hook.
+
+## Comparing evidence sizes
+
+The offline test checks synthetic diff sizes and stream classification.
+The following opt-in command also sends nine synthetic requests through
+local Ollama at `127.0.0.1:11434` to `ergo:cloud`. It consumes cloud quota.
+Each request allows 90 seconds and up to 16,384 output tokens.
+
+```bash
+mise exec -- go test -p 2 -timeout 15m -count=1 -v ./.agent-teams/hufu-pr/evidence -run '^TestReviewEvidenceSizeComparison$' -args -live-review-size
+```
+
+Each round rotates 2, 16 and 32 KiB prefixes of the same fictional Go diff.
+Reasoning effort stays at `low`. Compare the frequency of `length` separately
+from `stop` without a tool call. A submitted sample means the stream ended
+with a `submit_result` call containing JSON. This probe uses a simplified
+schema and executes no tools or workflow validation. It cannot establish
+that a real PR or a repair turn will succeed.

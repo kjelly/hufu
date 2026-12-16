@@ -72,6 +72,26 @@ configuration and model overrides; it may still report policy drift, stale
 sources, or exhausted recovery authority. Status itself does not call a model,
 assess live repair eligibility, grant turns, or resume execution.
 
+When several read-only direct submissions block the same failed phase,
+preview each task separately. A `repair_submission` disposition permits one
+bounded repair of the selected result using its original transcript. Apply
+one task at a time, then check `status --workers` and preview the next task
+against the updated branch. The command can exit unsuccessfully while a
+sibling remains blocked. A completed task keeps its verified result. The
+phase can reopen only after replay verifies each repair and all blockers
+have cleared. An unrelated failure or uncertain side effect blocks repair.
+
+For truncated Chat Completions streams, look in
+`hufu inspect trace <run-id> --format json` under
+`provider_invocation.stream_diagnostics`. The wire counters describe SSE
+data lines before tool index normalization. The SDK counters describe
+delivered text, reasoning and completed tool calls. Byte counts refer to
+decoded strings. A wire argument fragment may be incomplete at the token
+limit. A discrepancy alone cannot prove a parser defect. Check
+`wire_unparsed`, `wire_errors` and whether the reader saw `[DONE]` first.
+Absent diagnostics mean no observation is available. No raw content is
+stored in these counters.
+
 When a saved collection ran out of output, add `--repair-max-tokens 65536` to
 its preview to assess a higher ceiling. Use the same value on the admitted
 repair command. The grant applies to new collector calls for the chosen task.

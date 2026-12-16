@@ -11,6 +11,7 @@ type providerUsageKey struct{}
 // transport can preserve usage presence that an SDK's value fields erase.
 type providerUsageObservation struct {
 	mu               sync.Mutex
+	stream           StreamDiagnostics
 	wireReported     bool
 	responseObserved bool
 	reported         bool
@@ -51,6 +52,9 @@ func observedProviderUsage(ctx context.Context, result ProviderInvocationResult)
 	}
 	observation.mu.Lock()
 	defer observation.mu.Unlock()
+	if s := observation.stream; s.WireLength || s.WireEvents > 0 && result.FinishReason == "length" {
+		result.StreamDiagnostics = &s
+	}
 	if observation.responseObserved {
 		result.ResponseObserved = true
 	}

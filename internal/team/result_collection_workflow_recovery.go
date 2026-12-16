@@ -220,7 +220,7 @@ func (c *Coordinator) admitFailedWorkflowResultRepair(ctx context.Context) error
 		return c.validateCollectionOutputRepairContinuation(ctx, item)
 	}
 	if item != nil && currentResultCollection(item) == nil {
-		_, err := directRepairPhase(c.collectionWorkflowSnapshot(), id)
+		_, err := c.directRepairPhase(c.collectionWorkflowSnapshot(), id)
 		return err
 	}
 	_, err := resultRepairLocalCommitOnly(c.collectionWorkflowSnapshot(), id, true)
@@ -282,7 +282,7 @@ func (c *Coordinator) completedCollectionWorkflowProof(ctx context.Context) (*co
 	// An unresolved task that ran still needs its own repair. A deferral
 	// may be cleared only by the later journal proof of the original failure.
 	for _, item := range current.Tasks {
-		if item != nil && isUnresolvedTaskStatus(item.Status) && !collectionDispatchDeferred(item, item) && !collectionDispatchRequeued(item) {
+		if isUnresolvedTask(item, current.Tasks) && !collectionDispatchDeferred(item, item) && !collectionDispatchRequeued(item) {
 			return nil, nil
 		}
 	}
@@ -315,7 +315,7 @@ func (c *Coordinator) completedCollectionWorkflowProof(ctx context.Context) (*co
 }
 
 // Collector grants carry a checkpoint and may cover multiple parallel tasks
-// or deferred dispatches. Direct submissions never grant that authority.
+// or deferred dispatches. Direct submissions cannot release deferred work.
 func (c *Coordinator) completedCollectorProof(ctx context.Context, current *SessionData, events []RunEvent, replayed []*TodoItem, failureHeads map[string]bool) (*collectionWorkflowProof, error) {
 	items, branchID := current.Tasks, c.activeBranchID()
 	var err error
