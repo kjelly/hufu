@@ -37,13 +37,14 @@ const (
 // digest. The actual allowlisted child environment remains process-local and is
 // never written to the session checkpoint or the event store.
 type ExecutionPolicySnapshot struct {
-	Media             *MediaPolicySnapshot             `json:"media,omitempty"`
-	Version           int                              `json:"version"`
-	Launch            *LaunchSettings                  `json:"launch,omitempty"`
-	TeamMaxConcurrent int                              `json:"team_max_concurrent"`
-	DefaultLLMBackend string                           `json:"default_llm_backend"`
-	Backends          []ExecutionBackendPolicySnapshot `json:"backends"`
-	ModelRoutes       []ExecutionModelRouteSnapshot    `json:"model_routes"`
+	Media                     *MediaPolicySnapshot             `json:"media,omitempty"`
+	Version                   int                              `json:"version"`
+	Launch                    *LaunchSettings                  `json:"launch,omitempty"`
+	ResultRepairFallbackModel string                           `json:"result_repair_fallback_model,omitempty"`
+	TeamMaxConcurrent         int                              `json:"team_max_concurrent"`
+	DefaultLLMBackend         string                           `json:"default_llm_backend"`
+	Backends                  []ExecutionBackendPolicySnapshot `json:"backends"`
+	ModelRoutes               []ExecutionModelRouteSnapshot    `json:"model_routes"`
 	// InputModelRoutes records the models an operator selected through
 	// model-route run inputs. It is omitted when no such input was given.
 	InputModelRoutes   []ExecutionInputModelRouteSnapshot `json:"input_model_routes,omitempty"`
@@ -345,6 +346,7 @@ func newExecutionPolicyStateForVersion(c *Coordinator, version int) (*executionP
 		Version:                   version,
 		DependencyResultViewsHash: viewsHash,
 		TeamMaxConcurrent:         c.maxConcurrent,
+		ResultRepairFallbackModel: c.session.Config.ResultRepairFallbackModel,
 		DefaultLLMBackend:         defaultBackend,
 	}
 	snapshot.Launch, err = captureLaunchSettings(c, version)
@@ -474,6 +476,11 @@ func newExecutionPolicyStateForVersion(c *Coordinator, version int) (*executionP
 		sort.Slice(snapshot.ExecutionWorlds[i].InheritEnv, func(j, k int) bool {
 			return snapshot.ExecutionWorlds[i].InheritEnv[j].Name < snapshot.ExecutionWorlds[i].InheritEnv[k].Name
 		})
+	}
+	if model := snapshot.ResultRepairFallbackModel; model != "" {
+		if _, err := admittedResultRepairTarget(snapshot, snapshot, model); err != nil {
+			return nil, fmt.Errorf("result-repair-fallback-model: %w", err)
+		}
 	}
 	configurationHash, err := c.mediaExecutionPolicyConfigurationHash(snapshot)
 	if err != nil {
@@ -750,6 +757,11 @@ func validateExecutionPolicySnapshot(snapshot *ExecutionPolicySnapshot) error {
 	}
 	if err := validateExecutionMCPWorkerPolicies(snapshot.MCPWorkerPolicies); err != nil {
 		return err
+	}
+	if model := snapshot.ResultRepairFallbackModel; model != "" {
+		if _, err := admittedResultRepairTarget(snapshot, snapshot, model); err != nil {
+			return err
+		}
 	}
 	if err := validateExecutionInputModelRoutes(snapshot); err != nil {
 		return err

@@ -13,6 +13,14 @@ import (
 // owed to the first actual, schema-rejected submission. All other failures
 // retain the two-turn limit, and the additional schema turn is never repeated.
 func protocolRepairAttemptLimit(history []RepairAttemptProvenance) int {
+	if len(history) > 0 {
+		switch history[0].RetryDecision {
+		case stopEmptyLimit:
+			return 1
+		case switchEmptyLimit:
+			return 2
+		}
+	}
 	if len(history) >= 2 && history[0].Attempt == 1 && history[1].Attempt == 2 &&
 		!history[0].Success && !history[1].Success &&
 		(history[0].FailureReason == RepairFailureNoToolCall || history[0].FailureReason == repairFailurePreparation) &&
@@ -182,7 +190,7 @@ func (c *Coordinator) repairGenerationDef(def *agent.AgentDef, target execution.
 	}
 	last := history[len(history)-1]
 	g := last.Generation
-	if last.FailureReason != RepairFailureNoToolCall || g.FinishReason != "length" || g.ToolCalls != 0 || g.TextBytes != 0 || (g.ReasoningBytes == 0 && g.ReasoningTokens == 0) {
+	if last.RetryDecision == switchEmptyLimit || last.FailureReason != RepairFailureNoToolCall || g.FinishReason != "length" || g.ToolCalls != 0 || g.TextBytes != 0 || (g.ReasoningBytes == 0 && g.ReasoningTokens == 0) {
 		return def
 	}
 	effort := c.effectiveReasoningEffort(def, target)
