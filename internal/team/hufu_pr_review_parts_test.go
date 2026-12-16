@@ -287,7 +287,11 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 						writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("integrate-pr", "Review interactions"), call)
 						return
 					}
-					stage--
+					if call == 6 {
+						writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("prepare-followup", "Check integration requests"), call)
+						return
+					}
+					stage -= 2
 				}
 			}
 			firstCheck := int64(5)
@@ -546,6 +550,9 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 			}
 		}
 		report := `{"status":"success","summary":"Reviewed the assigned source part","structured_payload":{"report":"Reviewed the assigned source part and found no actionable defect.","findings":[],"limitations":[]}}`
+		if item.ContractID == "analyze-pr" {
+			report = strings.Replace(report, `"report":`, `"context_status":"sufficient","report":`, 1)
+		}
 		zhLabels := map[string]string{
 			"head": "審查版本", "base": "基礎版本", "old": "舊版", "source_paths": "來源路徑",
 			"actionable": "值得修正的問題", "no_actionable": "未確認需要修正的問題。",
@@ -554,14 +561,14 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 		}
 		switch {
 		case item.ContractID == "integrate-pr":
-			if strings.Count(artifactContents.String(), `"pass":`) < fileCount {
+			if !strings.Contains(artifactContents.String(), "@@ -0,0") || strings.Count(artifactContents.String(), `"pass":`) < fileCount {
 				t.Error("missing discovery reports")
 			}
 		case largeInventory:
 			rawPayload, _ := json.Marshal(map[string]any{
 				"status": "success", "summary": "Reviewed the assigned source part",
 				"structured_payload": map[string]any{
-					"report": inventoryReport, "findings": []any{}, "limitations": []any{},
+					"context_status": "sufficient", "report": inventoryReport, "findings": []any{}, "limitations": []any{},
 					"labels":     zhLabels,
 					"gap_labels": map[string]string{"github_patch_gaps": "GitHub 省略或截斷修補檔"},
 				},
@@ -571,7 +578,7 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 			rawPayload, _ := json.Marshal(map[string]any{
 				"status": "completed_with_gaps", "summary": "Reviewed the assigned source part",
 				"structured_payload": map[string]any{
-					"report": readinessReport, "findings": []any{}, "limitations": []string{"GitHub 的檢查和討論串資料不完整。"},
+					"context_status": "sufficient", "report": readinessReport, "findings": []any{}, "limitations": []map[string]string{{"kind": "other", "impact": "GitHub 的檢查和討論串資料不完整。"}},
 					"labels":     zhLabels,
 					"gap_labels": map[string]string{"thread_coverage": "審查討論串涵蓋不完整", "no_checks": "GitHub 未回傳檢查結果"},
 				},
@@ -1036,7 +1043,7 @@ func prReviewResult(t *testing.T, key, path string, firstLine, count int, lastFi
 		"status": "completed_with_gaps", "summary": "Reviewed the assigned source part and found defects",
 		"structured_payload": map[string]any{
 			"report": "Reviewed the added source and found actionable defects.", "findings": findings,
-			"limitations": []string{limitation},
+			"limitations": []map[string]string{{"kind": "other", "impact": limitation}}, "context_status": "sufficient",
 		},
 	})
 	if err != nil {

@@ -2,7 +2,7 @@
   "team": {
     "name": "hufu-pr",
     "description": "Summarize GitHub pull requests, diagnose CI, review changes, verify findings, and optionally publish verified reviews",
-    "max_rounds": 18,
+    "max_rounds": 20,
     "max_steps": 60,
     "timeout": 1200,
     "verify_timeout": 120,
@@ -225,6 +225,20 @@
     },
     {
       "id": "integrate-pr",
+      "agent": "integrator",
+      "phase": "EXECUTE",
+      "side_effect": "none",
+      "optional": true
+    },
+    {
+      "id": "prepare-followup",
+      "agent": "reviewer",
+      "phase": "EXECUTE",
+      "side_effect": "none",
+      "optional": true
+    },
+    {
+      "id": "integrate-followup",
       "agent": "integrator",
       "phase": "EXECUTE",
       "side_effect": "none",

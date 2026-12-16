@@ -14,20 +14,22 @@ import (
 const discoveryLookupLimit = 8
 
 type discoveryPlan struct {
-	Head     string       `json:"head"`
-	Base     string       `json:"base"`
-	Manifest string       `json:"manifest"`
-	Evidence string       `json:"evidence"`
-	Budget   lookupBudget `json:"budget"`
-	Missing  int          `json:"missing"`
-	Clipped  int          `json:"clipped"`
+	IncompleteDiff int          `json:"incomplete_diffs"`
+	Head           string       `json:"head"`
+	Base           string       `json:"base"`
+	Manifest       string       `json:"manifest"`
+	Evidence       string       `json:"evidence"`
+	Budget         lookupBudget `json:"budget"`
+	Missing        int          `json:"missing"`
+	Clipped        int          `json:"clipped"`
 }
 
 type partBrief struct {
-	Pass    int    `json:"pass"`
-	Part    string `json:"part"`
-	Summary string `json:"summary"`
-	Clipped bool   `json:"clipped,omitempty"`
+	ContextStatus string `json:"context_status,omitempty"`
+	Pass          int    `json:"pass"`
+	Part          string `json:"part"`
+	Summary       string `json:"summary"`
+	Clipped       bool   `json:"clipped,omitempty"`
 }
 
 type discoveryNote struct {
@@ -37,15 +39,19 @@ type discoveryNote struct {
 }
 
 type integrationEvidence struct {
-	URL      string          `json:"pr_url"`
-	Head     string          `json:"head_sha"`
-	Base     string          `json:"base_sha"`
-	Language string          `json:"response_language"`
-	Parts    []partBrief     `json:"reports"`
-	Notes    []discoveryNote `json:"notes"`
-	Excerpts []sourceExcerpt `json:"source"`
-	Missing  int             `json:"missing_reads"`
-	Clipped  int             `json:"clipped_entries"`
+	Diff        []diffExcerpt   `json:"diff"`
+	Followup    bool            `json:"followup"`
+	Previous    string          `json:"previous_report,omitempty"`
+	OmittedDiff int             `json:"incomplete_diffs"`
+	URL         string          `json:"pr_url"`
+	Head        string          `json:"head_sha"`
+	Base        string          `json:"base_sha"`
+	Language    string          `json:"response_language"`
+	Parts       []partBrief     `json:"reports"`
+	Notes       []discoveryNote `json:"notes"`
+	Excerpts    []sourceExcerpt `json:"source"`
+	Missing     int             `json:"missing_reads"`
+	Clipped     int             `json:"clipped_entries"`
 }
 
 func needsIntegration(scope prScope, d discoveryResults) bool {
@@ -56,7 +62,7 @@ func needsIntegration(scope prScope, d discoveryResults) bool {
 		return true
 	}
 	for _, part := range d.Parts {
-		if len(part.Requests) > 0 {
+		if len(part.Requests) > 0 || part.ContextStatus == "unlocatable" {
 			return true
 		}
 	}
@@ -71,7 +77,7 @@ func integrationNotes(scope prScope, d discoveryResults) ([]discoveryNote, int, 
 		return nil, 0, err
 	}
 	var notes []discoveryNote
-	remaining := 5 << 10
+	remaining := 3 << 10
 	omitted := 0
 	for i, line := range append(required, d.Limitations...) {
 		note := discoveryNote{ID: i + 1, Scope: i < len(required), Text: line}
@@ -93,28 +99,15 @@ func integrationBriefs(parts []discoveryPart) ([]partBrief, int) {
 	var briefs []partBrief
 	clipped := 0
 	for i, part := range parts {
-		brief := partBrief{Pass: i + 1, Part: part.Part, Summary: part.Report}
+		brief := partBrief{ContextStatus: part.ContextStatus, Pass: i + 1, Part: part.Part, Summary: part.Report}
 		for _, issue := range part.Findings {
 			brief.Summary += fmt.Sprintf("\nCandidate %s %s %s: %s", issue.Path, issue.Side, issue.Line, issue.Summary)
 		}
 		// Bound encoded size, including multi-byte characters and JSON escaping.
-		limit := (12 << 10) / len(parts)
-		raw, _ := json.Marshal(brief.Summary)
-		if len(raw) > limit {
+		limit := (7 << 10) / len(parts)
+		brief.Summary, brief.Clipped = boundedSummary(brief.Summary, limit)
+		if brief.Clipped {
 			clipped++
-			brief.Clipped = true
-			runes := []rune(brief.Summary)
-			lo, hi := 0, len(runes)
-			for lo < hi {
-				mid := (lo + hi + 1) / 2
-				data, _ := json.Marshal(string(runes[:mid]))
-				if len(data) <= limit {
-					lo = mid
-				} else {
-					hi = mid - 1
-				}
-			}
-			brief.Summary = string(runes[:lo])
 		}
 		briefs = append(briefs, brief)
 	}
@@ -146,7 +139,7 @@ func discoveryLocations(parts []discoveryPart) []codeLocation {
 }
 
 func prepareDiscovery(ctx context.Context, workspace string, scope prScope, d discoveryResults, run githubCommand) (result, error) {
-	required := needsIntegration(scope, d)
+	required := discoveryRequired(scope, d)
 	out := result{Outputs: map[string]any{"integration_required": required}}
 	if !required {
 		return out, nil
@@ -157,9 +150,26 @@ func prepareDiscovery(ctx context.Context, workspace string, scope prScope, d di
 	}
 	briefs, clipped := integrationBriefs(d.Parts)
 	data := integrationEvidence{URL: scope.URL, Head: scope.HeadSHA, Base: scope.BaseSHA, Language: effectiveResponseLanguage(scope), Parts: briefs, Notes: notes, Clipped: clipped + omitted}
+	data.Followup = d.Followup
+	data.Diff, data.OmittedDiff = diffExcerpts(d.Changes)
+	locations := discoveryLocations(d.Parts)
+	if d.Followup {
+		data.Previous, _ = boundedSummary(d.Integration, 2048)
+		locations = discoveryLocations([]discoveryPart{{Requests: d.Supplemental}})
+	}
 	reader := contextReader{scope: scope, workspace: workspace, run: run, files: make(map[contextFileKey]contextFile),
 		limits: &sourceLimits{requests: 16, total: 20 * time.Second, retryDelay: sourceRetryDelay}}
-	for i, loc := range discoveryLocations(d.Parts) {
+	baseTime := sourceTimeBudget
+	if d.Followup {
+		reader.priorFiles = d.Budget.Files
+		reader.sourceRequests = d.Budget.Requests
+		reader.comparisonBaseSHA = d.Budget.MergeBase
+		reader.comparisonChecked = d.Budget.MergeBase != ""
+		reader.limits.requests = reader.sourceRequests + 6
+		reader.limits.total = 10 * time.Second
+		baseTime = d.Budget.Remaining
+	}
+	for i, loc := range locations {
 		if i >= discoveryLookupLimit {
 			data.Missing++
 			continue
@@ -201,9 +211,11 @@ func prepareDiscovery(ctx context.Context, workspace string, scope prScope, d di
 	}
 	budget := reader.budget()
 	if !reader.sourceDeadline.IsZero() {
-		budget.Remaining += sourceTimeBudget - reader.limits.total
+		budget.Remaining += baseTime - reader.limits.total
+	} else {
+		budget.Remaining = baseTime
 	}
-	out.Outputs["discovery_plan"] = discoveryPlan{Head: scope.HeadSHA, Base: scope.BaseSHA, Manifest: manifest.ID, Evidence: evidence.ID, Budget: budget, Missing: data.Missing, Clipped: data.Clipped}
+	out.Outputs["discovery_plan"] = discoveryPlan{Head: scope.HeadSHA, Base: scope.BaseSHA, Manifest: manifest.ID, Evidence: evidence.ID, Budget: budget, Missing: data.Missing, Clipped: data.Clipped, IncompleteDiff: data.OmittedDiff}
 	out.Artifacts = []artifact{evidence, manifest}
 	return out, nil
 }
@@ -214,10 +226,11 @@ type duplicateNote struct {
 }
 
 type integrationReport struct {
-	Report      string          `json:"report"`
-	Findings    []finding       `json:"findings"`
-	Limitations []string        `json:"limitations"`
-	Duplicates  []duplicateNote `json:"duplicates"`
+	Report      string             `json:"report"`
+	Findings    []finding          `json:"findings"`
+	Limitations []reviewLimitation `json:"limitations"`
+	Requests    []codeLocation     `json:"requests"`
+	Duplicates  []duplicateNote    `json:"duplicates"`
 }
 
 // Scope facts are immutable. A note may only refer to an earlier retained
@@ -255,16 +268,42 @@ func mergeNotes(scope prScope, d *discoveryResults, duplicates []duplicateNote) 
 }
 
 func bindDiscovery(view reviewSourceView, scope prScope, d *discoveryResults) error {
-	collector, err := view.unique("prepare-discovery")
+	if err := bindIntegration(view, scope, d, false); err != nil {
+		return err
+	}
+	if d.Followup {
+		return bindIntegration(view, scope, d, true)
+	}
+	for _, task := range view.Tasks {
+		if task.ContractID == "prepare-followup" || task.ContractID == "integrate-followup" {
+			return fmt.Errorf("unexpected discovery followup")
+		}
+	}
+	return nil
+}
+
+func discoveryRequired(scope prScope, d discoveryResults) bool {
+	if d.Followup {
+		return len(d.Supplemental) > 0
+	}
+	return needsIntegration(scope, d)
+}
+
+func bindIntegration(view reviewSourceView, scope prScope, d *discoveryResults, followup bool) error {
+	prepare, integrate := "prepare-discovery", "integrate-pr"
+	if followup {
+		prepare, integrate = "prepare-followup", "integrate-followup"
+	}
+	collector, err := view.unique(prepare)
 	var required bool
 	if err != nil || !collector.VerifiedOutputs || collector.Result == nil || !sameReviewSources(collector.EvidenceFrom, d.SourceIDs) ||
-		json.Unmarshal(collector.Result.Outputs["integration_required"], &required) != nil || required != needsIntegration(scope, *d) {
+		json.Unmarshal(collector.Result.Outputs["integration_required"], &required) != nil || required != discoveryRequired(scope, *d) {
 		return fmt.Errorf("discovery collection does not match accepted PR parts")
 	}
 	d.SourceIDs = append(d.SourceIDs, collector.ID)
 	if !required {
 		for _, task := range view.Tasks {
-			if task.ContractID == "integrate-pr" {
+			if task.ContractID == integrate {
 				return fmt.Errorf("unexpected integration task")
 			}
 		}
@@ -274,7 +313,7 @@ func bindDiscovery(view reviewSourceView, scope prScope, d *discoveryResults) er
 	if json.Unmarshal(collector.Result.Outputs["discovery_plan"], &plan) != nil || plan.Head != scope.HeadSHA || plan.Base != scope.BaseSHA || plan.Manifest == "" || plan.Evidence == "" {
 		return fmt.Errorf("invalid frozen discovery plan")
 	}
-	source, err := view.unique("integrate-pr")
+	source, err := view.unique(integrate)
 	if err != nil || !source.VerifiedResult || source.Result == nil || source.Result.Payload == nil ||
 		!sameReviewSources(source.EvidenceFrom, []string{collector.ID}) || source.Binding == nil ||
 		source.Binding.SourceArtifact.TaskID != collector.ID || source.Binding.SourceArtifactID != plan.Manifest || source.Binding.ItemKey != "integration" ||
@@ -291,7 +330,16 @@ func bindDiscovery(view reviewSourceView, scope prScope, d *discoveryResults) er
 	d.SourceIDs = append(d.SourceIDs, source.ID)
 	d.Budget = plan.Budget
 	d.Integration = report.Report
-	d.Limitations = append(d.Limitations, report.Limitations...)
+	d.addLimitations(scope, report.Limitations)
+	if !followup {
+		d.Followup = true
+		d.Supplemental = report.Requests
+		if plan.IncompleteDiff > 0 {
+			d.CollectionGaps = append(d.CollectionGaps, fmt.Sprintf("Incomplete or omitted diff excerpts in integration: %d.", plan.IncompleteDiff))
+		}
+	} else if len(report.Requests) > 0 {
+		d.CollectionGaps = append(d.CollectionGaps, fmt.Sprintf("Additional source locations still requested after integration: %d.", len(report.Requests)))
+	}
 	if plan.Missing > 0 {
 		d.CollectionGaps = append(d.CollectionGaps, fmt.Sprintf("Discovery source locations unavailable or over budget: %d.", plan.Missing))
 	}

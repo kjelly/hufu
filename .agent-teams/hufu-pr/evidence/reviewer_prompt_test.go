@@ -87,6 +87,11 @@ func TestReviewerPromptSubmissionExamplesMatchContract(t *testing.T) {
 		mutate       func(payload map[string]any)
 		valid        bool
 	}{
+		{name: "missing decision", example: examples[0], language: "en", mutate: func(p map[string]any) { delete(p, "context_status") }},
+		{name: "missing request", example: examples[1], language: "en", mutate: func(p map[string]any) { delete(p, "requests") }},
+		{name: "unlocatable requires reason", example: examples[0], language: "en", mutate: func(p map[string]any) { p["context_status"] = "unlocatable" }},
+		{name: "unlocatable with explanation", example: examples[1], language: "en", valid: true, mutate: func(p map[string]any) { p["context_status"] = "unlocatable"; delete(p, "requests") }},
+		{name: "contradictory request", example: examples[1], language: "en", mutate: func(p map[string]any) { p["context_status"] = "sufficient" }},
 		{name: "english complete", example: examples[0], language: "en", valid: true},
 		{name: "english with gap omits gap_labels", example: examples[1], language: "en", gaps: true, valid: true},
 		{name: "english gap keeps finding", example: examples[1], language: "en", gaps: true, withFinding: true, valid: true},
@@ -104,11 +109,13 @@ func TestReviewerPromptSubmissionExamplesMatchContract(t *testing.T) {
 		{
 			// A limitation that exceeded the former 500-character limit.
 			name: "long limitation", example: examples[0], language: "en", valid: true,
-			mutate: func(p map[string]any) { p["limitations"] = []any{strings.Repeat("缺", 593)} },
+			mutate: func(p map[string]any) {
+				p["limitations"] = []any{map[string]any{"kind": "other", "impact": strings.Repeat("缺", 593)}}
+			},
 		},
 		{
 			name: "empty limitation", example: examples[0], language: "en",
-			mutate: func(p map[string]any) { p["limitations"] = []any{""} },
+			mutate: func(p map[string]any) { p["limitations"] = []any{map[string]any{"kind": "other", "impact": ""}} },
 		},
 	}
 	for _, test := range tests {

@@ -53,7 +53,16 @@ report the gap without opening files from the local checkout.
   `old`, and exactly one locator. Use a known `line` or a unique exact source
   fragment in `match`. For example, `{"path":"internal/example.go","side":"new","line":42}`
   uses a line locator. Include a base reference when needed to decide if behavior changed.
-  You may request context BEFORE finding a defect. Put up to two locations
+  Decide context_status BEFORE deciding findings. For review, trace one
+  changed value or decision through its producer and consumer. If a relevant
+  function is only named, exercised indirectly by a test, or split across
+  parts, request it even when all checks passed and no defect is apparent.
+  Choose `insufficient` and supply one or two requests when you can locate
+  the source. Use the function declaration as a unique match, not a call.
+  Use `unlocatable` only if no safe locator exists and explain why in a
+  missing_context limitation. Use `sufficient` only when you can assess
+  the behavior from the patch. For non-review actions use `sufficient`.
+  Only `insufficient` permits nonempty requests. Put up to two locations
   using the same locator format in top-level `structured_payload.requests`,
   even with `findings: []`. Prefer a unique signature or known line for a
   producer, caller, guard or test outside the assigned patch. Begin `report`
@@ -73,7 +82,11 @@ report the gap without opening files from the local checkout.
 After the last artifact read, call `submit_result` with `status`, `summary`,
 and `structured_payload`. The accepted call completes the assignment. Supply
 `report`, `findings`, and `limitations` in the payload. Hufu binds the PR scope
-and records the actual files read.
+and records the actual files read. Always provide `context_status`.
+Each limitation is an object with `kind` and `impact`. Use `patch_redaction`
+for masked code, `evidence_redaction` for masked metadata, `missing_context`
+for unavailable source, and `other` for other gaps. Give only the distinct
+effect in impact. Omit generic masking notices and part boundaries entirely.
 
 Use this argument shape for an English review with complete evidence and zero
 findings.
@@ -83,6 +96,7 @@ findings.
   "status": "success",
   "summary": "Reviewed the assigned PR evidence.",
   "structured_payload": {
+    "context_status": "sufficient",
     "report": "Reviewed the assigned patch and found no actionable issues.",
     "findings": [],
     "limitations": []
@@ -141,9 +155,11 @@ in `limitations`:
   "status": "completed_with_gaps",
   "summary": "Reviewed the assigned PR evidence with gaps.",
   "structured_payload": {
-    "report": "Reviewed the available patches and found no actionable issues.",
+    "context_status": "insufficient",
+    "requests": [{"path": "internal/example.go", "side": "new", "match": "func resolveMode("}],
+    "report": "The changed caller delegates fallback selection to resolveMode. Check how it handles empty input.",
     "findings": [],
-    "limitations": ["The masked fixture value prevents checking whether this input reaches the fallback branch."]
+    "limitations": [{"kind":"missing_context","impact":"The fallback producer is outside this patch."}]
   }
 }
 ```
@@ -156,9 +172,10 @@ A review in another language, here `zh-TW`, adds `labels` and a short
   "status": "completed_with_gaps",
   "summary": "已審查指定的 PR 證據，但有缺口。",
   "structured_payload": {
+    "context_status": "sufficient",
     "report": "已審查可取得的修補內容，未發現需處理的問題。",
     "findings": [],
-    "limitations": ["部分證據已遭遮蔽，因此無法驗證遮蔽區段的結論。"],
+    "limitations": [{"kind":"evidence_redaction","impact":"無法核對作者提供的範例值。"}],
     "labels": {
       "head": "Head", "base": "Base", "old": "舊",
       "source_paths": "來源路徑", "actionable": "需處理的發現",

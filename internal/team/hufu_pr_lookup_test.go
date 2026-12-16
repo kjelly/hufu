@@ -537,13 +537,13 @@ func testHufuPRDualReview(t *testing.T, tc dualReviewCase) {
 		}
 		limitations := `[]`
 		if tc.collectorStatus != "success" {
-			limitations = `["No complete review was delivered"]`
+			limitations = `[{"kind":"other","impact":"No complete review was delivered"}]`
 		}
 		reportStatus := ""
 		if tc.collectorReportStatus != "" {
 			reportStatus = fmt.Sprintf(`"report_status":%q,`, tc.collectorReportStatus)
 		}
-		report := fmt.Sprintf(`{"status":%q,"summary":%q,"structured_payload":{%s"report":%q,"findings":[],"limitations":%s}}`,
+		report := fmt.Sprintf(`{"status":%q,"summary":%q,"structured_payload":{%s"context_status":"sufficient","report":%q,"findings":[],"limitations":%s}}`,
 			tc.collectorStatus, request.Model+" reviewed", reportStatus, request.Model+" report", limitations)
 		writeNativeRepairStream(t, w, map[string]any{"content": report}, "stop", request.Model)
 	}))

@@ -8,7 +8,22 @@
   },
   "type": "object",
   "additionalProperties": false,
-  "required": ["scope", "report", "findings", "limitations"],
+  "required": ["scope", "report", "findings", "limitations", "context_status"],
+  "allOf": [
+    {
+      "if": {"properties": {"context_status": {"const": "insufficient"}}},
+      "then": {"required": ["requests"], "properties": {"requests": {"minItems": 1}}},
+      "else": {"properties": {"requests": {"maxItems": 0}}}
+    },
+    {
+      "if": {"properties": {"context_status": {"const": "unlocatable"}}},
+      "then": {"properties": {"limitations": {"contains": {"properties": {"kind": {"const": "missing_context"}}}}}}
+    },
+    {
+      "if": {"required": ["scope"], "properties": {"scope": {"properties": {"requested": {"properties": {"action": {"not": {"const": "review"}}}}}}}},
+      "then": {"properties": {"context_status": {"const": "sufficient"}}}
+    }
+  ],
   "if": {
     "required": ["scope"],
     "properties": {
@@ -132,6 +147,7 @@
       }
     },
     "report": {"type": "string", "pattern": "\\S", "minLength": 1, "maxLength": 8000},
+    "context_status": {"type": "string", "enum": ["sufficient", "insufficient", "unlocatable"]},
     "requests": {
       "type": "array",
       "maxItems": 2,
@@ -186,7 +202,15 @@
     "limitations": {
       "type": "array",
       "maxItems": 30,
-      "items": {"type": "string", "minLength": 1}
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "impact"],
+        "properties": {
+          "kind": {"type": "string", "enum": ["patch_redaction", "evidence_redaction", "missing_context", "other"]},
+          "impact": {"type": "string", "minLength": 1, "pattern": "\\S"}
+        }
+      }
     }
   },
   "x-hufu-final-report-workset": "analyze-pr",

@@ -17,7 +17,11 @@ Wait for every `analyze-pr` item to finish; the workflow advances to EXECUTE.
 In EXECUTE always dispatch `reviewer` with `contract_id="prepare-discovery"`,
 even when there are no findings. If its accepted `integration_required` is
 true, dispatch `integrator` with `contract_id="integrate-pr"` and wait for
-completion. When false there is no integration workset. Never supply source IDs.
+completion. After integrate-pr ALWAYS dispatch reviewer `prepare-followup`
+to check the integrator's requests. If prepare-followup returns
+`integration_required=true`, dispatch integrator `integrate-followup` once.
+If prepare-discovery returned false, skip all three integration steps.
+Never supply source IDs.
 Then always dispatch `reviewer` with
 `contract_id="collect-finding-context"`. If the accepted `finding_count` is
 positive, dispatch `finding-verifier` with `contract_id="verify-findings"` and

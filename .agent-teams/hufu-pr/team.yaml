@@ -3,7 +3,7 @@ description: Summarize GitHub pull requests, diagnose CI, review changes, verify
 goal-mode: outcome
 execution-profile: fresh-session
 unattended: true
-max-rounds: 18
+max-rounds: 20
 max-steps: 60
 max-retries: 0
 max-concurrent: 2
@@ -262,6 +262,50 @@ contracts:
           op: equals_by_items
           value: {pointer: /structured_payload/value/limitations, empty: success, non_empty: completed_with_gaps}
 
+  - id: prepare-followup
+    agent: reviewer
+    phase: execute
+    optional: true
+    side_effect: none
+    evidence-inventory:
+      contracts: [fetch-pr, analyze-pr, prepare-discovery, integrate-pr]
+    execution:
+      max-evidence-sources: 35
+    action:
+      capability: read-github-pr
+      type: prepare_followup
+      payload: '{"target":{}}'
+      input-bindings:
+        - {input: pr.target, target: /target}
+    verify-spec:
+      type: task_result_assert
+      task-result-assertions:
+        - {pointer: /runtime_outputs/integration_required, op: exists}
+
+  - id: integrate-followup
+    agent: integrator
+    phase: execute
+    optional: true
+    side_effect: none
+    result-contract: {schema: schemas/integration-v1.json, require-structured: true}
+    fan_out:
+      source-artifact: {task_id: prepare-followup, artifact: Discovery integration workset}
+      bind-source-evidence: true
+      goal-template: 'Resolve the integration questions using the supplemental source for {pr_url}. Respond in {report_language}.'
+    execution:
+      requires-result: true
+      requires-grounded-result: true
+      submit-after-required-reads: true
+      forbid-artifacts: true
+    verify-spec:
+      type: task_result_assert
+      task-result-assertions:
+        - {pointer: /summary, op: non_empty}
+        - {pointer: /files_read, op: min_items, value: 1}
+        - pointer: /status
+          op: equals_by_items
+          value: {pointer: /structured_payload/value/limitations, empty: success, non_empty: completed_with_gaps}
+
   - id: collect-finding-context
     agent: reviewer
     phase: execute
@@ -269,10 +313,10 @@ contracts:
     side_effect: none
     # Include the accepted integration item whenever the workset exists.
     evidence-inventory:
-      contracts: [fetch-pr, analyze-pr, prepare-discovery, integrate-pr]
+      contracts: [fetch-pr, analyze-pr, prepare-discovery, integrate-pr, prepare-followup, integrate-followup]
     execution:
-      # Fetch, up to 32 discovery items, the collector and one integration item.
-      max-evidence-sources: 35
+      # Fetch, up to 32 discovery items, two collectors and two integration items.
+      max-evidence-sources: 37
     action:
       capability: read-github-pr
       type: collect_finding_context

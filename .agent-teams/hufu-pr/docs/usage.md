@@ -88,20 +88,31 @@ To use a separate model for finding verification, add
 target registered in `model-list`. This input pins the verification pass
 to the selected model when discovery reports candidates.
 
-For `review`, each pass can request up to two source locations in
-`requests` even with an empty `findings` array. Use a repository-relative
+Each reviewer submits a `context_status`. Use `sufficient` for a self-contained
+review or a non-review action. For a missing dependency use `insufficient`
+and request one or two source locations in
+`requests` even with an empty `findings` array. If no locator exists, use
+`unlocatable` and explain why in a `missing_context` limitation.
+Use a repository-relative
 path, side (`new` or `old`) and a line number or unique exact match.
 `prepare-discovery` interleaves the requests across passes, deduplicates
 locations, and considers up to eight. Its 16 requests and 20 seconds of
 source lookup time count against the shared verification budget.
 
-Split reviews and reviews with requests run one read-only `integrate-pr`
+Split reviews and reviews with insufficient or unlocatable context run a read-only `integrate-pr`
 pass. It reads a 32 KiB artifact with bounded summaries, candidate references,
-numbered limitations and requested excerpts. The report discloses missing
+numbered limitations, requested excerpts and up to 10 KiB of redacted
+diff excerpts from the frozen PR (up to 16 files). The integrator may request
+two additional locations in one `integrate-followup` pass. Its collector
+charges at most six more HTTP attempts and ten seconds against the same
+source budget. Any remaining requests become explicit gaps. The report discloses missing
 reads and truncation. The integrator can link equivalent reviewer limitations
-to earlier visible notes. Scope facts remain mandatory. Original candidates
+to earlier visible notes. Scope facts remain mandatory.
+Each limitation has a `kind` and an `impact`. The report appends unique
+impacts of `patch_redaction` and `evidence_redaction` to their corresponding
+verified notices. Unmatched impacts remain visible as separate limitations. Original candidates
 and new cross-file candidates go through the same independent verification.
-A single part with no requests skips this model call.
+A self-contained single part skips integration.
 
 When discovery identifies candidates, the GitHub adapter collects bounded
 source excerpts at the frozen head and the merge base of the frozen

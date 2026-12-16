@@ -96,11 +96,56 @@ func TestDiscoveryBindsFrozenIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := discoveryResults{SourceIDs: []string{"part"}}
-	if err := bindDiscovery(view, scope, &d); err != nil || len(d.Candidates) != 1 || len(d.CollectionGaps) != 1 {
+	if err := bindIntegration(view, scope, &d, false); err != nil || len(d.Candidates) != 1 || len(d.CollectionGaps) != 1 {
 		t.Fatalf("valid integration: %+v %v", d, err)
 	}
 	view.Tasks[1].Binding.SourceArtifactID = "unrelated"
 	if bindDiscovery(view, scope, &discoveryResults{SourceIDs: []string{"part"}}) == nil {
 		t.Fatal("accepted a different workset")
+	}
+}
+
+func TestIntegrationIncludesFrozenDiffAndTypedImpacts(t *testing.T) {
+	scope := prScope{Requested: target{Action: operationReview}, EvidenceParts: 2, HeadSHA: fixtureHead, BaseSHA: fixtureBase, ChangedFiles: 2}
+	const token = "gho_" + "abcdefghijklmnopqrstuvwx0123456789ABCDEF"
+	_, _, changes, err := prepareReviewEvidence(&scope, pullRequest{}, [][]changedFile{{
+		{Path: "a.go", Status: "added", Additions: 1, Patch: "@@ -0,0 +1 @@\n+call(" + token + ")"},
+		{Path: "b.go", Status: "added", Additions: 1, Patch: "@@ -0,0 +1 @@\n+func call() {}"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := discoveryResults{Changes: changes, Parts: []discoveryPart{{Report: "producer"}, {Report: "consumer"}}}
+	d.addLimitations(scope, []reviewLimitation{{gapPatchRedaction, "cannot compare literal"}, {gapPatchRedaction, "cannot   compare literal"}, {gapPatchRedaction, "fixture input unknown"}, {"other", "separate concern"}})
+	dir := t.TempDir()
+	result, err := prepareDiscovery(t.Context(), dir, scope, d, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, result.Artifacts[0].Path))
+	var input integrationEvidence
+	if err != nil || json.Unmarshal(raw, &input) != nil || len(input.Diff) != 2 || strings.Contains(string(raw), token) || !strings.Contains(string(raw), "func call()") || !strings.Contains(string(raw), "[REDACTED]") {
+		t.Fatalf("expected both masked diffs: %v", err)
+	}
+	limits, err := boundedReportLimitations(scope, d, 0, 0)
+	if err != nil || len(limits) != 2 || limits[0] != scope.Gaps[0]+" · cannot compare literal · fixture input unknown" || limits[1] != "separate concern" {
+		t.Fatalf("limits %v %v", limits, err)
+	}
+}
+
+func TestIntegrationDiffSamplingKeepsWholeLines(t *testing.T) {
+	var changes []changedFile
+	for i := 0; i < 40; i++ {
+		changes = append(changes, changedFile{Path: fmt.Sprint(i), Patch: "@@ -0,0 +1,500 @@\n" + strings.Repeat("+跨檔案<&\n", 500)})
+	}
+	diff, missing := diffExcerpts(changes)
+	encoded, err := json.Marshal(diff)
+	if err != nil || len(encoded) > 10<<10 || missing != 40 || len(diff) != 16 || diff[0].Path != "0" || diff[len(diff)-1].Path != "39" {
+		t.Fatalf("diff=%d missing=%d bytes=%d", len(diff), missing, len(encoded))
+	}
+	for _, item := range diff {
+		if !item.Clipped || !strings.HasSuffix(item.Patch, "\n") {
+			t.Fatal(item)
+		}
 	}
 }
