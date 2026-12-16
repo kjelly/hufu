@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestCommandActionCancellationStopsDescendantsIncludingPTY(t *testing.T) {
@@ -22,10 +24,15 @@ func TestCommandActionCancellationStopsDescendantsIncludingPTY(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
-			ready, marker := filepath.Join(root, "ready"), filepath.Join(root, "late-write")
-			t.Setenv("HUFU_REAP_READY", ready)
+			gate, marker := filepath.Join(root, "gate"), filepath.Join(root, "late-write")
+			if err := unix.Mkfifo(gate, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("HUFU_REAP_GATE", gate)
 			t.Setenv("HUFU_REAP_MARKER", marker)
-			body := `printf ready > "$HUFU_REAP_READY"; (sleep 0.1; printf orphan > "$HUFU_REAP_MARKER") & wait`
+			// Only the descendant opens the FIFO. Start its write timer at
+			// cancellation so a delayed test goroutine cannot cause a false failure.
+			body := `(read -r start && sleep 0.1 && printf orphan > "$HUFU_REAP_MARKER") < "$HUFU_REAP_GATE" & wait`
 			command := []string{"/bin/sh", "-c", body}
 			if pty {
 				if runtime.GOOS != "linux" {
@@ -48,6 +55,7 @@ func TestCommandActionCancellationStopsDescendantsIncludingPTY(t *testing.T) {
 				finished <- err
 			})
 			defer func() { cancel(); workers.Wait() }()
+			var trigger *os.File
 			deadline := time.Now().Add(2 * time.Second)
 			for {
 				select {
@@ -55,8 +63,15 @@ func TestCommandActionCancellationStopsDescendantsIncludingPTY(t *testing.T) {
 					t.Fatalf("provider exited before its child was ready: %v", err)
 				default:
 				}
-				if _, err := os.Stat(ready); err == nil {
+				// A nonblocking writer can connect only once the child is reading.
+				f, err := os.OpenFile(gate, os.O_WRONLY|unix.O_NONBLOCK, 0)
+				if err == nil {
+					trigger = f
+					defer trigger.Close()
 					break
+				}
+				if !errors.Is(err, unix.ENXIO) {
+					t.Fatal(err)
 				}
 				if time.Now().After(deadline) {
 					t.Fatal("child never became ready")
@@ -65,6 +80,10 @@ func TestCommandActionCancellationStopsDescendantsIncludingPTY(t *testing.T) {
 			}
 			started := time.Now()
 			cancel()
+			// EPIPE means cancellation already closed the last reader.
+			if _, err := trigger.WriteString("start\n"); err != nil && !errors.Is(err, unix.EPIPE) {
+				t.Fatal(err)
+			}
 			select {
 			case err := <-finished:
 				if !errors.Is(err, context.Canceled) || time.Since(started) > 750*time.Millisecond {
