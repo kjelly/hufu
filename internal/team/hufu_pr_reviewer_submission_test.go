@@ -411,7 +411,7 @@ func reviewerSubmission(t *testing.T, status string, limitations []string) strin
 	if err != nil {
 		t.Error(err)
 	}
-	return fmt.Sprintf(`{"status":%q,"summary":"Reviewed the assigned source part","structured_payload":{"context_status":"sufficient","report":"The reviewed diff has no actionable defect.","findings":[],"limitations":%s}}`, status, raw)
+	return fmt.Sprintf(`{"status":%q,"summary":"Reviewed the assigned source part","structured_payload":{"context_status":"sufficient","requests":[],"report":"The reviewed diff has no actionable defect.","findings":[],"limitations":%s}}`, status, raw)
 }
 
 func assertPRReviewerPrompt(t *testing.T, messages jsontext.Value, info fantasy.ToolInfo) {

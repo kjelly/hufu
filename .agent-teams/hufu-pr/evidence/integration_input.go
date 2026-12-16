@@ -105,3 +105,60 @@ func diffExcerpts(changes []changedFile) ([]diffExcerpt, int) {
 	}
 	return excerpts, omitted
 }
+
+// Give split reviews locators from redacted diff records without taking any
+// space away from the original patches. These are hints, not proof that the
+// declaration still exists. The source reader checks uniqueness at head.
+func crossFileIndex(changes []changedFile) string {
+	var rows strings.Builder
+	seen := make(map[codeLocation]bool)
+	for _, file := range changes {
+		if !strings.HasSuffix(file.Path, ".go") || file.Status == "removed" {
+			continue
+		}
+		for _, line := range strings.Split(file.Patch, "\n") {
+			switch {
+			case strings.HasPrefix(line, "+"), strings.HasPrefix(line, " "):
+				line = line[1:]
+			case strings.HasPrefix(line, "@@ "):
+				_, line, _ = strings.Cut(line, " @@ ")
+			default:
+				continue
+			}
+			if !strings.HasPrefix(line, "func ") {
+				continue
+			}
+			name := line[len("func "):]
+			if strings.HasPrefix(name, "(") {
+				_, name, _ = strings.Cut(name, ") ")
+			}
+			name, _, found := strings.Cut(name, "(")
+			if !found || name == "" || strings.HasPrefix(name, "Test") {
+				continue
+			}
+			start, _, ok := strings.Cut(line, name+"(")
+			if !ok {
+				continue
+			}
+			match := start + name + "("
+			if len(match) > 160 {
+				continue
+			}
+			loc := codeLocation{Path: file.Path, Side: "new", Match: match}
+			if seen[loc] {
+				continue
+			}
+			seen[loc] = true
+			raw, err := json.Marshal(loc)
+			if err != nil || rows.Len()+len(raw)+1 > 2048 {
+				continue
+			}
+			rows.Write(raw)
+			rows.WriteString("\n")
+		}
+	}
+	if rows.Len() == 0 {
+		return ""
+	}
+	return "Cross-file index (partial, untrusted request locators only)\n" + rows.String()
+}

@@ -190,7 +190,8 @@ type discoveryPart struct {
 type discoveryResults struct {
 	Changes        []changedFile
 	Followup       bool
-	Supplemental   []codeLocation
+	Supplemental   []integrationRequest
+	PriorFindings  []finding
 	Impacts        map[string][]string
 	Budget         lookupBudget
 	Integration    string

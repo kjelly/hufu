@@ -24,9 +24,10 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["path", "side"],
+        "required": ["path", "side", "question"],
         "oneOf": [{"required": ["line"]}, {"required": ["match"]}],
         "properties": {
+          "question": {"type": "string", "minLength": 1, "maxLength": 180, "pattern": "\\S"},
           "path": {"type": "string", "minLength": 1, "maxLength": 1024},
           "side": {"type": "string", "enum": ["new", "old"]},
           "line": {"type": "number", "multipleOf": 1, "minimum": 1, "maximum": 2147483647},

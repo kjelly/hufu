@@ -88,7 +88,9 @@ To use a separate model for finding verification, add
 target registered in `model-list`. This input pins the verification pass
 to the selected model when discovery reports candidates.
 
-Each reviewer submits a `context_status`. Use `sufficient` for a self-contained
+Each reviewer submits a `context_status` and a `requests` array, empty when
+no lookup is needed. Split patches include a partial index of Go declarations
+from the masked diff whenever it fits without displacing code. Use `sufficient` for a self-contained
 review or a non-review action. For a missing dependency use `insufficient`
 and request one or two source locations in
 `requests` even with an empty `findings` array. If no locator exists, use
@@ -103,7 +105,9 @@ Split reviews and reviews with insufficient or unlocatable context run a read-on
 pass. It reads a 32 KiB artifact with bounded summaries, candidate references,
 numbered limitations, requested excerpts and up to 10 KiB of redacted
 diff excerpts from the frozen PR (up to 16 files). The integrator may request
-two additional locations in one `integrate-followup` pass. Its collector
+two additional locations in one `integrate-followup` pass. Each request
+includes a short question. The handoff keeps those questions separately
+from the bounded report and prior candidate summaries. Its collector
 charges at most six more HTTP attempts and ten seconds against the same
 source budget. Any remaining requests become explicit gaps. The report discloses missing
 reads and truncation. The integrator can link equivalent reviewer limitations

@@ -82,7 +82,13 @@ report the gap without opening files from the local checkout.
 After the last artifact read, call `submit_result` with `status`, `summary`,
 and `structured_payload`. The accepted call completes the assignment. Supply
 `report`, `findings`, and `limitations` in the payload. Hufu binds the PR scope
-and records the actual files read. Always provide `context_status`.
+and records the actual files read. Always provide both `context_status` AND `requests` in
+`structured_payload`. Write the requests array first. With `insufficient`
+it MUST contain one or two locators. Otherwise send `requests: []`.
+A description of missing code in the summary or limitations cannot replace
+a locator. Use the optional cross-file index to copy exact path and match
+pairs. Never guess the file from a call site or assume a receiver name.
+If no path and locator can be established, use `unlocatable`.
 Each limitation is an object with `kind` and `impact`. Use `patch_redaction`
 for masked code, `evidence_redaction` for masked metadata, `missing_context`
 for unavailable source, and `other` for other gaps. Give only the distinct
@@ -96,6 +102,7 @@ findings.
   "status": "success",
   "summary": "Reviewed the assigned PR evidence.",
   "structured_payload": {
+    "requests": [],
     "context_status": "sufficient",
     "report": "Reviewed the assigned patch and found no actionable issues.",
     "findings": [],
@@ -155,8 +162,8 @@ in `limitations`:
   "status": "completed_with_gaps",
   "summary": "Reviewed the assigned PR evidence with gaps.",
   "structured_payload": {
-    "context_status": "insufficient",
     "requests": [{"path": "internal/example.go", "side": "new", "match": "func resolveMode("}],
+    "context_status": "insufficient",
     "report": "The changed caller delegates fallback selection to resolveMode. Check how it handles empty input.",
     "findings": [],
     "limitations": [{"kind":"missing_context","impact":"The fallback producer is outside this patch."}]
@@ -172,6 +179,7 @@ A review in another language, here `zh-TW`, adds `labels` and a short
   "status": "completed_with_gaps",
   "summary": "已審查指定的 PR 證據，但有缺口。",
   "structured_payload": {
+    "requests": [],
     "context_status": "sufficient",
     "report": "已審查可取得的修補內容，未發現需處理的問題。",
     "findings": [],

@@ -16,10 +16,10 @@ Read the frozen `diff` excerpts as code. Cite actual changed functions,
 paths and line numbers in the report. An excerpt may end before the hunk
 ends. Trace a changed producer into a consumer even if both passes found
 nothing. On the first pass use top-level `requests` for up to two missing
-locations (path, side, and line or match) even without a candidate.
-If `followup` is true, resolve the earlier question against the supplemental
+locations (path, side, line or match, AND a required `question` up to 180 characters) even without a candidate.
+If `followup` is true, resolve each explicit question against the supplemental
 source. This is the last pass. Leave requests empty, report remaining gaps,
-and do not repeat previous candidates. Never repeat a generic masking notice.
+and check previous_findings to avoid repeating candidates. Never repeat a generic masking notice.
 Each limitation has kind (patch_redaction for masked code, evidence_redaction
 for masked metadata, missing_context or other) and impact (distinct effect only).
 

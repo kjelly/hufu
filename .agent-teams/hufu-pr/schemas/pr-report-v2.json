@@ -8,11 +8,11 @@
   },
   "type": "object",
   "additionalProperties": false,
-  "required": ["scope", "report", "findings", "limitations", "context_status"],
+  "required": ["scope", "report", "findings", "limitations", "context_status", "requests"],
   "allOf": [
     {
       "if": {"properties": {"context_status": {"const": "insufficient"}}},
-      "then": {"required": ["requests"], "properties": {"requests": {"minItems": 1}}},
+      "then": {"properties": {"requests": {"minItems": 1}}},
       "else": {"properties": {"requests": {"maxItems": 0}}}
     },
     {

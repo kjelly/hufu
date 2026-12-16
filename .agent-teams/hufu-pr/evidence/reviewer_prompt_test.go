@@ -87,10 +87,11 @@ func TestReviewerPromptSubmissionExamplesMatchContract(t *testing.T) {
 		mutate       func(payload map[string]any)
 		valid        bool
 	}{
+		{name: "missing array", example: examples[0], language: "en", mutate: func(p map[string]any) { delete(p, "requests") }},
 		{name: "missing decision", example: examples[0], language: "en", mutate: func(p map[string]any) { delete(p, "context_status") }},
-		{name: "missing request", example: examples[1], language: "en", mutate: func(p map[string]any) { delete(p, "requests") }},
+		{name: "missing request", example: examples[1], language: "en", mutate: func(p map[string]any) { p["requests"] = []any{} }},
 		{name: "unlocatable requires reason", example: examples[0], language: "en", mutate: func(p map[string]any) { p["context_status"] = "unlocatable" }},
-		{name: "unlocatable with explanation", example: examples[1], language: "en", valid: true, mutate: func(p map[string]any) { p["context_status"] = "unlocatable"; delete(p, "requests") }},
+		{name: "unlocatable with explanation", example: examples[1], language: "en", valid: true, mutate: func(p map[string]any) { p["context_status"] = "unlocatable"; p["requests"] = []any{} }},
 		{name: "contradictory request", example: examples[1], language: "en", mutate: func(p map[string]any) { p["context_status"] = "sufficient" }},
 		{name: "english complete", example: examples[0], language: "en", valid: true},
 		{name: "english with gap omits gap_labels", example: examples[1], language: "en", gaps: true, valid: true},

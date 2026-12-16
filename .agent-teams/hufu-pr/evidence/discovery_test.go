@@ -149,3 +149,36 @@ func TestIntegrationDiffSamplingKeepsWholeLines(t *testing.T) {
 		}
 	}
 }
+
+func TestCrossFileIndexUsesActualGoDeclarations(t *testing.T) {
+	index := crossFileIndex([]changedFile{{Path: "consumer.go", Patch: "+  c.handle()\n-func legacy() {}"}, {Path: "producer.go", Patch: "@@ -1 +1 @@ func (c *Coordinator) handle(value string) {\n+func helper() {}\n+func TestHelper(t *testing.T) {}"}})
+	lines := strings.Split(strings.TrimSpace(index), "\n")
+	if len(lines) != 3 || strings.Contains(index, "legacy") || strings.Contains(index, "consumer.go") {
+		t.Fatalf("index %q", index)
+	}
+	for i, want := range []string{"func (c *Coordinator) handle(", "func helper("} {
+		var loc codeLocation
+		if json.Unmarshal([]byte(lines[i+1]), &loc) != nil || loc.Match != want || loc.Path != "producer.go" || loc.Side != "new" {
+			t.Fatalf("locator %+v", loc)
+		}
+	}
+}
+
+func TestIntegrationFollowupKeepsQuestionsAndPriorCandidates(t *testing.T) {
+	reader, _ := fixtureReader(nil, []sourceStep{{raw: fixtureFileResponse("caller.go", "invoke()\n")}}, sourceLimits{})
+	dir := t.TempDir()
+	d := discoveryResults{Followup: true, Budget: lookupBudget{Requests: 1, Files: 1, Remaining: sourceTimeBudget},
+		Integration:   strings.Repeat("x", 2600) + "What does invoke do?",
+		Supplemental:  []integrationRequest{{Path: "caller.go", Line: "1", Side: "new", Question: "What does invoke do?"}},
+		PriorFindings: []finding{{Path: "caller.go", Side: "new", Line: "1", Summary: "Prior claim", Detail: strings.Repeat("a", 1000)}}}
+	result, err := prepareDiscovery(t.Context(), dir, reader.scope, d, reader.run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, result.Artifacts[0].Path))
+	var input integrationEvidence
+	plan := result.Outputs["discovery_plan"].(discoveryPlan)
+	if err != nil || json.Unmarshal(raw, &input) != nil || plan.Clipped != 1 || input.Clipped != 1 || len(input.Questions) != 1 || input.Questions[0] != "What does invoke do?" || len(input.PriorFindings) != 1 || input.PriorFindings[0].Summary != "Prior claim" || plan.Budget.Requests != 2 || plan.Budget.Files != 2 {
+		t.Fatalf("followup handoff: %+v %v", plan, err)
+	}
+}

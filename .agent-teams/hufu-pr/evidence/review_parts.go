@@ -121,10 +121,14 @@ func writeReviewEvidence(workspace string, scope prScope, header string, files [
 	if omitted > 0 {
 		addEvidenceGap(&scope, "oversized_diff_line", fmt.Sprintf(oversizeLineGap, omitted), omitted)
 	}
+	index := crossFileIndex(changes)
 	for i, part := range parts {
 		prefix := identity
 		if len(parts) > 1 {
 			prefix += reviewPartLabel(i+1, len(parts))
+			if len(prefix)+len(index)+len(part)+len(evidenceGapNotes(scope.Gaps)) <= maxReviewPartBytes {
+				prefix += index
+			}
 		}
 		parts[i] = prefix + part
 	}

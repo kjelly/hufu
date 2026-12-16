@@ -125,7 +125,7 @@ esac
 				http.Error(w, "provider failed after verification", http.StatusBadRequest)
 			}
 		case strings.Contains(prompt, "FixturePatchMarker"):
-			writeResumeWorksetTurn(t, w, "submit_result", `{"status":"success","summary":"Reviewed the fixture patch","structured_payload":{"context_status":"sufficient","report":"Offline verified review","findings":[],"limitations":[]}}`)
+			writeResumeWorksetTurn(t, w, "submit_result", `{"status":"success","summary":"Reviewed the fixture patch","structured_payload":{"context_status":"sufficient","requests":[],"report":"Offline verified review","findings":[],"limitations":[]}}`)
 		default:
 			if match := assignedArtifact.FindStringSubmatch(prompt); len(match) == 2 {
 				writeResumeWorksetTurn(t, w, "view_artifact", fmt.Sprintf(`{"artifact_ref":%q,"byte_offset":0,"byte_limit":16384}`, match[1]))

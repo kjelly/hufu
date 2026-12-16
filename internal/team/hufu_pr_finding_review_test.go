@@ -216,6 +216,7 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 		case "analyze-pr":
 			payload = hufuPRDiscoveryFixture(item, wantCount, dual, localized)
 			payload["context_status"] = "sufficient"
+			payload["requests"] = []any{}
 			if wantCount == 6 {
 				payload["findings"] = []any{}
 				payload["context_status"] = "insufficient"
@@ -226,9 +227,9 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 				return nil, fmt.Errorf("missing discovery source or report")
 			}
 			payload = hufuPRDiscoveryFixture(item, 0, false, false)
-			payload["requests"] = []map[string]any{{"path": "source.go", "side": "new", "line": 2}}
+			payload["requests"] = []map[string]any{{"path": "source.go", "side": "new", "line": 2, "question": "Is cleanup preserved?"}}
 		case "integrate-followup":
-			if !strings.Contains(artifactText.String(), "preserve()") || !strings.Contains(artifactText.String(), `"followup":true`) {
+			if !strings.Contains(artifactText.String(), "Is cleanup preserved?") || !strings.Contains(artifactText.String(), "preserve()") || !strings.Contains(artifactText.String(), `"followup":true`) {
 				return nil, fmt.Errorf("missing supplemental source")
 			}
 			payload = hufuPRDiscoveryFixture(item, 6, false, false)

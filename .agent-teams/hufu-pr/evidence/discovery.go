@@ -38,20 +38,30 @@ type discoveryNote struct {
 	Text  string `json:"text"`
 }
 
+type integrationRequest struct {
+	Path     string      `json:"path"`
+	Side     string      `json:"side"`
+	Line     json.Number `json:"line,omitempty"`
+	Match    string      `json:"match,omitempty"`
+	Question string      `json:"question"`
+}
+
 type integrationEvidence struct {
-	Diff        []diffExcerpt   `json:"diff"`
-	Followup    bool            `json:"followup"`
-	Previous    string          `json:"previous_report,omitempty"`
-	OmittedDiff int             `json:"incomplete_diffs"`
-	URL         string          `json:"pr_url"`
-	Head        string          `json:"head_sha"`
-	Base        string          `json:"base_sha"`
-	Language    string          `json:"response_language"`
-	Parts       []partBrief     `json:"reports"`
-	Notes       []discoveryNote `json:"notes"`
-	Excerpts    []sourceExcerpt `json:"source"`
-	Missing     int             `json:"missing_reads"`
-	Clipped     int             `json:"clipped_entries"`
+	PriorFindings []finding       `json:"previous_findings,omitempty"`
+	Questions     []string        `json:"questions,omitempty"`
+	Diff          []diffExcerpt   `json:"diff"`
+	Followup      bool            `json:"followup"`
+	Previous      string          `json:"previous_report,omitempty"`
+	OmittedDiff   int             `json:"incomplete_diffs"`
+	URL           string          `json:"pr_url"`
+	Head          string          `json:"head_sha"`
+	Base          string          `json:"base_sha"`
+	Language      string          `json:"response_language"`
+	Parts         []partBrief     `json:"reports"`
+	Notes         []discoveryNote `json:"notes"`
+	Excerpts      []sourceExcerpt `json:"source"`
+	Missing       int             `json:"missing_reads"`
+	Clipped       int             `json:"clipped_entries"`
 }
 
 func needsIntegration(scope prScope, d discoveryResults) bool {
@@ -95,7 +105,7 @@ func integrationNotes(scope prScope, d discoveryResults) ([]discoveryNote, int, 
 	return notes, omitted, nil
 }
 
-func integrationBriefs(parts []discoveryPart) ([]partBrief, int) {
+func integrationBriefs(parts []discoveryPart, budget int) ([]partBrief, int) {
 	var briefs []partBrief
 	clipped := 0
 	for i, part := range parts {
@@ -104,7 +114,7 @@ func integrationBriefs(parts []discoveryPart) ([]partBrief, int) {
 			brief.Summary += fmt.Sprintf("\nCandidate %s %s %s: %s", issue.Path, issue.Side, issue.Line, issue.Summary)
 		}
 		// Bound encoded size, including multi-byte characters and JSON escaping.
-		limit := (7 << 10) / len(parts)
+		limit := budget / len(parts)
 		brief.Summary, brief.Clipped = boundedSummary(brief.Summary, limit)
 		if brief.Clipped {
 			clipped++
@@ -148,14 +158,42 @@ func prepareDiscovery(ctx context.Context, workspace string, scope prScope, d di
 	if err != nil {
 		return result{}, err
 	}
-	briefs, clipped := integrationBriefs(d.Parts)
+	budgetBytes := 7 << 10
+	if d.Followup {
+		budgetBytes = 3 << 10
+	}
+	briefs, clipped := integrationBriefs(d.Parts, budgetBytes)
 	data := integrationEvidence{URL: scope.URL, Head: scope.HeadSHA, Base: scope.BaseSHA, Language: effectiveResponseLanguage(scope), Parts: briefs, Notes: notes, Clipped: clipped + omitted}
 	data.Followup = d.Followup
 	data.Diff, data.OmittedDiff = diffExcerpts(d.Changes)
 	locations := discoveryLocations(d.Parts)
 	if d.Followup {
-		data.Previous, _ = boundedSummary(d.Integration, 2048)
-		locations = discoveryLocations([]discoveryPart{{Requests: d.Supplemental}})
+		var shortened bool
+		data.Previous, shortened = boundedSummary(d.Integration, 2048)
+		if shortened {
+			data.Clipped++
+		}
+		remaining := 3 << 10
+		for _, item := range d.PriorFindings {
+			item.Detail = ""
+			item.Context = nil
+			item.Evidence = nil
+			encoded, err := json.Marshal(item)
+			if err != nil {
+				return result{}, err
+			}
+			if len(encoded)+1 > remaining {
+				data.Clipped++
+				continue
+			}
+			remaining -= len(encoded) + 1
+			data.PriorFindings = append(data.PriorFindings, item)
+		}
+		locations = nil
+		for _, req := range d.Supplemental {
+			locations = append(locations, codeLocation{Path: req.Path, Side: req.Side, Match: req.Match, Line: req.Line})
+			data.Questions = append(data.Questions, req.Question)
+		}
 	}
 	reader := contextReader{scope: scope, workspace: workspace, run: run, files: make(map[contextFileKey]contextFile),
 		limits: &sourceLimits{requests: 16, total: 20 * time.Second, retryDelay: sourceRetryDelay}}
@@ -226,11 +264,11 @@ type duplicateNote struct {
 }
 
 type integrationReport struct {
-	Report      string             `json:"report"`
-	Findings    []finding          `json:"findings"`
-	Limitations []reviewLimitation `json:"limitations"`
-	Requests    []codeLocation     `json:"requests"`
-	Duplicates  []duplicateNote    `json:"duplicates"`
+	Report      string               `json:"report"`
+	Findings    []finding            `json:"findings"`
+	Limitations []reviewLimitation   `json:"limitations"`
+	Requests    []integrationRequest `json:"requests"`
+	Duplicates  []duplicateNote      `json:"duplicates"`
 }
 
 // Scope facts are immutable. A note may only refer to an earlier retained
@@ -329,7 +367,12 @@ func bindIntegration(view reviewSourceView, scope prScope, d *discoveryResults, 
 	}
 	d.SourceIDs = append(d.SourceIDs, source.ID)
 	d.Budget = plan.Budget
-	d.Integration = report.Report
+	if followup {
+		d.Integration += "\n\n" + report.Report
+	} else {
+		d.Integration = report.Report
+		d.PriorFindings = report.Findings
+	}
 	d.addLimitations(scope, report.Limitations)
 	if !followup {
 		d.Followup = true
@@ -344,7 +387,7 @@ func bindIntegration(view reviewSourceView, scope prScope, d *discoveryResults, 
 		d.CollectionGaps = append(d.CollectionGaps, fmt.Sprintf("Discovery source locations unavailable or over budget: %d.", plan.Missing))
 	}
 	if plan.Clipped > 0 {
-		d.CollectionGaps = append(d.CollectionGaps, fmt.Sprintf("Reports shortened or notes omitted from the integration input: %d.", plan.Clipped))
+		d.CollectionGaps = append(d.CollectionGaps, fmt.Sprintf("Reports shortened or entries omitted from the integration input: %d.", plan.Clipped))
 	}
 	for i, item := range report.Findings {
 		if len(item.Evidence) != 1 || item.Evidence[0] != plan.Evidence {
