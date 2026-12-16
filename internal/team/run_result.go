@@ -1062,15 +1062,17 @@ func UnresolvedTaskReferences(items []*TodoItem) []TaskReference {
 	}
 	unresolved := make([]*TodoItem, 0, len(items))
 	for _, item := range items {
-		if item == nil || IsPrimaryOccurrence(item) || !isUnresolvedTaskStatus(item.Status) {
-			continue
-		}
-		if VerifiedTaskResolution(item, items, resolutionRunID(items, item)) != nil {
+		if !isUnresolvedTask(item, items) {
 			continue
 		}
 		unresolved = append(unresolved, item)
 	}
 	return toTaskReferences(unresolved)
+}
+
+func isUnresolvedTask(item *TodoItem, items []*TodoItem) bool {
+	return item != nil && !IsPrimaryOccurrence(item) && isUnresolvedTaskStatus(item.Status) &&
+		VerifiedTaskResolution(item, items, resolutionRunID(items, item)) == nil
 }
 
 func isUnresolvedTaskStatus(status TaskStatus) bool {

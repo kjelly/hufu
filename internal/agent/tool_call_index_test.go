@@ -274,3 +274,63 @@ func TestToolCallIndexTransportOnlyRewritesChatPost(t *testing.T) {
 		})
 	}
 }
+
+func TestLengthStreamDiagnostics(t *testing.T) {
+	for _, finish := range []string{"stop", "length"} {
+		t.Run(finish, func(t *testing.T) {
+			const secret = "do-not-persist"
+			data := "data: " + `{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"do-not-persist","reasoning_content":"abc"},"finish_reason":null}]}` + "\n\n" +
+				sseToolChunk(sseToolCall(0, "call", "respond", secret)) +
+				"data: " + `{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":"` + finish + `"}]}` + "\n\n" + sseDone
+			client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(iotest.OneByteReader(strings.NewReader(data)))}, nil
+			})}
+			provider, err := newOpenAICompatProvider("https://provider.invalid/v1", "", "fixture", client)
+			if err != nil {
+				t.Fatal(err)
+			}
+			inner, err := provider.LanguageModel(t.Context(), "test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			admission := &settlingAdmission{recordingAdmission: &recordingAdmission{}}
+			stream, err := NewAdmittedLanguageModel("test", inner, admission).Stream(t.Context(), fantasy.Call{Prompt: fantasy.Prompt{fantasy.NewUserMessage("test")}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for part := range stream {
+				if part.Error != nil {
+					t.Fatal(part.Error)
+				}
+			}
+			got := admission.snapshotSettlements()[0].result.StreamDiagnostics
+			if finish == "stop" {
+				if got != nil {
+					t.Fatal("unnecessary diagnostics")
+				}
+				return
+			}
+			if got == nil || !got.WireLength || got.WireEvents != 3 || got.WireTextBytes != int64(len(secret)) || got.SDKTextBytes != got.WireTextBytes || got.WireReasoningBytes != 3 || got.WireToolFragments != 1 || got.WireArgumentBytes != int64(len(secret)) {
+				t.Fatalf("diagnostics=%+v", got)
+			}
+			encoded, err := json.Marshal(got)
+			if err != nil || bytes.Contains(encoded, []byte(secret)) {
+				t.Fatal("raw content in telemetry")
+			}
+		})
+	}
+}
+
+func TestLengthStreamCountsIncompleteObservations(t *testing.T) {
+	ctx := withProviderUsageObservation(t.Context())
+	observation := ctx.Value(providerUsageKey{}).(*providerUsageObservation)
+	observation.observeChatData([]byte("{"))
+	observation.observeChatData(bytes.Repeat([]byte{'x'}, maxObservedProviderBody+1))
+	observation.observeChatData([]byte(`{"error":{"message":"private"}}`))
+	observation.observeChatData([]byte(`{"choices":[{"delta":{"tool_calls":[{"function":{"arguments":"partial"}}]},"finish_reason":"length"}]}`))
+	got := observedProviderUsage(ctx, ProviderInvocationResult{}).StreamDiagnostics
+	observation.observeChatData([]byte("[DONE]"))
+	if got == nil || got.WireUnparsed != 2 || got.WireErrors != 1 || got.WireArgumentBytes != 7 || got.SDKToolCalls != 0 || got.WireDone || !got.WireLength {
+		t.Fatalf("snapshot=%+v", got)
+	}
+}

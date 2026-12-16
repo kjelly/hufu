@@ -15,10 +15,11 @@ import (
 // ProviderInvocationSettlement contains the terminal metadata of one provider
 // call. It is independent of cost tracking and never contains model text.
 type ProviderInvocationSettlement struct {
-	InvocationID string                          `json:"invocation_id"`
-	Outcome      agent.ProviderInvocationOutcome `json:"outcome"`
-	FinishReason fantasy.FinishReason            `json:"finish_reason,omitempty"`
-	Usage        *agent.ProviderInvocationUsage  `json:"usage,omitempty"`
+	StreamDiagnostics *agent.StreamDiagnostics        `json:"stream_diagnostics,omitempty"`
+	InvocationID      string                          `json:"invocation_id"`
+	Outcome           agent.ProviderInvocationOutcome `json:"outcome"`
+	FinishReason      fantasy.FinishReason            `json:"finish_reason,omitempty"`
+	Usage             *agent.ProviderInvocationUsage  `json:"usage,omitempty"`
 }
 
 func (c *Coordinator) recordProviderInvocationSettlement(ctx context.Context, request agent.ProviderRequest, result agent.ProviderInvocationResult) {
@@ -33,7 +34,7 @@ func (c *Coordinator) recordProviderInvocationSettlement(ctx context.Context, re
 	if finish != "" && !validProviderFinishReason(finish) {
 		finish = fantasy.FinishReasonOther
 	}
-	payload := ProviderInvocationSettlement{InvocationID: request.InvocationID, Outcome: result.Outcome, FinishReason: finish}
+	payload := ProviderInvocationSettlement{InvocationID: request.InvocationID, Outcome: result.Outcome, FinishReason: finish, StreamDiagnostics: result.StreamDiagnostics}
 	if usage := result.Usage; usage != nil && (result.UsageReported || *usage != (agent.ProviderInvocationUsage{})) {
 		payload.Usage = usage
 	}
