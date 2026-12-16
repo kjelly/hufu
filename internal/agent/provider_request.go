@@ -244,8 +244,9 @@ type ProviderInvocationUsage struct {
 // provider invocation reaches a terminal state. ResponseObserved records
 // whether any response object or stream part crossed the transport boundary.
 type ProviderInvocationResult struct {
-	Usage        *ProviderInvocationUsage
-	FinishReason fantasy.FinishReason
+	StreamDiagnostics *StreamDiagnostics
+	Usage             *ProviderInvocationUsage
+	FinishReason      fantasy.FinishReason
 	// UsageReported preserves explicit presence from a trusted transport,
 	// including all-zero usage. SDK zero-value structs alone do not set it.
 	UsageReported    bool
@@ -551,7 +552,8 @@ func (m *admittedLanguageModel) streamOnce(ctx context.Context, call fantasy.Cal
 		return nil, wrapProviderRejection(err, responsesWireObserved(streamCtx))
 	}
 	handedOff = true
-	return admittedStream(ctx, stream, state, cancel, stopCancellation, finalize, observeProviderStreamPart), nil
+	observation := streamCtx.Value(providerUsageKey{}).(*providerUsageObservation)
+	return admittedStream(ctx, stream, state, cancel, stopCancellation, finalize, observation.observeSDKPart), nil
 }
 
 func (m *admittedLanguageModel) generateObjectOnce(ctx context.Context, call fantasy.ObjectCall) (*fantasy.ObjectResponse, error) {

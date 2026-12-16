@@ -10,16 +10,46 @@ import (
 // collector checkpoint and cannot confer collection grant authority.
 const RecoveryRepairSubmission ResultCollectionRecoveryDisposition = "repair_submission"
 
-func directRepairPhase(session *SessionData, id string) (Phase, error) {
-	return blockedCollectionWorkflowPhase(session, id, func(item *TodoItem) error {
-		if currentResultCollection(item) != nil || !metadataReadOnlyTask(item.SideEffect, item.Execution) ||
-			item.CheckpointPause || item.RecoveryState == RecoveryStateUnknown || item.RecoveryState == RecoveryStatePartial ||
-			len(item.ExecutionTopology) > 1 || item.ExecutionReceipt == nil || item.ExecutionReceipt.ExecutionWorldID != "" ||
-			item.Phase == "" || item.ExecutionReceipt.RepairProvenance == nil || item.ResultContract == nil || !item.ResultContract.RequireStructured {
-			return errResultCollectionStale
+func validateDirectRepairTarget(item *TodoItem) error {
+	if item == nil || currentResultCollection(item) != nil || !metadataReadOnlyTask(item.SideEffect, item.Execution) ||
+		item.CheckpointPause || item.RecoveryState == RecoveryStateUnknown || item.RecoveryState == RecoveryStatePartial ||
+		len(item.ExecutionTopology) > 1 || item.ExecutionReceipt == nil || item.ExecutionReceipt.ExecutionWorldID != "" ||
+		item.Phase == "" || item.ExecutionReceipt.RepairProvenance == nil || item.ResultContract == nil || !item.ResultContract.RequireStructured {
+		return errResultCollectionStale
+	}
+	return validateResultRepairTarget(item)
+}
+
+// A phase can record only the first blocked task. Require every unresolved
+// peer to qualify independently, even if it isn't named in the phase errors.
+// Earlier repairs can explain those errors but confer no grant on a peer.
+func (c *Coordinator) directRepairPhase(session *SessionData, id string) (Phase, error) {
+	if session == nil || session.WorkflowState != PhaseFailed {
+		return blockedCollectionWorkflowPhase(session, id, validateDirectRepairTarget)
+	}
+	item := todoItemByID(session.Tasks, id)
+	if err := validateDirectRepairTarget(item); err != nil {
+		return "", fmt.Errorf("selected task is not a repairable read-only submission: %w", err)
+	}
+	branch := c.activeBranchID()
+	var failed []*TodoItem
+	for _, peer := range session.Tasks {
+		if peer == nil {
+			continue
 		}
-		return validateResultRepairTarget(item)
-	})
+		if isUnresolvedTaskStatus(peer.Status) {
+			if peer.Phase != item.Phase || validateDirectRepairTarget(peer) != nil {
+				return "", fmt.Errorf("failed workflow contains unrelated or ineligible task %q", peer.ID)
+			}
+			failed = append(failed, peer)
+		} else if peer.Phase == item.Phase && directWorkflowGrant(peer, branch) != nil {
+			failed = append(failed, peer)
+		}
+	}
+	if !collectionFailuresMatchTasks(session.PhaseResults[item.Phase], item.Phase, failed) {
+		return "", fmt.Errorf("workflow failure is not attributable to its direct submissions")
+	}
+	return item.Phase, nil
 }
 
 func (c *Coordinator) previewDirectRepair(ctx context.Context, source *ResumeSource, item *TodoItem) (*ResultCollectionRecoveryAssessment, error) {
@@ -109,13 +139,17 @@ func (c *Coordinator) completedDirectWorkflowProof(ctx context.Context, current 
 	if len(UnresolvedTaskReferences(current.Tasks)) != 0 {
 		return nil, nil
 	}
+	branch := c.activeBranchID()
+	var proof *collectionWorkflowProof
+	required := make(map[string]bool)
+	var completed []*TodoItem
 	for i := len(events) - 1; i >= 0; i-- {
 		e := events[i]
 		if !heads[e.ID] || e.Type != string(EventTaskProtocolIncomplete) {
 			continue
 		}
 		item := todoItemByID(current.Tasks, e.TaskID)
-		grant := directWorkflowGrant(item, c.activeBranchID())
+		grant := directWorkflowGrant(item, branch)
 		if grant == nil || e.RunID != grant.RunID {
 			continue
 		}
@@ -127,9 +161,9 @@ func (c *Coordinator) completedDirectWorkflowProof(ctx context.Context, current 
 			continue
 		}
 		source := ReduceToSessionData(events[:i])
-		phase, err := directRepairPhase(source, item.ID)
+		phase, err := c.directRepairPhase(source, item.ID)
 		if err != nil || phase == "" || phase != item.Phase || !sameCanonicalEvidence(current.PhaseResults, source.PhaseResults) {
-			return nil, errResultCollectionStale
+			return nil, fmt.Errorf("direct repair task %q workflow changed: %w", item.ID, errResultCollectionStale)
 		}
 		original := todoItemByID(source.Tasks, item.ID)
 		if !sameResumeTaskEvidence(todoItemByID(replayed, item.ID), item) || original.ExecutionReceipt.TranscriptRef != grant.TranscriptRef ||
@@ -138,7 +172,7 @@ func (c *Coordinator) completedDirectWorkflowProof(ctx context.Context, current 
 			original.ExecutionReceipt.RunID != item.ExecutionReceipt.RunID || original.ExecutionReceipt.Attempt != item.ExecutionReceipt.Attempt ||
 			original.ExecutionReceipt.RepairProvenance.RepairAttempts != grant.AfterAttempts || !sameCanonicalEvidence(original.ResultContract, item.ResultContract) ||
 			!sameCanonicalEvidence(original.WorksetBinding, item.WorksetBinding) {
-			return nil, errResultCollectionStale
+			return nil, fmt.Errorf("direct repair task %q evidence changed: %w", item.ID, errResultCollectionStale)
 		}
 		snapshot := c.RunInputSnapshot()
 		if snapshot == nil || ValidateRunInputSnapshot(snapshot) != nil {
@@ -147,7 +181,25 @@ func (c *Coordinator) completedDirectWorkflowProof(ctx context.Context, current 
 		if err := c.validateCompletedResumeEvidence(ctx, item, snapshot); err != nil {
 			return nil, err
 		}
-		return &collectionWorkflowProof{taskID: item.ID, phase: phase, results: source.PhaseResults}, nil
+		if proof != nil && proof.phase != phase {
+			return nil, errResultCollectionStale
+		}
+		for _, peer := range source.Tasks {
+			if peer != nil && isUnresolvedTaskStatus(peer.Status) {
+				required[peer.ID] = true
+			}
+		}
+		completed = append(completed, item)
+		proof = &collectionWorkflowProof{taskID: item.ID, phase: phase, results: source.PhaseResults}
 	}
-	return nil, nil
+	if proof == nil || !collectionFailuresMatchTasks(current.PhaseResults[proof.phase], proof.phase, completed) {
+		return nil, nil
+	}
+	for _, item := range completed {
+		delete(required, item.ID)
+	}
+	if len(required) != 0 {
+		return nil, errResultCollectionStale
+	}
+	return proof, nil
 }

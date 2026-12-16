@@ -39,12 +39,13 @@ func TestTraceShowsCoordinatorDelegationRejection(t *testing.T) {
 }
 
 func TestTraceShowsProviderTerminationAndUsage(t *testing.T) {
-	payload := json.RawMessage(`{"invocation_id":"provider-call","outcome":"success","finish_reason":"length","usage":{"input_tokens":30,"output_tokens":20,"total_tokens":50,"reasoning_tokens":20}}`)
+	payload := json.RawMessage(`{"invocation_id":"provider-call","outcome":"success","finish_reason":"length","stream_diagnostics":{"wire_length":true,"wire_argument_bytes":9,"sdk_tool_calls":0},"usage":{"input_tokens":30,"output_tokens":20,"total_tokens":50,"reasoning_tokens":20}}`)
 	entry := eventTraceEntry(IndexedEvent{Ordinal: 7, Event: team.RunEvent{
 		Type: string(team.EventProviderInvocationSettled), TaskID: "task-1", Attempt: 3, Payload: payload,
 	}})
 	if entry.Ref.TaskID != "task-1" || entry.Ref.Attempt != 3 || entry.ReasonCode != "length" || entry.Status != "success" ||
 		entry.ProviderInvocation == nil || entry.ProviderInvocation.InvocationID != "provider-call" ||
+		entry.ProviderInvocation.StreamDiagnostics == nil || !entry.ProviderInvocation.StreamDiagnostics.WireLength || entry.ProviderInvocation.StreamDiagnostics.WireArgumentBytes != 9 ||
 		entry.ProviderInvocation.Usage == nil || entry.ProviderInvocation.Usage.ReasoningTokens != 20 {
 		t.Fatalf("entry = %+v", entry)
 	}

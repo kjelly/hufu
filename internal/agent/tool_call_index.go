@@ -59,7 +59,8 @@ func (t toolCallIndexTransport) RoundTrip(req *http.Request) (*http.Response, er
 		req.Method != http.MethodPost || !strings.HasSuffix(req.URL.Path, "/chat/completions") {
 		return resp, err
 	}
-	resp.Body = &toolCallIndexBody{source: resp.Body, reader: bufio.NewReader(resp.Body), choices: map[int64]*toolCallIndexes{}}
+	observation, _ := req.Context().Value(providerUsageKey{}).(*providerUsageObservation)
+	resp.Body = &toolCallIndexBody{observation: observation, source: resp.Body, reader: bufio.NewReader(resp.Body), choices: map[int64]*toolCallIndexes{}}
 	resp.ContentLength = -1
 	resp.Header.Del("Content-Length")
 	return resp, nil
@@ -72,11 +73,12 @@ func isEventStream(header http.Header) bool {
 // toolCallIndexBody rewrites the SSE data lines of one stream. Lines without
 // tool calls, and any line it cannot parse, are passed through byte for byte.
 type toolCallIndexBody struct {
-	source  io.ReadCloser
-	reader  *bufio.Reader
-	pending []byte
-	err     error
-	choices map[int64]*toolCallIndexes
+	observation *providerUsageObservation
+	source      io.ReadCloser
+	reader      *bufio.Reader
+	pending     []byte
+	err         error
+	choices     map[int64]*toolCallIndexes
 }
 
 func (b *toolCallIndexBody) Read(p []byte) (int, error) {
@@ -100,6 +102,9 @@ func (b *toolCallIndexBody) Close() error {
 func (b *toolCallIndexBody) rewriteLine(line []byte) []byte {
 	content := bytes.TrimRight(line, "\r\n")
 	payload, ok := bytes.CutPrefix(content, []byte("data:"))
+	if ok && b.observation != nil {
+		b.observation.observeChatData(payload)
+	}
 	if !ok || !bytes.Contains(payload, []byte(`"tool_calls"`)) {
 		return line
 	}
