@@ -322,8 +322,9 @@ type TeamConfig struct {
 	// explicitly read-only workers that return a final textual report but do
 	// not support the submit_result tool protocol. It never applies to a task
 	// that can change state.
-	AllowFreeTextResults bool
-	Generation           GenerationParams
+	AllowFreeTextResults      bool
+	ResultRepairFallbackModel string
+	Generation                GenerationParams
 	// WorkerModel and CoordinatorModel are canonical execution selectors. The
 	// legacy Generation.Model remains readable during migration.
 	WorkerModel       string `yaml:"worker-model" json:"worker_model,omitempty"`

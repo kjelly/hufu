@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"sort"
 	"strings"
 )
 
@@ -61,6 +62,8 @@ func boundedSummary(text string, limit int) (string, bool) {
 	return string(runes[:lo]), true
 }
 
+const maxIntegrationDiffBytes = 64 << 10
+
 // Only use redacted, hash-checked patches. Distribute space across files,
 // sampling the whole inventory when there is no room for every file.
 func diffExcerpts(changes []changedFile) ([]diffExcerpt, int) {
@@ -71,18 +74,36 @@ func diffExcerpts(changes []changedFile) ([]diffExcerpt, int) {
 		}
 	}
 	count := len(available)
-	if count > 16 {
-		count = 16
+	// Preserve the whole inventory when it fits. For larger inputs finish
+	// small patches first, then share space among the remaining large ones.
+	var whole []diffExcerpt
+	for _, f := range available {
+		whole = append(whole, diffExcerpt{Path: f.Path, Old: f.PreviousPath, Patch: f.Patch})
+	}
+	if encoded, _ := json.Marshal(whole); len(encoded) <= maxIntegrationDiffBytes {
+		return whole, len(changes) - count
+	}
+	if count > 32 {
+		count = 32
 	}
 	omitted := len(changes) - count
 	var excerpts []diffExcerpt
-	remaining := 10 << 10
+	remaining := maxIntegrationDiffBytes - 2
+	type sample struct{ index, size int }
+	var samples []sample
 	for i := 0; i < count; i++ {
 		index := i
 		if count > 1 {
 			index = i * (len(available) - 1) / (count - 1)
 		}
-		change := available[index]
+		encoded, _ := json.Marshal(available[index].Patch)
+		samples = append(samples, sample{index, len(encoded)})
+	}
+	sort.SliceStable(samples, func(i, j int) bool { return samples[i].size < samples[j].size })
+	// Restore source order after sizing so neighbouring hunks stay together.
+	ordered := make([]diffExcerpt, len(available))
+	for i, sample := range samples {
+		change := available[sample.index]
 		entry := diffExcerpt{Path: change.Path, Old: change.PreviousPath, Clipped: true}
 		overhead, _ := json.Marshal(entry)
 		budget := remaining/(count-i) - len(overhead) - 1
@@ -98,10 +119,18 @@ func diffExcerpts(changes []changedFile) ([]diffExcerpt, int) {
 				continue
 			}
 			entry.Patch = entry.Patch[:end+1]
+			if hunk := strings.LastIndex(entry.Patch, "\n@@ "); hunk >= 0 {
+				entry.Patch = entry.Patch[:hunk+1]
+			}
 		}
 		encoded, _ := json.Marshal(entry)
 		remaining -= len(encoded) + 1
-		excerpts = append(excerpts, entry)
+		ordered[sample.index] = entry
+	}
+	for _, entry := range ordered {
+		if entry.Patch != "" {
+			excerpts = append(excerpts, entry)
+		}
 	}
 	return excerpts, omitted
 }
@@ -125,22 +154,10 @@ func crossFileIndex(changes []changedFile) string {
 			default:
 				continue
 			}
-			if !strings.HasPrefix(line, "func ") {
+			match := symbolPrefix(line)
+			if match == "" || strings.HasPrefix(match, "func Test") {
 				continue
 			}
-			name := line[len("func "):]
-			if strings.HasPrefix(name, "(") {
-				_, name, _ = strings.Cut(name, ") ")
-			}
-			name, _, found := strings.Cut(name, "(")
-			if !found || name == "" || strings.HasPrefix(name, "Test") {
-				continue
-			}
-			start, _, ok := strings.Cut(line, name+"(")
-			if !ok {
-				continue
-			}
-			match := start + name + "("
 			if len(match) > 160 {
 				continue
 			}

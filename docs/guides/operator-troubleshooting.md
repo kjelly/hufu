@@ -150,3 +150,34 @@ does not mean the provider is available or unavailable.
 
 If normal interfaces cannot uniquely establish scope, stop before mutation and
 preserve the workspace for inspection.
+
+## Repeated empty output limits during direct submission
+
+For a read-only task with authenticated tool evidence, the worker and its
+first result-only repair can both end with `finish_reason=length` without
+producing text or a tool call. Hufu stops before spending the last submission
+turn on the same model when both streams ended cleanly and the wire and SDK
+observations agree. Missing diagnostics, parsing errors, partial tool calls
+and visible text leave the existing retry rules in place.
+
+To use a different model for that last turn, set this optional field in
+`team.yaml` (under `spec` for a versioned manifest).
+
+```yaml
+result-repair-fallback-model: ollama/deepseek-v4.1-flash:cloud
+```
+
+Choose a backend-qualified LLM route already in the execution policy, such as
+the configured coordinator. An unknown route fails policy preparation. This
+setting authorizes sending the task's original repair evidence to that model.
+Make the choice before starting a run. Changing it affects resume compatibility.
+The default is no automatic model change.
+
+The original work receipt keeps its target and transcript. The first repair's
+`retry_decision` records `stop_repeated_empty_length` or
+`fallback_repeated_empty_length`. The second repair records the actual model.
+The runtime reserves that turn before calling the provider. An interrupted
+reservation cannot be retried automatically. A fallback can only submit a
+result under the existing contract and gets no extra schema correction.
+For a blocked task, preview `hufu resume --repair-result TASK_ID --dry-run`
+with the original workspace and branch before granting further attempts.

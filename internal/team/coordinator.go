@@ -2109,6 +2109,14 @@ func (c *Coordinator) enrichStatusExecutionIdentity(event *StatusEvent) {
 		return
 	}
 	item := c.todoItemByID(event.TodoID)
+	// ExecutionTarget always describes the worker. Surface the actual
+	// submitter separately, including after local completion on restart.
+	if event.Type == "done" && item != nil && item.ExecutionReceipt != nil {
+		history := protocolRepairHistory(item.ExecutionReceipt)
+		if n := len(history); n > 0 && history[n-1].Success {
+			event.RepairModel = history[n-1].Model
+		}
+	}
 	if item == nil || item.ExecutionTarget.IsZero() {
 		return
 	}

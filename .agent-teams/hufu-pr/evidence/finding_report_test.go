@@ -203,3 +203,17 @@ func TestLongLimitationsAndGapLabelsKeepGapCounts(t *testing.T) {
 		t.Fatalf("report lost its limitations section: %s", report)
 	}
 }
+
+func TestReviewReasonUsesCharactersAndCollapsesUnconfirmedClaims(t *testing.T) {
+	scope := prScope{Requested: target{Action: operationReview}}
+	discovery := discoveryResults{Candidates: []reviewCandidate{{ID: "1", Item: finding{Summary: "candidate"}}}}
+	reason := strings.Repeat("證", 1900) + "結論"
+	decisions := map[string]findingDecision{"1": {Disposition: "inconclusive", Reason: reason}}
+	report, err := renderFindingReview(scope, discovery, decisions)
+	if err != nil || !strings.Contains(report, reason) || !strings.Contains(report, "<details>") || !strings.Contains(report, "</details>") {
+		t.Fatalf("missing details: %v", err)
+	}
+	if reviewReason(strings.Repeat("證", 2001), 2000) != strings.Repeat("證", 1999)+"…" {
+		t.Fatal("incorrect character budget")
+	}
+}

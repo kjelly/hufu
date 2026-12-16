@@ -65,7 +65,10 @@ func (r RepairFailureReason) IsProtocolRepairFailure() bool {
 // turn preserves the distinction between an initial schema failure and a
 // second schema-only repair outcome in the durable receipt.
 type RepairAttemptProvenance struct {
-	Attempt int `json:"attempt"`
+	EmptyOutputLimit bool   `json:"empty_output_limit,omitempty"`
+	RetryDecision    string `json:"retry_decision,omitempty"`
+	FallbackReserved bool   `json:"fallback_reserved,omitempty"`
+	Attempt          int    `json:"attempt"`
 	// InvocationRunID identifies the public invocation that performed this
 	// repair. Receipt.RunID intentionally remains the original task occurrence
 	// identity, which may belong to an earlier run during resume.
@@ -352,6 +355,7 @@ type ExecutionReceipt struct {
 	// external agent provider), so the sequence is unknown, not empty.
 	ToolSequence          *ToolSequenceRecord        `json:"tool_sequence,omitempty"`
 	HandoffState          ResultHandoffState         `json:"handoff_state,omitempty"`
+	WorkEmptyOutputLimit  bool                       `json:"work_empty_output_limit,omitempty"`
 	WorkSubmissionFailure RepairFailureReason        `json:"work_submission_failure,omitempty"`
 	Semantic              *SemanticRetrievalIdentity `json:"semantic_retrieval,omitempty"`
 	MemoryManifest        *MemoryInjectionManifest   `json:"memory_manifest,omitempty"`

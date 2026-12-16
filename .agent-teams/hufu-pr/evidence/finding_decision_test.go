@@ -40,3 +40,27 @@ func TestValidFindingDecision(t *testing.T) {
 		})
 	}
 }
+
+func TestRefutationWithSecondaryGap(t *testing.T) {
+	d := findingDecision{Disposition: "refuted", RefutesAnchor: true, Reason: "the changed guard rejects nil before use", Evidence: []string{"read"}}
+	e := plannedFinding{ArtifactID: "read", AnchorVerified: true}
+	if !validFindingDecision(d, e) {
+		t.Fatal("direct contradiction rejected")
+	}
+	e.AnchorVerified = false
+	if validFindingDecision(d, e) {
+		t.Fatal("unverified anchor accepted")
+	}
+	e.AnchorVerified = true
+	d.RefutesAnchor = false
+	if validFindingDecision(d, e) {
+		t.Fatal("unexplained secondary gap accepted")
+	}
+	d.Title, d.Trigger, d.Impact = "title", "trigger", "impact"
+	for _, disposition := range []string{"actionable", "low_priority"} {
+		d.Disposition = disposition
+		if validFindingDecision(d, e) {
+			t.Fatal("incomplete evidence promoted")
+		}
+	}
+}

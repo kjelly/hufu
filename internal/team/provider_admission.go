@@ -221,6 +221,7 @@ func (a providerRequestAdmission) SettleProviderInvocation(ctx context.Context, 
 	if a.c == nil || request.InvocationID == "" {
 		return
 	}
+	observeOutputLimit(ctx, result)
 	settleToolModelInputs(ctx, request, result)
 	defer a.c.recordProviderInvocationSettlement(ctx, request, result)
 	if scope := structuredStepScopeFromContext(ctx); scope != nil {

@@ -899,6 +899,7 @@ func parseTeamYMLWithAuthoring(teamDir string, vars map[string]string) (agent.Te
 		return cfg, authoringMetadata, err
 	}
 	cfg.ExecutionReport = yc.ExecutionReport
+	cfg.ResultRepairFallbackModel = yc.ResultRepairFallbackModel
 	if yc.AllowFreeTextResults {
 		cfg.AllowFreeTextResults = true
 	}

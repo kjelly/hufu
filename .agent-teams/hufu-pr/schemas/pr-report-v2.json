@@ -157,6 +157,7 @@
         "required": ["path", "side"],
         "oneOf": [{"required": ["line"]}, {"required": ["match"]}],
         "properties": {
+          "hypothesis": {"type": "string", "pattern": "\\S", "minLength": 1, "maxLength": 180, "description": "An unverified premise to test at this source location. Keep it out of findings."},
           "path": {"type": "string", "minLength": 1, "maxLength": 1024},
           "side": {"type": "string", "enum": ["new", "old"]},
           "line": {"type": "number", "multipleOf": 1, "minimum": 1, "maximum": 2147483647},

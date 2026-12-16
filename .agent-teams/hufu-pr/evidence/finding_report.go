@@ -39,19 +39,26 @@ func effectiveResponseLanguage(scope prScope) string {
 // GitHub's 65536-character body limit.
 const maxStructuredReviewRunes = 65536 - 64
 
-// renderFindingReview renders the structured report. When it and the missing
-// patches section publication appends would not fit in a GitHub comment, it
-// renders the previous plain layout instead, so a report that was publishable
-// before stays publishable.
+// Try full explanations first. Under publication pressure, reduce prose
+// across all rows before falling back to the compact legacy presentation.
 func renderFindingReview(scope prScope, discovery discoveryResults, decisions map[string]findingDecision) (string, error) {
-	text, err := renderFindingReviewLayout(scope, discovery, decisions, true)
-	if err != nil || utf8.RuneCountInString(text+missingPatchesSection(scope)) <= maxStructuredReviewRunes {
-		return text, err
+	for _, limit := range []int{2000, 1000, 500, 0} {
+		text, err := renderFindingReviewLayout(scope, discovery, decisions, true, limit)
+		if err != nil {
+			return "", err
+		}
+		encoded, _ := json.Marshal(text)
+		if len(encoded) < 250<<10 && utf8.RuneCountInString(text+missingPatchesSection(scope)) <= maxStructuredReviewRunes {
+			return text, nil
+		}
+		if len(decisions) == 0 {
+			break
+		}
 	}
-	return renderFindingReviewLayout(scope, discovery, decisions, false)
+	return renderFindingReviewLayout(scope, discovery, decisions, false, 0)
 }
 
-func renderFindingReviewLayout(scope prScope, discovery discoveryResults, decisions map[string]findingDecision, structured bool) (string, error) {
+func renderFindingReviewLayout(scope prScope, discovery discoveryResults, decisions map[string]findingDecision, structured bool, reasonLimit int) (string, error) {
 	selected, omitted := selectVerificationCandidates(discovery.Candidates)
 	if len(decisions) != len(selected) {
 		return "", fmt.Errorf("finding decisions do not cover all review candidates")
@@ -100,12 +107,19 @@ func renderFindingReviewLayout(scope prScope, discovery discoveryResults, decisi
 			if len(rows[section]) == 0 && section != "actionable" {
 				continue
 			}
+			detail := section == "inconclusive" || section == "refuted"
+			if detail && structured {
+				fmt.Fprintf(&report, "\n<details>\n<summary>%s (%d)</summary>\n", reportInline(labels[section], 220), len(rows[section]))
+			}
 			fmt.Fprintf(&report, "\n## %s\n\n", reportInline(labels[section], 220))
 			if len(rows[section]) == 0 {
 				fmt.Fprintf(&report, "%s\n", reportInline(labels["no_actionable"], 220))
 			}
 			for _, row := range rows[section] {
-				writeReviewFinding(&report, row, labels, &paths, structured)
+				writeReviewFinding(&report, row, labels, &paths, structured, reasonLimit)
+			}
+			if detail && structured {
+				report.WriteString("\n</details>\n")
 			}
 		}
 		if len(paths) > 0 {
@@ -286,6 +300,14 @@ func groupedReviewFindings(candidates []reviewCandidate, decisions map[string]fi
 		if candidate.Model != "" && !row.hasModel(candidate.Model) {
 			row.Models = append(row.Models, candidate.Model)
 		}
+		for _, alias := range candidate.Aliases {
+			if alias.Model != "" && !row.hasModel(alias.Model) {
+				row.Models = append(row.Models, alias.Model)
+			}
+		}
+		if severity := strongestSeverity(candidate); candidateSeverityRank(severity) < candidateSeverityRank(row.Item.Severity) {
+			row.Item.Severity = severity
+		}
 		row.Evidence = append(row.Evidence, decision.Evidence...)
 	}
 	return rows, nil
@@ -299,7 +321,7 @@ func reviewClaimText(value string) string {
 // use reversible percent escapes while internal spaces remain in the code span.
 var sourcePathEscaper = strings.NewReplacer("%", "%25", "`", "%60", "&", "%26", "<", "%3C", ">", "%3E")
 
-func writeReviewFinding(report *strings.Builder, row *reviewReportRow, labels map[string]string, paths *[]string, structured bool) {
+func writeReviewFinding(report *strings.Builder, row *reviewReportRow, labels map[string]string, paths *[]string, structured bool, reasonLimit int) {
 	item, decision := row.Item, row.Decision
 	path := reportInline(item.Path, 500)
 	if decision.Disposition == "actionable" || decision.Disposition == "low_priority" {
@@ -323,15 +345,26 @@ func writeReviewFinding(report *strings.Builder, row *reviewReportRow, labels ma
 	for _, model := range row.Models {
 		fmt.Fprintf(report, " · %s", reportInline(model, 210))
 	}
-	fmt.Fprintf(report, "\n  %s (%s", reportInline(decision.Reason, 340), reportInline(labels["evidence"], 100))
+	fmt.Fprintf(report, "\n  %s (%s", reviewReason(decision.Reason, reasonLimit), reportInline(labels["evidence"], 100))
 	for _, evidence := range row.Evidence {
 		fmt.Fprintf(report, " `%s`", evidence)
 	}
 	report.WriteString(")\n")
-	if decision.Disposition == "actionable" {
+	if decision.Disposition == "actionable" || (decision.Disposition == "low_priority" && reasonLimit > 0) {
 		fmt.Fprintf(report, "  %s · %s\n  %s · %s\n", reportInline(labels["trigger"], 80), reportInline(decision.Trigger, 260),
 			reportInline(labels["impact"], 80), reportInline(decision.Impact, 260))
 	}
+}
+
+func reviewReason(value string, limit int) string {
+	if limit == 0 {
+		return reportInline(value, 340)
+	}
+	value = strings.Join(strings.Fields(value), " ")
+	if utf8.RuneCountInString(value) > limit {
+		value = string([]rune(value)[:limit-1]) + "…"
+	}
+	return escapeBlockStart(reportMarkdown.Replace(html.EscapeString(value)))
 }
 
 // At most maxContextFiles distinct source paths can support verified claims.
