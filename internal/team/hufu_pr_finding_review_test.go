@@ -249,10 +249,19 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 		}
 		submit := c.gatePolicyTools([]fantasy.AgentTool{&submitResultTool{coordinator: c, todoID: id}})[0]
 		if item.ContractID == "integrate-pr" || item.ContractID == "integrate-followup" {
-			_, rest, _ := strings.Cut(c.session.Agents["integrator"].System, "```json")
+			prompt := c.session.Agents["integrator"].System
+			_, rest, _ := strings.Cut(prompt, "```json")
 			example, _, closed := strings.Cut(rest, "```")
 			if !closed || validateToolArguments(example, submit.Info()) != nil {
 				return nil, fmt.Errorf("integrator example violates %s submission contract", item.ContractID)
+			}
+			contract := c.session.ResultContracts["schemas/integration-v1.json"]
+			checkReport := func(size int) error {
+				raw := fmt.Sprintf(`{"report":"%s","findings":[],"limitations":[]}`, strings.Repeat("x", size))
+				return contract.ValidateStructuredPayload([]byte(raw))
+			}
+			if !strings.Contains(prompt, "4000 characters") || checkReport(4000) != nil || checkReport(4815) == nil {
+				return nil, fmt.Errorf("%s must advertise and enforce the integration report limit", item.ContractID)
 			}
 			misplaced := strings.Replace(example, `"structured_payload": {`, `"findings": [], "structured_payload": {`, 1)
 			if validateToolArguments(misplaced, submit.Info()) == nil {
