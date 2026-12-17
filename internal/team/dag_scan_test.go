@@ -162,12 +162,15 @@ func TestDAGScanRequeueTransitionFailure(t *testing.T) {
 	second := scanCompletion(t, s, 1)
 	s.coord.SetEventJournal(failingJournal{err: errors.New("reset append failed")})
 	if err := s.resetTask(ctx, 0, "retry"); err == nil {
+		s.releaseInProgress(second)
 		t.Fatal("resetTask should return an error on failing journal")
 	}
 	if s.states[0] != TaskDone || s.pendingFrom != 2 {
+		s.releaseInProgress(second)
 		t.Fatalf("failed reset mutated scheduler scan state: states=%v pendingFrom=%d", s.states, s.pendingFrom)
 	}
 	if got := s.coord.taskTracker.TodoList().Items()[0].Status; got != TaskDone {
+		s.releaseInProgress(second)
 		t.Fatalf("durable status=%s; failing transition leaked a new pending projection", got)
 	}
 	// Clear the failing journal and finish remaining tasks; task 0 must not
