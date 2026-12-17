@@ -73,7 +73,7 @@ func sourceFunctions(path, text string, masked map[int]bool) []functionRange {
 			}
 		}
 		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Body == nil {
+		if !ok {
 			continue
 		}
 		r := functionRange{first: set.PositionFor(fn.Pos(), false).Line, last: set.PositionFor(fn.End(), false).Line}
@@ -85,9 +85,12 @@ func sourceFunctions(path, text string, masked map[int]bool) []functionRange {
 			}
 		}
 		if clean {
+			// Bodyless declarations count for symbol lookup, but have no call graph.
 			r.symbol = symbolPrefix(lines[r.first-1])
-			r.name = fn.Name.Name
-			r.calls = calledNames(fn)
+			if fn.Body != nil {
+				r.name = fn.Name.Name
+				r.calls = calledNames(fn)
+			}
 		}
 		funcs = append(funcs, r)
 	}

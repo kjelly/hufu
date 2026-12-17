@@ -66,6 +66,7 @@ func TestCrossFileGoDeclarationDisambiguation(t *testing.T) {
 		{name: "new block comment", side: "new", competing: "package pkg\n/*\nfunc Real() {}\n*/\n", budget: 4, reads: 2},
 		{name: "old block comment", side: "old", competing: "package pkg\n/*\nfunc Real() {}\n*/\n", budget: 4, reads: 2},
 		{name: "two real declarations", side: "new", competing: real, gap: "ambiguous", budget: 4, reads: 2},
+		{name: "competing declaration without a body", side: "new", competing: "package pkg\nfunc Real()\n", gap: "ambiguous", budget: 4, reads: 2},
 		{name: "unavailable source", side: "new", gap: "did not return the file", budget: 4, reads: 2},
 		{name: "unparseable source", side: "new", competing: "package pkg\nfunc Real() {\n", gap: "could not be verified", budget: 4, reads: 2},
 		{name: "masked competing declaration", side: "new", competing: "package pkg\nfunc Real() {\npassword := \"sensitive-fixture-value\"\n_ = password\n}\n", gap: "could not be verified", budget: 4, reads: 2},
