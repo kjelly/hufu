@@ -118,7 +118,7 @@ func validateStructuredResultPayload(compiled *CompiledResultContract, ref Resul
 	case map[string]any, []any:
 		value = canonicalResultScalars(value, compiled.schema, 0)
 	}
-	if err := compiled.schema.Validate(value); err != nil {
+	if err := validateResultSchema(compiled.schema, value); err != nil {
 		return nil, &resultPayloadSchemaError{contract: ref.ID, cause: err}
 	}
 	var records []taskTranscriptRecord
@@ -129,7 +129,7 @@ func validateStructuredResultPayload(compiled *CompiledResultContract, ref Resul
 	if err != nil {
 		return nil, fmt.Errorf("%s: bind tool evidence: %w", structuredPayloadInvalidCode, err)
 	}
-	if err := compiled.schema.Validate(value); err != nil {
+	if err := validateResultSchema(compiled.schema, value); err != nil {
 		return nil, fmt.Errorf("%s: evidence fallback violates schema: %s", structuredPayloadInvalidCode, formatResultPayloadValidationError(err))
 	}
 	if err := validateResultDistributions(value, compiled.distributions); err != nil {
@@ -245,29 +245,23 @@ func formatResultPayloadValidationError(err error) string {
 	// BasicOutput's flattened reference/group wrappers can hide leaf kinds
 	// behind "validation failed". Walk Causes directly and budget actionable
 	// leaves, not wrappers, so $ref/allOf errors cannot starve missing fields.
-	var visit func(*jsonschema.ValidationError)
-	visit = func(node *jsonschema.ValidationError) {
-		if len(node.Causes) > 0 {
-			for _, cause := range node.Causes {
-				visit(cause)
-			}
-			return
-		}
-		location := ""
-		for _, token := range node.InstanceLocation {
-			location += "/" + escapeJSONPointerToken(token)
-		}
+	walkResultSchemaLeaves(validation, func(leaf resultSchemaLeaf) bool {
+		node, location := leaf.Error, leaf.Pointer
 		if required, ok := node.ErrorKind.(*kind.Required); ok {
 			for _, property := range required.Missing {
 				add(location+"/"+escapeJSONPointerToken(property), "missing required property")
 			}
-			return
+			return true
 		}
 		if output := node.BasicOutput(); output.Error != nil {
-			add(location, output.Error.String())
+			message := output.Error.String()
+			if leaf.IsPropertyName {
+				message = fmt.Sprintf("property name %q is not allowed: %s", leaf.PropertyName, message)
+			}
+			add(location, message)
 		}
-	}
-	visit(validation)
+		return true
+	})
 	if len(lines) == 0 {
 		return "- " + utils.TruncateRunes(validation.Error(), resultPayloadErrorMaxRunes)
 	}
@@ -648,39 +642,25 @@ func collectionModelSchemaFailure(compiled *CompiledResultContract, plans []resu
 	if !ok {
 		return false
 	}
-	var visit func(*jsonschema.ValidationError) bool
-	visit = func(node *jsonschema.ValidationError) bool {
-		if len(node.Causes) > 0 {
-			for _, cause := range node.Causes {
-				if !visit(cause) {
-					return false
-				}
-			}
-			return true
-		}
-		pointer := ""
-		for _, token := range node.InstanceLocation {
-			pointer += "/" + escapeJSONPointerToken(token)
-		}
+	return walkResultSchemaLeaves(validation, func(leaf resultSchemaLeaf) bool {
 		var fields []string
-		switch problem := node.ErrorKind.(type) {
+		switch problem := leaf.Error.ErrorKind.(type) {
 		case *kind.Required:
 			fields = problem.Missing
 		case *kind.AdditionalProperties:
 			fields = problem.Properties
 		default:
-			return isModelField(pointer)
+			return isModelField(leaf.Pointer)
 		}
 		// An object-level member error applies to the named fields, even
 		// when other fields in the same object are runtime-owned.
 		for _, field := range fields {
-			if !isModelField(pointer + "/" + escapeJSONPointerToken(field)) {
+			if !isModelField(leaf.Pointer + "/" + escapeJSONPointerToken(field)) {
 				return false
 			}
 		}
 		return len(fields) > 0
-	}
-	return visit(validation)
+	})
 }
 
 // collectionRuntimeOwnedPointers lists the payload locations the runtime
