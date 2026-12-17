@@ -120,6 +120,25 @@ func TestDAGScanRequeue(t *testing.T) {
 	}
 }
 
+func TestDAGScanPrefixRebuildsFromZero(t *testing.T) {
+	ctx := t.Context()
+	s := scanScheduler(t, []TaskDef{{}, {}, {}})
+	// Simulate a fresh resume after a crash: durable states already reflect
+	// completed work but the scheduler-local lower bound is stale and must
+	// be rebuilt from scratch on the next launchReady.
+	s.states[0] = TaskDone
+	s.states[1] = TaskPending
+	s.states[2] = TaskPending
+	s.pendingFrom = len(s.states)
+	s.launchReady(ctx)
+	if s.states[2] != TaskInProgress {
+		t.Fatalf("states=%v; rebuild must dispatch task 2", s.states)
+	}
+	if s.pendingFrom != 3 {
+		t.Fatalf("pendingFrom=%d; expected 3 after dispatching task 2", s.pendingFrom)
+	}
+}
+
 func TestDAGScanRequeueTransitionFailure(t *testing.T) {
 	ctx := t.Context()
 	s := scanScheduler(t, []TaskDef{{}, {}, {}})
