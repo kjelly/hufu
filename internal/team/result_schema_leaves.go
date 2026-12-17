@@ -247,15 +247,13 @@ func indexKeyHolders(value any, keys map[string]struct{}) map[string][][]string 
 		switch typed := v.(type) {
 		case map[string]any:
 			var prefix []string
-			for key := range keys {
-				if _, ok := typed[key]; ok {
+			for _, name := range slices.Sorted(maps.Keys(typed)) {
+				if _, ok := keys[name]; ok {
 					if prefix == nil && len(path) > 0 {
 						prefix = slices.Clone(path)
 					}
-					holders[key] = append(holders[key], prefix)
+					holders[name] = append(holders[name], prefix)
 				}
-			}
-			for _, name := range slices.Sorted(maps.Keys(typed)) {
 				walk(typed[name], append(path, name))
 			}
 		case []any:

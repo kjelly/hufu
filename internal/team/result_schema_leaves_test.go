@@ -383,4 +383,45 @@ func TestResultCollectionPropertyNamesLargeRepeatedRowsBoundedAndFailClosed(t *t
 			t.Fatalf("runtime-owned holder beyond cap must stay fail-closed:\n%s", msg)
 		}
 	})
+
+	t.Run("1000_distinct_invalid_keys_bounded_and_repairable", func(t *testing.T) {
+		const schema = `{
+  "type": "object",
+  "required": ["bound", "rows"],
+  "properties": {
+    "bound": {"type": "object"},
+    "rows": {"type": "array", "items": {"type": "object", "propertyNames": {"enum": ["patch_redaction"]}}}
+  }
+}`
+		compiled, err := CompileResultContractDocument("claims.json", []byte(schema))
+		if err != nil {
+			t.Fatal(err)
+		}
+		compiled.runtimeInputs = []resultRuntimeInputSpec{{Target: "/bound"}}
+		distinctRows := make([]map[string]any, rowCount)
+		for i := range distinctRows {
+			distinctRows[i] = map[string]any{fmt.Sprintf("bad_%04d", i): "x"}
+		}
+		raw, err := json.Marshal(map[string]any{
+			"bound": map[string]any{"status": "ok"},
+			"rows":  distinctRows,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = validateStructuredResultPayload(compiled, compiled.ref(true), raw)
+		if err == nil {
+			t.Fatal("expected propertyNames violations")
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, `- /rows/0/bad_0000: property name "bad_0000" is not allowed`) ||
+			!strings.Contains(msg, "- ... and ") ||
+			strings.Contains(msg, "- /: ") ||
+			strings.Contains(msg, "/bound") {
+			t.Fatalf("unexpected diagnostic for distinct keys:\n%s", msg)
+		}
+		if !collectionModelSchemaFailure(compiled, nil, err) {
+			t.Fatalf("model-only distinct-key rows should stay repairable:\n%s", msg)
+		}
+	})
 }
