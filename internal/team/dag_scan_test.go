@@ -99,12 +99,8 @@ func TestDAGScanRequeue(t *testing.T) {
 					t.Fatal(err)
 				}
 				s.handleEvent(ctx, first)
-				// Known limitation: the deferred reset path goes through
-				// resetTaskWithRemediation, which can leave task 0 stuck
-				// in_progress without a re-dispatch. Track this separately
-				// so the regression cannot be silently re-introduced.
-				if s.states[0] == TaskInProgress {
-					t.Log("deferred reset leaves task in_progress (known limitation)")
+				if s.states[0] != TaskInProgress || s.pendingFrom != 1 {
+					t.Fatalf("deferred reset did not re-dispatch task 0: states=%v pendingFrom=%d", s.states, s.pendingFrom)
 				}
 			default:
 				// Model the already accepted checkpoint at the event boundary.
@@ -130,19 +126,26 @@ func TestDAGScanRequeue(t *testing.T) {
 func TestDAGScanPrefixRebuildsFromZero(t *testing.T) {
 	ctx := t.Context()
 	s := scanScheduler(t, []TaskDef{{}, {}, {}})
-	// Simulate a fresh resume after a crash: durable states already reflect
-	// completed work but the scheduler-local lower bound is stale and must
-	// be rebuilt from scratch on the next launchReady.
+	// Simulate a fresh scheduler on resume: pendingFrom starts at 0 and
+	// completed prefix work is skipped without re-running before dispatching
+	// the remaining pending tasks in input order.
 	s.states[0] = TaskDone
 	s.states[1] = TaskPending
 	s.states[2] = TaskPending
-	s.pendingFrom = len(s.states)
 	s.launchReady(ctx)
-	if s.states[2] != TaskInProgress {
-		t.Fatalf("states=%v; rebuild must dispatch task 2", s.states)
+	if s.states[0] != TaskDone || s.states[1] != TaskInProgress {
+		t.Fatalf("states=%v; resume must skip task 0 and dispatch task 1", s.states)
 	}
-	if s.pendingFrom != 3 {
-		t.Fatalf("pendingFrom=%d; expected 3 after dispatching task 2", s.pendingFrom)
+	if s.pendingFrom != 2 {
+		t.Fatalf("pendingFrom=%d; expected 2 after skipping task 0 and dispatching task 1", s.pendingFrom)
+	}
+	s.handleEvent(ctx, scanCompletion(t, s, 1))
+	if s.states[2] != TaskInProgress || s.pendingFrom != 3 {
+		t.Fatalf("after task 1: states=%v pendingFrom=%d; want task 2 in_progress and pendingFrom=3", s.states, s.pendingFrom)
+	}
+	s.handleEvent(ctx, scanCompletion(t, s, 2))
+	if !slices.Equal(s.states, []TaskStatus{TaskDone, TaskDone, TaskDone}) || s.inProgress != 0 {
+		t.Fatalf("final states=%v inProgress=%d", s.states, s.inProgress)
 	}
 }
 
@@ -150,22 +153,33 @@ func TestDAGScanRequeueTransitionFailure(t *testing.T) {
 	ctx := t.Context()
 	s := scanScheduler(t, []TaskDef{{}, {}, {}})
 	s.launchReady(ctx)
-	first := scanCompletion(t, s, 0)
+	s.handleEvent(ctx, scanCompletion(t, s, 0))
+	if s.states[0] != TaskDone || s.states[1] != TaskInProgress || s.pendingFrom != 2 {
+		t.Fatalf("unexpected pre-reset state: states=%v pendingFrom=%d", s.states, s.pendingFrom)
+	}
+	// Wait for task 1's goroutine to finish before swapping the journal so no
+	// worker concurrently writes to failingJournal.
+	second := scanCompletion(t, s, 1)
 	s.coord.SetEventJournal(failingJournal{err: errors.New("reset append failed")})
-	if err := s.coord.commitTaskResetForRetry(ctx, first.todoID, "retry", nil); err == nil {
-		t.Fatal("commitTaskResetForRetry should return an error on failing journal")
+	if err := s.resetTask(ctx, 0, "retry"); err == nil {
+		t.Fatal("resetTask should return an error on failing journal")
+	}
+	if s.states[0] != TaskDone || s.pendingFrom != 2 {
+		t.Fatalf("failed reset mutated scheduler scan state: states=%v pendingFrom=%d", s.states, s.pendingFrom)
 	}
 	if got := s.coord.taskTracker.TodoList().Items()[0].Status; got != TaskDone {
 		t.Fatalf("durable status=%s; failing transition leaked a new pending projection", got)
 	}
-	// After the failing reset, the previously in-flight task 0 still owns
-	// its slot. The reset must not have queued a second task 0; once the
-	// worker finishes, no further admission may occur for index 0.
+	// Clear the failing journal and finish remaining tasks; task 0 must not
+	// be re-dispatched or leak a slot.
 	s.coord.SetEventJournal(nil)
-	s.handleEvent(ctx, first)
-	s.launchReady(ctx)
+	s.handleEvent(ctx, second)
+	s.handleEvent(ctx, scanCompletion(t, s, 2))
+	if !slices.Equal(s.states, []TaskStatus{TaskDone, TaskDone, TaskDone}) || s.inProgress != 0 {
+		t.Fatalf("final states=%v inProgress=%d", s.states, s.inProgress)
+	}
 	if _, leaked := s.teamSlots[0]; leaked {
-		t.Fatal("teamSlots[0] held after worker completion; reset leaked a duplicate admission")
+		t.Fatal("teamSlots[0] held after completion; reset leaked a duplicate admission")
 	}
 }
 

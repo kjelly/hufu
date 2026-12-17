@@ -332,18 +332,6 @@ func (s *dagScheduler) launchReady(ctx context.Context) {
 	if s.dispatchStopped || s.draining() || (s.running && ctx.Err() != nil) {
 		return
 	}
-	// Re-anchor the lower bound to the first pending or in-progress state.
-	// A stale offset from before a crash or workset resume must not
-	// suppress work that has since flipped back to pending via reset or
-	// checkpoint. Scan backward; the bound can only shrink, never grow.
-	target := 0
-	for i := s.pendingFrom; i > 0; i-- {
-		if s.states[i-1] == TaskPending || s.states[i-1] == TaskInProgress {
-			target = i - 1
-			break
-		}
-	}
-	s.pendingFrom = target
 	for i := s.pendingFrom; i < len(s.tasks); i++ {
 		if s.dispatchStopped || s.draining() || (s.running && ctx.Err() != nil) {
 			return
