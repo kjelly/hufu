@@ -2,8 +2,10 @@ package main
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -169,5 +171,90 @@ func TestReviewerPromptGapLabelGuidance(t *testing.T) {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("reviewer prompt lacks %q", want)
 		}
+	}
+}
+
+// A missing caller is a reviewer observation. Only the frozen scope supplies
+// global gap kinds and counts, even when both appear in the same report.
+func TestLocalizedReviewGapOwnership(t *testing.T) {
+	schema, err := jsonschema.NewCompiler().Compile("../schemas/pr-report-v2.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	examples := promptSubmissions(t)
+	if len(examples) != 3 {
+		t.Fatalf("got %d examples, want 3", len(examples))
+	}
+	const local = "缺少呼叫端。"
+	const translated = "修補內容已遮蔽"
+	for _, withGap := range []bool{false, true} {
+		name := "local only"
+		if withGap {
+			name = "local and verified"
+		}
+		t.Run(name, func(t *testing.T) {
+			payload := maps.Clone(examples[2]["structured_payload"].(map[string]any))
+			payload["limitations"] = []any{map[string]any{"kind": "missing_context", "impact": local}}
+			payload["context_status"] = "unlocatable"
+			scope := reviewScopeFixture("zh-TW", false)
+			scope["review_models"] = []any{}
+			payload["scope"] = scope
+			delete(payload, "gap_labels")
+			labels := map[string]any{}
+			if withGap {
+				scope["evidence_gaps"] = []any{"Masked patch"}
+				scope["evidence_gap_facts"] = []any{map[string]any{"kind": "patch_redaction", "counts": []any{1, 0}}}
+				if schema.Validate(payload) == nil {
+					t.Fatal("accepted missing translation")
+				}
+				labels["patch_redaction"] = translated
+				payload["gap_labels"] = labels
+			}
+			if err := schema.Validate(payload); err != nil {
+				t.Fatal(err)
+			}
+			for _, field := range []string{"requests_note", "gap_labels"} {
+				bad := maps.Clone(payload)
+				bad[field] = local
+				if field == "gap_labels" {
+					wrong := maps.Clone(labels)
+					wrong["missing_context"] = local
+					bad[field] = wrong
+				}
+				if schema.Validate(bad) == nil {
+					t.Fatalf("accepted invalid %s", field)
+				}
+			}
+
+			// Exercise the actual evidence consumer with the accepted neighbor.
+			tasks := []map[string]any{
+				{"ID": "1", "contract_id": "fetch-pr", "verified_outputs": true,
+					"typed_result": map[string]any{"runtime_outputs": map[string]any{"scope": scope}}},
+				{"ID": "2", "contract_id": "analyze-pr", "verified_result": true, "evidence_from": []string{"1"},
+					"workset_binding": map[string]any{"source_artifact": map[string]string{"task_id": "1"}, "item_key": "kjelly/hufu#119",
+						"bindings": map[string]any{"pr_action": operationReview, "pr_url": scope["url"], "evidence_part": "1 of 1"}},
+					"typed_result": map[string]any{"structured_payload": map[string]any{"value": payload}}},
+			}
+			raw, err := json.Marshal(tasks)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var view reviewSourceView
+			if err := json.Unmarshal(raw, &view.Tasks); err != nil {
+				t.Fatal(err)
+			}
+			frozen, discovery, err := reviewCandidates(view, target{Action: operationReview, Repository: "kjelly/hufu", Number: 119})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := reviewLimitations(frozen, discovery)
+			want := []string{local}
+			if withGap {
+				want = []string{translated + " · 1 · 0", local}
+			}
+			if err != nil || !slices.Equal(got, want) {
+				t.Fatalf("limitations = %q, %v, want %q", got, err, want)
+			}
+		})
 	}
 }
