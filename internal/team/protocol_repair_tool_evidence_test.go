@@ -567,10 +567,28 @@ func TestProtocolRepairAfterTruncation(t *testing.T) {
 }
 
 func TestRequiredArtifactReadHandoffDirectRepairGrant(t *testing.T) {
+	t.Run("missing call", func(t *testing.T) { checkRequiredReadGrant(t, false) })
+	t.Run("split submission", func(t *testing.T) { checkRequiredReadGrant(t, true) })
+}
+
+func checkRequiredReadGrant(t *testing.T, split bool) {
+	t.Helper()
+	compiled, err := compileResultContractDocument("split.json", []byte(splitTestSchema))
+	if err != nil {
+		t.Fatal(err)
+	}
+	contract := compiled.ref(true)
 	c, item, ctx, receipt, view := requiredReadTaskFixture(t, "complete assigned document", false, func(spec *TodoSpec) {
 		spec.Execution.SubmitAfterRequiredReads = true
 		spec.SideEffect = SideEffectNone
+		if split {
+			spec.ResultContract = &contract
+		}
 	})
+	if split {
+		c.session.ResultContracts = map[string]*CompiledResultContract{compiled.ID: compiled}
+		receipt.ResultContractID, receipt.ResultContractSHA256 = compiled.ID, compiled.SchemaSHA256
+	}
 	call := fantasy.ToolCall{ID: "original-read", Name: view.Info().Name, Input: fmt.Sprintf(`{"artifact_ref":%q}`, item.WorksetBinding.Inputs[0].ID)}
 	response, err := view.Run(ctx, call)
 	if err != nil || response.IsError {
@@ -604,6 +622,13 @@ func TestRequiredArtifactReadHandoffDirectRepairGrant(t *testing.T) {
 	if err := errors.Join(transcript.RecordToolCall(call.ID, call.Name, call.Input), transcript.RecordToolResult(call.ID, call.Name, response.Content, false)); err != nil {
 		t.Fatal(err)
 	}
+	if split {
+		if err := errors.Join(transcript.RecordToolCall("split", submitResultToolName, splitTestCall), transcript.recordToolResult("split", submitResultToolName, nonObjectRuntimePayload, true, RepairFailureSource)); err != nil {
+			t.Fatal(err)
+		}
+		receipt.WorkSubmissionFailure = RepairFailureSource
+		receipt.RepairProvenance = &RepairProvenance{FailureReason: RepairFailureSource, Error: nonObjectRuntimePayload, SubmissionReceiptID: submissionToolReceiptID(item.ID, 1, 0, 1, "split")}
+	}
 	ref, err := sealVerbatimTaskTranscript(transcript)
 	if err != nil {
 		t.Fatal(err)
@@ -611,6 +636,54 @@ func TestRequiredArtifactReadHandoffDirectRepairGrant(t *testing.T) {
 	receipt.TranscriptRef = ref.ID
 	if err := c.setAttemptReceipt(item.ID, &receipt); err != nil {
 		t.Fatal(err)
+	}
+	if split {
+		item = todoByID(t, c, item.ID)
+		item.Status = TaskBlocked
+		item.FailureEvent = &FailureEventPayload{TaskID: item.ID, FailureClass: FailureProtocol, ReceiptID: receipt.RepairProvenance.SubmissionReceiptID}
+		c.taskTracker.TodoList().Restore([]*TodoItem{item})
+		grant, err := c.directRepairGrant(ctx, item)
+		if err != nil || grant.AdditionalAttempts != 0 {
+			t.Fatalf("local grant: %+v %v", grant, err)
+		}
+		forged := *grant
+		forged.AdditionalAttempts = 2
+		if c.validateResultRepairGrant(ctx, item, TaskProtocolIncomplete, &forged) == nil {
+			t.Fatal("granted extra model calls")
+		}
+		forged = *grant
+		forged.SplitPayloadSHA256 = "tampered"
+		if c.validateResultRepairGrant(ctx, item, TaskProtocolIncomplete, &forged) == nil {
+			t.Fatal("accepted substituted arguments")
+		}
+		if err := c.CommitTaskTransition(ctx, item.ID, TaskBlocked, TaskProtocolIncomplete, "local repair", "", map[string]any{"result_repair_grant": grant}); err != nil {
+			t.Fatal(err)
+		}
+		restored := todoByID(t, c, item.ID)
+		if !pendingSplitSubmission(restored) {
+			t.Fatal("missing local continuation")
+		}
+		if validateResultRepairTarget(restored) == nil {
+			t.Fatal("granted twice")
+		}
+		data, err := json.Marshal(restored, collectionDurationFormat)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var replayed TodoItem
+		if err := json.Unmarshal(data, &replayed, collectionDurationFormat); err != nil {
+			t.Fatal(err)
+		}
+		c.taskTracker.TodoList().Restore([]*TodoItem{&replayed})
+		if _, err := c.resumeProtocolIncompleteResult(t.Context(), taskDefFromTodoItem(&replayed), &replayed); err != nil {
+			t.Fatal(err)
+		}
+		done := todoByID(t, c, item.ID)
+		if done.Status != TaskDone || done.ExecutionReceipt.TranscriptRef != ref.ID || done.ExecutionReceipt.RepairProvenance.RepairAttempts != 0 || !done.ExecutionReceipt.RepairProvenance.Success {
+			t.Fatalf("local repair: %s %+v", done.Status, done.ExecutionReceipt.RepairProvenance)
+		}
+		assertSplitResult(t, done.TypedResult)
+		return
 	}
 	grant, err := c.directRepairGrant(ctx, todoByID(t, c, item.ID))
 	if err != nil || grant.AdditionalAttempts != 2 || grant.TranscriptRef != ref.ID {

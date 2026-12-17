@@ -19,6 +19,8 @@ func WithResultOnlyRepair(ctx context.Context, taskID string) context.Context {
 // Validated local completion receives zero additional model turns.
 // The grant is committed in the task transition before a repair lease opens.
 type ResultRepairGrant struct {
+	// SplitPayloadSHA256 pins a local framing correction to the authenticated transcript.
+	SplitPayloadSHA256  string                              `json:"split_payload_sha256,omitempty"`
 	RunID               string                              `json:"run_id"`
 	BranchID            string                              `json:"branch_id"`
 	AfterAttempts       int                                 `json:"after_attempts"`
@@ -38,6 +40,9 @@ func validateResultRepairTarget(item *TodoItem) error {
 	}
 	if item.WorkerWorkspace.isolated() {
 		return fmt.Errorf("operator result-only repair requires a sealed submission for isolated workspaces")
+	}
+	if splitSubmissionTarget(item) {
+		return nil
 	}
 	if item.ExecutionReceipt == nil || item.ExecutionReceipt.RepairProvenance == nil || !item.ExecutionReceipt.RepairProvenance.Attempted || item.ExecutionReceipt.RepairProvenance.Success {
 		return fmt.Errorf("result-only repair requires the original failed submission receipt")
@@ -178,7 +183,14 @@ func (c *Coordinator) directRepairGrant(ctx context.Context, item *TodoItem) (*R
 		AfterAttempts:      item.ExecutionReceipt.RepairProvenance.RepairAttempts,
 		AdditionalAttempts: 2, TranscriptRef: item.ExecutionReceipt.TranscriptRef,
 	}
-	if canResumeDirectNormalization(item) {
+	if splitSubmissionTarget(item) {
+		raw, err := c.splitSubmissionArguments(ctx, item)
+		if err != nil {
+			return nil, err
+		}
+		grant.SplitPayloadSHA256 = sha256HexBytes([]byte(raw))
+		grant.AdditionalAttempts = 0
+	} else if canResumeDirectNormalization(item) {
 		if _, err := c.loadDirectNormalizationRecovery(ctx, item); err != nil {
 			return nil, err
 		}
@@ -212,6 +224,9 @@ func (c *Coordinator) validateResultRepairGrant(ctx context.Context, item *TodoI
 	if err := context.Cause(ctx); err != nil {
 		return err
 	}
+	if grant != nil && grant.SplitPayloadSHA256 != "" && (grant.Recovery != nil || !splitSubmissionTarget(item)) {
+		return errResultCollectionStale
+	}
 	if grant != nil && grant.Recovery != nil {
 		if err := validateRecoveryAssessment(grant.Recovery); err != nil {
 			return fmt.Errorf("recovery assessment proof: %w", err)
@@ -234,6 +249,10 @@ func (c *Coordinator) validateResultRepairGrant(ctx context.Context, item *TodoI
 		}
 		return c.validateCollectionRepairProjection(ctx, fresh, grant)
 	}
+	return c.validateDirectRepairGrant(ctx, item, next, grant)
+}
+
+func (c *Coordinator) validateDirectRepairGrant(ctx context.Context, item *TodoItem, next TaskStatus, grant *ResultRepairGrant) error {
 	if grant == nil || validateResultRepairTarget(item) != nil || next != TaskProtocolIncomplete {
 		return fmt.Errorf("invalid result repair target: %w", errResultCollectionStale)
 	}
@@ -242,6 +261,19 @@ func (c *Coordinator) validateResultRepairGrant(ctx context.Context, item *TodoI
 	}
 	if item.ExecutionReceipt.ResultCollection != nil {
 		return fmt.Errorf("collection grant requires a verified assessment: %w", errResultCollectionStale)
+	}
+	if splitSubmissionTarget(item) {
+		if grant.AdditionalAttempts != 0 || grant.Model != "" {
+			return errResultCollectionStale
+		}
+		raw, err := c.splitSubmissionArguments(ctx, item)
+		if err != nil {
+			return err
+		}
+		if grant.SplitPayloadSHA256 != sha256HexBytes([]byte(raw)) {
+			return errResultCollectionStale
+		}
+		return nil
 	}
 	if canResumeDirectNormalization(item) || item.ResultCandidate != nil && item.ResultCandidate.Prepared || hasBoundProtocolSchemaRepair(item.ExecutionReceipt) {
 		if grant.AdditionalAttempts == 0 && grant.Model == "" {

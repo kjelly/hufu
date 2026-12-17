@@ -496,3 +496,66 @@ func TestRuntimeResultInputsAllowLocalFailureWithoutSuccessfulReceipt(t *testing
 		})
 	}
 }
+
+func TestRuntimeResultInputsTruncatedSubmission(t *testing.T) {
+	for _, tc := range []struct {
+		name, payload string
+		stale         bool
+		want          RepairFailureReason
+	}{
+		{"split object", "{\"decision\":\"unfinished", false, RepairFailureInvalidSchema},
+		{"missing brace", "{\"decision\":true", false, RepairFailureInvalidSchema},
+		{"override", "{\"observation\":{},\"decision\":\"unfinished", false, RepairFailureSource},
+		{"incomplete override", "{\"observation\":", false, RepairFailureSource},
+		{"stale", "{\"decision\":\"unfinished", true, RepairFailureSource},
+		{"multiple frames", "{} {\"observation\":{}", false, RepairFailureSource},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, source, item, _ := runtimeInputResultFixture(t)
+			if tc.stale {
+				source.ExecutionReceipt.RuntimeOutputsHash = "changed"
+			}
+			tool := &submitResultTool{coordinator: c, todoID: item.ID}
+			input := fmt.Sprintf("{\"status\":\"success\",\"summary\":\"demo\",\"structured_payload\":%q,\"extra\":\"[]}\"}", tc.payload)
+			resp, err := tool.Run(t.Context(), fantasy.ToolCall{Name: submitResultToolName, ID: "split", Input: input})
+			if err != nil || !resp.IsError || submissionFailureMetadata(resp.Metadata) != tc.want || c.GetTaskResult(item.ID) != nil {
+				t.Fatalf("rejection = %+v, %v", resp, err)
+			}
+		})
+	}
+}
+
+const splitTestSchema = `{"type":"object","additionalProperties":false,"x-hufu-pinned-candidate-repair":true,"x-hufu-submission-fields":["status","summary","structured_payload"],"x-hufu-runtime-inputs":[{"target":"/bound","source_kind":"const"}],"required":["bound","report","findings","gaps"],"properties":{"bound":{"type":"string","const":"verified"},"report":{"type":"string"},"findings":{"type":"array","items":{"type":"string"}},"gaps":{"type":"array","items":{"type":"string"}}}}`
+const splitTestCall = `{"status":"success","summary":"audit","structured_payload":"{\"report\":\"keep this","findings":"[\"claim\"],\"gaps\":[\"limitation\"]}"}`
+
+func TestRuntimeResultInputsSplitArguments(t *testing.T) {
+	c, item, ctx, _ := resultCandidateFixtureWithSchema(t, splitTestSchema)
+	tool := submitResultTool{coordinator: c, todoID: item.ID}
+	_, compiled, err := c.boundResultContract(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, input := range []string{
+		strings.Replace(splitTestCall, `[\"claim\"]`, `[\"claim\"],\"bound\":\"verified\"`, 1),
+		strings.Replace(splitTestCall, `[\"claim\"]`, `[\"claim\"],\"findings\":[]`, 1),
+		strings.Replace(splitTestCall, `"findings"`, `"receipt_ids"`, 1),
+		strings.Replace(splitTestCall, `"findings"`, `"summary"`, 1),
+		strings.Replace(splitTestCall, `[\"limitation\"]}`, `[\"limitation\"`, 1),
+	} {
+		if tool.joinedPayloadArguments(input, compiled) != "" {
+			t.Fatalf("restored unsafe input %s", input)
+		}
+	}
+	resp, err := tool.Run(ctx, fantasy.ToolCall{ID: "split", Name: submitResultToolName, Input: splitTestCall})
+	if err != nil || resp.IsError {
+		t.Fatalf("submit: %+v %v", resp, err)
+	}
+	assertSplitResult(t, c.GetTaskResult(item.ID))
+}
+
+func assertSplitResult(t *testing.T, result *TaskResult) {
+	t.Helper()
+	if result == nil || result.StructuredPayload == nil || string(result.StructuredPayload.Value) != `{"bound":"verified","findings":["claim"],"gaps":["limitation"],"report":"keep this"}` {
+		t.Fatalf("lost original claims or binding: %+v", result)
+	}
+}

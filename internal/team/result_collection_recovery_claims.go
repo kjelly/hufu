@@ -128,7 +128,10 @@ func (c *Coordinator) validateIndependentPayloadClaims(ctx context.Context, task
 		return true
 	}
 	if compiled != nil && len(compiled.runtimeInputs) > 0 && jsontext.Value(payload).Kind() != '{' {
-		check("payload_sources", errors.New("structured payload must be an object to verify its runtime input bindings"))
+		if !recovery && truncatedPayloadObject(compiled, payload) {
+			return true
+		}
+		check("payload_sources", errors.New(nonObjectRuntimePayload))
 		return false
 	}
 	// Verify projection provenance too: a citation typo must not conceal a

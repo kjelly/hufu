@@ -46,6 +46,18 @@ func (t *submitResultTool) Run(ctx context.Context, call fantasy.ToolCall) (fant
 	if t.candidate != nil {
 		return t.runPatch(ctx, call)
 	}
+	if t.coordinator != nil && strings.Contains(call.Input, "structured_payload") {
+		ref, compiled, err := t.coordinator.boundResultContract(t.todoID)
+		if err == nil && ref != nil && ref.Normalizer == "" && compiled != nil && len(compiled.runtimeInputs) > 0 {
+			if joined := t.joinedPayloadArguments(call.Input, compiled); joined != "" {
+				if err := t.coordinator.validateSubmissionSourceEnvelope(ctx, t.todoID, t.coordinator.session.Workspace, call.Input, nil, compiled); err != nil {
+					return sourceSubmissionFailure(err), nil
+				}
+				call.Input = joined
+				ctx = context.WithValue(ctx, originalSubmitResultInputKey{}, joined)
+			}
+		}
+	}
 	response, err := t.runFull(ctx, call)
 	if err != nil || !response.IsError || t.coordinator == nil {
 		return response, err

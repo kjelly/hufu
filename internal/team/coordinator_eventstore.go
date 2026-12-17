@@ -926,6 +926,12 @@ func (c *Coordinator) commitTaskTransition(ctx context.Context, taskID string, e
 		if receipt.RepairProvenance == nil {
 			receipt.RepairProvenance = &RepairProvenance{Attempted: true, FailureReason: repairGrant.Recovery.OriginalReason, RepairAttempts: repairGrant.AfterAttempts}
 		}
+		if splitSubmissionTarget(current) {
+			// The original blocked event retains the source classification.
+			// Only an authenticated, local-only grant may reclassify it.
+			receipt.WorkSubmissionFailure = RepairFailureInvalidSchema
+			receipt.RepairProvenance.FailureReason = RepairFailureInvalidSchema
+		}
 		receipt.RepairProvenance.OperatorGrants = append(receipt.RepairProvenance.OperatorGrants, *repairGrant)
 		projected.ExecutionReceipt = &receipt
 		// The previous blocked transition remains in the journal. This grant
