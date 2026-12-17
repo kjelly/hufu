@@ -7,6 +7,26 @@ description: Review a set of tests for quality, coverage, and anti-patterns. Use
 
 When invoked with a set of test files, evaluate them against the following checklist and return a structured report.
 
+## Hufu regression boundaries
+
+For each claimed fix, name the interface exercised, the failure it observes
+and one relevant case it cannot detect. Choose the narrowest boundary that
+still crosses the suspected fault.
+
+- For repair, a helper given synthetic history cannot prove that the first
+  worker outcome reaches it. Script a worker through the coordinator and
+  observe the next request. Include a control where the policy must stay put.
+- For recovery, persist the state and resume it. Check the accepted output
+  and count writes at the external adapter. A successful return alone can
+  hide duplicate effects.
+- For contracts, pair schema examples with the affected submission or handoff.
+  Check the accepted evidence and rejected override where runtime owns data.
+
+When implementing, run one failing case first, make it pass and refactor
+with the check in place. Verify that a scripted fault reached the intended
+attempt and that the failure came from the asserted behavior. When reviewing,
+report missing before/after evidence without changing the checkout.
+
 ## Checklist
 
 ### Correctness

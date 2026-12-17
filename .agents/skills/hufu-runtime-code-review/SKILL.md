@@ -16,6 +16,13 @@ Read the repository `AGENTS.md` and the changed code in context. Identify the
 intended behavior from the change description, tests, nearby contracts, and
 callers. Ignore unrelated dirty-worktree changes.
 
+Evaluate the requested outcome and repository invariants separately. Trace
+the original trigger through the changed path before consulting the author's
+test assertions. Then check the same path against the applicable contracts
+and adjacent paths below. For example, correct validation at a length limit
+does not establish that a review can reach publication. If the required
+outcome is unclear, flag that uncertainty separately from proven violations.
+
 Map each relevant change to its canonical surfaces before judging it:
 
 | Change area | Inspect together |

@@ -311,6 +311,16 @@ state the precise missing evidence or external limitation. If authorization
 is declined or unavailable, report that blocker and what can still be concluded.
 Never invent certainty to satisfy the root-cause requirement.
 
+For competing explanations, state which observation would distinguish them.
+For example, an empty submission at the SDK boundary alone cannot distinguish
+an empty provider response from lost stream events. Compare available wire
+and SDK counts for the same attempt. If either is unavailable, report that gap
+and limit conclusions to what was observed.
+
+If the failure returned after a claimed fix, compare its trigger with the
+earlier acceptance evidence using [hufu-retro](../hufu-retro/SKILL.md).
+Keep the current diagnostic mode and reuse evidence already collected.
+
 ## 5. Correct confirmed defects when authorized
 
 In full repair mode, apply the
