@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"go/token"
 	"io/fs"
 	"path"
 	"regexp"
+	"sort"
 	"strings"
 	"unicode"
 )
@@ -72,7 +74,7 @@ func frozenGoIndex(changes []changedFile, side string) goIndex {
 	return index
 }
 
-func (reader *contextReader) resolveSymbol(loc codeLocation, sha string) (codeLocation, string) {
+func (reader *contextReader) resolveSymbol(ctx context.Context, loc codeLocation, sha string) (codeLocation, string) {
 	if !strings.HasSuffix(loc.Path, ".go") {
 		return loc, ""
 	}
@@ -108,23 +110,73 @@ func (reader *contextReader) resolveSymbol(loc codeLocation, sha string) (codeLo
 		return loc, ""
 	}
 	if !files[loc.Path] {
-		var resolved string
+		var candidates []string
 		for file := range files {
-			if path.Dir(file) != path.Dir(loc.Path) {
-				continue
+			if path.Dir(file) == path.Dir(loc.Path) {
+				candidates = append(candidates, file)
 			}
-			if resolved != "" {
-				return loc, "Go declaration is ambiguous in the frozen package."
-			}
-			resolved = file
 		}
-		if resolved == "" {
+		switch len(candidates) {
+		case 0:
 			return loc, ""
+		case 1:
+			loc.Path = candidates[0]
+		default:
+			resolved, gap := reader.disambiguateGoSymbol(ctx, candidates, loc.Side, sha, symbol)
+			if gap != "" {
+				return loc, gap
+			}
+			loc.Path = resolved
 		}
-		loc.Path = resolved
 	}
 	if "func "+loc.Match == symbol {
 		loc.Match = symbol
 	}
 	return loc, ""
+}
+
+const unverifiedGoDeclaration = "Indexed Go declaration could not be verified at the frozen revision."
+
+func (reader *contextReader) disambiguateGoSymbol(ctx context.Context, candidates []string, side, sha, symbol string) (string, string) {
+	// Request order matters when competing paths share a limited source budget.
+	sort.Strings(candidates)
+	resolved := ""
+	for _, candidate := range candidates {
+		found, gap := reader.verifyGoSymbol(ctx, candidate, side, sha, symbol)
+		if gap != "" {
+			return "", gap
+		}
+		if found {
+			if resolved != "" {
+				return "", "Go declaration is ambiguous in the frozen package."
+			}
+			resolved = candidate
+		}
+	}
+	if resolved == "" {
+		return "", unverifiedGoDeclaration
+	}
+	return resolved, ""
+}
+
+func (reader *contextReader) verifyGoSymbol(ctx context.Context, candidate, side, sha, symbol string) (bool, string) {
+	for _, prior := range reader.inherited {
+		if prior.SHA == sha && prior.Location.Side == side && prior.Location.Path == candidate && prior.Gap == "" && prior.Declaration == symbol {
+			return true, ""
+		}
+	}
+	file := reader.readContextFile(ctx, contextFileKey{path: candidate, sha: sha})
+	if file.gap != "" {
+		return false, file.gap
+	}
+	for _, decl := range file.functions {
+		if decl.symbol == symbol {
+			return true, ""
+		}
+	}
+	// A failed parse or masked declaration cannot establish absence.
+	if file.functions == nil || len(file.masked) > 0 {
+		return false, unverifiedGoDeclaration
+	}
+	return false, ""
 }

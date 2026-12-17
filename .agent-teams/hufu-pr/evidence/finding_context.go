@@ -333,7 +333,7 @@ func (reader *contextReader) resolveExcerpt(ctx context.Context, location codeLo
 	}
 	original := location
 	if location.Match != "" && location.Line == "" && len(location.Match) <= 640 && !strings.ContainsFunc(location.Match, unicode.IsControl) {
-		resolved, gap := reader.resolveSymbol(location, excerpt.SHA)
+		resolved, gap := reader.resolveSymbol(ctx, location, excerpt.SHA)
 		if gap != "" {
 			excerpt.Gap = gap
 			return excerpt, true
@@ -362,20 +362,7 @@ func (reader *contextReader) excerpt(ctx context.Context, original codeLocation)
 		return excerpt
 	}
 	location := excerpt.Location
-	key := contextFileKey{path: location.Path, sha: excerpt.SHA}
-	file, cached := reader.files[key]
-	if !cached {
-		if reader.priorFiles+len(reader.files) >= maxContextFiles {
-			excerpt.Gap = "Targeted source request budget exhausted."
-			return excerpt
-		}
-		var retry bool
-		file, retry = reader.getFile(ctx, key)
-		// A later candidate may retry a file that the shared budget cut short.
-		if !retry {
-			reader.files[key] = file
-		}
-	}
+	file := reader.readContextFile(ctx, contextFileKey{path: location.Path, sha: excerpt.SHA})
 	excerpt.Gap = file.gap
 	if excerpt.Gap != "" {
 		return excerpt
@@ -405,7 +392,7 @@ func (reader *contextReader) excerpt(ctx context.Context, original codeLocation)
 				}
 			}
 			if !verified {
-				excerpt.Gap = "Indexed Go declaration could not be verified at the frozen revision."
+				excerpt.Gap = unverifiedGoDeclaration
 				return excerpt
 			}
 		}
@@ -467,6 +454,22 @@ func (reader *contextReader) comparisonBase(ctx context.Context) string {
 		}
 	}
 	return reader.comparisonBaseSHA
+}
+
+// readContextFile shares the same cache and file cap for symbol resolution and excerpts.
+func (reader *contextReader) readContextFile(ctx context.Context, key contextFileKey) contextFile {
+	if file, cached := reader.files[key]; cached {
+		return file
+	}
+	if reader.priorFiles+len(reader.files) >= maxContextFiles {
+		return contextFile{gap: "Targeted source request budget exhausted."}
+	}
+	file, retry := reader.getFile(ctx, key)
+	// A later candidate may retry a file that the shared budget cut short.
+	if !retry {
+		reader.files[key] = file
+	}
+	return file
 }
 
 // getFile reads one file at a pinned commit. The second result reports a
