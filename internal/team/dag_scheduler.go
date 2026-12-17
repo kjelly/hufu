@@ -118,8 +118,9 @@ type dagScheduler struct {
 	duplicates  map[int]bool // batch indices flagged as duplicate delegations
 	budgetDrain bool
 
-	states  []TaskStatus
-	retries []int
+	states      []TaskStatus
+	pendingFrom int // scheduler-local lower bound; no pending task precedes it
+	retries     []int
 	// criterionRetryUsed is a run-scoped circuit breaker for progress routing.
 	// criterionRetryCounts tracks retries charged to each target task so a
 	// group of matching tasks cannot reset one another indefinitely.
@@ -289,7 +290,7 @@ func (s *dagScheduler) deferWorksetBudgetAdmission(result agentTaskResult) bool 
 	// The budget check raced slot acquisition. The worker has no receipt or
 	// provider call, so the original occurrence can still be scheduled.
 	s.releaseInProgress(result)
-	s.states[result.idx] = TaskPending
+	s.restoreState(result.idx, TaskPending)
 	budget := result.err.(budgetAdmissionError)
 	s.coord.startWorkflowBudgetDrain(budget.reason)
 	return true
@@ -304,6 +305,26 @@ func (s *dagScheduler) releaseInProgress(res agentTaskResult) {
 	delete(s.activeResources, res.idx)
 }
 
+// advancePendingFrom consumes a known non-pending index only at the
+// frontier. A resource- or dependency-blocked task must pin the scan.
+func (s *dagScheduler) advancePendingFrom(i int) {
+	if i == s.pendingFrom {
+		s.pendingFrom++
+	}
+}
+
+func (s *dagScheduler) rewindPendingFrom(i int) {
+	s.pendingFrom = min(s.pendingFrom, i)
+}
+
+// restoreState mirrors a committed reset or checkpoint in the local scan.
+func (s *dagScheduler) restoreState(i int, status TaskStatus) {
+	s.states[i] = status
+	if status == TaskPending {
+		s.rewindPendingFrom(i)
+	}
+}
+
 // launchReady starts pending tasks whose dependencies are all done, in input
 // order, up to the configured team concurrency limit. Tasks beyond that limit
 // remain pending in both scheduler and durable projections until a slot opens.
@@ -311,11 +332,15 @@ func (s *dagScheduler) launchReady(ctx context.Context) {
 	if s.dispatchStopped || s.draining() || (s.running && ctx.Err() != nil) {
 		return
 	}
-	for i, t := range s.tasks {
+	for i := s.pendingFrom; i < len(s.tasks); i++ {
 		if s.dispatchStopped || s.draining() || (s.running && ctx.Err() != nil) {
 			return
 		}
-		if s.states[i] != TaskPending || !s.readyToLaunch(i) {
+		if s.states[i] != TaskPending {
+			s.advancePendingFrom(i)
+			continue
+		}
+		if !s.readyToLaunch(i) {
 			continue
 		}
 		if s.resourceConflict(i) {
@@ -327,8 +352,10 @@ func (s *dagScheduler) launchReady(ctx context.Context) {
 				return
 			}
 		}
+		t := s.tasks[i]
 		if blocked, disposition := s.coord.antiThrashingDispatchBlock(t, s.todoItems[i]); blocked {
 			s.blockDispatch(i, disposition)
+			s.advancePendingFrom(i)
 			continue
 		}
 		teamSlot, acquired := tryAcquireSem(s.sem)
@@ -341,6 +368,7 @@ func (s *dagScheduler) launchReady(ctx context.Context) {
 		}
 
 		s.states[i] = TaskInProgress
+		s.advancePendingFrom(i)
 		s.inProgress++
 		s.activeResources[i] = slices.Clone(s.envelopes[i].ResourceScope.Claims)
 		capacity := &taskCapacity{parent: ctx, slot: teamSlot, wake: s.capacityWake}
@@ -366,7 +394,7 @@ func (s *dagScheduler) handleEvent(ctx context.Context, res agentTaskResult) {
 		s.settleDrainedResult(res)
 		s.results[idx] = res
 		if item := c.todoItemByID(res.todoID); item != nil {
-			s.states[idx] = item.Status
+			s.restoreState(idx, item.Status)
 		}
 		return
 	}
@@ -392,9 +420,9 @@ func (s *dagScheduler) handleEvent(ctx context.Context, res agentTaskResult) {
 			s.states[idx] = TaskError
 			return
 		}
-		s.states[idx] = current.Status
+		s.restoreState(idx, current.Status)
 		if outcome.Action == CheckpointReplan || outcome.Action == CheckpointEscalate {
-			s.states[idx] = TaskPending
+			s.restoreState(idx, TaskPending)
 			s.launchReady(ctx)
 		}
 		return
@@ -748,7 +776,7 @@ func (s *dagScheduler) resetTaskWithRemediation(ctx context.Context, i int, deta
 	if override != "" {
 		s.todoItems[i].Model = override
 	}
-	s.states[i] = TaskPending
+	s.restoreState(i, TaskPending)
 	return nil
 }
 

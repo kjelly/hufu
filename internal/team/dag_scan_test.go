@@ -46,6 +46,79 @@ func scanCompletion(t *testing.T, s *dagScheduler, want int) agentTaskResult {
 	}
 }
 
+func TestDAGScanPrefix(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		first         TaskDef
+		order, bounds []int
+	}{
+		{"wide", TaskDef{}, []int{0, 1, 2}, []int{1, 2, 3}},
+		{"blocked", TaskDef{DependsOn: []int{2}}, []int{1, 2, 0}, []int{0, 0, 3}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := scanScheduler(t, []TaskDef{tc.first, {}, {}})
+			s.launchReady(t.Context())
+			for step, idx := range tc.order {
+				if s.pendingFrom != tc.bounds[step] || slices.Contains(s.states[:s.pendingFrom], TaskPending) {
+					t.Fatalf("step %d: scan starts at %d, want %d; states %v", step, s.pendingFrom, tc.bounds[step], s.states)
+				}
+				s.handleEvent(t.Context(), scanCompletion(t, s, idx))
+			}
+		})
+	}
+}
+
+func TestDAGScanRequeue(t *testing.T) {
+	for _, action := range []string{"retry", "ancestor", "deferred", CheckpointReplan, CheckpointEscalate} {
+		t.Run(action, func(t *testing.T) {
+			ctx := t.Context()
+			s := scanScheduler(t, []TaskDef{{}, {DependsOn: []int{0}}, {}})
+			s.launchReady(ctx)
+			first := scanCompletion(t, s, 0)
+			switch action {
+			case "retry", "ancestor":
+				// Let the child acquire the slot before rewinding its parent.
+				s.handleEvent(ctx, first)
+				var err error
+				if action == "ancestor" {
+					err = s.resetWave(ctx, 0)
+				} else {
+					err = s.resetTask(ctx, 0, "retry")
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if s.pendingFrom != 0 || s.states[0] != TaskPending {
+					t.Fatalf("reset left lower bound %d, states %v", s.pendingFrom, s.states)
+				}
+				s.handleEvent(ctx, scanCompletion(t, s, 1))
+			case "deferred":
+				if err := s.resetWave(ctx, 0); err != nil {
+					s.releaseInProgress(first)
+					t.Fatal(err)
+				}
+				s.handleEvent(ctx, first)
+			default:
+				// Model the already accepted checkpoint at the event boundary.
+				if err := s.coord.commitTaskResetForRetry(ctx, first.todoID, action, nil); err != nil {
+					s.releaseInProgress(first)
+					t.Fatal(err)
+				}
+				first.err = checkpointControlError{outcome: CheckpointOutcome{Action: action}}
+				s.handleEvent(ctx, first)
+			}
+			s.handleEvent(ctx, scanCompletion(t, s, 0))
+			if action != "retry" {
+				s.handleEvent(ctx, scanCompletion(t, s, 1))
+			}
+			s.handleEvent(ctx, scanCompletion(t, s, 2))
+			if !slices.Equal(s.states, []TaskStatus{TaskDone, TaskDone, TaskDone}) || s.inProgress != 0 {
+				t.Fatalf("after %s: %v", action, s.states)
+			}
+		})
+	}
+}
+
 func TestDAGScanOrder(t *testing.T) {
 	done := []TaskStatus{TaskDone, TaskDone, TaskDone}
 	for _, tc := range []struct {
