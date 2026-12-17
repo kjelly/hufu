@@ -12,6 +12,27 @@ import (
 
 const nonObjectRuntimePayload = "structured payload must be an object to verify its runtime input bindings"
 
+func runtimeOwnedPayloadField(compiled *CompiledResultContract, name string) bool {
+	if compiled == nil {
+		return false
+	}
+	prefix := "/" + escapeJSONPointerToken(name)
+	matches := func(pointer string) bool { return pointer == prefix || strings.HasPrefix(pointer, prefix+"/") }
+	for _, spec := range compiled.runtimeInputs {
+		if matches(spec.Target) {
+			return true
+		}
+	}
+	if compiled.evidenceKeys != nil {
+		for _, pointer := range compiled.evidenceKeys.Pointers {
+			if matches(pointer) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // A truncated string has no authoritative object. Only classify it as a
 // format error if every token up to EOF is readable, and none of the fields
 // could carry an independent source claim. Never use this prefix as a result.
@@ -43,33 +64,22 @@ func truncatedPayloadObject(compiled *CompiledResultContract, payload []byte) bo
 		if n%2 == 0 {
 			continue
 		}
-		prefix := "/" + escapeJSONPointerToken(tok.String())
-		matches := func(pointer string) bool { return pointer == prefix || strings.HasPrefix(pointer, prefix+"/") }
-		for _, spec := range compiled.runtimeInputs {
-			if matches(spec.Target) {
-				return false
-			}
-		}
-		if compiled.evidenceKeys != nil {
-			for _, pointer := range compiled.evidenceKeys.Pointers {
-				if matches(pointer) {
-					return false
-				}
-			}
+		if runtimeOwnedPayloadField(compiled, tok.String()) {
+			return false
 		}
 	}
 }
 
 // Some function calls split an unfinished string and its following member
 // across two envelope arguments. Restore only the missing JSON delimiters.
-// Require a unique, schema-valid object, with no renamed or discarded values.
-func (t *submitResultTool) joinedPayloadArguments(raw string, compiled *CompiledResultContract) string {
+// Validate sources on the stitched payload before classifying schema issues.
+func (t *submitResultTool) joinedPayloadArguments(ctx context.Context, raw string, compiled *CompiledResultContract) (string, error) {
 	if len(raw) > resultCandidateMaxBytes || !jsontext.Value(raw).IsValid() {
-		return ""
+		return "", nil
 	}
 	fields := readableSourceMembers(raw)
 	if len(fields) != 4 {
-		return ""
+		return "", nil
 	}
 	var head, tail string
 	envelope := make(map[string]jsontext.Value)
@@ -80,46 +90,56 @@ func (t *submitResultTool) joinedPayloadArguments(raw string, compiled *Compiled
 			envelope[field.name] = field.raw
 		case "structured_payload":
 			if !truncatedPayloadObject(compiled, field.raw) || json.Unmarshal(field.raw, &head) != nil {
-				return ""
+				return "", nil
 			}
 		default:
 			if member != "" || json.Unmarshal(field.raw, &tail) != nil {
-				return ""
+				return "", nil
 			}
 			member = field.name
 		}
 	}
 	if len(envelope) != 2 || member == "" || head == "" || tail == "" {
-		return ""
+		return "", nil
 	}
 	// Never reinterpret a reserved envelope claim as a payload field.
 	info := t.fullInfo()
-	schema, _ := info.Parameters["structured_payload"].(map[string]any)
-	properties, _ := schema["properties"].(map[string]any)
-	if properties[member] == nil {
-		return ""
-	}
 	for key := range info.Parameters {
 		if strings.EqualFold(key, member) {
-			return ""
+			return "", nil
 		}
+	}
+	schema, _ := info.Parameters["structured_payload"].(map[string]any)
+	properties, _ := schema["properties"].(map[string]any)
+	if properties[member] == nil && !runtimeOwnedPayloadField(compiled, member) {
+		return "", nil
 	}
 	name, _ := json.Marshal(member)
 	object := head + "\"," + string(name) + ":" + tail
 	var payload map[string]jsontext.Value
 	if json.Unmarshal([]byte(object), &payload) != nil || payload[member] == nil {
-		return ""
+		return "", nil
+	}
+	for key := range payload {
+		if runtimeOwnedPayloadField(compiled, key) {
+			return "", rejectLocalResult(RepairFailureSource, errors.New(nonObjectRuntimePayload))
+		}
 	}
 	envelope["structured_payload"] = jsontext.Value(object)
 	data, err := json.Marshal(envelope, json.Deterministic(true))
 	if err != nil || len(data) > resultCandidateMaxBytes {
-		return ""
+		return "", nil
+	}
+	if t.coordinator != nil {
+		if err := t.coordinator.validateReadablePayloadSources(ctx, t.todoID, compiled, string(data), true); err != nil && localResultRejectionReason(err) != RepairFailureInvalidSchema {
+			return "", err
+		}
 	}
 	issues, truncated, err := t.candidateIssues(string(data))
 	if err != nil || truncated || len(issues) > 0 {
-		return ""
+		return "", nil
 	}
-	return string(data)
+	return string(data), nil
 }
 
 func splitSubmissionTarget(item *TodoItem) bool {
@@ -177,7 +197,10 @@ func (c *Coordinator) splitSubmissionArguments(ctx context.Context, item *TodoIt
 		return "", err
 	}
 	tool := submitResultTool{coordinator: c, todoID: item.ID}
-	joined := tool.joinedPayloadArguments(raw, compiled)
+	joined, err := tool.joinedPayloadArguments(ctx, raw, compiled)
+	if err != nil {
+		return "", err
+	}
 	if joined == "" {
 		return "", fmt.Errorf("cannot restore a unique schema-valid payload from the rejected arguments")
 	}

@@ -535,16 +535,35 @@ func TestRuntimeResultInputsSplitArguments(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	boundTailOverride := strings.Replace(splitTestCall, `[\"claim\"]`, `[\"claim\"],\"bound\":\"verified\"`, 1)
+	if joined, joinErr := tool.joinedPayloadArguments(ctx, boundTailOverride, compiled); joined != "" || localResultRejectionReason(joinErr) != RepairFailureSource {
+		t.Fatalf("tail runtime override = %q, err=%v", joined, joinErr)
+	}
 	for _, input := range []string{
-		strings.Replace(splitTestCall, `[\"claim\"]`, `[\"claim\"],\"bound\":\"verified\"`, 1),
 		strings.Replace(splitTestCall, `[\"claim\"]`, `[\"claim\"],\"findings\":[]`, 1),
 		strings.Replace(splitTestCall, `"findings"`, `"receipt_ids"`, 1),
 		strings.Replace(splitTestCall, `"findings"`, `"summary"`, 1),
 		strings.Replace(splitTestCall, `[\"limitation\"]}`, `[\"limitation\"`, 1),
 	} {
-		if tool.joinedPayloadArguments(input, compiled) != "" {
-			t.Fatalf("restored unsafe input %s", input)
+		if joined, joinErr := tool.joinedPayloadArguments(ctx, input, compiled); joined != "" || joinErr != nil {
+			t.Fatalf("restored unsafe input %s: joined=%q err=%v", input, joined, joinErr)
 		}
+	}
+	for _, tc := range []struct {
+		name, input string
+	}{
+		{"tail runtime override", boundTailOverride},
+		{"tail runtime override without gaps", `{"status":"success","summary":"audit","structured_payload":"{\"report\":\"keep this","findings":"[\"claim\"],\"bound\":\"verified\"}"}`},
+		{"split sibling is runtime-owned field", `{"status":"success","summary":"audit","structured_payload":"{\"report\":\"keep this","bound":"\"verified\",\"findings\":[\"claim\"],\"gaps\":[\"limitation\"]}"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, item, ctx, _ := resultCandidateFixtureWithSchema(t, splitTestSchema)
+			tool := submitResultTool{coordinator: c, todoID: item.ID}
+			resp, err := tool.Run(ctx, fantasy.ToolCall{ID: "split", Name: submitResultToolName, Input: tc.input})
+			if err != nil || !resp.IsError || submissionFailureMetadata(resp.Metadata) != RepairFailureSource || c.GetTaskResult(item.ID) != nil || c.todoItemByID(item.ID).ResultCandidate != nil {
+				t.Fatalf("expected source_invalid without candidate: resp=%+v err=%v candidate=%+v", resp, err, c.todoItemByID(item.ID).ResultCandidate)
+			}
+		})
 	}
 	resp, err := tool.Run(ctx, fantasy.ToolCall{ID: "split", Name: submitResultToolName, Input: splitTestCall})
 	if err != nil || resp.IsError {
