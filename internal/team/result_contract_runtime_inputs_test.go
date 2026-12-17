@@ -559,6 +559,9 @@ func TestRuntimeResultInputsSplitArguments(t *testing.T) {
 		{"non-string sibling runtime override", `{"status":"success","summary":"audit","structured_payload":"{\"report\":\"keep this","bound":{"x":1}}`},
 		{"five-member envelope runtime override", `{"status":"success","summary":"audit","structured_payload":"{\"report\":\"keep this","findings":"[\"claim\"]","bound":"verified"}`},
 		{"unclosed tail runtime override", `{"status":"success","summary":"audit","structured_payload":"{\"report\":\"keep this","findings":"[\"claim\"],\"bound\":\"verified\""}`},
+		{"mid-string unparseable tail runtime override", `{"status":"success","summary":"audit","structured_payload":"{\"report\":\"keep this","extra":"\",\"bound\":\"verified\"}"}`},
+		{"mid-array unparseable tail runtime override", `{"status":"success","summary":"audit","structured_payload":"{\"report\":\"keep this\",\"findings\":[\"claim\"","gaps":"],\"bound\":\"verified\"}"}`},
+		{"truncated trailing outer runtime override", `{"status":"success","summary":"audit","structured_payload":"{\"report\":\"keep this","bound":"veri`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, item, ctx, _ := resultCandidateFixtureWithSchema(t, splitTestSchema)

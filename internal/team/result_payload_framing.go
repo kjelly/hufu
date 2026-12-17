@@ -42,7 +42,14 @@ func truncatedPayloadEnvelopeSafe(compiled *CompiledResultContract, raw string) 
 	if compiled == nil || len(compiled.runtimeInputs) == 0 {
 		return true
 	}
-	for _, field := range readableSourceMembers(raw) {
+	if !jsontext.Value(raw).IsValid() {
+		return false
+	}
+	fields, incomplete := scanSourceMembers(raw)
+	if incomplete {
+		return false
+	}
+	for _, field := range fields {
 		switch field.name {
 		case "status", "summary", "structured_payload":
 			continue
@@ -60,7 +67,10 @@ func truncatedPayloadEnvelopeSafe(compiled *CompiledResultContract, raw string) 
 		for {
 			tok, err := decoder.ReadToken()
 			if err != nil {
-				break
+				if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+					break
+				}
+				return false
 			}
 			depth := decoder.StackDepth()
 			if depth == 0 || tok.Kind() != '"' {
