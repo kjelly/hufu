@@ -567,12 +567,20 @@ func TestProtocolRepairAfterTruncation(t *testing.T) {
 }
 
 func TestRequiredArtifactReadHandoffDirectRepairGrant(t *testing.T) {
-	t.Run("missing call", func(t *testing.T) { checkRequiredReadGrant(t, false) })
-	t.Run("split submission", func(t *testing.T) { checkRequiredReadGrant(t, true) })
+	t.Run("missing call", func(t *testing.T) { checkRequiredReadGrant(t, "", false) })
+	t.Run("split submission", func(t *testing.T) { checkRequiredReadGrant(t, splitTestCall, false) })
+	t.Run("redacted split submission", func(t *testing.T) {
+		input := strings.Replace(splitTestCall, "keep this", "ghp_"+strings.Repeat("X", 36), 1)
+		checkRequiredReadGrant(t, input, true)
+	})
+	t.Run("named redaction in split tail", func(t *testing.T) {
+		checkRequiredReadGrant(t, strings.Replace(splitTestCall, "claim", "[REDACTED:demo]", 1), true)
+	})
 }
 
-func checkRequiredReadGrant(t *testing.T, split bool) {
+func checkRequiredReadGrant(t *testing.T, input string, redacted bool) {
 	t.Helper()
+	split := input != ""
 	compiled, err := compileResultContractDocument("split.json", []byte(splitTestSchema))
 	if err != nil {
 		t.Fatal(err)
@@ -623,7 +631,7 @@ func checkRequiredReadGrant(t *testing.T, split bool) {
 		t.Fatal(err)
 	}
 	if split {
-		if err := errors.Join(transcript.RecordToolCall("split", submitResultToolName, splitTestCall), transcript.recordToolResult("split", submitResultToolName, nonObjectRuntimePayload, true, RepairFailureSource)); err != nil {
+		if err := errors.Join(transcript.RecordToolCall("split", submitResultToolName, input), transcript.recordToolResult("split", submitResultToolName, nonObjectRuntimePayload, true, RepairFailureSource)); err != nil {
 			t.Fatal(err)
 		}
 		receipt.WorkSubmissionFailure = RepairFailureSource
@@ -643,6 +651,12 @@ func checkRequiredReadGrant(t *testing.T, split bool) {
 		item.FailureEvent = &FailureEventPayload{TaskID: item.ID, FailureClass: FailureProtocol, ReceiptID: receipt.RepairProvenance.SubmissionReceiptID}
 		c.taskTracker.TodoList().Restore([]*TodoItem{item})
 		grant, err := c.directRepairGrant(ctx, item)
+		if redacted {
+			if grant != nil || !errors.Is(err, errResultCandidateRedaction) {
+				t.Fatalf("redacted submission grant = %+v, err = %v", grant, err)
+			}
+			return
+		}
 		if err != nil || grant.AdditionalAttempts != 0 {
 			t.Fatalf("local grant: %+v %v", grant, err)
 		}

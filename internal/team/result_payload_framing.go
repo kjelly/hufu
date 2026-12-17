@@ -165,6 +165,13 @@ func (c *Coordinator) splitSubmissionArguments(ctx context.Context, item *TodoIt
 	if calls != 1 || results != 1 || failure.Reason != RepairFailureSource || diagnostic != nonObjectRuntimePayload || failure.receiptID(item.ID, r.Attempt, 0) != r.RepairProvenance.SubmissionReceiptID {
 		return "", errResultCollectionStale
 	}
+	// Historical transcripts seal the sanitized input, with no digest of
+	// the original. A literal marker is indistinguishable from a replaced
+	// claim. Refuse both generic and named secret markers before granting
+	// or replaying a local repair.
+	if strings.Contains(raw, "[REDACTED]") || strings.Contains(raw, "[REDACTED:") {
+		return "", errResultCandidateRedaction
+	}
 	_, compiled, err := c.boundResultContract(item.ID)
 	if err != nil {
 		return "", err
