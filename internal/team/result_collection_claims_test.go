@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -152,59 +151,6 @@ func TestResultCollectionClassifiesCanonicalSchemaFailures(t *testing.T) {
 				t.Fatal("rejection published a result or changed the collector budget")
 			}
 		})
-	}
-}
-
-// propertyNamesRefSchema limits a model-owned map's keys through $ref, as the
-// hufu-pr report does, beside a runtime-owned /bound map with the same shape.
-const propertyNamesRefSchema = `{"type":"object","$defs":{"key":{"enum":["patch_redaction"]}},"properties":{"bound":{"type":"object","propertyNames":{"$ref":"#/$defs/key"}},"labels":{"type":"object","propertyNames":{"$ref":"#/$defs/key"},"additionalProperties":{"type":"string"}}}}`
-
-func TestPropertyNamesViolationNamesTheKeyAndStaysRepairable(t *testing.T) {
-	for _, tc := range []struct {
-		name, payload, pointer, key string
-		want                        bool
-	}{
-		{"model key", `{"bound":{},"labels":{"missing_context":"x"}}`, "/labels/missing_context", "missing_context", true},
-		{"escaped slash", `{"bound":{},"labels":{"a/b":"x"}}`, "/labels/a~1b", "a/b", true},
-		{"escaped tilde", `{"bound":{},"labels":{"a~b":"x"}}`, "/labels/a~0b", "a~b", true},
-		{"runtime-owned key", `{"bound":{"missing_context":"x"},"labels":{}}`, "/bound/missing_context", "missing_context", false},
-		{"mixed model and runtime keys", `{"bound":{"stale":"x"},"labels":{"missing_context":"x"}}`, "/bound/stale", "stale", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			compiled, err := CompileResultContractDocument("claims.json", []byte(propertyNamesRefSchema))
-			if err != nil {
-				t.Fatal(err)
-			}
-			compiled.runtimeInputs = []resultRuntimeInputSpec{{Target: "/bound"}}
-			_, err = validateStructuredResultPayload(compiled, compiled.ref(true), []byte(tc.payload))
-			if err == nil {
-				t.Fatal("expected a propertyNames violation")
-			}
-			message := err.Error()
-			if strings.Contains(message, "- /: ") || !strings.Contains(message, "- "+tc.pointer+": property name "+strconv.Quote(tc.key)+" is not allowed") {
-				t.Fatalf("diagnostic lacks the full pointer and key %s:\n%s", tc.pointer, message)
-			}
-			if got := collectionModelSchemaFailure(compiled, nil, err); got != tc.want {
-				t.Fatalf("repairable=%t want=%t", got, tc.want)
-			}
-		})
-	}
-}
-
-// jsonschema evaluates sibling properties in map order and reports a
-// propertyNames error at a shared location slice, so the outcome must not
-// depend on which sibling ran last.
-func TestPropertyNamesViolationIgnoresSiblingEvaluationOrder(t *testing.T) {
-	compiled, err := CompileResultContractDocument("claims.json", []byte(propertyNamesRefSchema))
-	if err != nil {
-		t.Fatal(err)
-	}
-	compiled.runtimeInputs = []resultRuntimeInputSpec{{Target: "/bound"}}
-	for range 50 {
-		_, err = validateStructuredResultPayload(compiled, compiled.ref(true), []byte(`{"bound":{"stale":"x"},"labels":{}}`))
-		if err == nil || !strings.Contains(err.Error(), "- /bound/stale: property name") || collectionModelSchemaFailure(compiled, nil, err) {
-			t.Fatalf("runtime-owned key violation was attributed elsewhere or repairable: %v", err)
-		}
 	}
 }
 

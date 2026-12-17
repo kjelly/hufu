@@ -49,7 +49,7 @@ func validateResultEnvelope(compiled *CompiledResultContract, result *TaskResult
 	if compiled.envelopeSchema == nil {
 		return nil
 	}
-	if err := compiled.envelopeSchema.Validate(map[string]any{"status": result.Status, "structured_payload": value}); err != nil {
+	if err := validateResultSchema(compiled.envelopeSchema, map[string]any{"status": result.Status, "structured_payload": value}); err != nil {
 		return fmt.Errorf("result envelope violates status/payload contract:\n%s", formatResultPayloadValidationError(err))
 	}
 	return nil

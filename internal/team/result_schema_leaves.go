@@ -62,16 +62,61 @@ func walkResultSchemaLeaves(root *jsonschema.ValidationError, visit func(resultS
 func validateResultSchema(schema *jsonschema.Schema, value any) error {
 	err := schema.Validate(value)
 	if validation, ok := err.(*jsonschema.ValidationError); ok {
-		resolvePropertyNameLocations(validation, value)
+		baseline := countAllPropertyNameErrors(validation)
+		if len(baseline) > 0 {
+			resolvePropertyNameLocations(schema, validation, value, baseline)
+		}
 	}
 	return err
 }
 
-// resolvePropertyNameLocations replaces each propertyNames error with one per
-// object in value that holds the rejected key, so a key shared with a
-// runtime-owned object stays attributed to that object and is never reported
-// as repairable.
-func resolvePropertyNameLocations(node *jsonschema.ValidationError, value any) {
+const maxPropertyNameProbeHolders = 32
+
+type propertyNameKey struct {
+	property  string
+	schemaURL string
+}
+
+func countAllPropertyNameErrors(node *jsonschema.ValidationError) map[propertyNameKey]int {
+	var counts map[propertyNameKey]int
+	var walk func(*jsonschema.ValidationError)
+	walk = func(n *jsonschema.ValidationError) {
+		if n == nil {
+			return
+		}
+		if names, ok := n.ErrorKind.(*kind.PropertyNames); ok {
+			if counts == nil {
+				counts = make(map[propertyNameKey]int)
+			}
+			counts[propertyNameKey{property: names.Property, schemaURL: n.SchemaURL}]++
+		}
+		for _, cause := range n.Causes {
+			walk(cause)
+		}
+	}
+	walk(node)
+	return counts
+}
+
+func countPropertyNameError(node *jsonschema.ValidationError, target propertyNameKey) int {
+	if node == nil {
+		return 0
+	}
+	count := 0
+	if names, ok := node.ErrorKind.(*kind.PropertyNames); ok && names.Property == target.property && node.SchemaURL == target.schemaURL {
+		count++
+	}
+	for _, cause := range node.Causes {
+		count += countPropertyNameError(cause, target)
+	}
+	return count
+}
+
+// resolvePropertyNameLocations replaces each propertyNames error with the
+// objects in value that caused it, so a key shared with a runtime-owned object
+// stays attributed when that object failed and is never misattributed when it
+// did not.
+func resolvePropertyNameLocations(schema *jsonschema.Schema, node *jsonschema.ValidationError, value any, baseline map[propertyNameKey]int) {
 	if len(node.Causes) == 0 {
 		return
 	}
@@ -79,7 +124,7 @@ func resolvePropertyNameLocations(node *jsonschema.ValidationError, value any) {
 	for _, cause := range node.Causes {
 		names, ok := cause.ErrorKind.(*kind.PropertyNames)
 		if !ok {
-			resolvePropertyNameLocations(cause, value)
+			resolvePropertyNameLocations(schema, cause, value, baseline)
 			causes = append(causes, cause)
 			continue
 		}
@@ -88,6 +133,10 @@ func resolvePropertyNameLocations(node *jsonschema.ValidationError, value any) {
 		if len(holders) == 0 {
 			causes = append(causes, cause)
 			continue
+		}
+		if len(holders) > 1 && len(holders) <= maxPropertyNameProbeHolders && schema != nil {
+			key := propertyNameKey{property: names.Property, schemaURL: cause.SchemaURL}
+			holders = filterPropertyNameHolders(schema, value, key, baseline[key], holders)
 		}
 		for _, holder := range holders {
 			// The same key rejected in several objects reports once per object.
@@ -103,6 +152,78 @@ func resolvePropertyNameLocations(node *jsonschema.ValidationError, value any) {
 		}
 	}
 	node.Causes = causes
+}
+
+func filterPropertyNameHolders(schema *jsonschema.Schema, value any, target propertyNameKey, expectedBaseline int, holders [][]string) [][]string {
+	if expectedBaseline <= 0 {
+		return holders
+	}
+	violators := make([][]string, 0, len(holders))
+	for _, holder := range holders {
+		probed, ok := omitKeyAtPath(value, holder, target.property)
+		if !ok {
+			return holders
+		}
+		after := 0
+		if err := schema.Validate(probed); err != nil {
+			if validation, ok := err.(*jsonschema.ValidationError); ok {
+				after = countPropertyNameError(validation, target)
+			} else {
+				return holders
+			}
+		}
+		if after < expectedBaseline {
+			violators = append(violators, holder)
+		}
+	}
+	// Fail closed if filtered violators cannot account for the observed count.
+	if len(violators) < expectedBaseline {
+		return holders
+	}
+	return violators
+}
+
+func omitKeyAtPath(value any, path []string, key string) (any, bool) {
+	if len(path) == 0 {
+		m, ok := value.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		if _, exists := m[key]; !exists {
+			return nil, false
+		}
+		cloned := maps.Clone(m)
+		delete(cloned, key)
+		return cloned, true
+	}
+	switch v := value.(type) {
+	case map[string]any:
+		child, exists := v[path[0]]
+		if !exists {
+			return nil, false
+		}
+		updated, ok := omitKeyAtPath(child, path[1:], key)
+		if !ok {
+			return nil, false
+		}
+		cloned := maps.Clone(v)
+		cloned[path[0]] = updated
+		return cloned, true
+	case []any:
+		idx, err := strconv.Atoi(path[0])
+		if err != nil || idx < 0 || idx >= len(v) {
+			return nil, false
+		}
+		updated, ok := omitKeyAtPath(v[idx], path[1:], key)
+		if !ok {
+			return nil, false
+		}
+		cloned := slices.Clone(v)
+		cloned[idx] = updated
+		return cloned, true
+	default:
+		return nil, false
+	}
 }
 
 func collectKeyHolders(value any, key string, path []string, holders *[][]string) {
