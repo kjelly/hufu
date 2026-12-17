@@ -1,6 +1,7 @@
 package team
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -116,6 +117,29 @@ func TestDAGScanRequeue(t *testing.T) {
 				t.Fatalf("after %s: %v", action, s.states)
 			}
 		})
+	}
+}
+
+func TestDAGScanRequeueTransitionFailure(t *testing.T) {
+	ctx := t.Context()
+	s := scanScheduler(t, []TaskDef{{}, {}, {}})
+	s.launchReady(ctx)
+	first := scanCompletion(t, s, 0)
+	s.coord.SetEventJournal(failingJournal{err: errors.New("reset append failed")})
+	if err := s.coord.commitTaskResetForRetry(ctx, first.todoID, "retry", nil); err == nil {
+		t.Fatal("commitTaskResetForRetry should return an error on failing journal")
+	}
+	if got := s.coord.taskTracker.TodoList().Items()[0].Status; got != TaskDone {
+		t.Fatalf("durable status=%s; failing transition leaked a new pending projection", got)
+	}
+	// After the failing reset, the previously in-flight task 0 still owns
+	// its slot. The reset must not have queued a second task 0; once the
+	// worker finishes, no further admission may occur for index 0.
+	s.coord.SetEventJournal(nil)
+	s.handleEvent(ctx, first)
+	s.launchReady(ctx)
+	if _, leaked := s.teamSlots[0]; leaked {
+		t.Fatal("teamSlots[0] held after worker completion; reset leaked a duplicate admission")
 	}
 }
 
