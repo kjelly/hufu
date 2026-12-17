@@ -64,7 +64,13 @@ func validateResultSchema(schema *jsonschema.Schema, value any) error {
 	if validation, ok := err.(*jsonschema.ValidationError); ok {
 		baseline := countAllPropertyNameErrors(validation)
 		if len(baseline) > 0 {
-			resolvePropertyNameLocations(schema, validation, value, baseline)
+			keys := make(map[string]struct{}, len(baseline))
+			for key := range baseline {
+				keys[key.property] = struct{}{}
+			}
+			holdersByKey := indexKeyHolders(value, keys)
+			seenKey := make(map[propertyNameKey]bool, len(baseline))
+			resolvePropertyNameLocations(schema, validation, value, baseline, holdersByKey, seenKey)
 		}
 	}
 	return err
@@ -112,11 +118,11 @@ func countPropertyNameError(node *jsonschema.ValidationError, target propertyNam
 	return count
 }
 
-// resolvePropertyNameLocations replaces each propertyNames error with the
-// objects in value that caused it, so a key shared with a runtime-owned object
-// stays attributed when that object failed and is never misattributed when it
-// did not.
-func resolvePropertyNameLocations(schema *jsonschema.Schema, node *jsonschema.ValidationError, value any, baseline map[propertyNameKey]int) {
+// resolvePropertyNameLocations replaces each unique (property, schemaURL)
+// propertyNames error with the objects in value that caused it, bounding
+// concrete expansions while keeping a fail-closed overflow marker when more
+// than maxPropertyNameProbeHolders objects hold the key.
+func resolvePropertyNameLocations(schema *jsonschema.Schema, node *jsonschema.ValidationError, value any, baseline map[propertyNameKey]int, holdersByKey map[string][][]string, seenKey map[propertyNameKey]bool) {
 	if len(node.Causes) == 0 {
 		return
 	}
@@ -124,31 +130,39 @@ func resolvePropertyNameLocations(schema *jsonschema.Schema, node *jsonschema.Va
 	for _, cause := range node.Causes {
 		names, ok := cause.ErrorKind.(*kind.PropertyNames)
 		if !ok {
-			resolvePropertyNameLocations(schema, cause, value, baseline)
+			hadCauses := len(cause.Causes) > 0
+			resolvePropertyNameLocations(schema, cause, value, baseline, holdersByKey, seenKey)
+			if hadCauses && len(cause.Causes) == 0 {
+				continue
+			}
 			causes = append(causes, cause)
 			continue
 		}
-		var holders [][]string
-		collectKeyHolders(value, names.Property, nil, &holders)
+		key := propertyNameKey{property: names.Property, schemaURL: cause.SchemaURL}
+		if seenKey[key] {
+			continue
+		}
+		seenKey[key] = true
+		holders := holdersByKey[names.Property]
 		if len(holders) == 0 {
 			causes = append(causes, cause)
 			continue
 		}
 		if len(holders) > 1 && len(holders) <= maxPropertyNameProbeHolders && schema != nil {
-			key := propertyNameKey{property: names.Property, schemaURL: cause.SchemaURL}
 			holders = filterPropertyNameHolders(schema, value, key, baseline[key], holders)
 		}
-		for _, holder := range holders {
-			// The same key rejected in several objects reports once per object.
-			if slices.ContainsFunc(causes, func(c *jsonschema.ValidationError) bool {
-				other, ok := c.ErrorKind.(*kind.PropertyNames)
-				return ok && other.Property == names.Property && slices.Equal(c.InstanceLocation, holder)
-			}) {
-				continue
-			}
+		limit := min(len(holders), maxPropertyNameProbeHolders)
+		for _, holder := range holders[:limit] {
 			resolved := *cause
 			resolved.InstanceLocation = holder
 			causes = append(causes, &resolved)
+		}
+		if len(holders) > limit {
+			causes = append(causes, &jsonschema.ValidationError{
+				SchemaURL:        cause.SchemaURL,
+				InstanceLocation: commonPathPrefix(holders[limit:]),
+				ErrorKind:        &kind.Schema{Location: cause.SchemaURL},
+			})
 		}
 	}
 	node.Causes = causes
@@ -226,18 +240,49 @@ func omitKeyAtPath(value any, path []string, key string) (any, bool) {
 	}
 }
 
-func collectKeyHolders(value any, key string, path []string, holders *[][]string) {
-	switch v := value.(type) {
-	case map[string]any:
-		if _, ok := v[key]; ok {
-			*holders = append(*holders, slices.Clone(path))
-		}
-		for _, name := range slices.Sorted(maps.Keys(v)) {
-			collectKeyHolders(v[name], key, append(slices.Clone(path), name), holders)
-		}
-	case []any:
-		for i, item := range v {
-			collectKeyHolders(item, key, append(slices.Clone(path), strconv.Itoa(i)), holders)
+func indexKeyHolders(value any, keys map[string]struct{}) map[string][][]string {
+	holders := make(map[string][][]string, len(keys))
+	var walk func(v any, path []string)
+	walk = func(v any, path []string) {
+		switch typed := v.(type) {
+		case map[string]any:
+			var prefix []string
+			for key := range keys {
+				if _, ok := typed[key]; ok {
+					if prefix == nil && len(path) > 0 {
+						prefix = slices.Clone(path)
+					}
+					holders[key] = append(holders[key], prefix)
+				}
+			}
+			for _, name := range slices.Sorted(maps.Keys(typed)) {
+				walk(typed[name], append(path, name))
+			}
+		case []any:
+			for i, item := range typed {
+				walk(item, append(path, strconv.Itoa(i)))
+			}
 		}
 	}
+	walk(value, nil)
+	return holders
+}
+
+func commonPathPrefix(paths [][]string) []string {
+	if len(paths) == 0 {
+		return nil
+	}
+	prefix := paths[0]
+	for _, path := range paths[1:] {
+		limit := min(len(prefix), len(path))
+		i := 0
+		for i < limit && prefix[i] == path[i] {
+			i++
+		}
+		prefix = prefix[:i]
+		if len(prefix) == 0 {
+			return nil
+		}
+	}
+	return slices.Clone(prefix)
 }

@@ -2,6 +2,7 @@ package team
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -303,4 +304,83 @@ func TestResultCollectionPropertyNamesRepairAndBudgetExhaustion(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestResultCollectionPropertyNamesLargeRepeatedRowsBoundedAndFailClosed(t *testing.T) {
+	const rowCount = 1000
+	rows := make([]map[string]any, rowCount)
+	for i := range rows {
+		rows[i] = map[string]any{"missing_context": "x"}
+	}
+
+	t.Run("1000_model_rows_bounded_and_repairable", func(t *testing.T) {
+		const schema = `{
+  "type": "object",
+  "required": ["bound", "rows"],
+  "properties": {
+    "bound": {"type": "object"},
+    "rows": {"type": "array", "items": {"type": "object", "propertyNames": {"enum": ["patch_redaction"]}}}
+  }
+}`
+		compiled, err := CompileResultContractDocument("claims.json", []byte(schema))
+		if err != nil {
+			t.Fatal(err)
+		}
+		compiled.runtimeInputs = []resultRuntimeInputSpec{{Target: "/bound"}}
+		raw, err := json.Marshal(map[string]any{
+			"bound": map[string]any{"status": "ok"},
+			"rows":  rows,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = validateStructuredResultPayload(compiled, compiled.ref(true), raw)
+		if err == nil {
+			t.Fatal("expected propertyNames violation")
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, `- /rows/0/missing_context: property name "missing_context" is not allowed`) ||
+			!strings.Contains(msg, "- ... and ") ||
+			strings.Contains(msg, "- /: ") ||
+			strings.Contains(msg, "/bound") {
+			t.Fatalf("unexpected bounded diagnostic:\n%s", msg)
+		}
+		if !collectionModelSchemaFailure(compiled, nil, err) {
+			t.Fatalf("model-only repeated rows should stay repairable:\n%s", msg)
+		}
+	})
+
+	t.Run("1000_rows_plus_runtime_owned_holder_beyond_cap_stays_blocked", func(t *testing.T) {
+		const schema = `{
+  "type": "object",
+  "required": ["a_rows", "bound"],
+  "properties": {
+    "a_rows": {"type": "array", "items": {"type": "object", "propertyNames": {"enum": ["patch_redaction"]}}},
+    "bound": {"type": "object", "propertyNames": {"enum": ["patch_redaction"]}}
+  }
+}`
+		compiled, err := CompileResultContractDocument("claims.json", []byte(schema))
+		if err != nil {
+			t.Fatal(err)
+		}
+		compiled.runtimeInputs = []resultRuntimeInputSpec{{Target: "/bound"}}
+		raw, err := json.Marshal(map[string]any{
+			"a_rows": rows,
+			"bound":  map[string]any{"missing_context": "x"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = validateStructuredResultPayload(compiled, compiled.ref(true), raw)
+		if err == nil {
+			t.Fatal("expected propertyNames violation")
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, `- /a_rows/0/missing_context: property name "missing_context" is not allowed`) || strings.Contains(msg, "- /: ") {
+			t.Fatalf("unexpected diagnostic:\n%s", msg)
+		}
+		if collectionModelSchemaFailure(compiled, nil, err) {
+			t.Fatalf("runtime-owned holder beyond cap must stay fail-closed:\n%s", msg)
+		}
+	})
 }
