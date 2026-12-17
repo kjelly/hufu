@@ -138,7 +138,7 @@ func (c *Coordinator) saveResultCandidate(ctx context.Context, taskID, raw strin
 	if _, err := decodeUniqueJSON(redacted); err != nil {
 		return nil, err
 	}
-	if base != nil {
+	if base != nil || len(issues) == 0 && !truncated {
 		before, beforeErr := decodeResultContractJSON([]byte(raw))
 		after, afterErr := decodeResultContractJSON(redacted)
 		if err := errors.Join(beforeErr, afterErr); err != nil {

@@ -1528,6 +1528,9 @@ retryLoop:
 			receipt.WorkReasoningOnlyLimit = limit == reasoningOnlyLimit
 		}
 		receipt.WorkSubmissionFailure = submissionFailure.Reason
+		if id := submissionFailure.receiptID(todoID, attempt, 0); id != "" {
+			receipt.WorkSubmissionRejection = c.captureStoppingSubmission(todoID, id)
+		}
 		receipt.InterruptedResultNormalization = submissionFailure.Normalization
 		receipt.RepairProvenance = externalCorrection
 		if rejectedExternalSubmission || attemptedExternalRepair {
@@ -3727,6 +3730,9 @@ func (c *Coordinator) resumeProtocolIncompleteResult(parentCtx context.Context, 
 		return "", c.persistStoppedWorkSubmission(item.Agent, task.Goal, item.ID, output, err)
 	}
 	hasCompletedResult := isCompletedLocalResult(item.TypedResult)
+	if !hasCompletedResult && pendingSplitSubmission(item) {
+		return c.resumeSplitSubmission(parentCtx, task, item)
+	}
 	if !hasCompletedResult && canResumeDirectNormalization(item) {
 		return c.resumeDirectNormalization(parentCtx, task, item)
 	}

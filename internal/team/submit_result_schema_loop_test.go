@@ -1,6 +1,7 @@
 package team
 
 import (
+	"encoding/json/v2"
 	"fmt"
 	"strings"
 	"testing"
@@ -129,7 +130,23 @@ func TestSubmitResultSchemaPreflightStopsLoopWithoutWorkerReplay(t *testing.T) {
 				t.Fatalf("accepted result did not complete the task: %s", got.Status)
 			}
 			if wantRepairs > 0 {
-				provenance := got.ExecutionReceipt.RepairProvenance
+				data, err := json.Marshal(got.ExecutionReceipt, collectionDurationFormat)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var restored ExecutionReceipt
+				if err := json.Unmarshal(data, &restored, collectionDurationFormat); err != nil {
+					t.Fatal(err)
+				}
+				rejection := restored.WorkSubmissionRejection
+				if rejection.ReceiptID == "" || rejection.ExitCode == 0 || rejection.Stderr == "" || restored.TranscriptRef == "" {
+					t.Fatalf("lost rejected worker submission: %+v transcript=%q", rejection, restored.TranscriptRef)
+				}
+				original, ok := c.executionStepReceiptRegistry().Get(rejection.ReceiptID)
+				if !ok || original.RepairAttempt != 0 || original.StepID != rejection.StepID || original.Stderr != rejection.Stderr {
+					t.Fatalf("incorrect original submission evidence: %+v", rejection)
+				}
+				provenance := restored.RepairProvenance
 				if provenance == nil || provenance.Success != (name != "repair_exhausted") || provenance.RepairAttempts != wantRepairs {
 					t.Fatalf("schema-only repair lost its provenance: %#v", provenance)
 				}

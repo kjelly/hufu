@@ -46,6 +46,11 @@ func (t *submitResultTool) Run(ctx context.Context, call fantasy.ToolCall) (fant
 	if t.candidate != nil {
 		return t.runPatch(ctx, call)
 	}
+	var splitRejection *fantasy.ToolResponse
+	ctx, call, splitRejection = t.prepareSplitPayloadCall(ctx, call)
+	if splitRejection != nil {
+		return *splitRejection, nil
+	}
 	response, err := t.runFull(ctx, call)
 	if err != nil || !response.IsError || t.coordinator == nil {
 		return response, err
