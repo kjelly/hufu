@@ -25,6 +25,11 @@ acceptance boundary and recovery design before another patch or full rerun.
 Do not substitute larger budgets, weaker validation or one successful probe for
 evidence that the declared target can complete.
 
+For a recurrence, use [hufu-retro](../hufu-retro/SKILL.md) once to identify
+what the earlier check missed. Before implementing a fix, use the
+[test boundary guidance](../test-review/SKILL.md#hufu-regression-boundaries)
+to choose an observable failing case. Carry it through the fix and refactor.
+
 ### 1. Classify the change
 
 Identify the canonical owner before editing. Use the closest existing package
