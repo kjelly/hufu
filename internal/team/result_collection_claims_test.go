@@ -138,6 +138,7 @@ func TestResultCollectionClassifiesCanonicalSchemaFailures(t *testing.T) {
 		{"conditional else", `{"type":"object","properties":{"kind":{"type":"string"},"value":{"type":"string"}},"if":{"properties":{"kind":{"const":"large"}}},"then":{"properties":{"value":{"minLength":5}}},"else":{"properties":{"value":{"maxLength":2}}}}`, `{"kind":"small","value":"long"}`},
 		{"length", `{"type":"object","properties":{"value":{"type":"string","maxLength":2}}}`, `{"value":"long"}`},
 		{"pattern", `{"type":"object","properties":{"value":{"type":"string","pattern":"^ok$"}}}`, `{"value":"wrong"}`},
+		{"property name enum", propertyNamesRefSchema, `{"labels":{"missing_context":"x"}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := `{"status":"success","summary":"completed original work","structured_payload":` + tc.payload + `}`
