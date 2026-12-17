@@ -128,7 +128,7 @@ func (c *Coordinator) validateIndependentPayloadClaims(ctx context.Context, task
 		return true
 	}
 	if compiled != nil && len(compiled.runtimeInputs) > 0 && jsontext.Value(payload).Kind() != '{' {
-		if !recovery && truncatedPayloadObject(compiled, payload) {
+		if !recovery && truncatedPayloadObject(compiled, payload) && truncatedPayloadEnvelopeSafe(compiled, resolved) {
 			return true
 		}
 		check("payload_sources", errors.New(nonObjectRuntimePayload))

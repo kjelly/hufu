@@ -555,6 +555,10 @@ func TestRuntimeResultInputsSplitArguments(t *testing.T) {
 		{"tail runtime override", boundTailOverride},
 		{"tail runtime override without gaps", `{"status":"success","summary":"audit","structured_payload":"{\"report\":\"keep this","findings":"[\"claim\"],\"bound\":\"verified\"}"}`},
 		{"split sibling is runtime-owned field", `{"status":"success","summary":"audit","structured_payload":"{\"report\":\"keep this","bound":"\"verified\",\"findings\":[\"claim\"],\"gaps\":[\"limitation\"]}"}`},
+		{"unstitchable sibling runtime override", `{"status":"success","summary":"audit","structured_payload":"{\"report\":\"keep this","bound":"verified"}`},
+		{"non-string sibling runtime override", `{"status":"success","summary":"audit","structured_payload":"{\"report\":\"keep this","bound":{"x":1}}`},
+		{"five-member envelope runtime override", `{"status":"success","summary":"audit","structured_payload":"{\"report\":\"keep this","findings":"[\"claim\"]","bound":"verified"}`},
+		{"unclosed tail runtime override", `{"status":"success","summary":"audit","structured_payload":"{\"report\":\"keep this","findings":"[\"claim\"],\"bound\":\"verified\""}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, item, ctx, _ := resultCandidateFixtureWithSchema(t, splitTestSchema)
@@ -565,6 +569,28 @@ func TestRuntimeResultInputsSplitArguments(t *testing.T) {
 			}
 		})
 	}
+	t.Run("nested runtime input split sibling", func(t *testing.T) {
+		const nestedSchema = `{"type":"object","additionalProperties":false,"x-hufu-pinned-candidate-repair":true,"x-hufu-submission-fields":["status","summary","structured_payload"],"x-hufu-runtime-inputs":[{"target":"/nested/bound","source_kind":"const"}],"required":["report","nested"],"properties":{"report":{"type":"string"},"nested":{"type":"object","additionalProperties":false,"required":["note","bound"],"properties":{"note":{"type":"string"},"bound":{"type":"string","const":"verified"}}}}}`
+		c, item, ctx, _ := resultCandidateFixtureWithSchema(t, nestedSchema)
+		tool := submitResultTool{coordinator: c, todoID: item.ID}
+		validSplit := `{"status":"success","summary":"audit","structured_payload":"{\"report\":\"keep this","nested":"{\"note\":\"ok\"}}"}`
+		resp, err := tool.Run(ctx, fantasy.ToolCall{ID: "split", Name: submitResultToolName, Input: validSplit})
+		if err != nil || resp.IsError {
+			t.Fatalf("valid nested split failed: %+v %v", resp, err)
+		}
+		got := c.GetTaskResult(item.ID)
+		if got == nil || got.StructuredPayload == nil || string(got.StructuredPayload.Value) != `{"nested":{"bound":"verified","note":"ok"},"report":"keep this"}` {
+			t.Fatalf("unexpected nested split result: %+v", got)
+		}
+
+		c2, item2, ctx2, _ := resultCandidateFixtureWithSchema(t, nestedSchema)
+		tool2 := submitResultTool{coordinator: c2, todoID: item2.ID}
+		overrideSplit := `{"status":"success","summary":"audit","structured_payload":"{\"report\":\"keep this","nested":"{\"note\":\"ok\",\"bound\":\"verified\"}}"}`
+		resp, err = tool2.Run(ctx2, fantasy.ToolCall{ID: "split", Name: submitResultToolName, Input: overrideSplit})
+		if err != nil || !resp.IsError || submissionFailureMetadata(resp.Metadata) != RepairFailureSource || c2.GetTaskResult(item2.ID) != nil || c2.todoItemByID(item2.ID).ResultCandidate != nil {
+			t.Fatalf("nested runtime override expected source_invalid without candidate: resp=%+v err=%v", resp, err)
+		}
+	})
 	resp, err := tool.Run(ctx, fantasy.ToolCall{ID: "split", Name: submitResultToolName, Input: splitTestCall})
 	if err != nil || resp.IsError {
 		t.Fatalf("submit: %+v %v", resp, err)

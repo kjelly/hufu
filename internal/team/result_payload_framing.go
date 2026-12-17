@@ -8,29 +8,79 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"charm.land/fantasy"
 )
 
 const nonObjectRuntimePayload = "structured payload must be an object to verify its runtime input bindings"
 
-func runtimeOwnedPayloadField(compiled *CompiledResultContract, name string) bool {
+func runtimeOwnedPointer(compiled *CompiledResultContract, pointer string) bool {
 	if compiled == nil {
 		return false
 	}
-	prefix := "/" + escapeJSONPointerToken(name)
-	matches := func(pointer string) bool { return pointer == prefix || strings.HasPrefix(pointer, prefix+"/") }
+	matches := func(target string) bool { return target == pointer || strings.HasPrefix(target, pointer+"/") }
 	for _, spec := range compiled.runtimeInputs {
 		if matches(spec.Target) {
 			return true
 		}
 	}
 	if compiled.evidenceKeys != nil {
-		for _, pointer := range compiled.evidenceKeys.Pointers {
-			if matches(pointer) {
+		for _, target := range compiled.evidenceKeys.Pointers {
+			if matches(target) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+func runtimeOwnedPayloadField(compiled *CompiledResultContract, name string) bool {
+	return runtimeOwnedPointer(compiled, "/"+escapeJSONPointerToken(name))
+}
+
+func truncatedPayloadEnvelopeSafe(compiled *CompiledResultContract, raw string) bool {
+	if compiled == nil || len(compiled.runtimeInputs) == 0 {
+		return true
+	}
+	for _, field := range readableSourceMembers(raw) {
+		switch field.name {
+		case "status", "summary", "structured_payload":
+			continue
+		}
+		if runtimeOwnedPayloadField(compiled, field.name) {
+			return false
+		}
+		var tail string
+		if json.Unmarshal(field.raw, &tail) != nil {
+			continue
+		}
+		name, _ := json.Marshal(field.name)
+		decoder := jsontext.NewDecoder(strings.NewReader("{" + string(name) + ":" + tail))
+		var keys []string
+		for {
+			tok, err := decoder.ReadToken()
+			if err != nil {
+				break
+			}
+			depth := decoder.StackDepth()
+			if depth == 0 || tok.Kind() != '"' {
+				continue
+			}
+			kind, n := decoder.StackIndex(depth)
+			if kind != '{' || n%2 == 0 {
+				continue
+			}
+			for len(keys) < depth {
+				keys = append(keys, "")
+			}
+			keys = keys[:depth]
+			keys[depth-1] = escapeJSONPointerToken(tok.String())
+			if runtimeOwnedPointer(compiled, "/"+strings.Join(keys, "/")) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // A truncated string has no authoritative object. Only classify it as a
@@ -120,8 +170,12 @@ func (t *submitResultTool) joinedPayloadArguments(ctx context.Context, raw strin
 	if json.Unmarshal([]byte(object), &payload) != nil || payload[member] == nil {
 		return "", nil
 	}
-	for key := range payload {
-		if runtimeOwnedPayloadField(compiled, key) {
+	doc, err := decodeUniqueJSON([]byte(object))
+	if err != nil {
+		return "", nil
+	}
+	for _, spec := range compiled.runtimeInputs {
+		if _, err := resolveJSONPointer(doc, spec.Target); err == nil {
 			return "", rejectLocalResult(RepairFailureSource, errors.New(nonObjectRuntimePayload))
 		}
 	}
@@ -140,6 +194,40 @@ func (t *submitResultTool) joinedPayloadArguments(ctx context.Context, raw strin
 		return "", nil
 	}
 	return string(data), nil
+}
+
+func (t *submitResultTool) prepareSplitPayloadCall(ctx context.Context, call fantasy.ToolCall) (context.Context, fantasy.ToolCall, *fantasy.ToolResponse) {
+	if t.coordinator == nil || !strings.Contains(call.Input, "structured_payload") {
+		return ctx, call, nil
+	}
+	ref, compiled, err := t.coordinator.boundResultContract(t.todoID)
+	if err != nil || ref == nil || ref.Normalizer != "" || compiled == nil || len(compiled.runtimeInputs) == 0 {
+		return ctx, call, nil
+	}
+	joined, joinErr := t.joinedPayloadArguments(ctx, call.Input, compiled)
+	if joinErr != nil || joined != "" {
+		workspace := ""
+		if t.coordinator.session != nil {
+			workspace = t.coordinator.session.Workspace
+		}
+		if err := t.coordinator.validateSubmissionSourceEnvelope(ctx, t.todoID, workspace, call.Input, nil, compiled); err != nil {
+			resp := sourceSubmissionFailure(err)
+			return ctx, call, &resp
+		}
+		if err := t.coordinator.validateIndependentSubmissionSources(ctx, t.todoID, compiled, submissionSourceOmissions(compiled, call.Input, true)); err != nil {
+			resp := sourceSubmissionFailure(err)
+			return ctx, call, &resp
+		}
+	}
+	if joinErr != nil {
+		resp := submissionRejectionResponse(joinErr)
+		return ctx, call, &resp
+	}
+	if joined != "" {
+		call.Input = joined
+		ctx = context.WithValue(ctx, originalSubmitResultInputKey{}, joined)
+	}
+	return ctx, call, nil
 }
 
 func splitSubmissionTarget(item *TodoItem) bool {
