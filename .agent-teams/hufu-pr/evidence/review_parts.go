@@ -72,7 +72,11 @@ func writeReviewEvidence(workspace string, scope prScope, header string, files [
 	// Account for the identity and numbering on every part, plus the diff
 	// heading on parts with patches. The acquisition budget still applies to
 	// the original inventory and patches before headings are repeated.
-	gapBytes := len(evidenceGapNotes(scope.Gaps)) + len(evidenceGapNotes([]string{fmt.Sprintf(oversizeLineGap, maxFiles)}))
+	// Reserve room for the oversized-line gap, which is added after the parts are cut.
+	reserved := scope
+	reserved.Gaps = append(append([]string(nil), scope.Gaps...), fmt.Sprintf(oversizeLineGap, maxFiles))
+	reserved.GapFacts = append(append([]evidenceGap(nil), scope.GapFacts...), evidenceGap{Kind: "oversized_diff_line", Counts: []int{maxFiles}})
+	gapBytes := len(evidenceGapNotes(scope)) + len(evidenceGapNotes(reserved))
 	budget := maxReviewPartBytes - len(identity) - len(reviewPartLabel(maxReviewParts, maxReviewParts)) - len(reviewDiffHeading) - gapBytes
 	var parts []string
 	var body strings.Builder
@@ -126,7 +130,7 @@ func writeReviewEvidence(workspace string, scope prScope, header string, files [
 		prefix := identity
 		if len(parts) > 1 {
 			prefix += reviewPartLabel(i+1, len(parts))
-			if len(prefix)+len(index)+len(part)+len(evidenceGapNotes(scope.Gaps)) <= maxReviewPartBytes {
+			if len(prefix)+len(index)+len(part)+len(evidenceGapNotes(scope)) <= maxReviewPartBytes {
 				prefix += index
 			}
 		}

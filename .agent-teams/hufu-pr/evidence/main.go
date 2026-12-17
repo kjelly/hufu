@@ -646,11 +646,36 @@ func evidenceIdentity(scope prScope) string {
 	return fmt.Sprintf("GitHub PR %s at %s (base %s)\nAction: %s\nResponse language: %s\n", scope.URL, scope.HeadSHA, scope.BaseSHA, scope.Requested.Action, scope.ResponseLanguage)
 }
 
-func evidenceGapNotes(gaps []string) string {
-	if len(gaps) == 0 {
-		return ""
+// evidenceGapNotes renders the evidence gaps once per part. A review in another
+// language also names the exact gap_labels keys the runtime will accept, so the
+// reviewer does not derive them from the English descriptions or borrow a
+// limitation kind such as missing_context.
+func evidenceGapNotes(scope prScope) string {
+	var notes strings.Builder
+	if len(scope.Gaps) > 0 {
+		notes.WriteString("\nEvidence gaps:\n- " + strings.Join(scope.Gaps, "\n- ") + "\n")
 	}
-	return "\nEvidence gaps:\n- " + strings.Join(gaps, "\n- ") + "\n"
+	if effectiveResponseLanguage(scope) != "en" {
+		if kinds := gapLabelKinds(scope.GapFacts); len(kinds) > 0 {
+			notes.WriteString("gap_labels keys (one entry per key, no other keys): " + strings.Join(kinds, ", ") + "\n")
+		} else {
+			notes.WriteString("\ngap_labels keys: none. Omit gap_labels.\n")
+		}
+	}
+	return notes.String()
+}
+
+// gapLabelKinds lists each distinct gap kind once, in first-seen order.
+func gapLabelKinds(facts []evidenceGap) []string {
+	var kinds []string
+	seen := make(map[string]bool, len(facts))
+	for _, fact := range facts {
+		if !seen[fact.Kind] {
+			seen[fact.Kind] = true
+			kinds = append(kinds, fact.Kind)
+		}
+	}
+	return kinds
 }
 
 func writeEvidence(workspace string, scope prScope, parts []string, models []string, changes []changedFile) (result, error) {
@@ -673,7 +698,7 @@ func writeEvidence(workspace string, scope prScope, parts []string, models []str
 	if masked {
 		addEvidenceGap(&scope, "evidence_redaction", "Recognizable credentials were masked before publication.")
 	}
-	gapNotes := evidenceGapNotes(scope.Gaps)
+	gapNotes := evidenceGapNotes(scope)
 	for index, part := range parts {
 		if len(part)+len(gapNotes) > limit {
 			return result{}, fmt.Errorf("PR evidence part exceeds the %d-byte publication limit", limit)

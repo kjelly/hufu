@@ -74,8 +74,8 @@ func TestReviewerPromptSubmissionExamplesMatchContract(t *testing.T) {
 	}
 	longLabel := strings.Repeat("缺", 228)
 	examples := promptSubmissions(t)
-	if len(examples) != 3 {
-		t.Fatalf("reviewer prompt has %d submission examples, want 3", len(examples))
+	if len(examples) != 4 {
+		t.Fatalf("reviewer prompt has %d submission examples, want 4", len(examples))
 	}
 	tests := []struct {
 		name         string
@@ -97,6 +97,9 @@ func TestReviewerPromptSubmissionExamplesMatchContract(t *testing.T) {
 		{name: "english with gap omits gap_labels", example: examples[1], language: "en", gaps: true, valid: true},
 		{name: "english gap keeps finding", example: examples[1], language: "en", gaps: true, withFinding: true, valid: true},
 		{name: "non-english with gap", example: examples[2], language: "zh-TW", gaps: true, wantGapLabel: true, valid: true},
+		// A local missing_context limitation is not a global gap (issue #199).
+		{name: "non-english local limitation without gap", example: examples[3], language: "zh-TW", valid: true},
+		{name: "non-english local limitation with gap needs gap_labels", example: examples[3], language: "zh-TW", gaps: true},
 		{name: "non-english gap keeps finding", example: examples[2], language: "zh-TW", gaps: true, withFinding: true, wantGapLabel: true, valid: true},
 		{
 			name: "non-english missing gap_labels", example: examples[2], language: "zh-TW", gaps: true,
@@ -162,9 +165,10 @@ func TestReviewerPromptGapLabelGuidance(t *testing.T) {
 	for _, want := range []string{
 		"omit `structured_payload.labels` and\n`structured_payload.gap_labels` entirely",
 		"Keep each translated value short.",
-		"exactly one entry per\ndistinct `kind`",
+		"exactly one\nentry per listed key and no other key",
+		"When it says `none`, omit `gap_labels`",
+		"never a\n`gap_labels` key",
 		"single label that covers all of them",
-		"Omit `gap_labels` when there are no evidence gaps.",
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("reviewer prompt lacks %q", want)
