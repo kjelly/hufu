@@ -172,6 +172,7 @@ to re-create an abstraction that already exists in the runtime.
 
 ### Planning
 
+- [FD.io VPP 啟發的多代理排程](implementation-plans/vpp-inspired-agent-scheduling.md) — 排程基線、有界派工、上下文親和性與批次試驗。
 - [Agent runtime 功能補齊](implementation-plans/agent-runtime-completion.md) — 決策設定繼承、step 歸因、離線恢復回歸與跨 run economics 比較。
 
 - [Runtime result collection](implementation-plans/runtime-result-collection.md)
