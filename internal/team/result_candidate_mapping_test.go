@@ -21,6 +21,11 @@ var mappingValueShapes = []struct {
 	{"string", mappingStringBounds, `%q`, ""},
 	{"object", `{"type":"object","properties":{"label":` + mappingStringBounds + `}}`, `{"label":%q}`, "/label"},
 	{"array", `{"type":"array","items":` + mappingStringBounds + `}`, `[%q]`, "/0"},
+	{"nested mapping", `{"type":"object","additionalProperties":` + mappingStringBounds + `}`, `{"inner/key~":%q}`, "/inner~1key~0"},
+	{"named property wins over mapping", `{"type":"object","properties":{"label":` + mappingStringBounds +
+		`},"additionalProperties":{"type":"string","maxLength":3}}`, `{"label":%q}`, "/label"},
+	{"mapping beside named property", `{"type":"object","properties":{"label":{"type":"string","maxLength":3}},` +
+		`"additionalProperties":` + mappingStringBounds + `}`, `{"other":%q}`, "/other"},
 }
 
 func TestResultGuidanceRetainsMappingValueBounds(t *testing.T) {
@@ -252,4 +257,43 @@ func TestPinnedCandidateRuntimeInputConditionalMissingProperty(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPinnedCandidateUnboundedNamedPropertyShieldedFromNestedMapping(t *testing.T) {
+	t.Parallel()
+	const nested = `{"type":"object","properties":{"label":{"type":"string"}},"additionalProperties":{"type":"string","minLength":1,"maxLength":3}}`
+	property := strings.Replace(mappingLimitSchemaProperty, mappingStringBounds, nested, 1)
+	schema := strings.Replace(candidateTestSchema, `"limitations":`, property, 1)
+
+	t.Run("unbounded named property accepts values longer than nested mapping limit", func(t *testing.T) {
+		c, item, ctx, _ := resultCandidateFixtureWithSchema(t, schema)
+		tool := &submitResultTool{coordinator: c, todoID: item.ID}
+		raw := `{"status":"success","summary":"audit","structured_payload":{"summary":"review",` +
+			`"gap_labels":{"evidence/redaction~":{"label":"longer than three","other":"ok"}},` +
+			`"findings":[{"claim":"keep this finding","verdict":"supported"}]}}`
+		issues, truncated, err := tool.candidateIssues(ctx, raw)
+		if err != nil || truncated || len(issues) != 0 {
+			t.Fatalf("unexpected issues for unbounded named property: %+v (truncated=%t, err=%v)", issues, truncated, err)
+		}
+		resp, err := tool.Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: raw})
+		if err != nil || resp.IsError || c.GetTaskResult(item.ID) == nil {
+			t.Fatalf("unbounded named property rejected: %s %v", resp.Content, err)
+		}
+	})
+
+	t.Run("additional key still enforces nested mapping bound", func(t *testing.T) {
+		c, item, ctx, _ := resultCandidateFixtureWithSchema(t, schema)
+		tool := &submitResultTool{coordinator: c, todoID: item.ID}
+		raw := `{"status":"success","summary":"audit","structured_payload":{"summary":"review",` +
+			`"gap_labels":{"evidence/redaction~":{"label":"longer than three","other":"1234"}},` +
+			`"findings":[{"claim":"keep this finding","verdict":"supported"}]}}`
+		issues, truncated, err := tool.candidateIssues(ctx, raw)
+		if err != nil || truncated {
+			t.Fatalf("candidate issues: %v %t", err, truncated)
+		}
+		const wantPointer = "/structured_payload/gap_labels/evidence~1redaction~0/other"
+		if len(issues) != 1 || issues[0].Code != "max_length" || issues[0].Pointer != wantPointer || !slices.Equal(issues[0].Expected, []string{"3"}) {
+			t.Fatalf("expected single max_length issue at %s, got %+v", wantPointer, issues)
+		}
+	})
 }

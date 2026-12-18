@@ -119,7 +119,7 @@ func copyCandidateConstraints(target, source map[string]any) {
 }
 
 // candidateMappingStringBounds restores only the paths to bounded strings in
-// a map value omitted by the portable schema. Leave other constraints to
+// a map value omitted by the portable schema, including nested mappings. Leave other constraints to
 // canonical validation; retain the array type for candidate pointer traversal.
 func candidateMappingStringBounds(source map[string]any) map[string]any {
 	switch source["type"] {
@@ -136,8 +136,22 @@ func candidateMappingStringBounds(source map[string]any) map[string]any {
 				children[name] = shape
 			}
 		}
+		shape := map[string]any{}
+		// A nested mapping applies to keys that no named property declares.
+		values, _ := source["additionalProperties"].(map[string]any)
+		if nested := candidateMappingStringBounds(values); len(nested) > 0 {
+			for name := range properties {
+				if _, ok := children[name]; !ok {
+					children[name] = map[string]any{}
+				}
+			}
+			shape["additionalProperties"] = nested
+		}
 		if len(children) > 0 {
-			return map[string]any{"properties": children}
+			shape["properties"] = children
+		}
+		if len(shape) > 0 {
+			return shape
 		}
 	case "array":
 		items, _ := source["items"].(map[string]any)
