@@ -6,7 +6,7 @@
 
 - **Module**: `github.com/kjelly/hufu`
 - **Go 語言版本**: 1.27.0
-- **Go 工具鏈**: 1.27.2
+- **Go 工具鏈**: 1.27.5
 - **CLI 框架**: [cobra](https://github.com/spf13/cobra)
 - **LLM 框架**: [charm.land/fantasy](https://charm.land/fantasy)
 - **MCP 客戶端**: [github.com/mark3labs/mcp-go](https://github.com/mark3labs/mcp-go)
