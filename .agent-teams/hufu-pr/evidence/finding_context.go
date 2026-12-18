@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -64,7 +65,11 @@ type sourceExcerpt struct {
 	First       int          `json:"first_line,omitempty"`
 	Last        int          `json:"last_line,omitempty"`
 	Text        string       `json:"text,omitempty"`
-	Gap         string       `json:"gap,omitempty"`
+	// MaskedLines is a comma-separated list of the physical lines of Text
+	// replaced by a redaction marker. It states the affected scope; those
+	// lines never establish a claim. A string keeps the excerpt comparable.
+	MaskedLines string `json:"masked_lines,omitempty"`
+	Gap         string `json:"gap,omitempty"`
 }
 
 type contextFileKey struct {
@@ -281,7 +286,7 @@ func (reader *contextReader) writeCandidate(ctx context.Context, candidate revie
 		if e.Text == "" {
 			continue
 		}
-		e.Text, e.First, e.Last, e.Gap = "", 0, 0, "Source omitted to fit the verification artifact budget."
+		e.Text, e.First, e.Last, e.MaskedLines, e.Gap = "", 0, 0, "", "Source omitted to fit the verification artifact budget."
 		complete = false
 		if i == 0 {
 			source.Change = relevantChange(reader.changes, *e)
@@ -398,11 +403,17 @@ func (reader *contextReader) excerpt(ctx context.Context, original codeLocation)
 		}
 	}
 	excerpt.Text, excerpt.First, excerpt.Last = file.targetedSource(line)
+	var masked []string
 	for n := excerpt.First; n <= excerpt.Last; n++ {
 		if file.masked[n] {
-			excerpt.Gap = "Source excerpt contains masked lines. The omitted lines cannot establish a claim."
-			break
+			masked = append(masked, strconv.Itoa(n))
 		}
+	}
+	excerpt.MaskedLines = strings.Join(masked, ",")
+	// An unrelated masked line may stay in a function-sized excerpt, but a
+	// masked anchor or file-wide request has no reliable text to read.
+	if excerpt.MaskedLines != "" && (line == 0 || file.masked[line]) {
+		excerpt.Gap = "Source excerpt contains masked lines. The omitted lines cannot establish a claim."
 	}
 	if excerpt.First <= 0 || excerpt.Last < excerpt.First {
 		excerpt.Gap = "Source is empty or the requested line or file-wide excerpt is unavailable within the byte limit."
