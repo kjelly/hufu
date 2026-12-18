@@ -4,7 +4,7 @@
 
 - **Module**: `github.com/kjelly/hufu`
 - **Go language version**: 1.27.0
-- **Go toolchain**: 1.27.2
+- **Go toolchain**: 1.27.5
 - **CLI framework**: [cobra](https://github.com/spf13/cobra)
 - **LLM framework**: [charm.land/fantasy](https://charm.land/fantasy)
 - **MCP client**: [github.com/mark3labs/mcp-go](https://github.com/mark3labs/mcp-go)

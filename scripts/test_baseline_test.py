@@ -21,7 +21,7 @@ class EvidenceTests(unittest.TestCase):
 
                 def output(command, env=None):
                     if command[:2] == ['go', 'env']:
-                        return json.dumps({'GOVERSION': 'go1.27.2', 'GOFLAGS': '', 'CGO_ENABLED': '1'})
+                        return json.dumps({'GOVERSION': 'go1.27.5', 'GOFLAGS': '', 'CGO_ENABLED': '1'})
                     if command[:2] == ['go', 'run']:
                         return '2'
                     return '' if command[:2] == ['git', 'status'] else 'source'
@@ -44,7 +44,7 @@ class EvidenceTests(unittest.TestCase):
     def test_indexed_sample_keeps_fresh_and_result_cache_commands_distinct(self):
         def output(command, env=None):
             if command[:2] == ['go', 'env']:
-                return json.dumps({'GOVERSION': 'go1.27.2', 'GOFLAGS': '', 'CGO_ENABLED': '1'})
+                return json.dumps({'GOVERSION': 'go1.27.5', 'GOFLAGS': '', 'CGO_ENABLED': '1'})
             if command[:2] == ['go', 'run']:
                 return '2'
             return '' if command[:2] == ['git', 'status'] else 'source-sha'

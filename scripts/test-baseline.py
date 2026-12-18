@@ -120,8 +120,8 @@ def main():
     if args.mode == 'cgo-free':
         env['CGO_ENABLED'] = '0'
     goenv = json.loads(output(['go', 'env', '-json', 'GOVERSION', 'GOOS', 'GOARCH', 'CGO_ENABLED', 'GOFLAGS', 'GOTOOLCHAIN', 'GOTMPDIR'], env))
-    if goenv['GOVERSION'] != 'go1.27.2':
-        parser.error(f"requires go1.27.2, found {goenv['GOVERSION']}")
+    if goenv['GOVERSION'] != 'go1.27.5':
+        parser.error(f"requires go1.27.5, found {goenv['GOVERSION']}")
     if shlex.split(goenv['GOFLAGS']) not in ([], ['-mod=readonly']):
         parser.error('GOFLAGS may only contain -mod=readonly; test flags must be explicit')
     if args.mode == 'race' and goenv['CGO_ENABLED'] != '1':

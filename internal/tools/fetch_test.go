@@ -349,3 +349,70 @@ func TestFetchContentFormats(t *testing.T) {
 		})
 	}
 }
+
+func TestConvertHTMLToMarkdownMalformedInput(t *testing.T) {
+	tests := []struct {
+		name    string
+		input   string
+		want    []string
+		notWant []string
+		wantErr bool
+	}{
+		{
+			name:  "unclosed tags",
+			input: `<div><p>First <b>bold<p>Second <i>italic`,
+			want:  []string{"First", "bold", "Second", "italic"},
+		},
+		{
+			name:    "misnested formatting",
+			input:   `<p><b>one <i>two</b> three</i></p>`,
+			want:    []string{"one", "two", "three"},
+			notWant: []string{"<b>", "<i>"},
+		},
+		{
+			name:    "script content is dropped",
+			input:   `<p>kept</p><script>var secret = "x";</script><p>after</p>`,
+			want:    []string{"kept", "after"},
+			notWant: []string{"secret"},
+		},
+		{
+			name:  "stray end tags and bare text",
+			input: `</div></span>plain text <a href="/x">link`,
+			want:  []string{"plain text", "link"},
+		},
+		{
+			// x/net bounds the open-element stack; the converter must report
+			// the error and extractTextFromHTML must fall back to the raw input.
+			name:    "deeply nested elements are rejected",
+			input:   strings.Repeat("<div>", 5000) + "deep" + strings.Repeat("</div>", 5000),
+			wantErr: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := convertHTMLToMarkdown(tt.input, "https://example.test/page")
+			if tt.wantErr {
+				if err == nil {
+					t.Fatal("convertHTMLToMarkdown() error = nil, want error")
+				}
+				if fallback := extractTextFromHTML(tt.input, "https://example.test/page"); fallback != tt.input {
+					t.Errorf("extractTextFromHTML() did not fall back to the raw input")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("convertHTMLToMarkdown() error = %v", err)
+			}
+			for _, want := range tt.want {
+				if !strings.Contains(got, want) {
+					t.Errorf("output missing %q:\n%s", want, got)
+				}
+			}
+			for _, notWant := range tt.notWant {
+				if strings.Contains(got, notWant) {
+					t.Errorf("output contains %q:\n%s", notWant, got)
+				}
+			}
+		})
+	}
+}
