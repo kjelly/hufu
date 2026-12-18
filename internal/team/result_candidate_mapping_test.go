@@ -21,6 +21,11 @@ var mappingValueShapes = []struct {
 	{"string", mappingStringBounds, `%q`, ""},
 	{"object", `{"type":"object","properties":{"label":` + mappingStringBounds + `}}`, `{"label":%q}`, "/label"},
 	{"array", `{"type":"array","items":` + mappingStringBounds + `}`, `[%q]`, "/0"},
+	{"nested mapping", `{"type":"object","additionalProperties":` + mappingStringBounds + `}`, `{"inner":%q}`, "/inner"},
+	{"named property wins over mapping", `{"type":"object","properties":{"label":` + mappingStringBounds +
+		`},"additionalProperties":{"type":"string","maxLength":3}}`, `{"label":%q}`, "/label"},
+	{"mapping beside named property", `{"type":"object","properties":{"label":{"type":"string","maxLength":3}},` +
+		`"additionalProperties":` + mappingStringBounds + `}`, `{"other":%q}`, "/other"},
 }
 
 func TestResultGuidanceRetainsMappingValueBounds(t *testing.T) {
