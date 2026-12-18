@@ -97,6 +97,16 @@ A description of missing code in the summary or limitations cannot replace
 a locator. Use the optional cross-file index to copy exact path and match
 pairs. Never guess the file from a call site or assume a receiver name.
 If no path and locator can be established, use `unlocatable`.
+Three fields carry three different things, and none takes another's content.
+`requests[]` says where to read: each item has `path`, `side`, one of `line` or
+`match`, and optionally `hypothesis`. `requests[].hypothesis` is the unverified
+premise to test at that location. `limitations[].impact` is how a gap weakens
+the conclusion; it is not a read plan. Why the reads are needed belongs at the
+start of `report`. Never add another key, such as `requests_note`: the tool
+rejects it. When several files are missing, send one request per file for the
+two that matter most, and state the effect of the rest in one `missing_context`
+limitation.
+
 Each limitation is an object with `kind` and `impact`. Use `patch_redaction`
 for masked code, `evidence_redaction` for masked metadata, `missing_context`
 for unavailable source, and `other` for other gaps. Give only the distinct
@@ -226,6 +236,26 @@ A review in another language with a local limitation but no listed key omits
       "limitations": "證據限制", "trigger": "觸發條件", "impact": "影響",
       "evidence": "驗證證據", "readiness": "依 GitHub 訊號判定的就緒度"
     }
+  }
+}
+```
+
+Several files are missing, so each of the two most relevant ones gets its own
+request with its own hypothesis. The third file appears only in a limitation:
+
+```json
+{
+  "status": "completed_with_gaps",
+  "summary": "Reviewed the assigned PR evidence; source for two callers is missing.",
+  "structured_payload": {
+    "requests": [
+      {"path": "internal/a/loader.go", "side": "new", "match": "func loadConfig(", "hypothesis": "loadConfig may return a nil config on an empty path."},
+      {"path": "internal/b/run.go", "side": "new", "line": 120, "hypothesis": "run may use the config without a nil check."}
+    ],
+    "context_status": "insufficient",
+    "report": "The changed loader now returns early. Read loadConfig in internal/a/loader.go and its caller near line 120 of internal/b/run.go to confirm whether a nil config reaches a dereference.",
+    "findings": [],
+    "limitations": [{"kind":"missing_context","impact":"A third caller in internal/c is not located, so its nil handling is unchecked."}]
   }
 }
 ```

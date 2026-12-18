@@ -308,6 +308,18 @@ func (c *Coordinator) failureEventForItem(item *TodoItem, class TaskFailureClass
 			return RedactedFailureEvent(event)
 		}
 	}
+	if class == FailureProtocol {
+		if hint := candidateReviewHint(item); hint != "" {
+			event.Phase = "protocol"
+			event.FailureType = "validation"
+			event.Command = submitResultToolName
+			event.WorkDir, event.Shell = "", ""
+			event.ExitCode = nil
+			event.Stderr = item.ExecutionReceipt.RepairProvenance.Error
+			event.Hint = hint
+			return RedactedFailureEvent(event)
+		}
+	}
 	if event.Command == "" && c != nil {
 		event.Command = c.GetCurrentTool()
 	}

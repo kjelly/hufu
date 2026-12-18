@@ -76,8 +76,8 @@ func TestReviewerPromptSubmissionExamplesMatchContract(t *testing.T) {
 	}
 	longLabel := strings.Repeat("缺", 228)
 	examples := promptSubmissions(t)
-	if len(examples) != 4 {
-		t.Fatalf("reviewer prompt has %d submission examples, want 4", len(examples))
+	if len(examples) != 5 {
+		t.Fatalf("reviewer prompt has %d submission examples, want 5", len(examples))
 	}
 	tests := []struct {
 		name         string
@@ -158,6 +158,76 @@ func TestReviewerPromptSubmissionExamplesMatchContract(t *testing.T) {
 	}
 }
 
+// A review that lacks several files keeps each read location, premise and
+// effect in its own field (issue #198). The model once sent a rationale as
+// `requests_note`, which the schema rejects; the example and guidance must make
+// the three destinations explicit without allowing another key.
+func TestReviewerPromptSeparatesRequestsHypothesesAndLimitations(t *testing.T) {
+	schema, err := jsonschema.NewCompiler().Compile("../schemas/pr-report-v2.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	examples := promptSubmissions(t)
+	if len(examples) != 5 {
+		t.Fatalf("reviewer prompt has %d submission examples, want 5", len(examples))
+	}
+	payload := examples[4]["structured_payload"].(map[string]any)
+	requests := payload["requests"].([]any)
+	paths := map[string]bool{}
+	for _, raw := range requests {
+		request := raw.(map[string]any)
+		if request["hypothesis"] == "" || request["hypothesis"] == nil {
+			t.Errorf("request lacks its own hypothesis: %v", request)
+		}
+		paths[request["path"].(string)] = true
+	}
+	if len(requests) != 2 || len(paths) != 2 {
+		t.Fatalf("want one request per distinct missing file, got %v", requests)
+	}
+	limitations := payload["limitations"].([]any)
+	if len(limitations) != 1 || limitations[0].(map[string]any)["kind"] != "missing_context" {
+		t.Fatalf("the file beyond the request cap must be a missing_context limitation: %v", limitations)
+	}
+	for name, mutate := range map[string]func(map[string]any){
+		"top-level rationale": func(p map[string]any) { p["requests_note"] = "read these files" },
+		"request rationale":   func(p map[string]any) { p["requests"].([]any)[0].(map[string]any)["note"] = "why" },
+		"limitation locator":  func(p map[string]any) { p["limitations"].([]any)[0].(map[string]any)["path"] = "internal/c/x.go" },
+	} {
+		t.Run("rejects "+name, func(t *testing.T) {
+			raw, err := json.Marshal(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var bad map[string]any
+			if err := json.Unmarshal(raw, &bad); err != nil {
+				t.Fatal(err)
+			}
+			bad["scope"] = reviewScopeFixture("en", false)
+			if err := schema.Validate(bad); err != nil {
+				t.Fatalf("unmutated example invalid: %v", err)
+			}
+			mutate(bad)
+			if schema.Validate(bad) == nil {
+				t.Fatal("schema accepted an undeclared key")
+			}
+		})
+	}
+	data, err := os.ReadFile("../reviewer.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"`requests[]` says where to read",
+		"`requests[].hypothesis` is the unverified\npremise",
+		"`limitations[].impact` is how a gap weakens\nthe conclusion",
+		"Never add another key, such as `requests_note`",
+	} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("reviewer prompt lacks %q", want)
+		}
+	}
+}
+
 func TestReviewerPromptGapLabelGuidance(t *testing.T) {
 	data, err := os.ReadFile("../reviewer.md")
 	if err != nil {
@@ -186,8 +256,8 @@ func TestLocalizedReviewGapOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	examples := promptSubmissions(t)
-	if len(examples) != 4 {
-		t.Fatalf("got %d examples, want 4", len(examples))
+	if len(examples) != 5 {
+		t.Fatalf("got %d examples, want 5", len(examples))
 	}
 	const local = "缺少呼叫端。"
 	const translated = "修補內容已遮蔽"
