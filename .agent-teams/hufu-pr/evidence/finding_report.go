@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"math"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -140,48 +141,107 @@ func renderFindingReviewLayout(scope prScope, discovery discoveryResults, decisi
 			fmt.Fprintf(&report, "\n%s\n", discovery.Report)
 		}
 	}
-	limits, err := boundedReportLimitations(scope, discovery, len(selected), omitted)
+	limits, err := boundedReportLimitItems(scope, discovery, len(selected), omitted)
 	if err != nil {
 		return "", err
 	}
 	if len(limits) > 0 {
 		fmt.Fprintf(&report, "\n## %s\n\n", reportInline(labels["limitations"], 220))
 		for _, limitation := range limits {
-			fmt.Fprintf(&report, "- %s\n", reportInline(limitation, 440))
+			fmt.Fprintf(&report, "- %s\n", limitation.inline(440))
 		}
 	}
 	return report.String(), nil
 }
 
+// reportLimit is one limitation line. The verified gap counts are kept apart
+// from the label and impact text so the line-length budget can shorten the
+// text without dropping the counts.
+type reportLimit struct {
+	label   string
+	counts  string
+	effects []string
+}
+
+func (l reportLimit) String() string {
+	line := l.label + l.counts
+	if len(l.effects) > 0 {
+		line += reportEffectSeparator + strings.Join(l.effects, reportEffectSeparator)
+	}
+	return line
+}
+
+const reportEffectSeparator = " · "
+
+// inline bounds the JSON-encoded line like reportInline. The counts are kept
+// whole; the label and the impact text share what is left, with the impact
+// text taking at most half so a long label cannot remove it either.
+func (l reportLimit) inline(limit int) string {
+	if l.counts == "" {
+		return reportInline(l.String(), limit)
+	}
+	// the joined line has one pair of quotes; each piece is bounded with its own.
+	room := limit - 2 - len(l.counts)
+	if len(l.effects) == 0 {
+		return reportInline(l.label, room+2) + l.counts
+	}
+	room -= len(reportEffectSeparator)
+	effects := strings.Join(l.effects, reportEffectSeparator)
+	effectsRoom := len(jsonString(reportInline(effects, math.MaxInt))) - 2
+	if effectsRoom > room/2 {
+		effectsRoom = room / 2
+	}
+	return reportInline(l.label, room-effectsRoom+2) + l.counts + reportEffectSeparator + reportInline(effects, effectsRoom+2)
+}
+
+func jsonString(value string) []byte {
+	encoded, _ := json.Marshal(value)
+	return encoded
+}
+
 func boundedReportLimitations(scope prScope, discovery discoveryResults, verifiedCount, omittedCount int) ([]string, error) {
-	required, err := scopeReviewLimitations(scope, discovery)
+	items, err := boundedReportLimitItems(scope, discovery, verifiedCount, omittedCount)
 	if err != nil {
 		return nil, err
 	}
-	required = append(required, discovery.CollectionGaps...)
+	limits := make([]string, len(items))
+	for index, item := range items {
+		limits[index] = item.String()
+	}
+	return limits, nil
+}
+
+func boundedReportLimitItems(scope prScope, discovery discoveryResults, verifiedCount, omittedCount int) ([]reportLimit, error) {
+	required, err := scopeGapLimits(scope, discovery)
+	if err != nil {
+		return nil, err
+	}
+	for _, gap := range discovery.CollectionGaps {
+		required = append(required, reportLimit{label: gap})
+	}
 	if omittedCount > 0 {
-		required = append(required, fmt.Sprintf(
+		required = append(required, reportLimit{label: fmt.Sprintf(
 			"Finding verification budget cap reached: verified %d of %d discovery candidates (%d unverified).",
 			verifiedCount, verifiedCount+omittedCount, omittedCount,
-		))
+		)})
 	}
 	seen := make(map[string]bool, len(required)+maxReportLimitations)
-	var limits []string
+	var limits []reportLimit
 	for index, item := range required {
-		key := strings.Join(strings.Fields(item), " ")
+		key := strings.Join(strings.Fields(item.String()), " ")
 		if !seen[key] {
 			seen[key] = true
-			limits = append(limits, item)
 			if index < len(scope.GapFacts) && index < len(scope.Gaps) {
 				effects := discovery.Impacts[scope.GapFacts[index].Kind]
 				for _, effect := range effects {
 					key := strings.Join(strings.Fields(effect), " ")
 					if !seen[key] {
 						seen[key] = true
-						limits[len(limits)-1] += " · " + effect
+						item.effects = append(item.effects, effect)
 					}
 				}
 			}
+			limits = append(limits, item)
 		}
 	}
 	if scope.Requested.Action != operationReadiness {
@@ -194,14 +254,14 @@ func boundedReportLimitations(scope prScope, discovery discoveryResults, verifie
 			}
 			seen[key] = true
 			if kept < maxReportLimitations {
-				limits = append(limits, item)
+				limits = append(limits, reportLimit{label: item})
 				kept++
 			} else {
 				omittedLimits++
 			}
 		}
 		if omittedLimits > 0 {
-			limits = append(limits, fmt.Sprintf("Additional discovery limitations omitted from report: %d.", omittedLimits))
+			limits = append(limits, reportLimit{label: fmt.Sprintf("Additional discovery limitations omitted from report: %d.", omittedLimits)})
 		}
 	}
 	return limits, nil
@@ -219,9 +279,23 @@ func reviewLimitations(scope prScope, discovery discoveryResults) ([]string, err
 }
 
 func scopeReviewLimitations(scope prScope, discovery discoveryResults) ([]string, error) {
+	gaps, err := scopeGapLimits(scope, discovery)
+	if err != nil {
+		return nil, err
+	}
 	var limits []string
+	for _, gap := range gaps {
+		limits = append(limits, gap.String())
+	}
+	return limits, nil
+}
+
+func scopeGapLimits(scope prScope, discovery discoveryResults) ([]reportLimit, error) {
+	var limits []reportLimit
 	if effectiveResponseLanguage(scope) == "en" {
-		limits = append(limits, scope.Gaps...)
+		for _, gap := range scope.Gaps {
+			limits = append(limits, reportLimit{label: gap})
+		}
 	} else {
 		if len(scope.Gaps) != len(scope.GapFacts) {
 			return nil, fmt.Errorf("translated PR evidence gaps do not cover the verified scope")
@@ -231,10 +305,11 @@ func scopeReviewLimitations(scope prScope, discovery discoveryResults) ([]string
 			if label == "" {
 				return nil, fmt.Errorf("missing translation for verified PR evidence gap %q", gap.Kind)
 			}
+			var counts string
 			for _, count := range gap.Counts {
-				label += fmt.Sprintf(" · %d", count)
+				counts += fmt.Sprintf(" · %d", count)
 			}
-			limits = append(limits, label)
+			limits = append(limits, reportLimit{label: label, counts: counts})
 		}
 	}
 	return limits, nil

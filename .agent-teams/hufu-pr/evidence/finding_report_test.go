@@ -1,7 +1,9 @@
 package main
 
 import (
+	"encoding/json"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -201,6 +203,70 @@ func TestLongLimitationsAndGapLabelsKeepGapCounts(t *testing.T) {
 	}
 	if !strings.Contains(report, "## 證據限制") || !strings.Contains(report, "缺缺缺") {
 		t.Fatalf("report lost its limitations section: %s", report)
+	}
+}
+
+// TestFinalReportKeepsGapCountsOnTheGapBullet asserts on the rendered
+// Markdown, not on the structured limitations: the verified counts stay on
+// the same bullet as the label whatever the label and impact text look like.
+func TestFinalReportKeepsGapCountsOnTheGapBullet(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		label   string
+		counts  []int
+		effects []string
+	}{
+		{name: "short label", label: "部分證據已遮蔽", counts: []int{2, 5}},
+		{name: "long label", label: strings.Repeat("缺", 228), counts: []int{2, 5}},
+		{name: "multi-digit counts", label: strings.Repeat("缺", 228), counts: []int{1234, 56789}},
+		{name: "escaped characters", label: strings.Repeat("<缺>&\"", 120), counts: []int{2, 5}},
+		{name: "block marker label", label: "- " + strings.Repeat("缺", 228), counts: []int{2, 5}},
+		{name: "long label with impact", label: strings.Repeat("缺", 228), counts: []int{2, 5},
+			effects: []string{"無法比對字面值", strings.Repeat("影響", 150)}},
+		{name: "short label with long impact", label: "遮蔽", counts: []int{2, 5}, effects: []string{strings.Repeat("影響", 300)}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			scope := prScope{Requested: target{Action: operationReview, Repository: "octo/project", Number: 42}, URL: "https://github.com/octo/project/pull/42",
+				HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40), ResponseLanguage: "zh-TW"}
+			addEvidenceGap(&scope, "evidence_redaction", "Evidence was redacted.", tt.counts...)
+			labels := map[string]string{}
+			for _, key := range []string{"head", "base", "old", "source_paths", "actionable", "no_actionable", "low_priority",
+				"inconclusive", "refuted", "limitations", "trigger", "impact", "evidence", "readiness"} {
+				labels[key] = key
+			}
+			labels["limitations"] = "證據限制"
+			discovery := discoveryResults{
+				Labels:    labels,
+				GapLabels: map[string]string{"evidence_redaction": tt.label},
+				Impacts:   map[string][]string{"evidence_redaction": tt.effects},
+			}
+			report, err := renderFindingReview(scope, discovery, map[string]findingDecision{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var counts string
+			for _, count := range tt.counts {
+				counts += " · " + strconv.Itoa(count)
+			}
+			var bullets []string
+			for _, line := range strings.Split(report, "\n") {
+				if strings.HasPrefix(line, "- ") {
+					bullets = append(bullets, strings.TrimPrefix(line, "- "))
+				}
+			}
+			if len(bullets) != 1 || !strings.Contains(bullets[0], counts) {
+				t.Fatalf("gap bullet lost its counts %q: %q", counts, bullets)
+			}
+			if encoded, _ := json.Marshal(bullets[0]); len(encoded) > 440 {
+				t.Errorf("gap bullet is %d bytes encoded, want at most 440", len(encoded))
+			}
+			if len(tt.effects) > 0 && !strings.Contains(bullets[0], counts+" · ") {
+				t.Errorf("gap bullet lost its impact text: %q", bullets[0])
+			}
+		})
 	}
 }
 
