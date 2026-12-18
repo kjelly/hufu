@@ -107,10 +107,14 @@ func validateRepairProvenancePresent(receipt *ExecutionReceipt) error {
 	if receiptID == "" {
 		receiptID = proof.SubmissionReceiptID
 	}
-	if isTerminalResultSubmissionFailure(proof.FailureReason) {
-		return fmt.Errorf("result-only repair cannot continue: the submission was rejected as %q (receipt %q) and automatic repair never started; this rejection stops repair by design", proof.FailureReason, receiptID)
+	receiptNote := ""
+	if receiptID != "" {
+		receiptNote = fmt.Sprintf(" (receipt %q)", receiptID)
 	}
-	return fmt.Errorf("result-only repair requires an attempted repair: the submission failed as %q (receipt %q) but repair never started", proof.FailureReason, receiptID)
+	if isTerminalResultSubmissionFailure(proof.FailureReason) {
+		return fmt.Errorf("result-only repair cannot continue: the submission was rejected as %q%s and automatic repair never started; this rejection stops repair by design", proof.FailureReason, receiptNote)
+	}
+	return fmt.Errorf("result-only repair requires an attempted repair: the submission failed as %q%s but repair never started", proof.FailureReason, receiptNote)
 }
 
 func (c *Coordinator) authorizeOperatorResultRepair(ctx context.Context) error {

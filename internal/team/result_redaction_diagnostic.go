@@ -90,10 +90,44 @@ func attributeRedactionChange(compiled *CompiledResultContract, change redaction
 	if change.topLevel == "" {
 		return redactionUnattributed
 	}
-	if compiled != nil && len(compiled.submissionFields) > 0 && !slices.Contains(compiled.submissionFields, change.topLevel) {
+	if isRuntimeBoundPointer(compiled, change.pointer) {
 		return redactionRuntimeSource
 	}
 	return redactionModelField
+}
+
+func isRuntimeBoundPointer(compiled *CompiledResultContract, pointer string) bool {
+	if compiled == nil || pointer == "" {
+		return false
+	}
+	within := func(target string) bool {
+		return target != "" && (pointer == target || strings.HasPrefix(pointer, target+"/"))
+	}
+	for _, spec := range compiled.runtimeInputs {
+		if within(spec.Target) {
+			return true
+		}
+	}
+	if spec := compiled.evidenceInputs; spec != nil && spec.runtimeOwned() {
+		if within(spec.ItemsPointer) || (spec.RuntimeComplete && within(spec.CompletePointer)) {
+			return true
+		}
+	}
+	for _, spec := range compiled.fixedCollections {
+		if !strings.HasPrefix(pointer, spec.ItemsPointer+"/") {
+			continue
+		}
+		rest := strings.TrimPrefix(pointer, spec.ItemsPointer+"/")
+		_, afterIndex, ok := strings.Cut(rest, "/")
+		if !ok {
+			continue
+		}
+		fieldToken, _, _ := strings.Cut(afterIndex, "/")
+		if spec.fixedFields()[unescapeRedactionToken(fieldToken)] {
+			return true
+		}
+	}
+	return false
 }
 
 func collectRedactionChanges(before, after any, schema *jsonschema.Schema, path []string, found *[]redactionChange) {
@@ -140,7 +174,7 @@ func collectRedactionChanges(before, after any, schema *jsonschema.Schema, path 
 			collectRedactionChanges(left[index], right[index], schemaItem(schema, index), append(slices.Clone(path), strconv.Itoa(index)), found)
 		}
 	default:
-		if fmt.Sprint(before) != fmt.Sprint(after) {
+		if before != after {
 			record()
 		}
 	}
@@ -165,7 +199,19 @@ func declaredProperty(schema *jsonschema.Schema, key string) *jsonschema.Schema 
 	if schema = resolveSchemaRef(schema); schema == nil {
 		return nil
 	}
-	return schema.Properties[key]
+	if prop := schema.Properties[key]; prop != nil {
+		return prop
+	}
+	for range redactionDiagnosticMaxDepth {
+		if schema.Ref == nil {
+			return nil
+		}
+		schema = schema.Ref
+		if prop := schema.Properties[key]; prop != nil {
+			return prop
+		}
+	}
+	return nil
 }
 
 func schemaItem(schema *jsonschema.Schema, index int) *jsonschema.Schema {
