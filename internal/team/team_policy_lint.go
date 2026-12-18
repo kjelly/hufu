@@ -102,6 +102,7 @@ func validateWorksetAndActionContracts(session *TeamSession) []ContractFinding {
 	}
 	var findings []ContractFinding
 	findings = append(findings, validateStaticTaskReferences(session.ContractTasks)...)
+	findings = append(findings, validateContractSourceOrder(session)...)
 	fanOutTasks := make(map[string]TaskDef)
 	hasWorkset := false
 	for index, task := range session.ContractTasks {

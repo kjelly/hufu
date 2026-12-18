@@ -203,3 +203,66 @@ func TestPhaseEvidenceSources(t *testing.T) {
 		t.Fatalf("separate prerequisite batch: %v", err)
 	}
 }
+
+func TestContractSourceOrder(t *testing.T) {
+	t.Parallel()
+	inventory := func(ids ...string) *EvidenceInventorySpec { return &EvidenceInventorySpec{Contracts: ids} }
+	fanOut := func(producer string) *FanOutSpec {
+		return &FanOutSpec{SourceArtifact: FactRef{TaskID: producer, Artifact: "workset"}, GoalTemplate: "review {item}"}
+	}
+	tests := []struct {
+		name  string
+		tasks []TaskDef
+		want  bool
+	}{
+		{"source in an earlier phase", []TaskDef{
+			{ID: "collect", Agent: "a", Phase: PhasePrepare},
+			{ID: "publish", Agent: "a", Phase: PhaseExecute, EvidenceInventory: inventory("collect")},
+		}, false},
+		{"optional source in the same phase", []TaskDef{
+			{ID: "collect", Agent: "a", Phase: PhaseExecute, Optional: true},
+			{ID: "publish", Agent: "a", Phase: PhaseExecute, EvidenceInventory: inventory("collect")},
+		}, false},
+		{"inventory source in a later phase", []TaskDef{
+			{ID: "publish", Agent: "a", Phase: PhaseExecute, EvidenceInventory: inventory("check")},
+			{ID: "check", Agent: "a", Phase: PhaseVerify},
+		}, true},
+		{"inventory source required in the same phase", []TaskDef{
+			{ID: "collect", Agent: "a", Phase: PhaseExecute},
+			{ID: "publish", Agent: "a", Phase: PhaseExecute, EvidenceInventory: inventory("collect")},
+		}, true},
+		{"fan-out producer in a later phase", []TaskDef{
+			{ID: "review", Agent: "a", Phase: PhaseAudit, FanOut: fanOut("fetch")},
+			{ID: "fetch", Agent: "a", Phase: PhaseExecute},
+		}, true},
+		{"fan-out producer in an earlier phase", []TaskDef{
+			{ID: "fetch", Agent: "a", Phase: PhasePrepare},
+			{ID: "review", Agent: "a", Phase: PhaseAudit, FanOut: fanOut("fetch")},
+		}, false},
+		{"inventory task source in a later phase", []TaskDef{
+			{ID: "publish", Agent: "a", Phase: PhaseAudit, EvidenceInventory: &EvidenceInventorySpec{TaskID: "check"}},
+			{ID: "check", Agent: "a", Phase: PhaseVerify},
+		}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			session := &TeamSession{
+				Config:        agent.TeamConfig{Workflow: agent.WorkflowConfig{Phases: []string{"prepare", "audit", "execute", "verify"}}},
+				ContractTasks: tt.tasks,
+			}
+			found := slices.ContainsFunc(ValidateTeamPolicyContracts(session), func(f ContractFinding) bool {
+				return f.Code == FindingContractSourceOrder && f.Severity == FindingSeverityError
+			})
+			if found != tt.want {
+				t.Fatalf("source order finding = %v, want %v", found, tt.want)
+			}
+			if tt.name == "inventory source in a later phase" || tt.name == "inventory source required in the same phase" {
+				session.Config.Delegation.BindTaskGoalContracts = true
+				if err := validateStaticContractEdges(session); err == nil {
+					t.Fatal("admission accepted an impossible evidence source")
+				}
+			}
+		})
+	}
+}

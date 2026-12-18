@@ -1558,6 +1558,13 @@ plan-first 的規劃 attempt 不收集結果，不受此檢查。worker 執行�
 `optional: true` 的 fan-out 只有在來源未宣告 manifest 且沒有子任務時可省略。
 協調器省略 `evidence_from`，runtime 保存來源 ID 與收據指紋供續跑比對。
 
+來源必須能在消費者派工前已有驗收結果。團隊載入時（`team lint`，
+`contract_source_order_impossible`）及派工驗證都會拒絕：來源屬於較晚的階段，
+或消費者與來源在同一階段且兩者皆為必要契約（必要契約同批派工，彼此不會
+已有結果）。此規則適用 `evidence-inventory` 的 `contracts`、`task-id` 與
+fan-out 的 `source-artifact.task_id`。把來源改為較早的階段或 `optional: true`
+的前置批次即可。
+
 兩個契約可用同一個 `groups-pointer` 選擇收據輸出中的分組物件。物件以
 穩定的群組鍵對應各自的來源清單及雜湊，`ids-pointer` 和 `hashes-pointer`
 相對於單一群組解析。分組的 `hashes-pointer` 指向以來源任務 ID 為鍵、
