@@ -82,6 +82,9 @@ const (
 	FindingWorksetCommandBinding   = "workset_binding_command_injection"
 	FindingWorksetScopeAssertion   = "workset_scope_assertion_missing"
 	FindingLegacyFanOutDeprecated  = "legacy_fanout_deprecated"
+	// FindingContractSourceOrder reports a declared source dependency that can
+	// never have an accepted result when its consumer is dispatched.
+	FindingContractSourceOrder     = "contract_source_order_impossible"
 	FindingDecisionEvidenceInvalid = "decision_evidence_invalid"
 
 	// FindingWorksetModelBindingConflict reports a fan-out.model-binding task

@@ -213,9 +213,10 @@ where each failure occurred. They use synthetic inputs and local providers.
 | Extra source IDs at closeout ([#162](https://github.com/kjelly/hufu/issues/162)) | `TestHufuPRFindingReview` | Reject supplied IDs, bind the collector and complete verification workset, reject truncated replay. |
 | Overlong mapped text and ambiguous locator | `TestPinnedCandidateMappingValueLimit`, `TestHufuPRReviewerContextLocatorExclusivity` | Check the mapped value limit and exclusive locator choices. |
 | Rejected submission after completed work | `TestFantasySubmitResultLoopRepairsWithoutWorkerReplay` | Repair the result without repeating worker execution. |
+| Impossible source ordering (later-phase or same-batch required source, [#166](https://github.com/kjelly/hufu/issues/166)) | `TestContractSourceOrder` | Load-time finding and admission rejection; earlier-phase and optional prerequisite sources stay valid. |
 
 ```sh
-mise exec -- go test -p 2 ./internal/team -run '^(TestHufuPRFindingReview|TestPinnedCandidateMappingValueLimit|TestHufuPRReviewerContextLocatorExclusivity|TestFantasySubmitResultLoopRepairsWithoutWorkerReplay)$'
+mise exec -- go test -p 2 ./internal/team -run '^(TestHufuPRFindingReview|TestPinnedCandidateMappingValueLimit|TestHufuPRReviewerContextLocatorExclusivity|TestFantasySubmitResultLoopRepairsWithoutWorkerReplay|TestContractSourceOrder)$'
 ```
 
 ### Running shards locally
