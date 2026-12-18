@@ -66,11 +66,12 @@ func readReviewSample(r io.Reader, schema *jsonschema.Schema) (reviewSample, err
 		}
 		var chunk struct {
 			Error json.RawMessage
-			Usage struct {
+			Usage *struct {
 				Input  int `json:"prompt_tokens"`
 				Output int `json:"completion_tokens"`
 			}
 			Choices []struct {
+				Index  int
 				Finish string `json:"finish_reason"`
 				Delta  struct {
 					Tools []struct {
@@ -84,11 +85,18 @@ func readReviewSample(r io.Reader, schema *jsonschema.Schema) (reviewSample, err
 		if json.Unmarshal([]byte(data), &chunk) != nil || len(chunk.Error) > 0 || len(chunk.Choices) > 1 || (s.finish != "" && len(chunk.Choices) > 0) {
 			return s, fmt.Errorf("invalid or failed stream")
 		}
-		if chunk.Usage.Output > 0 {
-			s.tokens = chunk.Usage.Output
-			s.input = chunk.Usage.Input
+		if u := chunk.Usage; u != nil {
+			if u.Input < 0 || u.Output <= 0 || (s.tokens != 0 && (s.tokens != u.Output || s.input != u.Input)) {
+				return s, fmt.Errorf("invalid or conflicting stream usage")
+			}
+			s.tokens = u.Output
+			s.input = u.Input
 		}
 		for _, c := range chunk.Choices {
+			// The probe requests a single completion. Tool indexes are local to a choice.
+			if c.Index != 0 {
+				return s, fmt.Errorf("unexpected completion choice")
+			}
 			switch c.Finish {
 			case "length", "tool_calls", "stop":
 				s.finish = c.Finish
@@ -277,5 +285,56 @@ func TestReviewSampleRejectsAmbiguousStreams(t *testing.T) {
 		if _, err := readReviewSample(strings.NewReader(stream), schema); err == nil {
 			t.Fatal("accepted an incomplete or conflicting terminal stream")
 		}
+	}
+}
+
+func TestReviewSampleStreamIdentityAndUsage(t *testing.T) {
+	const args = `{"status":"success","summary":"ok","structured_payload":{"report":"ok","findings":[],"limitations":[],"context_status":"sufficient","requests":[]}}`
+	const usage = `"usage":{"prompt_tokens":18,"completion_tokens":42}`
+	raw, err := os.ReadFile("testdata/reviewer-submit.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tool := range map[string]reviewTool{"simple": compileReviewTool(t, []byte(reviewProbeTool)), "reviewer": compileReviewTool(t, raw)} {
+		t.Run(name, func(t *testing.T) {
+			for _, tc := range []struct {
+				name                         string
+				secondChoice                 int
+				terminalUsage, trailingUsage string
+				valid                        bool
+			}{
+				{"terminal usage", 0, usage, "", true},
+				{"separate usage", 0, "", usage, true},
+				{"identical usage", 0, usage, usage, true},
+				{"mixed choices", 1, usage, "", false},
+				{"conflicting output", 0, usage, `"usage":{"prompt_tokens":18,"completion_tokens":777}`, false},
+				{"conflicting input", 0, usage, `"usage":{"prompt_tokens":19,"completion_tokens":42}`, false},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					const split = 31
+					stream := fmt.Sprintf(`data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"submit_result","arguments":%q}}]}}]}
+`, args[:split])
+					terminal := ""
+					if tc.terminalUsage != "" {
+						terminal = "," + tc.terminalUsage
+					}
+					stream += fmt.Sprintf(`data: {"choices":[{"index":%d,"delta":{"tool_calls":[{"index":0,"function":{"arguments":%q}}]},"finish_reason":"tool_calls"}]%s}
+`, tc.secondChoice, args[split:], terminal)
+					if tc.trailingUsage != "" {
+						stream += "data: {\"choices\":[]," + tc.trailingUsage + "}\n"
+					}
+					s, err := readReviewSample(strings.NewReader(stream+"data: [DONE]\n"), tool.schema)
+					if !tc.valid {
+						if err == nil || s.submitted || s.valid {
+							t.Fatalf("ambiguous sample = %+v, err = %v", s, err)
+						}
+						return
+					}
+					if err != nil || !s.submitted || !s.valid || s.tokens != 42 || s.input != 18 {
+						t.Fatalf("valid sample = %+v, err = %v", s, err)
+					}
+				})
+			}
+		})
 	}
 }
