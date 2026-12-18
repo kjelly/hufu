@@ -139,7 +139,7 @@ func testPinnedMappingValueLimit(t *testing.T, schema, valueFormat, pointer stri
 			raw := `{"status":"success","summary":"audit","structured_payload":{"summary":"review",` +
 				`"gap_labels":{"evidence/redaction~":` + fmt.Sprintf(valueFormat, tt.value) + `},` +
 				`"findings":[{"claim":"keep this finding","verdict":"supported"}]}}`
-			issues, truncated, err := tool.candidateIssues(raw)
+			issues, truncated, err := tool.candidateIssues(ctx, raw)
 			if err != nil || truncated {
 				t.Fatalf("candidate issues: %v %t", err, truncated)
 			}
@@ -177,6 +177,78 @@ func testPinnedMappingValueLimit(t *testing.T, schema, valueFormat, pointer stri
 			if result == nil || result.StructuredPayload == nil || !strings.Contains(string(result.StructuredPayload.Value), `"`+tt.fixed+`"`) ||
 				!strings.Contains(string(result.StructuredPayload.Value), "keep this finding") {
 				t.Fatal("trim edit did not admit the preserved result")
+			}
+		})
+	}
+}
+
+func TestPinnedCandidateRuntimeInputConditionalMissingProperty(t *testing.T) {
+	t.Parallel()
+	const schema = `{
+		"type": "object",
+		"additionalProperties": false,
+		"required": ["bound", "summary", "findings"],
+		"if": {"properties": {"bound": {"required": ["require_labels"], "properties": {"require_labels": {"const": true}}}}},
+		"then": {"required": ["gap_labels"]},
+		"properties": {
+			"bound": {"type": "object", "const": {"require_labels": true}},
+			"summary": {"type": "string"},
+			"gap_labels": {"type": "object", "additionalProperties": {"type": "string", "minLength": 1}},
+			"findings": {"type": "array", "maxItems": 1, "items": {"type": "string"}}
+		},
+		"x-hufu-pinned-candidate-repair": true,
+		"x-hufu-runtime-inputs": [{"target": "/bound", "source_kind": "const"}]
+	}`
+	c, item, ctx, _ := resultCandidateFixtureWithSchema(t, schema)
+	tool := &submitResultTool{coordinator: c, todoID: item.ID}
+
+	// Missing conditional field surfaces as a repairable missing_property.
+	missingRaw := `{"status":"success","summary":"audit","structured_payload":{"summary":"review","findings":["ok"]}}`
+	issues, truncated, err := tool.candidateIssues(ctx, missingRaw)
+	if err != nil || truncated || len(issues) != 1 || issues[0].Code != "missing_property" || issues[0].Pointer != "/structured_payload/gap_labels" {
+		t.Fatalf("missing conditional field issues = %+v, truncated=%t, err=%v", issues, truncated, err)
+	}
+	candidate := rejectCandidate(t, c, item, ctx, missingRaw)
+	repair := &submitResultTool{coordinator: c, todoID: item.ID, candidate: candidate}
+	resp, err := repair.Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: `{"edits":[{"operation":"add","path":"/structured_payload/gap_labels","value":{"patch_redaction":"已遮蔽"}}]}`})
+	if err != nil || resp.IsError || c.GetTaskResult(item.ID) == nil {
+		t.Fatalf("field-specific repair failed: %s %v", resp.Content, err)
+	}
+
+	// Model-authored runtime input override and non-repairable canonical limits stay unpinnable.
+	for _, tc := range []struct {
+		name         string
+		raw          string
+		wantIssues   int
+		wantReviewAt string
+	}{
+		{
+			name:         "model override",
+			raw:          `{"status":"success","summary":"audit","structured_payload":{"bound":{"require_labels":true},"summary":"review","findings":["ok"]}}`,
+			wantIssues:   1,
+			wantReviewAt: "/structured_payload/bound",
+		},
+		{
+			name: "canonical maxItems limit",
+			raw:  `{"status":"success","summary":"audit","structured_payload":{"summary":"review","gap_labels":{"patch_redaction":"ok"},"findings":["a","b"]}}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c2, item2, ctx2, _ := resultCandidateFixtureWithSchema(t, schema)
+			tool2 := &submitResultTool{coordinator: c2, todoID: item2.ID}
+			issues2, truncated2, err2 := tool2.candidateIssues(ctx2, tc.raw)
+			if err2 != nil || truncated2 || len(issues2) != tc.wantIssues {
+				t.Fatalf("unexpected issues for %s: %+v (truncated=%t, err=%v)", tc.name, issues2, truncated2, err2)
+			}
+			if slices.ContainsFunc(issues2, func(issue ResultSubmissionIssue) bool { return issue.Code == "missing_property" }) {
+				t.Fatalf("%s unexpectedly synthesized missing_property: %+v", tc.name, issues2)
+			}
+			if tc.wantReviewAt != "" {
+				rejectCandidate(t, c2, item2, ctx2, tc.raw)
+				_, promptErr := c2.resultCandidateRepairPrompt(context.WithValue(ctx2, todoIDKey{}, item2.ID), "repair")
+				if promptErr == nil || !strings.Contains(promptErr.Error(), "candidate_requires_review: "+tc.wantReviewAt) {
+					t.Fatalf("expected review stop at %s, got %v", tc.wantReviewAt, promptErr)
+				}
 			}
 		})
 	}

@@ -1,6 +1,9 @@
 package team
 
 import (
+	"bytes"
+	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -137,12 +140,16 @@ func collectResultIssues(e *jsonschema.ValidationError, issues *[]ResultSubmissi
 	}
 }
 
-func (t *submitResultTool) candidateIssues(raw string) ([]ResultSubmissionIssue, bool, error) {
+func (t *submitResultTool) candidateIssues(ctx context.Context, raw string) ([]ResultSubmissionIssue, bool, error) {
 	info := t.candidateValidationInfo()
 	root := submissionSchema(info)
 	issues, truncated, err := submissionSchemaIssues(raw, root, true)
 	if err != nil || truncated {
 		return issues, truncated, err
+	}
+	issues, truncated = t.appendRuntimeInputMissingPropertyIssues(ctx, raw, root, issues)
+	if truncated {
+		return issues, true, nil
 	}
 	// A length repair pins the original report. Include a mechanically
 	// determined status correction when its authored source is already present.
@@ -191,4 +198,97 @@ func (t *submitResultTool) candidateIssues(raw string) ([]ResultSubmissionIssue,
 		}
 	}
 	return issues, false, nil
+}
+
+// appendRuntimeInputMissingPropertyIssues surfaces required model fields whose
+// condition depends on runtime-owned inputs (omitted from the portable schema),
+// while leaving non-repairable canonical limits and model override rejections
+// unpinnable.
+func (t *submitResultTool) appendRuntimeInputMissingPropertyIssues(ctx context.Context, raw string, root map[string]any, issues []ResultSubmissionIssue) ([]ResultSubmissionIssue, bool) {
+	if t.coordinator == nil || ctx == nil {
+		return issues, false
+	}
+	ref, compiled, err := t.coordinator.boundResultContract(t.todoID)
+	if err != nil || ref == nil || ref.Normalizer != "" || compiled == nil || compiled.schema == nil ||
+		len(compiled.runtimeInputs) == 0 || len(compiled.fixedCollections) > 0 || compiled.evidenceInputs.runtimeOwned() {
+		return issues, false
+	}
+	var envelope map[string]jsontext.Value
+	if json.Unmarshal([]byte(raw), &envelope) != nil {
+		return issues, false
+	}
+	rawPayload := bytes.TrimSpace(envelope["structured_payload"])
+	if len(rawPayload) == 0 || rawPayload[0] != '{' {
+		return issues, false
+	}
+	values, err := t.coordinator.resultRuntimeInputValuesWithContext(ctx, compiled, t.todoID)
+	if err != nil {
+		return issues, false
+	}
+	assembled, err := assembleResultRuntimeInputs(rawPayload, compiled.runtimeInputs, values)
+	if err != nil {
+		return issues, false
+	}
+	doc, err := decodeResultContractJSON(assembled)
+	if err != nil {
+		return issues, false
+	}
+	err = compiled.schema.Validate(doc)
+	if err == nil {
+		return issues, false
+	}
+	validation, ok := errors.AsType[*jsonschema.ValidationError](err)
+	if !ok {
+		return issues, false
+	}
+	var missingPointers []string
+	collectCanonicalMissingProperties(validation, &missingPointers)
+	added := false
+	for _, pointer := range missingPointers {
+		fullPointer := "/structured_payload" + pointer
+		if candidateSchemaAt(root, fullPointer) == nil {
+			continue
+		}
+		if slices.ContainsFunc(issues, func(issue ResultSubmissionIssue) bool {
+			return issue.Code == "missing_property" && issue.Pointer == fullPointer
+		}) {
+			continue
+		}
+		if len(issues) >= maxResultIssues {
+			return issues, true
+		}
+		issues = append(issues, ResultSubmissionIssue{Code: "missing_property", Pointer: fullPointer})
+		added = true
+	}
+	if added {
+		slices.SortFunc(issues, func(a, b ResultSubmissionIssue) int {
+			return strings.Compare(a.Pointer+"\x00"+a.Code, b.Pointer+"\x00"+b.Code)
+		})
+	}
+	return issues, false
+}
+
+func collectCanonicalMissingProperties(e *jsonschema.ValidationError, pointers *[]string) {
+	if len(*pointers) > maxResultIssues {
+		return
+	}
+	if len(e.Causes) > 0 {
+		for _, cause := range e.Causes {
+			collectCanonicalMissingProperties(cause, pointers)
+		}
+		return
+	}
+	required, ok := e.ErrorKind.(*kind.Required)
+	if !ok {
+		return
+	}
+	pointer := ""
+	for _, token := range e.InstanceLocation {
+		pointer += "/" + escapeJSONPointerToken(token)
+	}
+	for _, field := range slices.Sorted(slices.Values(required.Missing)) {
+		if len(*pointers) <= maxResultIssues {
+			*pointers = append(*pointers, pointer+"/"+escapeJSONPointerToken(field))
+		}
+	}
 }

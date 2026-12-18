@@ -199,7 +199,7 @@ func (t *submitResultTool) joinedPayloadArguments(ctx context.Context, raw strin
 			return "", err
 		}
 	}
-	issues, truncated, err := t.candidateIssues(string(data))
+	issues, truncated, err := t.candidateIssues(ctx, string(data))
 	if err != nil || truncated || len(issues) > 0 {
 		return "", nil
 	}
