@@ -75,7 +75,7 @@ func (t *submitResultTool) Run(ctx context.Context, call fantasy.ToolCall) (fant
 	}
 	// Capture only a structurally rejected object. Evidence/policy/verification
 	// failures are never converted into an automatic formatting repair.
-	issues, truncated, diagnosticErr := t.candidateIssues(call.Input)
+	issues, truncated, diagnosticErr := t.candidateIssues(ctx, call.Input)
 	if diagnosticErr != nil || len(issues) == 0 || !pinnedRepair && len(issues) == 1 && issues[0].Code == "projected_status" {
 		return unpinnableResultSubmission(response, pinnedRepair), nil
 	}
@@ -168,7 +168,7 @@ func (t *submitResultTool) runPatch(ctx context.Context, call fantasy.ToolCall) 
 	if err != nil {
 		return fantasy.ToolResponse{}, err
 	}
-	issues, truncated, err := t.candidateIssues(string(data))
+	issues, truncated, err := t.candidateIssues(ctx, string(data))
 	if err != nil {
 		return fantasy.ToolResponse{}, err
 	}
