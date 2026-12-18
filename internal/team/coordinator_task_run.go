@@ -1815,6 +1815,15 @@ retryLoop:
 						protocolErrMsg := fmt.Sprintf("protocol-only failure for task %s (%s): agent omitted submit_result; entering protocol_incomplete for tool-free repair (class: %s)",
 							todoID, agentName, string(FailureProtocol))
 						protocolDetail := "protocol incomplete: missing required result"
+						missingSteps := steps
+						if task.Execution.SubmitAfterRequiredReads {
+							missingSteps = protocolRepairTranscriptSteps(transcript)
+						}
+						if omitted, rejection := missingResultDescription(attemptEvidence, missingSteps); !omitted {
+							protocolErrMsg = fmt.Sprintf("protocol-only failure for task %s (%s): submit_result was called but not accepted (%s); entering protocol_incomplete for tool-free repair (class: %s)",
+								todoID, agentName, rejection, string(FailureProtocol))
+							protocolDetail = "protocol incomplete: submit_result rejected: " + rejection
+						}
 						if budgetExhausted {
 							protocolDetail = fmt.Sprintf("protocol incomplete: step budget exhausted (%d/%d steps) before submit_result", len(steps), stepBudget)
 							protocolErrMsg = fmt.Sprintf("step budget exhausted for task %s (%s) after %d/%d steps; finalizing result from execution evidence",

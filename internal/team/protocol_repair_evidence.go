@@ -121,13 +121,7 @@ const rejectedSubmissionOmitted = "\n\n## Last rejected submit_result\n[The work
 // findings discarded: the repair turn had nothing to restate and submitted a
 // placeholder result with no findings, which the workset accepted.
 func protocolRepairRejectedSubmission(evidence *toolCallEvidence, steps []fantasy.StepResult) string {
-	input, rejection := "", ""
-	if evidence != nil {
-		input, rejection = evidence.rejectedSubmitInput, evidence.rejectedSubmitError
-	}
-	if strings.TrimSpace(input) == "" {
-		input, rejection = lastRejectedSubmitResult(steps)
-	}
+	input, rejection := rejectedSubmitResult(evidence, steps)
 	if strings.TrimSpace(input) == "" {
 		return ""
 	}
@@ -142,6 +136,34 @@ func protocolRepairRejectedSubmission(evidence *toolCallEvidence, steps []fantas
 		// and evidence that the repair must preserve. Model context admission
 		// still bounds the complete repair request and fails closed if it cannot fit.
 		fenceUntrusted("json", utils.RedactSecrets(input)))
+}
+
+// rejectedSubmitResult returns the arguments of the latest submit_result call
+// the runtime rejected and the rejection it returned. Empty input means the
+// worker never made a rejected call, so a missing result was never submitted.
+func rejectedSubmitResult(evidence *toolCallEvidence, steps []fantasy.StepResult) (input, rejection string) {
+	if evidence != nil {
+		input, rejection = evidence.rejectedSubmitInput, evidence.rejectedSubmitError
+	}
+	if strings.TrimSpace(input) == "" {
+		input, rejection = lastRejectedSubmitResult(steps)
+	}
+	return input, rejection
+}
+
+// missingResultDescription tells an operator why the runtime found no accepted
+// result. A call the tool rejected is not an omission: its rejection reason is
+// the evidence, and reporting "omitted" would hide it.
+func missingResultDescription(evidence *toolCallEvidence, steps []fantasy.StepResult) (omitted bool, rejection string) {
+	input, rejection := rejectedSubmitResult(evidence, steps)
+	if strings.TrimSpace(input) == "" {
+		return true, ""
+	}
+	rejection = utils.TruncateRunes(utils.RedactSecrets(strings.TrimSpace(rejection)), 300)
+	if rejection == "" {
+		rejection = "no rejection reason was recorded"
+	}
+	return false, rejection
 }
 
 // fenceUntrusted wraps body in a Markdown code fence longer than any

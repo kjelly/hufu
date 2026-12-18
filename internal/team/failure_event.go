@@ -308,6 +308,11 @@ func (c *Coordinator) failureEventForItem(item *TodoItem, class TaskFailureClass
 			return RedactedFailureEvent(event)
 		}
 	}
+	if class == FailureProtocol {
+		if hint := candidateReviewHint(item); hint != "" {
+			event.Hint = hint
+		}
+	}
 	if event.Command == "" && c != nil {
 		event.Command = c.GetCurrentTool()
 	}
