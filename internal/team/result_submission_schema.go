@@ -137,13 +137,18 @@ func candidateMappingStringBounds(source map[string]any) map[string]any {
 			}
 		}
 		shape := map[string]any{}
-		if len(children) > 0 {
-			shape["properties"] = children
-		}
 		// A nested mapping applies to keys that no named property declares.
 		values, _ := source["additionalProperties"].(map[string]any)
 		if nested := candidateMappingStringBounds(values); len(nested) > 0 {
+			for name := range properties {
+				if _, ok := children[name]; !ok {
+					children[name] = map[string]any{}
+				}
+			}
 			shape["additionalProperties"] = nested
+		}
+		if len(children) > 0 {
+			shape["properties"] = children
 		}
 		if len(shape) > 0 {
 			return shape
