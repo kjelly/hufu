@@ -101,7 +101,10 @@ func TestChatImageProgramHandlesCommandsValidationAndResize(t *testing.T) {
 	program.Send(ChatEventMsg{Event: conversation.ControlDone{CommandID: add.ID, Kind: add.Kind, ImageOperation: conversation.ImageAdd, Images: &status}})
 	waitText("Pending images: 1; removed: 0.")
 	send("/image remove 0")
-	waitText("invalid image command")
+	// Bubble Tea v2.4 writes only changed cells, so cells equal to the previous
+	// status line ("image" in "Pending images") are not re-emitted. Wait for the
+	// part of the message that differs.
+	waitText("use add <path>, list, remove <index>, or clear")
 	select {
 	case <-commands:
 		t.Fatal("invalid removal reached runtime")
