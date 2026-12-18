@@ -145,7 +145,7 @@ func rejectedSubmitResult(evidence *toolCallEvidence, steps []fantasy.StepResult
 	if evidence != nil {
 		input, rejection = evidence.rejectedSubmitInput, evidence.rejectedSubmitError
 	}
-	if strings.TrimSpace(input) == "" {
+	if strings.TrimSpace(input) == "" && strings.TrimSpace(rejection) == "" {
 		input, rejection = lastRejectedSubmitResult(steps)
 	}
 	return input, rejection
@@ -156,7 +156,7 @@ func rejectedSubmitResult(evidence *toolCallEvidence, steps []fantasy.StepResult
 // the evidence, and reporting "omitted" would hide it.
 func missingResultDescription(evidence *toolCallEvidence, steps []fantasy.StepResult) (omitted bool, rejection string) {
 	input, rejection := rejectedSubmitResult(evidence, steps)
-	if strings.TrimSpace(input) == "" {
+	if strings.TrimSpace(input) == "" && strings.TrimSpace(rejection) == "" {
 		return true, ""
 	}
 	rejection = utils.TruncateRunes(utils.RedactSecrets(strings.TrimSpace(rejection)), 300)

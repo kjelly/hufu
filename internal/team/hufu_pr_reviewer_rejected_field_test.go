@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+	"unicode/utf8"
 )
 
 // Issue #198: a reviewer that sends an undeclared key (`requests_note`) is
@@ -159,6 +161,11 @@ func TestMissingResultDescriptionSeparatesOmissionFromRejection(t *testing.T) {
 			wantContains: "requests_note",
 		},
 		{
+			name:         "empty arguments rejected",
+			evidence:     &toolCallEvidence{rejectedSubmitError: "submit_result arguments must be valid JSON"},
+			wantContains: "valid JSON",
+		},
+		{
 			name:         "rejected without a recorded reason",
 			evidence:     &toolCallEvidence{rejectedSubmitInput: `{"status":"success"}`},
 			wantContains: "no rejection reason was recorded",
@@ -171,5 +178,50 @@ func TestMissingResultDescriptionSeparatesOmissionFromRejection(t *testing.T) {
 				t.Fatalf("missingResultDescription = %t, %q; want omitted=%t containing %q", omitted, reason, tt.wantOmitted, tt.wantContains)
 			}
 		})
+	}
+}
+
+func TestCandidateReviewHintBoundsAndFailureEventIsolation(t *testing.T) {
+	t.Parallel()
+	c := newTestCoordinator(t)
+	item := c.taskTracker.TodoList().AddBatch([]TodoSpec{{Agent: "reviewer", Desc: "analyze-pr"}})[0]
+	c.setCurrentTaskAttempt(item.ID, 1)
+	registry := c.executionStepReceiptRegistry()
+	if err := registry.Record(ExecutionStepReceipt{
+		ID: "prior-read-err", TaskID: item.ID, Attempt: 1, StepID: "read-1", Tool: "view_artifact",
+		InputSHA256: "in", StartedAt: time.Now(), ExitCode: 1, Stderr: "unrelated prior read error",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	item.ResultCandidate = &ResultCandidate{
+		SHA256: "sha256:abcdef0123456789",
+		Issues: []ResultSubmissionIssue{
+			{Pointer: "/structured_payload/說明欄位_" + strings.Repeat("甲", 30), Code: "additional_property"},
+			{Pointer: "/structured_payload/summary", Code: "max_length"},
+			{Pointer: "/structured_payload/extra", Code: "additional_property"},
+		},
+	}
+	item.ExecutionReceipt = &ExecutionReceipt{
+		TaskID: item.ID, Attempt: 1,
+		RepairProvenance: &RepairProvenance{
+			Attempted:     true,
+			FailureReason: repairFailurePreparation,
+			Error:         "prepare protocol repair prompt: candidate_requires_review: /structured_payload/summary cannot satisfy its length limits by trimming surrounding whitespace; the original claim cannot be shortened without review",
+		},
+	}
+	event := c.failureEventForItem(item, FailureProtocol, ReconcileOnly, "candidate stopped", FailureFingerprint{Digest: "fp"}, item.ID)
+	if event.Command != submitResultToolName || event.Phase != "protocol" || event.FailureType != "validation" || event.ExitCode != nil || event.ReceiptID != "" || event.FailedStepID != "" {
+		t.Fatalf("earlier tool receipt shadowed submit_result stop: %#v", event)
+	}
+	if strings.Contains(event.Stderr, "unrelated prior read error") || !strings.Contains(event.Stderr, "candidate_requires_review") {
+		t.Fatalf("unexpected stderr: %q", event.Stderr)
+	}
+	if len(event.Hint) > maxCandidateReviewHint || !utf8.ValidString(event.Hint) {
+		t.Fatalf("hint len=%d valid_utf8=%t: %q", len(event.Hint), utf8.ValidString(event.Hint), event.Hint)
+	}
+	for _, want := range []string{"called and rejected, not omitted", "sha256:abcdef012345", "preserved", "Needs a person to decide what the rejected value means."} {
+		if !strings.Contains(event.Hint, want) {
+			t.Errorf("hint lost %q: %q", want, event.Hint)
+		}
 	}
 }

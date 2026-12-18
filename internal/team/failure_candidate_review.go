@@ -3,11 +3,15 @@ package team
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/kjelly/hufu/internal/utils"
 )
 
-const candidateReviewMarker = "candidate_requires_review: "
+const (
+	candidateReviewMarker  = "candidate_requires_review: "
+	maxCandidateReviewHint = 500
+)
 
 // candidateReviewHint explains a stop that preserved a rejected result for a
 // person to decide. It names the rejected pointers and why edits stopped, and
@@ -35,7 +39,31 @@ func candidateReviewHint(item *TodoItem) string {
 	if len(digest) > 19 {
 		digest = digest[:19]
 	}
-	return utils.TruncateRunes(fmt.Sprintf(
-		"submit_result was called and rejected, not omitted. Rejected: %s. Repair stopped: %s. The original candidate (%s) and its read receipts are preserved; nothing was deleted, renamed or re-collected. Needs a person to decide what the rejected value means.",
-		strings.Join(rejected, ", "), strings.TrimSpace(reason), digest), 500)
+	const template = "submit_result was called and rejected, not omitted. Rejected: %s. Repair stopped: %s. The original candidate (%s) and its read receipts are preserved; nothing was deleted, renamed or re-collected. Needs a person to decide what the rejected value means."
+	fixedBytes := len(fmt.Sprintf(template, "", "", digest))
+	budget := max(0, maxCandidateReviewHint-fixedBytes)
+	rejectedText := utils.RedactSecrets(strings.Join(rejected, ", "))
+	reasonText := utils.RedactSecrets(strings.TrimSpace(reason))
+	rejectedBudget := budget
+	if len(rejectedText)+len(reasonText) > budget {
+		rejectedBudget = min(len(rejectedText), budget/2)
+	}
+	rejectedText = truncateUTF8Bytes(rejectedText, rejectedBudget)
+	reasonText = truncateUTF8Bytes(reasonText, max(0, budget-len(rejectedText)))
+	return fmt.Sprintf(template, rejectedText, reasonText, digest)
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	s = strings.TrimSpace(s)
+	if len(s) <= maxBytes {
+		return s
+	}
+	if maxBytes <= 3 {
+		return "..."[:max(0, maxBytes)]
+	}
+	cut := maxBytes - 3
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "..."
 }
