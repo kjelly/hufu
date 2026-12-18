@@ -286,7 +286,7 @@ func (reader *contextReader) writeCandidate(ctx context.Context, candidate revie
 		if e.Text == "" {
 			continue
 		}
-		e.Text, e.First, e.Last, e.Gap = "", 0, 0, "Source omitted to fit the verification artifact budget."
+		e.Text, e.First, e.Last, e.MaskedLines, e.Gap = "", 0, 0, "", "Source omitted to fit the verification artifact budget."
 		complete = false
 		if i == 0 {
 			source.Change = relevantChange(reader.changes, *e)

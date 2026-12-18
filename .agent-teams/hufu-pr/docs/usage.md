@@ -159,8 +159,8 @@ The verifier receives up to 24 KiB of additional excerpts, prioritizing
 the anchor directory and yielding space to requested evidence.
 The source reader scans each entire file for credentials before extracting
 any lines. For Go source, it replaces affected lines with placeholders
-when masking preserves physical line numbers. An excerpt whose anchor line,
-or a file-wide request, is such a line records a gap. Other excerpts stay
+when masking preserves physical line numbers. An excerpt whose anchor line is
+masked, or a file-wide request containing masked lines, records a gap. Other excerpts stay
 readable and list the placeholder lines in `masked_lines`; those lines cannot
 establish a claim. A changed line count or incomplete credential
 scan withholds the entire file, as does a mask inside a multi-line Go string or block comment. Other files, oversized functions and parse failures use a

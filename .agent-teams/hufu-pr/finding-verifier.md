@@ -32,6 +32,7 @@ Return one decision per candidate ID with its own observed evidence key.
 Pair each id with the key returned while reading the artifact containing
 that id. Never reuse another candidate's key. Use related functions as navigation hints and verify receiver identity.
 A gap in the frozen change or anchor always requires `inconclusive`.
+Lines listed in `masked_lines` (replaced by `// [REDACTED]`) are omitted evidence and cannot establish a claim; use `inconclusive` whenever a material premise depends on them.
 For a gap in secondary context only, you may use `refuted` with
 `refutes_anchor: true` when the verified anchor itself directly disproves
 a necessary premise. Cite the decisive line and explain why the missing
