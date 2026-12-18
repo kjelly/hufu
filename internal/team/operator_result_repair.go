@@ -44,8 +44,8 @@ func validateResultRepairTarget(item *TodoItem) error {
 	if splitSubmissionTarget(item) {
 		return nil
 	}
-	if item.ExecutionReceipt == nil || item.ExecutionReceipt.RepairProvenance == nil || !item.ExecutionReceipt.RepairProvenance.Attempted || item.ExecutionReceipt.RepairProvenance.Success {
-		return fmt.Errorf("result-only repair requires the original failed submission receipt")
+	if err := validateRepairProvenancePresent(item.ExecutionReceipt); err != nil {
+		return err
 	}
 	if checkpoint := item.ExecutionReceipt.ResultCollection; checkpoint != nil {
 		if err := validateResultCollectionCheckpoint(checkpoint); err != nil {
@@ -85,6 +85,36 @@ func validateResultRepairTarget(item *TodoItem) error {
 		return fmt.Errorf("result-only repair already consumed the schema correction")
 	}
 	return nil
+}
+
+// validateRepairProvenancePresent names why a blocked protocol task has no
+// attempted, unrepaired submission to continue. A missing receipt, a rejected
+// submission that never entered repair, and an already repaired one are
+// different conditions, so the message reports which one applies. It reports
+// only receipt IDs and failure classes, never submitted content.
+func validateRepairProvenancePresent(receipt *ExecutionReceipt) error {
+	if receipt == nil || receipt.RepairProvenance == nil {
+		return fmt.Errorf("result-only repair requires a failed submission receipt, but none is recorded")
+	}
+	proof := receipt.RepairProvenance
+	switch {
+	case proof.Success:
+		return fmt.Errorf("result-only repair not needed: the submission was already repaired")
+	case proof.Attempted:
+		return nil
+	}
+	receiptID, _ := stoppingSubmissionEvidence(receipt)
+	if receiptID == "" {
+		receiptID = proof.SubmissionReceiptID
+	}
+	receiptNote := ""
+	if receiptID != "" {
+		receiptNote = fmt.Sprintf(" (receipt %q)", receiptID)
+	}
+	if isTerminalResultSubmissionFailure(proof.FailureReason) {
+		return fmt.Errorf("result-only repair cannot continue: the submission was rejected as %q%s and automatic repair never started; this rejection stops repair by design", proof.FailureReason, receiptNote)
+	}
+	return fmt.Errorf("result-only repair requires an attempted repair: the submission failed as %q%s but repair never started", proof.FailureReason, receiptNote)
 }
 
 func (c *Coordinator) authorizeOperatorResultRepair(ctx context.Context) error {

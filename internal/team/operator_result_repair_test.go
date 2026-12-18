@@ -445,3 +445,42 @@ func checkDirectRepair(t *testing.T, ids []string) {
 		t.Fatalf("repaired phase did not advance: %v", err)
 	}
 }
+
+func TestResultRepairTargetNamesWhyRepairIsUnavailable(t *testing.T) {
+	t.Parallel()
+	contract := &ResultContractRef{ID: "schemas/review.json", SchemaSHA256: "x", RequireStructured: true}
+	blocked := func(proof *RepairProvenance) *TodoItem {
+		receipt := &ExecutionReceipt{TranscriptRef: "transcript-1", RepairProvenance: proof}
+		return &TodoItem{
+			ID: "2", Status: TaskBlocked, ResultContract: contract,
+			FailureEvent:     &FailureEventPayload{FailureClass: FailureProtocol},
+			ExecutionReceipt: receipt,
+		}
+	}
+	missing := blocked(nil)
+	tests := []struct {
+		name string
+		item *TodoItem
+		want string // empty means the target is repairable
+	}{
+		{name: "no receipt", item: missing, want: "none is recorded"},
+		{name: "rejected but never repaired", item: blocked(&RepairProvenance{FailureReason: RepairFailureSource, SubmissionReceiptID: "receipt-3ec9", Error: "rejected"}), want: "receipt-3ec9"},
+		{name: "non-terminal failure never repaired", item: blocked(&RepairProvenance{FailureReason: RepairFailureNoToolCall}), want: "repair never started"},
+		{name: "already repaired", item: blocked(&RepairProvenance{Attempted: true, Success: true}), want: "already repaired"},
+		{name: "attempted failed submission", item: blocked(&RepairProvenance{Attempted: true, FailureReason: RepairFailureNoToolCall}), want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateResultRepairTarget(tt.item)
+			switch {
+			case tt.want == "" && err != nil:
+				t.Fatalf("repairable target rejected: %v", err)
+			case tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)):
+				t.Fatalf("error = %v, want mention of %q", err, tt.want)
+			}
+			if tt.name == "rejected but never repaired" && strings.Contains(err.Error(), "original failed submission receipt") {
+				t.Fatalf("rejected submission reported as a missing receipt: %v", err)
+			}
+		})
+	}
+}

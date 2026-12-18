@@ -143,7 +143,12 @@ func validateStructuredResultPayload(compiled *CompiledResultContract, ref Resul
 		return nil, fmt.Errorf("%s: evidence-bound payload exceeds the byte limit", structuredPayloadInvalidCode)
 	}
 	if !redactionStableJSON(canonical) {
-		return nil, fmt.Errorf("%s: structured_payload contains secret-like content that durable event redaction would rewrite; remove credentials, tokens, and keys from the payload", structuredPayloadInvalidCode)
+		diagnosis := diagnoseRedactionInstability(compiled, canonical)
+		hint := "remove credentials, tokens, and keys from the payload"
+		if diagnosis.Attribution == redactionRuntimeSource {
+			hint = "the changed field is bound by the runtime from a protected source and cannot be edited in the submission"
+		}
+		return nil, fmt.Errorf("%s: structured_payload contains secret-like content that durable event redaction would rewrite (%s); %s", structuredPayloadInvalidCode, diagnosis.describe(), hint)
 	}
 	sum := sha256.Sum256(canonical)
 	return &ResultPayload{Contract: ref, Value: canonical, SHA256: hex.EncodeToString(sum[:]), EvidenceDowngrades: downgrades}, nil
