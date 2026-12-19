@@ -308,11 +308,17 @@ func assertPRPublicationSaved(t *testing.T, body, saved, url, runID string) {
 	savedLines := nonEmptyLines(saved)
 	notice := prTruncationNotice.FindStringSubmatchIndex(published)
 	if notice == nil {
+		if strings.Count(published, "## Missing or incomplete patches") > 1 {
+			t.Fatalf("published report duplicated missing patches section: %q", published)
+		}
 		want := append(nonEmptyLines(published), "Published review: "+url)
 		if !slices.Equal(savedLines, want) {
 			t.Fatalf("the publication is not the complete saved report:\npublished: %q\nsaved: %q", published, saved)
 		}
 		return
+	}
+	if strings.Count(saved, "## Missing or incomplete patches") != 1 {
+		t.Fatalf("saved report has %d missing patches sections, want 1", strings.Count(saved, "## Missing or incomplete patches"))
 	}
 	if got := published[notice[8]:notice[9]]; got != runID {
 		t.Fatalf("publication points to %q, want review run %q", got, runID)
@@ -321,10 +327,11 @@ func assertPRPublicationSaved(t *testing.T, body, saved, url, runID string) {
 	shown, _ := strconv.Atoi(published[notice[2]:notice[3]])
 	total, _ := strconv.Atoi(published[notice[4]:notice[5]])
 	omitted, _ := strconv.Atoi(published[notice[6]:notice[7]])
+	savedReview := strings.TrimSpace(strings.TrimSuffix(saved, "\nPublished review: "+url+"\n"))
 	keptLines := nonEmptyLines(kept)
-	if shown != utf8.RuneCountInString(kept) || shown >= total || utf8.RuneCountInString(saved) < total ||
+	if shown != utf8.RuneCountInString(kept) || total != utf8.RuneCountInString(savedReview) || shown >= total ||
 		len(keptLines) >= len(savedLines) || !slices.Equal(savedLines[:len(keptLines)], keptLines) {
-		t.Fatalf("the truncated publication is not a counted leading part of the saved report: shown %d of %d", shown, total)
+		t.Fatalf("the truncated publication is not a counted leading part of the saved report: shown %d of %d (saved review %d)", shown, total, utf8.RuneCountInString(savedReview))
 	}
 	if !strings.Contains(kept, "## Actionable findings") || !strings.Contains(kept, "Verification evidence `sha256-") {
 		t.Fatal("the truncated publication lost its actionable findings or evidence references")

@@ -234,7 +234,7 @@ func publishReviewAction(ctx context.Context, pr target, enabled bool, workspace
 		if err != nil {
 			return result{}, err
 		}
-		body, err = fitPublication(scope.Requested.Number, body+missingPatchesSection(scope), view.InputRunID)
+		body, err = fitPublication(scope.Requested.Number, withMissingPatches(body, scope), view.InputRunID)
 		if err != nil {
 			return result{}, err
 		}
@@ -333,7 +333,8 @@ func fitPublication(number int, report, inputRunID string) (string, error) {
 }
 
 // missingPatchesSection lists the files whose patches the review could not
-// read. Publication appends it after the finding review report.
+// read. renderFindingReview includes it in the saved report, and
+// withMissingPatches appends it only when a legacy saved report omits it.
 func missingPatchesSection(scope prScope) string {
 	if len(scope.UnavailableFiles) == 0 {
 		return ""
@@ -345,6 +346,14 @@ func missingPatchesSection(scope prScope) string {
 		section.WriteString(utils.RedactSecrets(path))
 	}
 	return section.String()
+}
+
+func withMissingPatches(body string, scope prScope) string {
+	section := missingPatchesSection(scope)
+	if section == "" || strings.HasSuffix(body, section) {
+		return body
+	}
+	return body + section
 }
 
 type githubInputCommand func(context.Context, string, []string, io.Reader) ([]byte, error)

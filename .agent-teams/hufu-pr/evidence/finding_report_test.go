@@ -125,6 +125,9 @@ func TestFindingReviewFallsBackToPlainLayoutWhenTooLarge(t *testing.T) {
 			if !strings.Contains(got, tt.report) {
 				t.Error("report text is missing")
 			}
+			if len(tt.unavailable) > 0 && !strings.Contains(got, "## Missing or incomplete patches\n\n- "+tt.unavailable[0]) {
+				t.Error("missing patches section is missing")
+			}
 		})
 	}
 }

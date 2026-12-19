@@ -49,7 +49,7 @@ func renderFindingReview(scope prScope, discovery discoveryResults, decisions ma
 			return "", err
 		}
 		encoded, _ := json.Marshal(text)
-		if len(encoded) < 250<<10 && utf8.RuneCountInString(text+missingPatchesSection(scope)) <= maxStructuredReviewRunes {
+		if len(encoded) < 250<<10 && utf8.RuneCountInString(text) <= maxStructuredReviewRunes {
 			return text, nil
 		}
 		if len(decisions) == 0 {
@@ -150,6 +150,10 @@ func renderFindingReviewLayout(scope prScope, discovery discoveryResults, decisi
 		for _, limitation := range limits {
 			fmt.Fprintf(&report, "- %s\n", limitation.inline(440))
 		}
+	}
+	if section := missingPatchesSection(scope); section != "" {
+		report.WriteString(section[1:])
+		report.WriteByte('\n')
 	}
 	return report.String(), nil
 }

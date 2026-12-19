@@ -50,8 +50,10 @@ const testMarker = "<!-- hufu-pr-review:42 -->\n\n"
 // that GitHub would reject as a whole.
 func TestPublicationOfLargeFindingReviewFitsGitHubLimit(t *testing.T) {
 	t.Parallel()
+	rawSecret := "ghp_123456789012345678901234567890123456"
 	scope := prScope{Requested: target{Action: operationReview, Repository: "octo/project", Number: 42}, URL: "https://github.com/octo/project/pull/42",
-		HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40)}
+		HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40),
+		UnavailableFiles: []string{"omitted-probe.go", rawSecret + "/secret.go"}}
 	var discovery discoveryResults
 	decisions := map[string]findingDecision{}
 	for i := range 60 {
@@ -74,10 +76,16 @@ func TestPublicationOfLargeFindingReviewFitsGitHubLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if strings.Count(report, "## Missing or incomplete patches") != 1 || !strings.Contains(report, "- omitted-probe.go\n") {
+		t.Fatalf("saved report did not include missing patches once: %q", report[len(report)-400:])
+	}
+	if strings.Contains(report, rawSecret) {
+		t.Fatal("saved report leaked raw secret in unavailable file path")
+	}
 	if utf8.RuneCountInString(testMarker+report) <= maxPublicationRunes {
 		t.Fatalf("fixture report has %d characters and does not exceed the limit", utf8.RuneCountInString(report))
 	}
-	bodies, err := publishThroughStub(t, report, nil)
+	bodies, err := publishThroughStub(t, report, scope.UnavailableFiles)
 	if err != nil || len(bodies) != 1 {
 		t.Fatalf("publication = %d create requests, %v; want one", len(bodies), err)
 	}
@@ -100,12 +108,54 @@ func TestPublicationOfLargeFindingReviewFitsGitHubLimit(t *testing.T) {
 	if !strings.Contains(notice, "`hufu results final --team hufu-pr --all-branches --run run-review-fixture`") {
 		t.Fatalf("notice %q does not point to the full report", notice)
 	}
+	if strings.Contains(body, rawSecret) {
+		t.Fatal("published body leaked raw secret")
+	}
 	if !strings.HasPrefix(report, published) {
 		t.Fatal("published part is not a leading part of the report")
 	}
 	last := published[strings.LastIndex(published, "\n- **")+1:]
 	if !strings.Contains(last, "Verification evidence `artifact:sha256:") || !strings.Contains(last, "Impact "+strings.Repeat("i", 233)) {
 		t.Fatalf("last kept finding is incomplete: %q", last)
+	}
+}
+
+func TestPublicationOfFindingReviewWithMissingPatchesDoesNotDuplicate(t *testing.T) {
+	t.Parallel()
+	const rawSecret = "ghp_123456789012345678901234567890123456"
+	scope := prScope{
+		Requested:        target{Action: operationReview, Repository: "octo/project", Number: 42},
+		URL:              "https://github.com/octo/project/pull/42",
+		HeadSHA:          strings.Repeat("a", 40),
+		BaseSHA:          strings.Repeat("b", 40),
+		UnavailableFiles: []string{"omitted-probe.go", rawSecret + "/secret.go"},
+	}
+	discovery := discoveryResults{
+		Candidates: []reviewCandidate{{ID: "f01", Item: finding{Path: "a.go", Line: json.Number("10"), Summary: "summary", Severity: "high"}}},
+	}
+	decisions := map[string]findingDecision{
+		"f01": {ID: "f01", Disposition: "actionable", Title: "Title", Reason: "Reason", Trigger: "Trigger", Impact: "Impact", Evidence: []string{"e1"}},
+	}
+	report, err := renderFindingReview(scope, discovery, decisions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bodies, err := publishThroughStub(t, report, scope.UnavailableFiles)
+	if err != nil || len(bodies) != 1 {
+		t.Fatalf("publication = %d create requests, %v; want one", len(bodies), err)
+	}
+	body := bodies[0]
+	if utf8.RuneCountInString(body) > maxPublicationRunes {
+		t.Fatalf("body exceeds GitHub limit: %d characters", utf8.RuneCountInString(body))
+	}
+	if want := testMarker + strings.TrimSpace(report); body != want {
+		t.Fatalf("published body does not match saved report:\ngot:  %q\nwant: %q", body, want)
+	}
+	if strings.Count(body, "## Missing or incomplete patches") != 1 || !strings.Contains(body, "- omitted-probe.go") {
+		t.Fatalf("published body missing or duplicated unavailable patches: %q", body)
+	}
+	if strings.Contains(body, rawSecret) {
+		t.Fatal("published body leaked raw secret")
 	}
 }
 
@@ -134,6 +184,7 @@ func TestPublicationFitsAtGitHubLimitBoundary(t *testing.T) {
 		{name: "exactly at the limit", report: sized(room)},
 		{name: "one character over the limit", report: sized(room + 1), truncated: true},
 		{name: "missing patches reach the limit", report: sized(room - utf8.RuneCountInString(missingSection)), unavailable: missing},
+		{name: "missing patches already included reach the limit", report: sized(room-utf8.RuneCountInString(missingSection)) + missingSection, unavailable: missing},
 		{name: "missing patches exceed the limit", report: sized(room - utf8.RuneCountInString(missingSection) + 1), unavailable: missing, truncated: true},
 	}
 	for _, tt := range tests {
@@ -145,7 +196,7 @@ func TestPublicationFitsAtGitHubLimitBoundary(t *testing.T) {
 			}
 			body := bodies[0]
 			if !tt.truncated {
-				if want := testMarker + tt.report + missingPatchesSection(prScope{UnavailableFiles: tt.unavailable}); body != want {
+				if want := testMarker + withMissingPatches(tt.report, prScope{UnavailableFiles: tt.unavailable}); body != want {
 					t.Fatalf("body changed: %d characters, want %d", utf8.RuneCountInString(body), utf8.RuneCountInString(want))
 				}
 				return
