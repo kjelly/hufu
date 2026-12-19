@@ -607,3 +607,97 @@ func assertSplitResult(t *testing.T, result *TaskResult) {
 		t.Fatalf("lost original claims or binding: %+v", result)
 	}
 }
+
+func TestRuntimeResultInputsStringifiedUnescapedQuotes(t *testing.T) {
+	t.Parallel()
+	const secret = "secret-token-do-not-leak"
+	for _, tc := range []struct {
+		name         string
+		input        string
+		wantAccepted bool
+		wantMsg      string
+	}{
+		{
+			name:         "valid object with escaped shell quotes",
+			input:        `{"status":"success","summary":"audit","structured_payload":{"report":"case \"$*\" in\n` + secret + `","findings":["claim"],"gaps":[]}}`,
+			wantAccepted: true,
+		},
+		{
+			name:    "stringified payload with unescaped mid-string quotes",
+			input:   `{"status":"success","summary":"audit","structured_payload":"{\"report\":\"` + secret + ` case \"$*\" in\",\"findings\":[],\"gaps\":[]}"}`,
+			wantMsg: unparseableStringRuntimePayload,
+		},
+		{
+			name:    "stringified unparseable payload carrying runtime-owned field",
+			input:   `{"status":"success","summary":"audit","structured_payload":"{\"bound\":\"verified\",\"report\":\"` + secret + ` case \"$*\" in\",\"findings\":[],\"gaps\":[]}"}`,
+			wantMsg: unparseableStringRuntimePayload,
+		},
+		{
+			name:    "non-string non-object array",
+			input:   `{"status":"success","summary":"audit","structured_payload":[]}`,
+			wantMsg: nonObjectRuntimePayload,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, item, ctx, _ := resultCandidateFixtureWithSchema(t, splitTestSchema)
+			tool := submitResultTool{coordinator: c, todoID: item.ID}
+			resp, err := tool.Run(ctx, fantasy.ToolCall{ID: "call-1", Name: submitResultToolName, Input: tc.input})
+			if err != nil {
+				t.Fatalf("tool.Run error: %v", err)
+			}
+			if tc.wantAccepted {
+				if resp.IsError {
+					t.Fatalf("unexpected error response: %+v", resp)
+				}
+				got := c.GetTaskResult(item.ID)
+				if got == nil || got.StructuredPayload == nil {
+					t.Fatalf("missing accepted result: %+v", got)
+				}
+				var payload struct {
+					Bound  string `json:"bound"`
+					Report string `json:"report"`
+				}
+				if err := json.Unmarshal(got.StructuredPayload.Value, &payload); err != nil {
+					t.Fatal(err)
+				}
+				if payload.Bound != "verified" || payload.Report != "case \"$*\" in\n"+secret {
+					t.Fatalf("unexpected payload: %+v", payload)
+				}
+				return
+			}
+			if !resp.IsError || submissionFailureMetadata(resp.Metadata) != RepairFailureSource || resp.Content != tc.wantMsg {
+				t.Fatalf("rejection = %+v, want reason=%s msg=%q", resp, RepairFailureSource, tc.wantMsg)
+			}
+			if strings.Contains(resp.Content, secret) || strings.Contains(resp.Content, "$*") {
+				t.Fatalf("diagnostic leaked submitted payload content: %q", resp.Content)
+			}
+			if c.GetTaskResult(item.ID) != nil || c.todoItemByID(item.ID).ResultCandidate != nil {
+				t.Fatalf("rejected submission left result or candidate: result=%+v candidate=%+v", c.GetTaskResult(item.ID), c.todoItemByID(item.ID).ResultCandidate)
+			}
+		})
+	}
+
+	t.Run("external path classifies stringified unescaped quotes consistently", func(t *testing.T) {
+		c, source, consumer, compiled := runtimeInputResultFixture(t)
+		setRuntimeInputObservation(t, c, source, map[string]any{"count": 1, "literal": "ok"})
+		request := scopedAttemptRequest("codex", consumer.ID)
+		request.Task = taskDefFromTodoItem(consumer)
+		request.resultContractSchema = compiled
+		request.resultRuntimeInputs = func(spec *CompiledResultContract) (map[string]any, error) {
+			return c.resultRuntimeInputValues(spec, "")
+		}
+		sources, err := loadExternalResultPayloadSources(request, compiled)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw := fmt.Sprintf("%q", `{"report":"`+secret+` case "$*" in"}`)
+		err = authenticateExternalResultClaims(request, raw, nil, sources, false)
+		if localResultRejectionReason(err) != RepairFailureSource || !strings.Contains(err.Error(), unparseableStringRuntimePayload) ||
+			strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), "$*") {
+			t.Fatalf("external rejection = %v", err)
+		}
+		if arrErr := authenticateExternalResultClaims(request, `[]`, nil, sources, false); localResultRejectionReason(arrErr) != RepairFailureSource || !strings.Contains(arrErr.Error(), nonObjectRuntimePayload) {
+			t.Fatalf("external array rejection = %v", arrErr)
+		}
+	})
+}
