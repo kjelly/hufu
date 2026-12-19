@@ -123,6 +123,73 @@ func TestDAGScanRequeue(t *testing.T) {
 	}
 }
 
+func TestDAGScanRequeueDuringDrain(t *testing.T) {
+	claim := []ResourceClaim{{Resource: "vm", Mode: ResourceExclusive}}
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, s *dagScheduler, res *agentTaskResult)
+	}{
+		{
+			name: "workset wall-clock budget admission",
+			setup: func(_ *testing.T, s *dagScheduler, res *agentTaskResult) {
+				s.budgetDrain = true
+				res.err = budgetAdmissionError{reason: "wall-clock budget exceeded", wallClock: true}
+			},
+		},
+		{
+			name: "draining canonical pending",
+			setup: func(t *testing.T, s *dagScheduler, res *agentTaskResult) {
+				t.Helper()
+				if err := s.coord.commitTaskResetForRetry(t.Context(), res.todoID, "draining requeue", nil); err != nil {
+					s.releaseInProgress(*res)
+					t.Fatal(err)
+				}
+				s.coord.startWorkflowBudgetDrain("wall-clock budget exceeded")
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			s := scanScheduler(t, []TaskDef{{}, {Resources: claim}, {}})
+			s.launchReady(ctx)
+			s.handleEvent(ctx, scanCompletion(t, s, 0))
+			if s.pendingFrom != 2 || s.states[0] != TaskDone || s.states[1] != TaskInProgress || s.states[2] != TaskPending ||
+				s.inProgress != 1 || s.teamSlots[1] == nil || !slices.Contains(s.activeResources[1], claim[0]) {
+				t.Fatalf("unexpected pre-drain state: pendingFrom=%d states=%v inProgress=%d slots=%v resources=%v",
+					s.pendingFrom, s.states, s.inProgress, s.teamSlots, s.activeResources)
+			}
+
+			res := scanCompletion(t, s, 1)
+			tc.setup(t, s, &res)
+			s.handleEvent(ctx, res)
+
+			assertDrainedPending := func(stage string) {
+				t.Helper()
+				if !s.draining() {
+					t.Fatalf("%s: expected scheduler to be draining", stage)
+				}
+				if s.states[1] != TaskPending {
+					t.Fatalf("%s: states[1]=%s, want pending; states=%v", stage, s.states[1], s.states)
+				}
+				if s.pendingFrom > 1 || slices.Contains(s.states[:s.pendingFrom], TaskPending) {
+					t.Fatalf("%s: pendingFrom=%d left pending task in prefix; states=%v", stage, s.pendingFrom, s.states)
+				}
+				if s.inProgress != 0 || len(s.teamSlots) != 0 || len(s.sem) != 0 || len(s.activeResources) != 0 {
+					t.Fatalf("%s: leaked slot/resource: inProgress=%d slots=%v sem=%d resources=%v",
+						stage, s.inProgress, s.teamSlots, len(s.sem), s.activeResources)
+				}
+				if s.states[2] != TaskPending {
+					t.Fatalf("%s: states[2]=%s, want pending during drain; states=%v", stage, s.states[2], s.states)
+				}
+			}
+
+			assertDrainedPending("after handleEvent")
+			s.launchReady(ctx)
+			assertDrainedPending("after launchReady during drain")
+		})
+	}
+}
+
 func TestDAGScanPrefixRebuildsFromZero(t *testing.T) {
 	ctx := t.Context()
 	s := scanScheduler(t, []TaskDef{{}, {}, {}})
