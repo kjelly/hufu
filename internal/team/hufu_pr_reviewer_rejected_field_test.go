@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -223,5 +224,234 @@ func TestCandidateReviewHintBoundsAndFailureEventIsolation(t *testing.T) {
 		if !strings.Contains(event.Hint, want) {
 			t.Errorf("hint lost %q: %q", want, event.Hint)
 		}
+	}
+}
+
+func TestHufuPRReviewerRequestHypothesisLengthBoundary(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture GitHub CLI uses a POSIX shell")
+	}
+	const deepseek = "deepseek-v4.1-flash:cloud"
+	const glm = "glm-5.3-flash:cloud"
+	const pointer = "/structured_payload/requests/0/hypothesis"
+
+	submitWithHypothesis := func(hypothesis *string) string {
+		req := `{"path":"example.go","side":"new","line":1`
+		if hypothesis != nil {
+			req += fmt.Sprintf(`,"hypothesis":%q`, *hypothesis)
+		}
+		req += `}`
+		return fmt.Sprintf(`{"status":"completed_with_gaps","summary":"Reviewed the assigned source part","structured_payload":{"requests":[%s],"context_status":"insufficient","report":"The caller outside this patch must be checked.","findings":[],"limitations":[{"kind":"missing_context","impact":"External caller is not in the patch."}]}}`, req)
+	}
+
+	cases := []struct {
+		name       string
+		hypothesis *string
+		wantPass   bool
+	}{
+		{name: "omitted", wantPass: true},
+		{name: "180 chars", hypothesis: new(strings.Repeat("h", 180)), wantPass: true},
+		{name: "181 chars", hypothesis: new(strings.Repeat("h", 181)), wantPass: false},
+		{name: "189 chars", hypothesis: new(strings.Repeat("h", 189)), wantPass: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			checkout, _ := fakePRLookupCheckout(t, nil)
+			var mu sync.Mutex
+			turns := map[string]int{}
+			var coordinator *Coordinator
+			var checkedWire bool
+
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/chat/completions" {
+					_, _ = fmt.Fprint(w, `{"parameters":"num_ctx 131072","capabilities":["completion","tools"]}`)
+					return
+				}
+				var rawReq struct {
+					Model string `json:"model"`
+					Tools []struct {
+						Function struct {
+							Name       string         `json:"name"`
+							Parameters map[string]any `json:"parameters"`
+						} `json:"function"`
+					} `json:"tools"`
+				}
+				if err := json.UnmarshalRead(r.Body, &rawReq); err != nil {
+					t.Error(err)
+					http.Error(w, "invalid request", http.StatusBadRequest)
+					return
+				}
+				mu.Lock()
+				turns[rawReq.Model]++
+				turn := turns[rawReq.Model]
+				mu.Unlock()
+
+				if turn == 1 {
+					mu.Lock()
+					already := checkedWire
+					checkedWire = true
+					mu.Unlock()
+					if !already {
+						var found bool
+						for _, tool := range rawReq.Tools {
+							if tool.Function.Name != submitResultToolName {
+								continue
+							}
+							found = true
+							props, _ := tool.Function.Parameters["properties"].(map[string]any)
+							sp, _ := props["structured_payload"].(map[string]any)
+							spProps, _ := sp["properties"].(map[string]any)
+							reqs, _ := spProps["requests"].(map[string]any)
+							items, _ := reqs["items"].(map[string]any)
+							itemProps, _ := items["properties"].(map[string]any)
+							hyp, _ := itemProps["hypothesis"].(map[string]any)
+							if hyp["type"] != "string" {
+								t.Errorf("wire hypothesis type = %v, want string", hyp["type"])
+							}
+							if _, hasMax := hyp["maxLength"]; hasMax {
+								t.Errorf("wire hypothesis unexpectedly retained maxLength: %v", hyp["maxLength"])
+							}
+							desc, _ := hyp["description"].(string)
+							if !strings.Contains(desc, "at most 180 characters") {
+								t.Errorf("wire hypothesis description = %q, want limit mention", desc)
+							}
+						}
+						if !found {
+							t.Error("wire tools omitted submit_result")
+						}
+					}
+				}
+				if turn > 3 {
+					t.Errorf("unexpected model turn %d for %s", turn, rawReq.Model)
+					http.Error(w, "unexpected turn", http.StatusBadRequest)
+					return
+				}
+				if turn < 3 {
+					for _, item := range coordinator.taskTracker.TodoList().Items() {
+						if item.WorksetBinding != nil && len(item.WorksetBinding.Inputs) > 0 {
+							offset, limit := 0, 64
+							if turn == 2 {
+								offset, limit = 64, 16384
+							}
+							args := fmt.Sprintf(`{"artifact_ref":%q,"byte_offset":%d,"byte_limit":%d}`, item.WorksetBinding.Inputs[0].ID, offset, limit)
+							writePRCoordinatorTool(t, w, rawReq.Model, "view_artifact", args, int64(turn))
+							return
+						}
+					}
+				}
+				submission := submitWithHypothesis(nil)
+				if rawReq.Model == deepseek {
+					submission = submitWithHypothesis(tc.hypothesis)
+				}
+				writePRCoordinatorTool(t, w, rawReq.Model, submitResultToolName, submission, int64(turn))
+			}))
+			t.Cleanup(server.Close)
+
+			c := newPRReviewCoordinatorForModels(t, checkout, server.URL, 0, 0, nil, []string{"ollama/" + deepseek, "ollama/" + glm})
+			coordinator = c
+
+			// Verify projectResultGuidanceSchema preserves maxLength 180 alongside the updated description.
+			compiled := c.session.ResultContracts["schemas/pr-report-v2.json"]
+			guidance := visibleResultPayloadSchema(ResultContractRef{ID: "schemas/pr-report-v2.json", SchemaSHA256: compiled.SchemaSHA256, RequireStructured: true}, compiled, true)
+			gHyp := guidance["properties"].(map[string]any)["requests"].(map[string]any)["items"].(map[string]any)["properties"].(map[string]any)["hypothesis"].(map[string]any)
+			if fmt.Sprint(gHyp["maxLength"]) != "180" {
+				t.Fatalf("guidance hypothesis maxLength = %v, want 180", gHyp["maxLength"])
+			}
+			if gDesc, _ := gHyp["description"].(string); !strings.Contains(gDesc, "at most 180 characters") {
+				t.Fatalf("guidance hypothesis description = %q, want limit mention", gDesc)
+			}
+
+			ctx, _ := startPRReviewTestRun(t, c)
+			if _, err := c.ExecuteTasks(ctx, []TaskDef{{Agent: "reviewer", ContractID: "fetch-pr", Goal: "fetch-pr"}}); err != nil {
+				t.Fatalf("fetch-pr: %v", err)
+			}
+			_, analyzeErr := c.ExecuteTasks(ctx, []TaskDef{{Agent: "reviewer", ContractID: "analyze-pr", Goal: "analyze-pr"}})
+			if (analyzeErr == nil) != tc.wantPass {
+				t.Fatalf("analyze-pr err = %v, wantPass = %t", analyzeErr, tc.wantPass)
+			}
+
+			events, err := c.EventJournal().ReadEvents(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			observations, settlements := map[string]int{}, map[string]int{}
+			for _, event := range events {
+				switch event.Type {
+				case string(EventArtifactReadCoverageObserved):
+					observations[event.TaskID]++
+				case string(EventProviderInvocationSettled):
+					settlements[event.TaskID]++
+				}
+			}
+
+			for _, item := range c.taskTracker.TodoList().Items() {
+				if item.ContractID != "analyze-pr" {
+					continue
+				}
+				if item.WorksetBinding.Bindings["review_model"] != "ollama/"+deepseek {
+					if item.Status != TaskDone || item.TypedResult == nil || item.TypedResult.Status != TaskResultStatusCompletedWithGaps {
+						t.Fatalf("peer reviewer status=%s result=%+v, want done", item.Status, item.TypedResult)
+					}
+					continue
+				}
+				if observations[item.ID] != 2 || settlements[item.ID] != 3 {
+					t.Fatalf("reads=%d calls=%d, want 2 reads and 3 calls", observations[item.ID], settlements[item.ID])
+				}
+				if tc.wantPass {
+					if item.Status != TaskDone || item.TypedResult == nil || item.TypedResult.Status != TaskResultStatusCompletedWithGaps {
+						t.Fatalf("status=%s result=%+v, want done", item.Status, item.TypedResult)
+					}
+					var payload struct {
+						Requests []map[string]any `json:"requests"`
+					}
+					if err := json.Unmarshal(item.TypedResult.StructuredPayload.Value, &payload); err != nil || len(payload.Requests) != 1 {
+						t.Fatalf("payload decode = %v, requests=%+v", err, payload.Requests)
+					}
+					gotHyp, exists := payload.Requests[0]["hypothesis"]
+					if tc.hypothesis == nil {
+						if exists {
+							t.Fatalf("omitted hypothesis unexpectedly present: %v", gotHyp)
+						}
+					} else if gotHyp != *tc.hypothesis {
+						t.Fatalf("hypothesis len=%d, want %d", len(fmt.Sprint(gotHyp)), len(*tc.hypothesis))
+					}
+					continue
+				}
+
+				if item.Status != TaskBlocked || item.FailureEvent == nil || item.FailureEvent.FailureClass != FailureProtocol || item.FailureEvent.RetryDisposition != ReconcileOnly {
+					t.Fatalf("blocked state = status:%s failure:%+v", item.Status, item.FailureEvent)
+				}
+				if item.ResultCandidate == nil || item.ResultCandidate.Prepared || len(item.ResultCandidate.Issues) != 1 {
+					t.Fatalf("candidate = %+v, want one unprepared issue", item.ResultCandidate)
+				}
+				issue := item.ResultCandidate.Issues[0]
+				if issue.Code != "max_length" || issue.Pointer != pointer || !slices.Equal(issue.Expected, []string{"180"}) {
+					t.Fatalf("issue = %+v, want max_length at %s [180]", issue, pointer)
+				}
+				doc, err := c.loadResultCandidate(ctx, item, item.ResultCandidate)
+				if err != nil {
+					t.Fatal(err)
+				}
+				gotHyp, err := resolveJSONPointer(doc, pointer)
+				if err != nil || gotHyp != *tc.hypothesis {
+					t.Fatalf("preserved candidate hypothesis = %v (%v), want len %d", gotHyp, err, len(*tc.hypothesis))
+				}
+				if item.ExecutionReceipt == nil || item.ExecutionReceipt.RepairProvenance == nil ||
+					!strings.Contains(item.ExecutionReceipt.RepairProvenance.Error, "candidate_requires_review") ||
+					!strings.Contains(item.ExecutionReceipt.RepairProvenance.Error, "cannot be shortened without review") {
+					t.Fatalf("repair provenance = %+v", item.ExecutionReceipt)
+				}
+				hint := item.FailureEvent.Hint
+				for _, want := range []string{"called and rejected, not omitted", pointer, "max_length", "preserved", "Needs a person"} {
+					if !strings.Contains(hint, want) {
+						t.Errorf("hint lacks %q: %s", want, hint)
+					}
+				}
+				if err := validateResultRepairTarget(item); err == nil || !strings.Contains(err.Error(), "already consumed the schema correction") {
+					t.Fatalf("repair preflight err = %v, want schema correction consumed", err)
+				}
+			}
+		})
 	}
 }
