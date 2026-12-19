@@ -233,6 +233,11 @@ func TestTerminalReportMissing(t *testing.T) {
 		{name: "no steps", want: false},
 		{name: "report delivered", steps: []fantasy.StepResult{step(text("Reviewed."), fantasy.FinishReasonStop)}, want: false},
 		{name: "capped report", steps: []fantasy.StepResult{step(text("Partial"), fantasy.FinishReasonLength)}, want: true},
+		{name: "content-filtered report", steps: []fantasy.StepResult{step(text("Partial"), fantasy.FinishReasonContentFilter)}, want: true},
+		{name: "provider error finish", steps: []fantasy.StepResult{step(text("Partial"), fantasy.FinishReasonError)}, want: true},
+		{name: "unrecognized finish reason", steps: []fantasy.StepResult{step(text("Partial"), fantasy.FinishReasonUnknown)}, want: true},
+		{name: "filtered continuation after a delivered-looking step", steps: []fantasy.StepResult{
+			step(text("I will read it."), fantasy.FinishReasonStop), step(text("Partial"), fantasy.FinishReasonContentFilter)}, want: true},
 		{name: "empty terminal step after narration", steps: []fantasy.StepResult{
 			step(append(text("I will read it."), toolCall...), fantasy.FinishReasonToolCalls), step(nil, fantasy.FinishReasonStop)}, want: true},
 		{name: "terminal tool call", steps: []fantasy.StepResult{step(toolCall, fantasy.FinishReasonToolCalls)}, want: false},

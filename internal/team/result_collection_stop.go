@@ -13,20 +13,33 @@ import (
 const (
 	workStopToolLoop = "tool_loop"
 	// workStopReportIncomplete marks read-only work whose final report is
-	// still cut off or empty after any bounded continuation.
+	// still cut short or empty after any bounded continuation.
 	workStopReportIncomplete = "report_incomplete"
 )
 
 // terminalReportMissing reports whether the last step ended without a tool
-// call and without a usable report: at the output limit or with no text.
-// Fantasy's response falls back to earlier narration, so only the terminal
-// step shows whether the report itself was delivered.
+// call and without a usable report: cut short by the provider or with no
+// text. Fantasy's response falls back to earlier narration, so only the
+// terminal step shows whether the report itself was delivered.
 func terminalReportMissing(steps []fantasy.StepResult) bool {
 	if !stalledWithoutToolCall(steps) {
 		return false
 	}
 	last := steps[len(steps)-1]
-	return last.FinishReason == fantasy.FinishReasonLength || strings.TrimSpace(last.Content.Text()) == ""
+	return abnormalFinish(last.FinishReason) || strings.TrimSpace(last.Content.Text()) == ""
+}
+
+// abnormalFinish reports whether the provider ended a step before the model
+// could finish it: at the output limit, stopped by a content filter, with an
+// error finish reason or with a finish reason it did not recognize. Fantasy
+// warns on these stream finishes because the text may be incomplete, so
+// text that ends this way is a fragment even when it is not empty.
+func abnormalFinish(finish fantasy.FinishReason) bool {
+	switch finish {
+	case fantasy.FinishReasonLength, fantasy.FinishReasonContentFilter, fantasy.FinishReasonError, fantasy.FinishReasonUnknown:
+		return true
+	}
+	return false
 }
 
 // A data-only collection may describe already performed work; it cannot make

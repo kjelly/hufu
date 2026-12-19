@@ -458,6 +458,18 @@ func TestHufuPRLegacyRuntimeCollection(t *testing.T) {
 			disableThinking: true, resumed: true, report: reviewed, collectorStatus: "success", accepted: true},
 		{name: "streamed_last_allowed_step_capped", maxSteps: 2, stream: []reviewerStreamTurn{read, {text: "Partial review of", finish: "length"}},
 			collectorStatus: "partial", incomplete: true},
+		{name: "streamed_content_filtered_report_resumes", stream: []reviewerStreamTurn{read, {text: "Partial review of", finish: "content_filter"},
+			{text: declaredReport(reviewed, "delivered"), finish: "stop"}},
+			disableThinking: true, resumed: true, report: reviewed, collectorStatus: "success", accepted: true},
+		{name: "streamed_content_filtered_continuation_is_incomplete", stream: []reviewerStreamTurn{read, {text: "Partial review of", finish: "content_filter"},
+			{text: declaredReport("Filtered continuation", "delivered"), finish: "content_filter"}},
+			disableThinking: true, resumed: true, collectorStatus: "partial", incomplete: true},
+		{name: "streamed_content_filtered_report_rejects_claimed_success", stream: []reviewerStreamTurn{read,
+			{text: "Partial review of", finish: "content_filter"}, {text: "", finish: "stop"}},
+			disableThinking: true, resumed: true, collectorStatus: "success", collectorReportStatus: "delivered", incomplete: true},
+		{name: "streamed_unrecognized_finish_reason_resumes", stream: []reviewerStreamTurn{read, {text: "Partial review of", finish: "provider_halt"},
+			{text: declaredReport(reviewed, "delivered"), finish: "stop"}},
+			disableThinking: true, resumed: true, report: reviewed, collectorStatus: "success", accepted: true},
 		{name: "reasoning_only_at_limit_twice", stream: []reviewerStreamTurn{read,
 			{reasoning: "Analysis without a report.", finish: "length"},
 			{reasoning: "More analysis without a report.", finish: "length"}},
@@ -495,6 +507,7 @@ func testHufuPRDualReview(t *testing.T, tc dualReviewCase) {
 	var workMu sync.Mutex
 	workRequests := map[string][]string{}
 	collected := make(chan string, 8)
+	var providerRequests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/chat/completions" {
 			_, _ = fmt.Fprint(w, `{"parameters":"num_ctx 131072","capabilities":["completion","tools"]}`)
@@ -511,6 +524,7 @@ func testHufuPRDualReview(t *testing.T, tc dualReviewCase) {
 			http.Error(w, "invalid request", http.StatusBadRequest)
 			return
 		}
+		providerRequests.Add(1)
 		if request.ReasoningEffort != wantReasoningEffort {
 			t.Errorf("%s reasoning effort = %q, want %q", request.Model, request.ReasoningEffort, wantReasoningEffort)
 		}
@@ -664,6 +678,22 @@ func testHufuPRDualReview(t *testing.T, tc dualReviewCase) {
 			}
 		}
 		workMu.Unlock()
+		// Every provider request made so far settles exactly once: work the
+		// provider cut short and the continuation it triggered are neither
+		// settled twice nor skipped.
+		events, err := c.EventJournal().ReadEvents(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		settled := 0
+		for _, event := range events {
+			if event.Type == string(EventProviderInvocationSettled) {
+				settled++
+			}
+		}
+		if want := int(providerRequests.Load()); settled != want {
+			t.Errorf("provider settlements = %d, want one per provider request (%d)", settled, want)
+		}
 		for _, item := range items {
 			if tc.maxSteps > 0 {
 				budget := c.todoItemByID(item.ID).ExecutionReceipt.StepBudget
