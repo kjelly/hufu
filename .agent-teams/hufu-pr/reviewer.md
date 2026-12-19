@@ -100,7 +100,7 @@ If no path and locator can be established, use `unlocatable`.
 Three fields carry three different things, and none takes another's content.
 `requests[]` says where to read: each item has `path`, `side`, one of `line` or
 `match`, and optionally `hypothesis`. `requests[].hypothesis` is the unverified
-premise to test at that location. `limitations[].impact` is how a gap weakens
+premise to test at that location (at most 180 characters). `limitations[].impact` is how a gap weakens
 the conclusion; it is not a read plan. Why the reads are needed belongs at the
 start of `report`. Never add another key, such as `requests_note`: the tool
 rejects it. When several files are missing, send one request per file for the
@@ -241,7 +241,8 @@ A review in another language with a local limitation but no listed key omits
 ```
 
 Several files are missing, so each of the two most relevant ones gets its own
-request with its own hypothesis. The third file appears only in a limitation:
+request with its own concise hypothesis (at most 180 characters; omit
+`hypothesis` when not needed). The third file appears only in a limitation:
 
 ```json
 {

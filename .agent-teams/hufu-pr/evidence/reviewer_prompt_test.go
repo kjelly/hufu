@@ -332,3 +332,59 @@ func TestLocalizedReviewGapOwnership(t *testing.T) {
 		})
 	}
 }
+
+func TestReviewerRequestHypothesisLengthContract(t *testing.T) {
+	schema, err := jsonschema.NewCompiler().Compile("../schemas/pr-report-v2.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	examples := promptSubmissions(t)
+	if len(examples) != 5 {
+		t.Fatalf("got %d examples, want 5", len(examples))
+	}
+	for _, tc := range []struct {
+		name       string
+		hypothesis *string
+		valid      bool
+	}{
+		{name: "omitted", valid: true},
+		{name: "180 chars", hypothesis: new(strings.Repeat("a", 180)), valid: true},
+		{name: "181 chars", hypothesis: new(strings.Repeat("a", 181)), valid: false},
+		{name: "189 chars", hypothesis: new(strings.Repeat("a", 189)), valid: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := json.Marshal(examples[4]["structured_payload"])
+			if err != nil {
+				t.Fatal(err)
+			}
+			var payload map[string]any
+			if err := json.Unmarshal(raw, &payload); err != nil {
+				t.Fatal(err)
+			}
+			requests := payload["requests"].([]any)
+			first := requests[0].(map[string]any)
+			if tc.hypothesis == nil {
+				delete(first, "hypothesis")
+			} else {
+				first["hypothesis"] = *tc.hypothesis
+			}
+			payload["scope"] = reviewScopeFixture("en", false)
+			if err := schema.Validate(payload); (err == nil) != tc.valid {
+				t.Fatalf("validation error = %v, want valid = %t", err, tc.valid)
+			}
+		})
+	}
+
+	prompt, err := os.ReadFile("../reviewer.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"premise to test at that location (at most 180 characters)",
+		"concise hypothesis (at most 180 characters; omit\n`hypothesis` when not needed)",
+	} {
+		if !strings.Contains(string(prompt), want) {
+			t.Errorf("reviewer prompt lacks %q", want)
+		}
+	}
+}
