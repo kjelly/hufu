@@ -125,7 +125,11 @@ func TestFindingReportFitsRuntimeOutput(t *testing.T) {
 		!strings.Contains(report, "1. ` 00"+strings.Repeat("%3C", 1022)+" `") {
 		t.Fatal("report lost an exact path or its anchor")
 	}
-	data, err := json.MarshalIndent(map[string]any{"review_completion": map[string]any{"passed": true, "report": report}}, "", "  ")
+	detail, err := renderFindingReviewDetail(scope, discovery, decisions)
+	if err != nil || len(detail) > 64<<10 {
+		t.Fatalf("detail report error or exceeded 64 KiB (%d bytes): %v", len(detail), err)
+	}
+	data, err := json.MarshalIndent(map[string]any{"review_completion": map[string]any{"passed": true, "report": report, "detail_report": detail}}, "", "  ")
 	if err != nil || len(data) >= 256<<10 {
 		t.Fatalf("native outputs are %d bytes: %v", len(data), err)
 	}
@@ -699,7 +703,11 @@ func TestFindingReviewCapsMultiPartCandidatesAboveBatchLimit(t *testing.T) {
 			!strings.Contains(worstReport, "verified 60 of 960 discovery candidates (900 unverified)") {
 			t.Fatalf("worst-case report missing bounded limitation summary: %s", worstReport)
 		}
-		data, err := json.MarshalIndent(map[string]any{"review_completion": map[string]any{"passed": true, "report": worstReport}}, "", "  ")
+		worstDetail, err := renderFindingReviewDetail(worstScope, worstDiscovery, worstDecisions)
+		if err != nil || len(worstDetail) > 64<<10 {
+			t.Fatalf("worst-case detail report error or exceeded 64 KiB (%d bytes): %v", len(worstDetail), err)
+		}
+		data, err := json.MarshalIndent(map[string]any{"review_completion": map[string]any{"passed": true, "report": worstReport, "detail_report": worstDetail}}, "", "  ")
 		if err != nil || len(data) >= 256<<10 {
 			t.Fatalf("worst-case native outputs are %d bytes (limit %d): %v", len(data), 256<<10, err)
 		}

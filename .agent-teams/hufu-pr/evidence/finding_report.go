@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/kjelly/hufu/internal/utils"
 )
 
 var reviewLabels = map[string]string{
@@ -38,40 +40,64 @@ func effectiveResponseLanguage(scope prScope) string {
 
 // maxStructuredReviewRunes leaves room for the marker publishReview adds before
 // GitHub's 65536-character body limit.
-const maxStructuredReviewRunes = 65536 - 64
+const (
+	maxStructuredReviewRunes  = 65536 - 64
+	maxDefaultReportJSONBytes = 180 << 10
+	maxDetailReportBytes      = 60 << 10
+	maxDetailReportJSONBytes  = 64 << 10
+)
+
+func detailReportCommand(inputRunID string) string {
+	if publicationRunID.MatchString(inputRunID) {
+		return "hufu results report --team hufu-pr --all-branches --run " + inputRunID
+	}
+	return "hufu results report --team hufu-pr"
+}
 
 // Try full explanations first. Under publication pressure, reduce prose
 // across all rows before falling back to the compact legacy presentation.
 func renderFindingReview(scope prScope, discovery discoveryResults, decisions map[string]findingDecision) (string, error) {
+	return renderFindingReviewForRun(scope, discovery, decisions, "")
+}
+
+func renderFindingReviewForRun(scope prScope, discovery discoveryResults, decisions map[string]findingDecision, inputRunID string) (string, error) {
 	for _, limit := range []int{2000, 1000, 500, 0} {
-		text, err := renderFindingReviewLayout(scope, discovery, decisions, true, limit)
+		text, err := renderFindingReviewLayout(scope, discovery, decisions, inputRunID, true, limit)
 		if err != nil {
 			return "", err
 		}
 		encoded, _ := json.Marshal(text)
-		if len(encoded) < 250<<10 && utf8.RuneCountInString(text) <= maxStructuredReviewRunes {
+		if len(encoded) < maxDefaultReportJSONBytes && utf8.RuneCountInString(text) <= maxStructuredReviewRunes {
 			return text, nil
 		}
 		if len(decisions) == 0 {
 			break
 		}
 	}
-	return renderFindingReviewLayout(scope, discovery, decisions, false, 0)
+	return renderFindingReviewLayout(scope, discovery, decisions, inputRunID, false, 0)
 }
 
-func renderFindingReviewLayout(scope prScope, discovery discoveryResults, decisions map[string]findingDecision, structured bool, reasonLimit int) (string, error) {
-	selected, omitted := selectVerificationCandidates(discovery.Candidates)
-	if len(decisions) != len(selected) {
-		return "", fmt.Errorf("finding decisions do not cover all review candidates")
-	}
+func resolveReportLabels(scope prScope, discovery discoveryResults) (map[string]string, error) {
 	labels := reviewLabels
 	if language := effectiveResponseLanguage(scope); language != "en" {
 		labels = discovery.Labels
 		for name := range reviewLabels {
 			if strings.TrimSpace(labels[name]) == "" {
-				return "", fmt.Errorf("missing PR report label %q for %s", name, language)
+				return nil, fmt.Errorf("missing PR report label %q for %s", name, language)
 			}
 		}
+	}
+	return labels, nil
+}
+
+func renderFindingReviewLayout(scope prScope, discovery discoveryResults, decisions map[string]findingDecision, inputRunID string, structured bool, reasonLimit int) (string, error) {
+	selected, omitted := selectVerificationCandidates(discovery.Candidates)
+	if len(decisions) != len(selected) {
+		return "", fmt.Errorf("finding decisions do not cover all review candidates")
+	}
+	labels, err := resolveReportLabels(scope, discovery)
+	if err != nil {
+		return "", err
 	}
 	var report strings.Builder
 	fmt.Fprintf(&report, "%s\n\n%s `%s` · %s `%s`\n", scope.URL, reportInline(labels["head"], 120), scope.HeadSHA, reportInline(labels["base"], 120), scope.BaseSHA)
@@ -99,18 +125,14 @@ func renderFindingReviewLayout(scope prScope, discovery discoveryResults, decisi
 		if discovery.Integration != "" && len(discovery.Candidates) == 0 {
 			fmt.Fprintf(&report, "\n%s", literalBlock(discovery.Integration))
 		}
-		rows, err := groupedReviewFindings(selected, decisions)
+		rows, err := reviewReportRows(selected, decisions, true)
 		if err != nil {
 			return "", err
 		}
 		var paths []string
-		for _, section := range []string{"actionable", "low_priority", "inconclusive", "refuted"} {
+		for _, section := range []string{"actionable", "low_priority"} {
 			if len(rows[section]) == 0 && section != "actionable" {
 				continue
-			}
-			detail := section == "inconclusive" || section == "refuted"
-			if detail && structured {
-				fmt.Fprintf(&report, "\n<details>\n<summary>%s (%d)</summary>\n", reportInline(labels[section], 220), len(rows[section]))
 			}
 			fmt.Fprintf(&report, "\n## %s\n\n", reportInline(labels[section], 220))
 			if len(rows[section]) == 0 {
@@ -119,9 +141,16 @@ func renderFindingReviewLayout(scope prScope, discovery discoveryResults, decisi
 			for _, row := range rows[section] {
 				writeReviewFinding(&report, row, labels, &paths, structured, reasonLimit)
 			}
-			if detail && structured {
-				report.WriteString("\n</details>\n")
-			}
+		}
+		var unconfirmed []string
+		if n := len(rows["inconclusive"]); n > 0 {
+			unconfirmed = append(unconfirmed, fmt.Sprintf("%s: %d", reportInline(labels["inconclusive"], 220), n))
+		}
+		if n := len(rows["refuted"]); n > 0 {
+			unconfirmed = append(unconfirmed, fmt.Sprintf("%s: %d", reportInline(labels["refuted"], 220), n))
+		}
+		if len(unconfirmed) > 0 {
+			fmt.Fprintf(&report, "\n%s · `%s`\n", strings.Join(unconfirmed, " · "), detailReportCommand(inputRunID))
 		}
 		if len(paths) > 0 {
 			fmt.Fprintf(&report, "\n## %s\n\n", reportInline(labels["source_paths"], 220))
@@ -154,6 +183,119 @@ func renderFindingReviewLayout(scope prScope, discovery discoveryResults, decisi
 	if section := missingPatchesSection(scope); section != "" {
 		report.WriteString(section[1:])
 		report.WriteByte('\n')
+	}
+	return report.String(), nil
+}
+
+func renderFindingReviewDetail(scope prScope, discovery discoveryResults, decisions map[string]findingDecision) (string, error) {
+	for _, limit := range []int{2000, 1000, 500, 0} {
+		text, err := renderFindingReviewDetailLayout(scope, discovery, decisions, true, limit)
+		if err != nil {
+			return "", err
+		}
+		if detailFitsBudget(text) {
+			return text, nil
+		}
+		if len(decisions) == 0 {
+			break
+		}
+	}
+	text, err := renderFindingReviewDetailLayout(scope, discovery, decisions, false, 0)
+	if err != nil {
+		return "", err
+	}
+	if detailFitsBudget(text) {
+		return text, nil
+	}
+	return truncateDetailReport(text), nil
+}
+
+func detailFitsBudget(text string) bool {
+	if len(text) > maxDetailReportBytes {
+		return false
+	}
+	encoded, _ := json.Marshal(text)
+	return len(encoded) <= maxDetailReportJSONBytes
+}
+
+func truncateDetailReport(text string) string {
+	const notice = "\n\n(Detail record truncated to fit report section budget.)\n"
+	best := notice[2:]
+	for offset := 0; offset < len(text); {
+		next := strings.IndexByte(text[offset:], '\n')
+		end := len(text)
+		if next >= 0 {
+			end = offset + next
+		}
+		candidate := strings.TrimRight(text[:end], "\n") + notice
+		if !detailFitsBudget(candidate) {
+			break
+		}
+		best = candidate
+		if next < 0 {
+			break
+		}
+		offset = end + 1
+	}
+	return best
+}
+
+func renderFindingReviewDetailLayout(scope prScope, discovery discoveryResults, decisions map[string]findingDecision, structured bool, reasonLimit int) (string, error) {
+	selected, omitted := selectVerificationCandidates(discovery.Candidates)
+	if len(decisions) != len(selected) {
+		return "", fmt.Errorf("finding decisions do not cover all review candidates")
+	}
+	labels, err := resolveReportLabels(scope, discovery)
+	if err != nil {
+		return "", err
+	}
+	var report strings.Builder
+	fmt.Fprintf(&report, "%s\n\n%s `%s` · %s `%s`\n", scope.URL, reportInline(labels["head"], 120), scope.HeadSHA, reportInline(labels["base"], 120), scope.BaseSHA)
+	if scope.Requested.Action != operationReview {
+		fmt.Fprintf(&report, "\nNo finding candidates (action: `%s`).\n", reportInline(scope.Requested.Action, 60))
+	} else if len(selected) == 0 {
+		fmt.Fprintf(&report, "\n### %s\n\n%s\n\nCandidates verified: 0\n", reportInline(labels["actionable"], 220), reportInline(labels["no_actionable"], 220))
+	} else {
+		rows, err := reviewReportRows(selected, decisions, false)
+		if err != nil {
+			return "", err
+		}
+		var paths []string
+		for _, section := range []string{"actionable", "low_priority", "inconclusive", "refuted"} {
+			if len(rows[section]) == 0 && section != "actionable" {
+				continue
+			}
+			if len(rows[section]) == 0 {
+				fmt.Fprintf(&report, "\n### %s\n\n%s\n", reportInline(labels[section], 220), reportInline(labels["no_actionable"], 220))
+				continue
+			}
+			fmt.Fprintf(&report, "\n### %s (%d)\n\n", reportInline(labels[section], 220), len(rows[section]))
+			for _, row := range rows[section] {
+				writeReviewFinding(&report, row, labels, &paths, structured, reasonLimit)
+			}
+		}
+		if len(paths) > 0 {
+			fmt.Fprintf(&report, "\n### %s\n\n", reportInline(labels["source_paths"], 220))
+			for index, path := range paths {
+				fmt.Fprintf(&report, "%d. ` %s `\n", index+1, path)
+			}
+		}
+	}
+	limits, err := boundedReportLimitItems(scope, discovery, len(selected), omitted)
+	if err != nil {
+		return "", err
+	}
+	if len(limits) > 0 {
+		fmt.Fprintf(&report, "\n### %s\n\n", reportInline(labels["limitations"], 220))
+		for _, limitation := range limits {
+			fmt.Fprintf(&report, "- %s\n", limitation.inline(440))
+		}
+	}
+	if len(scope.UnavailableFiles) > 0 {
+		fmt.Fprintf(&report, "\n### Missing or incomplete patches\n\n")
+		for _, path := range scope.UnavailableFiles {
+			fmt.Fprintf(&report, "- %s\n", utils.RedactSecrets(path))
+		}
 	}
 	return report.String(), nil
 }
@@ -346,7 +488,12 @@ func (row *reviewReportRow) hasModel(model string) bool {
 	return false
 }
 
-func groupedReviewFindings(candidates []reviewCandidate, decisions map[string]findingDecision) (map[string][]*reviewReportRow, error) {
+// reviewReportRows lists every verified decision under its disposition in
+// candidate order. Actionable decisions that state the same claim (location,
+// title, trigger and impact) share one row only when mergeSharedClaims is set,
+// as in the default report. The saved detail keeps each decision on its own
+// row so its reason stays with its proposing models and evidence.
+func reviewReportRows(candidates []reviewCandidate, decisions map[string]findingDecision, mergeSharedClaims bool) (map[string][]*reviewReportRow, error) {
 	type claim struct {
 		Path, Side, Title, Trigger, Impact string
 		Line                               int
@@ -359,7 +506,7 @@ func groupedReviewFindings(candidates []reviewCandidate, decisions map[string]fi
 			return nil, fmt.Errorf("missing decision for finding %s", candidate.ID)
 		}
 		row := &reviewReportRow{Item: candidate.Item, Decision: decision}
-		if decision.Disposition == "actionable" {
+		if mergeSharedClaims && decision.Disposition == "actionable" {
 			line, _ := sourceLine(candidate.Item.Line)
 			side := candidate.Item.Side
 			if side == "" {

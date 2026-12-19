@@ -405,12 +405,24 @@ func TestPR197CounterEvidenceCasesDeliveredToVerifier(t *testing.T) {
 	if err != nil {
 		t.Fatalf("finishDecisions: %v", err)
 	}
-	report := finished.Outputs["review_completion"].(map[string]any)["report"].(string)
-	if !strings.Contains(report, "## Refuted candidates") ||
-		!strings.Contains(report, "Nil base dereference") ||
-		!strings.Contains(report, "Truncated input bypasses") ||
-		!strings.Contains(report, "Split repair bypasses") {
-		t.Fatalf("unexpected rendered report:\n%s", report)
+	outputs := finished.Outputs["review_completion"].(map[string]any)
+	report := outputs["report"].(string)
+	detail := outputs["detail_report"].(string)
+	if !strings.Contains(report, "No actionable findings confirmed.") ||
+		!strings.Contains(report, "Refuted candidates: 3") ||
+		strings.Contains(report, "Nil base dereference") ||
+		strings.Contains(report, "Truncated input bypasses") ||
+		strings.Contains(report, "Split repair bypasses") {
+		t.Fatalf("unexpected default rendered report:\n%s", report)
+	}
+	if !strings.Contains(detail, "### Refuted candidates (3)") ||
+		!strings.Contains(detail, "Nil base dereference") ||
+		!strings.Contains(detail, "Truncated input bypasses") ||
+		!strings.Contains(detail, "Split repair bypasses") ||
+		!strings.Contains(detail, p0.ArtifactID) ||
+		!strings.Contains(detail, p1.ArtifactID) ||
+		!strings.Contains(detail, p2.ArtifactID) {
+		t.Fatalf("unexpected detail rendered report:\n%s", detail)
 	}
 }
 
