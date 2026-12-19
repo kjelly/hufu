@@ -125,7 +125,7 @@ func (state *followupState) advance(ctx context.Context, view reviewSourceView, 
 	if current.ContractID != "finish-finding-review" {
 		return result{}, fmt.Errorf("unrequested finding collection")
 	}
-	return finishDecisions(scope, discovery, state.decisions)
+	return finishDecisionsForRun(scope, discovery, state.decisions, view.InputRunID)
 }
 
 func (state *followupState) collect(ctx context.Context, workspace string, scope prScope, selected []reviewCandidate, directory string, round int, run githubCommand) (result, error) {

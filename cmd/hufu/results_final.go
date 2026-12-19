@@ -13,7 +13,7 @@ import (
 )
 
 func selectFinalResultsForOperation(all []inspectpkg.HistoricalResult, request resultquery.Request, operation, locator string) ([]inspectpkg.HistoricalResult, error) {
-	if operation == "final" && locator == "" && request.RunID != "" {
+	if (operation == "final" || operation == "report") && locator == "" && request.RunID != "" {
 		if completed := completedFinalForOrigin(all, request); len(completed) != 0 {
 			return completed, nil
 		}

@@ -142,3 +142,69 @@ func TestResultsDefaultHasNoWorkerOrDiagnosticFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestResultsReportByRunRetainsOriginalReportSections(t *testing.T) {
+	const origin = "run-original"
+	const teamName = "hufu-pr"
+	for _, name := range []string{"completed", "resumed"} {
+		t.Run(name, func(t *testing.T) {
+			workspace := t.TempDir()
+			store, err := team.NewEventStore(workspace, origin, "session-review")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = store.Close() })
+			appendEvent := func(runID string, kind team.EventType, payload any) {
+				t.Helper()
+				if err := store.Append(team.RunEvent{RunID: runID, Type: string(kind), Actor: "coordinator", Payload: resultsTestJSON(t, payload)}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			pins := []team.RunReportSection{{ID: "review-detail", Title: "Detailed Finding Review Record", Renderer: "template", RendererDigest: "digest-1"}}
+			appendEvent(origin, team.EventRunStarted, map[string]any{"team": teamName, "report_section_pins": pins})
+			originSections := []team.RunReportSection{{
+				ID: "review-detail", Title: "Detailed Finding Review Record", Renderer: "template", RendererDigest: "digest-1",
+				Markdown:   "### Inconclusive candidates (3)\n- original candidate detail",
+				Provenance: &team.ReportSectionProvenance{RunID: origin, TaskID: "finish-1"},
+			}}
+			if name == "resumed" {
+				snapshot, err := team.ResolveRunInputSnapshot(nil, nil, origin, "inv-original", teamName)
+				if err != nil {
+					t.Fatal(err)
+				}
+				appendEvent(origin, team.EventRunInputsResolved, snapshot)
+				appendEvent(origin, team.EventRunFinished, team.LifecycleEventPayload{RunID: origin, Outcome: team.RunOutcomeFailed, Response: "interrupted"})
+				appendEvent("run-resume", team.EventRunStarted, map[string]any{"team": teamName, "report_section_pins": pins})
+				appendEvent("run-resume", team.EventRunFinished, team.LifecycleEventPayload{
+					RunID: "run-resume", Outcome: team.RunOutcomeCompleted, Response: "original default report",
+					RunInputs: snapshot, RunInputOriginRunID: origin, ReportSections: originSections,
+				})
+			} else {
+				appendEvent(origin, team.EventRunFinished, team.LifecycleEventPayload{
+					RunID: origin, Outcome: team.RunOutcomeCompleted, Response: "original default report", ReportSections: originSections,
+				})
+			}
+			appendEvent("run-newer", team.EventRunStarted, map[string]any{"team": teamName, "report_section_pins": pins})
+			appendEvent("run-newer", team.EventRunFinished, team.LifecycleEventPayload{
+				RunID: "run-newer", Outcome: team.RunOutcomeCompleted, Response: "newer default report",
+				ReportSections: []team.RunReportSection{{
+					ID: "review-detail", Title: "Detailed Finding Review Record", Renderer: "template", RendererDigest: "digest-1",
+					Markdown:   "### Actionable findings\n- newer run detail",
+					Provenance: &team.ReportSectionProvenance{RunID: "run-newer", TaskID: "finish-2"},
+				}},
+			})
+			if err := store.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			deps := resultsTestDeps(t)
+			args := []string{"report", "--team", teamName, "--all-branches", "--workspace", workspace}
+			if _, output, err := executeResultsTest(t, deps, args...); err != nil || !strings.Contains(output, "newer run detail") || strings.Contains(output, "original candidate detail") {
+				t.Fatalf("unscoped report did not pick newer run: err=%v output=%s", err, output)
+			}
+			if _, output, err := executeResultsTest(t, deps, append(args, "--run", origin)...); err != nil || !strings.Contains(output, "original candidate detail") || strings.Contains(output, "newer run detail") {
+				t.Fatalf("pinned report did not retain original run detail record: err=%v output=%s", err, output)
+			}
+		})
+	}
+}

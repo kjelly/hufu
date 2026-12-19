@@ -16,6 +16,7 @@ const (
 
 type reviewSourceView struct {
 	Version           int            `json:"version"`
+	InputRunID        string         `json:"input_run_id"`
 	Tasks             []reviewSource `json:"tasks"`
 	ArtifactDirectory string         `json:"artifact_data_directory"`
 }
@@ -410,11 +411,23 @@ func processReview(ctx context.Context, view reviewSourceView, current reviewSou
 }
 
 func finishDecisions(scope prScope, discovery discoveryResults, decisions map[string]findingDecision) (result, error) {
-	text, err := renderFindingReview(scope, discovery, decisions)
+	return finishDecisionsForRun(scope, discovery, decisions, "")
+}
+
+func finishDecisionsForRun(scope prScope, discovery discoveryResults, decisions map[string]findingDecision, inputRunID string) (result, error) {
+	text, err := renderFindingReviewForRun(scope, discovery, decisions, inputRunID)
 	if err != nil {
 		return result{}, err
 	}
-	return result{Outputs: map[string]any{"review_completion": map[string]any{"passed": true, "report": text}}}, nil
+	detail, err := renderFindingReviewDetail(scope, discovery, decisions)
+	if err != nil {
+		return result{}, err
+	}
+	return result{Outputs: map[string]any{"review_completion": map[string]any{
+		"passed":        true,
+		"report":        text,
+		"detail_report": detail,
+	}}}, nil
 }
 
 func collectFindingDecisions(view reviewSourceView, collectorID string, plan findingPlan, contract string) (map[string]findingDecision, error) {

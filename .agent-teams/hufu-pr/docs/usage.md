@@ -185,11 +185,13 @@ gap, the verifier can set `refutes_anchor: true` on a refutation if the
 verified anchor alone disproves a necessary premise. This exception
 cannot authorize an actionable or low-priority decision.
 A supported finding can
-be `actionable` even if a single model found it. The final review includes
-the verifier's `title`, `trigger`, and `impact` for actionable findings and
-lists low-priority observations. In Markdown viewers supporting details,
-inconclusive and refuted candidates appear in collapsed sections.
-Each reason can display up to 2,000 Unicode characters before escaping.
+be `actionable` even if a single model found it. The default final review
+includes the verifier's `title`, `trigger`, and `impact` for actionable
+findings and lists low-priority observations. When inconclusive or refuted
+candidates exist, it reports their counts without listing their individual
+contents and points to `hufu results report --team hufu-pr` (or
+`hufu results report --team hufu-pr --all-branches --run <run-id>`) for the
+full per-candidate review record. Each reason can display up to 2,000 Unicode characters before escaping.
 Large reports shorten explanations to respect publication and runtime
 budgets. The stored decisions retain the complete reasons. When the
 verifier gives actionable candidates at the same source location the same

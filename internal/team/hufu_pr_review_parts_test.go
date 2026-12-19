@@ -639,8 +639,34 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 		if verified == 0 {
 			t.Error("no verification task ran")
 		}
-		if !strings.Contains(report, "Inconclusive candidates") || !strings.Contains(report, "No actionable findings confirmed.") {
-			t.Errorf("report does not list the candidates as inconclusive: %.500q", report)
+		if !strings.Contains(report, "Inconclusive candidates:") ||
+			!strings.Contains(report, "No actionable findings confirmed.") ||
+			!strings.Contains(report, "hufu results report --team hufu-pr") ||
+			strings.Contains(report, "<details>") ||
+			strings.Contains(report, longVerifierReason) {
+			t.Fatalf("default report did not summarize inconclusive candidates without listing details: %.500q", report)
+		}
+		events, err := readValidatedEventJournal(t.Context(), c.session.Workspace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runID := c.LastRunResult().RunID
+		index := slices.IndexFunc(events, func(event RunEvent) bool {
+			return event.Type == string(EventRunFinished) && event.RunID == runID
+		})
+		if index < 0 {
+			t.Fatal("missing terminal event for long-reason review")
+		}
+		saved, err := LoadRunReport(t.Context(), c.session.Workspace, events[index].ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		detailIdx := slices.IndexFunc(saved.Sections, func(section RunReportSection) bool {
+			return section.ID == "review-detail"
+		})
+		if detailIdx < 0 || !strings.Contains(saved.Sections[detailIdx].Markdown, "### Inconclusive candidates") ||
+			!strings.Contains(saved.Sections[detailIdx].Markdown, longVerifierReason[:100]) {
+			t.Fatalf("saved detail report section missing inconclusive record: %+v", saved.Sections)
 		}
 		return
 	}
@@ -804,6 +830,34 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 	workspace := c.session.Workspace
 	if publish {
 		assertPRPublicationReport(t, workspace, runID, publicationURL)
+	}
+	if scenario == "source exhausted" {
+		events, err := readValidatedEventJournal(t.Context(), workspace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		index := slices.IndexFunc(events, func(event RunEvent) bool {
+			return event.Type == string(EventRunFinished) && event.RunID == runID
+		})
+		if index < 0 {
+			t.Fatal("source-exhausted review has no terminal event")
+		}
+		saved, err := LoadRunReport(t.Context(), workspace, events[index].ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		detailIdx := slices.IndexFunc(saved.Sections, func(section RunReportSection) bool {
+			return section.ID == "review-detail"
+		})
+		if detailIdx < 0 {
+			t.Fatalf("missing review-detail section: %+v", saved.Sections)
+		}
+		detail := saved.Sections[detailIdx].Markdown
+		for _, want := range []string{"source-0.go", "source-1.go", "### Inconclusive candidates", "every allowed attempt to read the file at the frozen revision"} {
+			if !strings.Contains(detail, want) {
+				t.Errorf("detail report section missing %q:\n%s", want, detail)
+			}
+		}
 	}
 	profile := c.ExecutionProfile()
 	if err := c.Close(); err != nil {
@@ -996,16 +1050,17 @@ func verifyPRReviewDelivery(t *testing.T, scenario, report string, evidence map[
 		}
 		verifyPRReviewSources(t, report)
 	case "source exhausted":
-		// Candidates exist only for the files the primary and secondary fixtures reviewed.
+		// Default report summarizes inconclusive counts without exposing individual unconfirmed candidates.
 		for _, path := range []string{"source-0.go", "source-1.go"} {
-			if !strings.Contains(report, path) {
-				t.Errorf("report omitted exhausted source file %s", path)
+			if strings.Contains(report, path) {
+				t.Errorf("default report leaked unconfirmed candidate path %s", path)
 			}
 		}
-		// No candidate is promoted without its frozen source, and every candidate stays visible.
-		if !strings.Contains(report, "## Actionable findings\n\nNo actionable findings confirmed.") || !strings.Contains(report, "## Inconclusive candidates") ||
-			!strings.Contains(report, "every allowed attempt to read the file at the frozen revision") {
-			t.Errorf("exhausted source lookup did not leave candidates inconclusive: %.800q", report)
+		if !strings.Contains(report, "## Actionable findings\n\nNo actionable findings confirmed.") ||
+			!strings.Contains(report, "Inconclusive candidates:") ||
+			!strings.Contains(report, "hufu results report --team hufu-pr") ||
+			strings.Contains(report, "<details>") {
+			t.Errorf("exhausted source lookup did not produce concise default summary: %.800q", report)
 		}
 	case "large unavailable inventory":
 		if !strings.Contains(report, inventoryReport) || !strings.Contains(report, "GitHub 省略或截斷修補檔 · 96") ||

@@ -17,6 +17,11 @@ execution-report:
       source: {task: verify-pr-publication, output: publication, require: passed-task-output-assertion}
       renderer:
         template: '{{if .Output.published}}{{.Output.url}}{{else}}Publication was disabled.{{end}}'
+    - id: review-detail
+      title: Detailed Finding Review Record
+      source: {task: finish-finding-review, output: review_completion, require: passed-task-output-assertion}
+      renderer:
+        template: '{{.Output.detail_report}}'
 vars:
   PR_REVIEW_DISABLE_THINKING: "false"
 tools:

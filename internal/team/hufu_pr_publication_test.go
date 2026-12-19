@@ -194,8 +194,14 @@ func assertPRPublicationReport(t *testing.T, workspace, runID, url string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sections := saved.Sections; len(sections) != 1 || sections[0].Markdown != url {
-		t.Fatalf("saved report did not expose the verified publication URL: %+v", sections)
+	pubIdx := slices.IndexFunc(saved.Sections, func(section RunReportSection) bool {
+		return section.ID == "review-publication"
+	})
+	detailIdx := slices.IndexFunc(saved.Sections, func(section RunReportSection) bool {
+		return section.ID == "review-detail"
+	})
+	if pubIdx < 0 || saved.Sections[pubIdx].Markdown != url || detailIdx < 0 || strings.TrimSpace(saved.Sections[detailIdx].Markdown) == "" {
+		t.Fatalf("saved report did not expose verified publication URL and detail record: %+v", saved.Sections)
 	}
 }
 

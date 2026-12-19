@@ -588,20 +588,33 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 		}
 	case 6, 7:
 		actionable, remaining, found := strings.Cut(final, "## Low-priority observations")
-		wantRefuted := 1
-		if dual {
-			wantRefuted++
-		}
 		if !found || !strings.Contains(actionable, "Subprocess lacks a timeout") ||
 			!strings.Contains(actionable, "child process never exits") ||
 			!strings.Contains(actionable, "review worker waits indefinitely") ||
 			strings.Contains(actionable, "Empty quote may match") ||
 			strings.Contains(actionable, "Pre-existing issue") || strings.Contains(actionable, "Contradictory anchor") ||
 			!strings.Contains(remaining, "` old guard.go ` (old)") ||
-			!strings.Contains(remaining, "## Inconclusive candidates") ||
-			!strings.Contains(remaining, "## Refuted candidates") || strings.Count(remaining, "Empty quote may match") != wantRefuted ||
-			!strings.Contains(remaining, "Pre-existing issue") || !strings.Contains(remaining, "Contradictory anchor") {
-			t.Fatalf("finish lost accepted dispositions: %s", final)
+			!strings.Contains(remaining, "Inconclusive candidates: 3") ||
+			!strings.Contains(remaining, "Refuted candidates:") ||
+			!strings.Contains(remaining, "hufu results report --team hufu-pr") ||
+			strings.Contains(remaining, "Empty quote may match") ||
+			strings.Contains(remaining, "Pre-existing issue") || strings.Contains(remaining, "Contradictory anchor") ||
+			strings.Contains(final, "<details>") {
+			t.Fatalf("finish lost accepted dispositions or leaked unconfirmed details: %s", final)
+		}
+		completion, _ := c.todoItemByID(completionID).TypedResult.RuntimeOutputs["review_completion"].(map[string]any)
+		detail, _ := completion["detail_report"].(string)
+		wantRefuted := 1
+		if dual {
+			wantRefuted++
+		}
+		if !strings.Contains(detail, "Subprocess lacks a timeout") ||
+			!strings.Contains(detail, "` old guard.go ` (old)") ||
+			!strings.Contains(detail, "### Inconclusive candidates (3)") ||
+			!strings.Contains(detail, "### Refuted candidates") ||
+			strings.Count(detail, "Empty quote may match") != wantRefuted ||
+			!strings.Contains(detail, "Pre-existing issue") || !strings.Contains(detail, "Contradictory anchor") {
+			t.Fatalf("detail report lost accepted dispositions: %s", detail)
 		}
 	default:
 		if action == "review" && !strings.Contains(final, "No actionable findings confirmed.") {
