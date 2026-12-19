@@ -333,13 +333,21 @@ type duplicateNote struct {
 	SameAs json.Number `json:"same_as"`
 }
 
+type integrationCounterEvidence struct {
+	Candidate string         `json:"candidate"`
+	Summary   string         `json:"summary"`
+	Locations []codeLocation `json:"locations"`
+	Evidence  []string       `json:"evidence"`
+}
+
 type integrationReport struct {
-	Links       []candidateLink      `json:"candidate_duplicates"`
-	Report      string               `json:"report"`
-	Findings    []finding            `json:"findings"`
-	Limitations []reviewLimitation   `json:"limitations"`
-	Requests    []integrationRequest `json:"requests"`
-	Duplicates  []duplicateNote      `json:"duplicates"`
+	Links           []candidateLink              `json:"candidate_duplicates"`
+	Report          string                       `json:"report"`
+	Findings        []finding                    `json:"findings"`
+	CounterEvidence []integrationCounterEvidence `json:"counter_evidence"`
+	Limitations     []reviewLimitation           `json:"limitations"`
+	Requests        []integrationRequest         `json:"requests"`
+	Duplicates      []duplicateNote              `json:"duplicates"`
 }
 
 // Scope facts are immutable. A note may only refer to an earlier retained
@@ -462,14 +470,79 @@ func bindIntegration(view reviewSourceView, scope prScope, d *discoveryResults, 
 	if plan.Clipped > 0 {
 		d.CollectionGaps = append(d.CollectionGaps, fmt.Sprintf("Reports shortened or entries omitted from the integration input: %d.", plan.Clipped))
 	}
+	return recordIntegrationFindings(d, plan, source.ID, report)
+}
+
+func recordIntegrationFindings(d *discoveryResults, plan discoveryPlan, sourceID string, report integrationReport) error {
 	prior := len(d.Candidates)
+	if err := bindCounterEvidence(d.Candidates[:prior], plan, sourceID, report.CounterEvidence); err != nil {
+		return err
+	}
 	for i, item := range report.Findings {
 		if len(item.Evidence) != 1 || !includesEvidence(plan, item.Evidence[0]) {
 			return fmt.Errorf("integration finding must cite its assigned evidence")
 		}
 		item.Evidence = nil
-		d.Candidates = append(d.Candidates, reviewCandidate{ID: fmt.Sprintf("%s/%d", source.ID, i), Item: item})
+		d.Candidates = append(d.Candidates, reviewCandidate{ID: fmt.Sprintf("%s/%d", sourceID, i), Item: item})
 	}
 	d.Candidates = mergeCandidateLinks(d.Candidates, prior, report.Links)
+	return nil
+}
+
+func bindCounterEvidence(existing []reviewCandidate, plan discoveryPlan, sourceTaskID string, entries []integrationCounterEvidence) error {
+	for _, entry := range entries {
+		if len(entry.Evidence) != 1 || !includesEvidence(plan, entry.Evidence[0]) {
+			return fmt.Errorf("integration counter-evidence must cite its assigned evidence")
+		}
+	}
+	if len(entries) == 0 || len(existing) == 0 {
+		return nil
+	}
+	visible := make(map[string]int, len(existing))
+	indexByID := make(map[string]int, len(existing))
+	for i, c := range existing {
+		indexByID[c.ID] = i
+	}
+	for _, claim := range visibleClaims(existing) {
+		if idx, ok := indexByID[claim.ID]; ok {
+			visible[claim.ID] = idx
+		}
+	}
+	perPass := make(map[string]int)
+	for _, entry := range entries {
+		summary := strings.TrimSpace(entry.Summary)
+		if summary == "" {
+			continue
+		}
+		idx, ok := visible[entry.Candidate]
+		if !ok || perPass[entry.Candidate] >= 2 || len(existing[idx].CounterEvidence) >= 4 {
+			continue
+		}
+		var locs []codeLocation
+		seen := make(map[codeLocation]bool, len(entry.Locations))
+		for _, loc := range entry.Locations {
+			loc.Hypothesis = ""
+			if loc.Line != "" {
+				if line, valid := sourceLine(loc.Line); valid && line > 0 {
+					loc.Line = json.Number(fmt.Sprint(line))
+				}
+			}
+			if seen[loc] {
+				continue
+			}
+			seen[loc] = true
+			locs = append(locs, loc)
+		}
+		if len(locs) == 0 {
+			continue
+		}
+		existing[idx].CounterEvidence = append(existing[idx].CounterEvidence, candidateCounterEvidence{
+			SourceTaskID: sourceTaskID,
+			Summary:      summary,
+			Locations:    locs,
+			Evidence:     append([]string(nil), entry.Evidence...),
+		})
+		perPass[entry.Candidate]++
+	}
 	return nil
 }

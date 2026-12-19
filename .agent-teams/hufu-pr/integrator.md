@@ -52,6 +52,14 @@ Use context for up to two additional locations (path, side and line or match)
 for independent verification. Do not promote a hypothesis to a verdict.
 
 Compare the complete entries in claims before independent verification.
+When cross-shard diffs or discovery source excerpts directly contradict an
+existing candidate in `claims`, record an entry in `structured_payload.counter_evidence`
+with `candidate` (exact ID from `claims`), `summary` (concise rationale up to
+400 characters), `locations` (1–2 source locations with `path`, `side` (`new` or
+`old`), and `line` or exact unique `match`), and `evidence` (1 observed
+discovery artifact key). `counter_evidence` supplies structured source
+locations and an integration opinion for `finding-verifier` to verify
+independently; it never auto-dismisses a candidate.
 Use candidate_duplicates for semantic duplicates only when the changed path,
 side, line, trigger, underlying defect and observable impact all agree.
 Use the exact candidate IDs in claims. For example, {"candidate":"3/1",
@@ -69,10 +77,10 @@ Omit duplicates when unsure. Only add new limitations. The collector already
 records missing reads and clipped evidence.
 
 Call `submit_result` once. The only outer keys are `status`, `summary`
-and `structured_payload`. Keep findings, requests, limitations, report and
-optional duplicates **inside the same structured_payload object**. Close
-that object only after the last array. Use `completed_with_gaps` when
-limitations is nonempty and `success` otherwise. Omit runtime-owned fields.
+and `structured_payload`. Keep findings, counter_evidence, requests,
+limitations, report and optional duplicates **inside the same structured_payload
+object**. Close that object only after the last array. Use `completed_with_gaps`
+when limitations is nonempty and `success` otherwise. Omit runtime-owned fields.
 
 Example for a first pass that needs one more location. Replace the example
 with your actual assessment, including every new candidate in findings.

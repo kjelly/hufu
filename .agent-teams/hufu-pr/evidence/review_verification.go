@@ -74,11 +74,19 @@ func sourceLine(number json.Number) (int, bool) {
 	return int(line), line == float64(int(line))
 }
 
+type candidateCounterEvidence struct {
+	SourceTaskID string         `json:"-"`
+	Summary      string         `json:"summary"`
+	Locations    []codeLocation `json:"locations"`
+	Evidence     []string       `json:"evidence"`
+}
+
 type reviewCandidate struct {
-	Aliases []candidateOrigin `json:"aliases,omitempty"`
-	ID      string            `json:"id"`
-	Model   string            `json:"model"`
-	Item    finding           `json:"finding"`
+	Aliases         []candidateOrigin          `json:"aliases,omitempty"`
+	ID              string                     `json:"id"`
+	Model           string                     `json:"model"`
+	Item            finding                    `json:"finding"`
+	CounterEvidence []candidateCounterEvidence `json:"-"`
 }
 
 func runFindingAction(ctx context.Context, kind, payload, workspace, taskID string) (result, error) {
@@ -467,7 +475,7 @@ func validFindingDecision(decision findingDecision, evidence plannedFinding) boo
 	case "low_priority":
 		return evidence.Complete && strings.TrimSpace(decision.Trigger) != "" && strings.TrimSpace(decision.Impact) != ""
 	case "refuted":
-		return evidence.Complete || (evidence.AnchorVerified && decision.RefutesAnchor)
+		return evidence.Complete || (evidence.AnchorVerified && decision.RefutesAnchor) || evidence.CounterEvidenceVerified
 	default:
 		return false
 	}

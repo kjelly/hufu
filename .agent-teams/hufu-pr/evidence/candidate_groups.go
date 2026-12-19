@@ -110,6 +110,13 @@ func mergeCandidateLinks(items []reviewCandidate, prior int, links []candidateLi
 			continue
 		}
 		items[j].Aliases = append(items[j].Aliases, candidateOrigin{ID: c.ID, Model: c.Model, Item: c.Item})
+		if room := 4 - len(items[j].CounterEvidence); room > 0 && len(c.CounterEvidence) > 0 {
+			add := c.CounterEvidence
+			if len(add) > room {
+				add = add[:room]
+			}
+			items[j].CounterEvidence = append(items[j].CounterEvidence, add...)
+		}
 		items[i].ID = ""
 	}
 	for _, c := range items {

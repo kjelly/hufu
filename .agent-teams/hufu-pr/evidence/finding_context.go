@@ -39,9 +39,17 @@ type findingPlan struct {
 }
 
 type plannedFinding struct {
-	ArtifactID     string `json:"artifact_id"`
-	Complete       bool   `json:"complete"`
-	AnchorVerified bool   `json:"anchor_verified,omitempty"`
+	ArtifactID              string `json:"artifact_id"`
+	Complete                bool   `json:"complete"`
+	AnchorVerified          bool   `json:"anchor_verified,omitempty"`
+	CounterEvidenceVerified bool   `json:"counter_evidence_verified,omitempty"`
+}
+
+type findingCounterEvidence struct {
+	SourceTaskID string          `json:"source_task_id,omitempty"`
+	Opinion      string          `json:"integration_opinion"`
+	Evidence     []string        `json:"evidence"`
+	Excerpts     []sourceExcerpt `json:"excerpts"`
 }
 
 type findingContext struct {
@@ -49,13 +57,14 @@ type findingContext struct {
 	Round     int             `json:"round,omitempty"`
 	Related   []sourceExcerpt `json:"related,omitempty"`
 
-	Candidate         reviewCandidate `json:"candidate"`
-	PRURL             string          `json:"pr_url"`
-	HeadSHA           string          `json:"head_sha"`
-	BaseSHA           string          `json:"base_sha"`
-	ComparisonBaseSHA string          `json:"comparison_base_sha,omitempty"`
-	Change            findingChange   `json:"change"`
-	Excerpts          []sourceExcerpt `json:"excerpts"`
+	Candidate         reviewCandidate          `json:"candidate"`
+	CounterEvidence   []findingCounterEvidence `json:"counter_evidence,omitempty"`
+	PRURL             string                   `json:"pr_url"`
+	HeadSHA           string                   `json:"head_sha"`
+	BaseSHA           string                   `json:"base_sha"`
+	ComparisonBaseSHA string                   `json:"comparison_base_sha,omitempty"`
+	Change            findingChange            `json:"change"`
+	Excerpts          []sourceExcerpt          `json:"excerpts"`
 }
 
 type sourceExcerpt struct {
@@ -258,40 +267,31 @@ func (reader *contextReader) writeCandidate(ctx context.Context, candidate revie
 		complete = complete && excerpt.Gap == ""
 		source.Excerpts = append(source.Excerpts, excerpt)
 	}
+	if source.Round == 0 && len(candidate.CounterEvidence) > 0 {
+		counterEvidence, err := reader.resolveCounterEvidence(ctx, candidate.CounterEvidence, source.Excerpts)
+		if err != nil {
+			return artifact{}, plannedFinding{}, err
+		}
+		source.CounterEvidence = counterEvidence
+	}
 	source.ComparisonBaseSHA = reader.comparisonBaseSHA
 	if source.Round == 0 {
 		source.Change = relevantChange(reader.changes, source.Excerpts[0])
 		if source.Change.Gap == "" {
 			source.Related = reader.relatedFunctions(source.Excerpts)
-			source.Inherited = inheritSources(reader.inherited, source.Excerpts)
+			shown := append([]sourceExcerpt(nil), source.Excerpts...)
+			for _, ce := range source.CounterEvidence {
+				shown = append(shown, ce.Excerpts...)
+			}
+			source.Inherited = inheritSources(reader.inherited, shown)
 		}
 	}
 	complete = complete && source.Change.Gap == ""
-	data, err := json.Marshal(source)
 	// Leave room for the next two rounds even with heavily escaped source.
 	limit := maxEvidenceBytes - (2-source.Round)*(16<<10)
-	if len(data) > limit && source.Round == 0 && err == nil {
-		source.Related = nil
-		data, err = json.Marshal(source)
-		if err == nil && len(data) > limit {
-			source.Inherited = nil
-			data, err = json.Marshal(source)
-		}
-	}
-	for i := len(source.Excerpts) - 1; err == nil && len(data) > limit && i >= 0; i-- {
-		if source.Round > 0 && i < len(reader.previous[candidate.ID].Excerpts) {
-			break
-		}
-		e := &source.Excerpts[i]
-		if e.Text == "" {
-			continue
-		}
-		e.Text, e.First, e.Last, e.MaskedLines, e.Gap = "", 0, 0, "", "Source omitted to fit the verification artifact budget."
+	data, trimmedComplete, err := reader.fitFindingContext(&source, len(reader.previous[candidate.ID].Excerpts), limit)
+	if trimmedComplete {
 		complete = false
-		if i == 0 {
-			source.Change = relevantChange(reader.changes, *e)
-		}
-		data, err = json.Marshal(source)
 	}
 	if len(data) > maxEvidenceBytes {
 		return artifact{}, plannedFinding{}, fmt.Errorf("finding context exceeds evidence budget")
@@ -301,7 +301,162 @@ func (reader *contextReader) writeCandidate(ctx context.Context, candidate revie
 	}
 	evidence, err := writeArtifact(reader.workspace, fmt.Sprintf("finding-context-%d.json", number),
 		"github_pr_finding_context", fmt.Sprintf("Targeted context for candidate %s", candidate.ID), data)
-	return evidence, plannedFinding{ArtifactID: evidence.ID, Complete: complete, AnchorVerified: source.Change.Gap == "" && source.Change.Line > 0 && source.Excerpts[0].Gap == ""}, err
+	return evidence, plannedFinding{
+		ArtifactID:              evidence.ID,
+		Complete:                complete,
+		AnchorVerified:          source.Change.Gap == "" && source.Change.Line > 0 && source.Excerpts[0].Gap == "",
+		CounterEvidenceVerified: hasVerifiedCounterEvidence(source),
+	}, err
+}
+
+func (reader *contextReader) resolveCounterEvidence(ctx context.Context, entries []candidateCounterEvidence, base []sourceExcerpt) ([]findingCounterEvidence, error) {
+	shown := append([]sourceExcerpt(nil), base...)
+	out := make([]findingCounterEvidence, 0, len(entries))
+	for _, entry := range entries {
+		var excerpts []sourceExcerpt
+		for _, loc := range entry.Locations {
+			excerpt, ok := reader.reuseShownExcerpt(ctx, loc, shown)
+			if !ok {
+				excerpt = reader.excerpt(ctx, loc)
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+			}
+			excerpts = append(excerpts, excerpt)
+			shown = append(shown, excerpt)
+		}
+		out = append(out, findingCounterEvidence{
+			SourceTaskID: entry.SourceTaskID,
+			Opinion:      entry.Summary,
+			Evidence:     append([]string(nil), entry.Evidence...),
+			Excerpts:     excerpts,
+		})
+	}
+	return out, nil
+}
+
+func (reader *contextReader) fitFindingContext(source *findingContext, priorExcerpts, limit int) ([]byte, bool, error) {
+	data, err := json.Marshal(source)
+	if err != nil || len(data) <= limit {
+		return data, false, err
+	}
+	if source.Round == 0 {
+		source.Related = nil
+		data, err = json.Marshal(source)
+		if err != nil || len(data) <= limit {
+			return data, false, err
+		}
+		source.Inherited = nil
+		data, err = json.Marshal(source)
+		if err != nil || len(data) <= limit {
+			return data, false, err
+		}
+		for i := len(source.CounterEvidence) - 1; len(data) > limit && i >= 0; i-- {
+			for j := len(source.CounterEvidence[i].Excerpts) - 1; len(data) > limit && j >= 0; j-- {
+				e := &source.CounterEvidence[i].Excerpts[j]
+				if e.Text == "" {
+					continue
+				}
+				e.Text, e.First, e.Last, e.MaskedLines, e.Gap = "", 0, 0, "", "Source omitted to fit the verification artifact budget."
+				data, err = json.Marshal(source)
+				if err != nil {
+					return nil, false, err
+				}
+			}
+		}
+	}
+	trimmed := false
+	for i := len(source.Excerpts) - 1; len(data) > limit && i >= 0; i-- {
+		if source.Round > 0 && i < priorExcerpts {
+			break
+		}
+		e := &source.Excerpts[i]
+		if e.Text == "" {
+			continue
+		}
+		e.Text, e.First, e.Last, e.MaskedLines, e.Gap = "", 0, 0, "", "Source omitted to fit the verification artifact budget."
+		trimmed = true
+		if i == 0 {
+			source.Change = relevantChange(reader.changes, *e)
+		}
+		data, err = json.Marshal(source)
+		if err != nil {
+			return nil, trimmed, err
+		}
+	}
+	return data, trimmed, nil
+}
+
+func (reader *contextReader) reuseShownExcerpt(ctx context.Context, location codeLocation, shown []sourceExcerpt) (sourceExcerpt, bool) {
+	if len(shown) == 0 {
+		return sourceExcerpt{}, false
+	}
+	var sha string
+	switch location.Side {
+	case "new":
+		sha = reader.scope.HeadSHA
+	case "old":
+		sha = reader.comparisonBase(ctx)
+	default:
+		return sourceExcerpt{}, false
+	}
+	if sha == "" || !fs.ValidPath(location.Path) || location.Path == "." || len(location.Path) > 1024 ||
+		strings.Contains(location.Path, "\\") || strings.ContainsFunc(location.Path, unicode.IsControl) {
+		return sourceExcerpt{}, false
+	}
+	line, valid := sourceLine(location.Line)
+	if !valid {
+		return sourceExcerpt{}, false
+	}
+	for _, prior := range shown {
+		if prior.Gap != "" || prior.MaskedLines != "" || prior.SHA != sha || prior.Location.Side != location.Side || prior.Location.Path != location.Path {
+			continue
+		}
+		switch {
+		case line > 0 && location.Match == "":
+			if prior.First <= line && line <= prior.Last {
+				prior.Location = location
+				return prior, true
+			}
+		case location.Match != "" && location.Line == "" && len(location.Match) <= 640 && !strings.ContainsFunc(location.Match, unicode.IsControl):
+			if prior.Location.Match == location.Match ||
+				(prior.Declaration != "" && prior.Declaration == symbolRequest(location.Match) && strings.HasPrefix(prior.Text, location.Match)) {
+				prior.Location = location
+				return prior, true
+			}
+		case line == 0 && location.Match == "":
+			if prior.Location == location {
+				return prior, true
+			}
+		}
+	}
+	return sourceExcerpt{}, false
+}
+
+func hasVerifiedCounterEvidence(source findingContext) bool {
+	if len(source.CounterEvidence) == 0 || len(source.Excerpts) == 0 || source.Excerpts[0].Gap != "" {
+		return false
+	}
+	if source.Change.Gap != "" && source.Change.GapKind != gapNoMatchingLine {
+		return false
+	}
+	for _, ce := range source.CounterEvidence {
+		if len(ce.Excerpts) == 0 {
+			return false
+		}
+		for _, e := range ce.Excerpts {
+			expectedSHA := source.HeadSHA
+			if e.Location.Side == "old" {
+				expectedSHA = source.ComparisonBaseSHA
+			} else if e.Location.Side != "new" {
+				return false
+			}
+			if e.Gap != "" || e.Text == "" || e.First < 1 || e.Last < e.First || expectedSHA == "" || e.SHA != expectedSHA {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // resolveExcerpt returns done when inherited evidence or a gap settles the request.
