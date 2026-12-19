@@ -473,6 +473,73 @@ func TestDefaultAndDetailFindingReports(t *testing.T) {
 		})
 	}
 
+	for _, lang := range []string{"en", "zh-TW"} {
+		t.Run("same claim from two models keeps each decision in detail/"+lang, func(t *testing.T) {
+			t.Parallel()
+			scope := prScope{
+				Requested:        target{Action: operationReview, Repository: "kjelly/hufu", Number: 219},
+				URL:              "https://github.com/kjelly/hufu/pull/219",
+				HeadSHA:          strings.Repeat("a", 40),
+				BaseSHA:          strings.Repeat("b", 40),
+				ResponseLanguage: lang,
+			}
+			discovery := discoveryResults{Candidates: []reviewCandidate{
+				{ID: "c1", Model: "ollama/model-a", Item: finding{Path: "a.go", Line: "10", Side: "new", Severity: "error", Summary: "Crash summary"}},
+				{ID: "c2", Model: "ollama/model-b", Item: finding{Path: "a.go", Line: "10", Side: "new", Severity: "error", Summary: "Crash summary"}},
+			}}
+			if lang != "en" {
+				discovery.Labels = zhLabels
+			}
+			decisions := map[string]findingDecision{
+				"c1": {ID: "c1", Disposition: "actionable", Title: "Confirmed crash", Trigger: "bad input", Impact: "panic", Reason: "Verified in the handler", Evidence: []string{"sha256-c1"}},
+				"c2": {ID: "c2", Disposition: "actionable", Title: "Confirmed crash", Trigger: "bad input", Impact: "panic", Reason: "Reproduced by the caller test", Evidence: []string{"sha256-c2"}},
+			}
+			report, err := renderFindingReviewForRun(scope, discovery, decisions, "run-219")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []string{"ollama/model-a", "ollama/model-b", "sha256-c1", "sha256-c2"} {
+				if !strings.Contains(report, want) {
+					t.Errorf("default report missing %q from the shared claim:\n%s", want, report)
+				}
+			}
+			if got := strings.Count(report, "**Confirmed crash**"); got != 1 {
+				t.Errorf("default report lists the shared claim %d times, want 1:\n%s", got, report)
+			}
+
+			detail, err := renderFindingReviewDetail(scope, discovery, decisions)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var rows []string
+			lines := strings.Split(detail, "\n")
+			for i, line := range lines {
+				if strings.HasPrefix(line, "- **Confirmed crash**") {
+					rows = append(rows, line+"\n"+lines[i+1])
+				}
+			}
+			want := [][]string{
+				{"ollama/model-a", "Verified in the handler", "sha256-c1"},
+				{"ollama/model-b", "Reproduced by the caller test", "sha256-c2"},
+			}
+			if len(rows) != len(want) {
+				t.Fatalf("detail report lists the shared claim %d times, want %d:\n%s", len(rows), len(want), detail)
+			}
+			for i, own := range want {
+				for _, part := range own {
+					if !strings.Contains(rows[i], part) {
+						t.Errorf("detail row %d missing %q:\n%s", i+1, part, rows[i])
+					}
+				}
+				for _, part := range want[1-i] {
+					if strings.Contains(rows[i], part) {
+						t.Errorf("detail row %d mixes in %q from the other decision:\n%s", i+1, part, rows[i])
+					}
+				}
+			}
+		})
+	}
+
 	t.Run("zero candidates", func(t *testing.T) {
 		t.Parallel()
 		scope := prScope{

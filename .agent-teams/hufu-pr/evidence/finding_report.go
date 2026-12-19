@@ -125,7 +125,7 @@ func renderFindingReviewLayout(scope prScope, discovery discoveryResults, decisi
 		if discovery.Integration != "" && len(discovery.Candidates) == 0 {
 			fmt.Fprintf(&report, "\n%s", literalBlock(discovery.Integration))
 		}
-		rows, err := groupedReviewFindings(selected, decisions)
+		rows, err := reviewReportRows(selected, decisions, true)
 		if err != nil {
 			return "", err
 		}
@@ -256,7 +256,7 @@ func renderFindingReviewDetailLayout(scope prScope, discovery discoveryResults, 
 	} else if len(selected) == 0 {
 		fmt.Fprintf(&report, "\n### %s\n\n%s\n\nCandidates verified: 0\n", reportInline(labels["actionable"], 220), reportInline(labels["no_actionable"], 220))
 	} else {
-		rows, err := groupedReviewFindings(selected, decisions)
+		rows, err := reviewReportRows(selected, decisions, false)
 		if err != nil {
 			return "", err
 		}
@@ -488,7 +488,12 @@ func (row *reviewReportRow) hasModel(model string) bool {
 	return false
 }
 
-func groupedReviewFindings(candidates []reviewCandidate, decisions map[string]findingDecision) (map[string][]*reviewReportRow, error) {
+// reviewReportRows lists every verified decision under its disposition in
+// candidate order. Actionable decisions that state the same claim (location,
+// title, trigger and impact) share one row only when mergeSharedClaims is set,
+// as in the default report. The saved detail keeps each decision on its own
+// row so its reason stays with its proposing models and evidence.
+func reviewReportRows(candidates []reviewCandidate, decisions map[string]findingDecision, mergeSharedClaims bool) (map[string][]*reviewReportRow, error) {
 	type claim struct {
 		Path, Side, Title, Trigger, Impact string
 		Line                               int
@@ -501,7 +506,7 @@ func groupedReviewFindings(candidates []reviewCandidate, decisions map[string]fi
 			return nil, fmt.Errorf("missing decision for finding %s", candidate.ID)
 		}
 		row := &reviewReportRow{Item: candidate.Item, Decision: decision}
-		if decision.Disposition == "actionable" {
+		if mergeSharedClaims && decision.Disposition == "actionable" {
 			line, _ := sourceLine(candidate.Item.Line)
 			side := candidate.Item.Side
 			if side == "" {
