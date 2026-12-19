@@ -60,8 +60,8 @@ func TestResponsesRejectsUnsupportedBeforeInvocation(t *testing.T) {
 			binding     string
 			want        error
 		}{
-			{name: "unknown reasoning model", model: "custom", options: fantasy.ProviderOptions{openai.Name: &openai.ResponsesProviderOptions{ReasoningEffort: new(openai.ReasoningEffortMedium)}}, want: ErrResponsesSetting},
-			{name: "gpt6 reasoning limitation", model: "gpt-6", options: fantasy.ProviderOptions{openai.Name: &openai.ResponsesProviderOptions{ReasoningEffort: new(openai.ReasoningEffortMedium)}}, want: ErrResponsesSetting},
+			{name: "gpt4 non reasoning model", model: "gpt-4.1-mini", options: fantasy.ProviderOptions{openai.Name: &openai.ResponsesProviderOptions{ReasoningEffort: new(openai.ReasoningEffortMedium)}}, want: ErrResponsesSetting},
+			{name: "chat snapshot non reasoning model", model: "gpt-5-chat-latest", options: fantasy.ProviderOptions{openai.Name: &openai.ResponsesProviderOptions{ReasoningEffort: new(openai.ReasoningEffortMedium)}}, want: ErrResponsesSetting},
 			{name: "store", model: "gpt-5", options: fantasy.ProviderOptions{openai.Name: &openai.ResponsesProviderOptions{Store: new(true)}}, want: ErrResponsesSetting},
 			{name: "previous response", model: "gpt-5", options: fantasy.ProviderOptions{openai.Name: &openai.ResponsesProviderOptions{PreviousResponseID: new("previous")}}, want: ErrResponsesSetting},
 			{name: "wrong options key", model: "gpt-5", options: fantasy.ProviderOptions{"remote": &openai.ResponsesProviderOptions{ReasoningEffort: new(openai.ReasoningEffortMedium)}}, want: ErrResponsesSetting},

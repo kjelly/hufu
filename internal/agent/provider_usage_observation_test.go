@@ -4,9 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"strings"
 	"testing"
 
 	"charm.land/fantasy"
+	"charm.land/fantasy/providers/openaicompat"
 )
 
 func TestProviderErrorOutcomeSurvivesConsumerStop(t *testing.T) {
@@ -164,6 +168,223 @@ func TestProviderUsagePresenceSurvivesSDKValueFields(t *testing.T) {
 						}
 					}
 				})
+			}
+		})
+	}
+}
+
+type failingAfterFirstReadCloser struct {
+	first []byte
+	read  bool
+	err   error
+	ctx   context.Context
+}
+
+func (r *failingAfterFirstReadCloser) Read(p []byte) (int, error) {
+	if !r.read {
+		r.read = true
+		n := copy(p, r.first)
+		return n, nil
+	}
+	if r.ctx != nil {
+		<-r.ctx.Done()
+		return 0, r.ctx.Err()
+	}
+	return 0, r.err
+}
+
+func (r *failingAfterFirstReadCloser) Close() error { return nil }
+
+func TestOpenAICompatStreamSettlementAndFinishReasons(t *testing.T) {
+	newCompatModel := func(t *testing.T, handler roundTripFunc, admission RequestAdmission) fantasy.LanguageModel {
+		t.Helper()
+		p, err := openaicompat.New(
+			openaicompat.WithBaseURL("https://compat-fixture.invalid/v1"),
+			openaicompat.WithName("fixture"),
+			openaicompat.WithAPIKey("test-key"),
+			openaicompat.WithHTTPClient(&http.Client{Transport: handler}),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inner, err := p.LanguageModel(t.Context(), "fixture-model")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return NewAdmittedLanguageModel("fixture-model", inner, admission)
+	}
+
+	sseResponse := func(body io.ReadCloser) *http.Response {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/event-stream"}},
+			Body:       body,
+		}
+	}
+
+	usagePayload := `data: {"id":"x","created":1,"model":"m","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15,"prompt_tokens_details":{"cached_tokens":4}}}` + "\n\n"
+	deltaChunk := `data: {"id":"x","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"hello"},"finish_reason":null}]}` + "\n\n"
+	secondDeltaChunk := `data: {"id":"x","created":1,"model":"m","choices":[{"index":0,"delta":{"content":" world"},"finish_reason":null}]}` + "\n\n"
+
+	for _, tc := range []struct {
+		name               string
+		rawFinish          string
+		wantFinish         fantasy.FinishReason
+		wantWarningRaw     string
+		wantOutcome        ProviderInvocationOutcome
+		stopOnFirstDelta   bool
+		cancelOnFirstDelta bool
+		midStreamErr       error
+		wantUsage          *ProviderInvocationUsage
+	}{
+		{
+			name:        "normal_stop_settles_once_with_cache",
+			rawFinish:   "stop",
+			wantFinish:  fantasy.FinishReasonStop,
+			wantOutcome: ProviderInvocationSuccess,
+			wantUsage: &ProviderInvocationUsage{
+				InputTokens:     6,
+				CacheReadTokens: 4,
+				OutputTokens:    5,
+				TotalTokens:     15,
+			},
+		},
+		{
+			name:           "abnormal_length_warns_and_preserves_finish",
+			rawFinish:      "length",
+			wantFinish:     fantasy.FinishReasonLength,
+			wantWarningRaw: "length",
+			wantOutcome:    ProviderInvocationSuccess,
+			wantUsage: &ProviderInvocationUsage{
+				InputTokens:     6,
+				CacheReadTokens: 4,
+				OutputTokens:    5,
+				TotalTokens:     15,
+			},
+		},
+		{
+			name:           "abnormal_content_filter_warns_and_preserves_finish",
+			rawFinish:      "content_filter",
+			wantFinish:     fantasy.FinishReasonContentFilter,
+			wantWarningRaw: "content_filter",
+			wantOutcome:    ProviderInvocationSuccess,
+			wantUsage: &ProviderInvocationUsage{
+				InputTokens:     6,
+				CacheReadTokens: 4,
+				OutputTokens:    5,
+				TotalTokens:     15,
+			},
+		},
+		{
+			name:           "abnormal_unknown_warns_and_preserves_raw_reason",
+			rawFinish:      "provider_halt",
+			wantFinish:     fantasy.FinishReasonUnknown,
+			wantWarningRaw: "provider_halt",
+			wantOutcome:    ProviderInvocationSuccess,
+			wantUsage: &ProviderInvocationUsage{
+				InputTokens:     6,
+				CacheReadTokens: 4,
+				OutputTokens:    5,
+				TotalTokens:     15,
+			},
+		},
+		{
+			name:             "abandoned_stream_never_reports_success",
+			rawFinish:        "stop",
+			wantOutcome:      ProviderInvocationStreamAbandoned,
+			stopOnFirstDelta: true,
+		},
+		{
+			name:               "cancelled_stream_never_reports_success",
+			rawFinish:          "stop",
+			wantOutcome:        ProviderInvocationCancelled,
+			cancelOnFirstDelta: true,
+		},
+		{
+			name:         "mid_stream_error_never_reports_success",
+			wantOutcome:  ProviderInvocationProviderError,
+			midStreamErr: errors.New("stream transport broken"),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			admission := &settlingAdmission{recordingAdmission: &recordingAdmission{}}
+			model := newCompatModel(t, func(r *http.Request) (*http.Response, error) {
+				if tc.cancelOnFirstDelta {
+					return sseResponse(&failingAfterFirstReadCloser{
+						first: []byte(deltaChunk),
+						ctx:   r.Context(),
+					}), nil
+				}
+				if tc.midStreamErr != nil {
+					return sseResponse(&failingAfterFirstReadCloser{
+						first: []byte(deltaChunk),
+						err:   tc.midStreamErr,
+					}), nil
+				}
+				finishChunk := fmt.Sprintf(`data: {"id":"x","created":1,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":%q}]}`, tc.rawFinish) + "\n\n"
+				sse := deltaChunk + secondDeltaChunk + finishChunk + usagePayload + "data: [DONE]\n\n"
+				return sseResponse(io.NopCloser(strings.NewReader(sse))), nil
+			}, admission)
+
+			stream, err := model.Stream(ctx, fantasy.Call{
+				Prompt: fantasy.Prompt{fantasy.NewUserMessage("hi")},
+			})
+			if err != nil {
+				t.Fatalf("Stream() error = %v", err)
+			}
+
+			var warnings []fantasy.CallWarning
+			var finishReason fantasy.FinishReason
+			var sawError bool
+			stream(func(part fantasy.StreamPart) bool {
+				switch part.Type {
+				case fantasy.StreamPartTypeTextDelta:
+					if tc.cancelOnFirstDelta {
+						cancel()
+					}
+					if tc.stopOnFirstDelta {
+						return false
+					}
+				case fantasy.StreamPartTypeWarnings:
+					warnings = append(warnings, part.Warnings...)
+				case fantasy.StreamPartTypeFinish:
+					finishReason = part.FinishReason
+				case fantasy.StreamPartTypeError:
+					sawError = true
+				}
+				return true
+			})
+
+			settlements := admission.snapshotSettlements()
+			if len(settlements) != 1 {
+				t.Fatalf("got %d settlements, want 1: %+v", len(settlements), settlements)
+			}
+			settled := settlements[0].result
+			if settled.Outcome != tc.wantOutcome {
+				t.Fatalf("outcome = %q, want %q (settled=%+v)", settled.Outcome, tc.wantOutcome, settled)
+			}
+			if tc.wantFinish != "" && (finishReason != tc.wantFinish || settled.FinishReason != tc.wantFinish) {
+				t.Fatalf("finish reasons = stream:%q settled:%q, want %q", finishReason, settled.FinishReason, tc.wantFinish)
+			}
+			if tc.wantWarningRaw != "" {
+				if len(warnings) != 1 || warnings[0].RawFinishReason != tc.wantWarningRaw {
+					t.Fatalf("warnings = %+v, want 1 warning with RawFinishReason=%q", warnings, tc.wantWarningRaw)
+				}
+			} else if tc.wantOutcome == ProviderInvocationSuccess && len(warnings) != 0 {
+				t.Fatalf("unexpected warnings on healthy stop: %+v", warnings)
+			}
+			if tc.midStreamErr != nil && !sawError {
+				t.Fatal("expected stream error part on mid-stream transport failure")
+			}
+			if tc.wantUsage != nil {
+				if settled.Usage == nil || *settled.Usage != *tc.wantUsage {
+					t.Fatalf("usage = %+v, want %+v", settled.Usage, tc.wantUsage)
+				}
+			} else if settled.Usage != nil {
+				t.Fatalf("expected nil usage for incomplete stream, got %+v", settled.Usage)
 			}
 		})
 	}
