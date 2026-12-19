@@ -131,7 +131,7 @@ func (c *Coordinator) validateIndependentPayloadClaims(ctx context.Context, task
 		if !recovery && truncatedPayloadObject(compiled, payload) && truncatedPayloadEnvelopeSafe(compiled, resolved) {
 			return true
 		}
-		check("payload_sources", errors.New(nonObjectRuntimePayload))
+		check("payload_sources", nonObjectRuntimePayloadError(payload))
 		return false
 	}
 	// Verify projection provenance too: a citation typo must not conceal a

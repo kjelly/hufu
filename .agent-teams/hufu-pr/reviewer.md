@@ -89,7 +89,7 @@ report the gap without opening files from the local checkout.
 After the last artifact read, call `submit_result` with `status`, `summary`,
 and `structured_payload`. The accepted call completes the assignment. Pass `structured_payload` as a JSON object.
 Never quote it, wrap it in an array, or send null. Nest the report string
-and the findings, requests and limitations arrays inside that object. Hufu binds the PR scope
+and the findings, requests and limitations arrays inside that object. Inside `structured_payload.report` (and other string fields), escape literal double quotes as `\"` (for example, `case \"$*\" in`) rather than quoting `structured_payload` as a string. Hufu binds the PR scope
 and records the actual files read. Always provide both `context_status` AND `requests` in
 `structured_payload`. Write the requests array first. With `insufficient`
 it MUST contain one or two locators. Otherwise send `requests: []`.

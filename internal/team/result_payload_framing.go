@@ -1,6 +1,7 @@
 package team
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -12,7 +13,31 @@ import (
 	"charm.land/fantasy"
 )
 
-const nonObjectRuntimePayload = "structured payload must be an object to verify its runtime input bindings"
+const (
+	nonObjectRuntimePayload         = "structured payload must be an object to verify its runtime input bindings"
+	unparseableStringRuntimePayload = "structured_payload was received as a string and cannot be parsed as a JSON object to verify its runtime input bindings"
+)
+
+func nonObjectRuntimePayloadError(payload []byte) error {
+	trimmed := bytes.TrimSpace(payload)
+	if jsontext.Value(trimmed).Kind() == '"' {
+		if len(trimmed) > resultCandidateMaxBytes {
+			return errors.New(unparseableStringRuntimePayload)
+		}
+		var body string
+		if json.Unmarshal(trimmed, &body) != nil {
+			return errors.New(unparseableStringRuntimePayload)
+		}
+		decoded, err := decodeUniqueJSON([]byte(body))
+		if err != nil {
+			return errors.New(unparseableStringRuntimePayload)
+		}
+		if _, ok := decoded.(map[string]any); !ok {
+			return errors.New(unparseableStringRuntimePayload)
+		}
+	}
+	return errors.New(nonObjectRuntimePayload)
+}
 
 func runtimeOwnedPointer(compiled *CompiledResultContract, pointer string) bool {
 	if compiled == nil {

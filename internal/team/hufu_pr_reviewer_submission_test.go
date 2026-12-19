@@ -480,6 +480,7 @@ func assertPRReviewerPrompt(t *testing.T, messages jsontext.Value, info fantasy.
 		"`evidence` is not a legal field for this task at the top level.",
 		jsonStringContent(`use status "success" when the array at canonical result path "/structured_payload/value/limitations" is empty and "completed_with_gaps" when it has items`),
 		"Pass `structured_payload` as a JSON object.",
+		jsonStringContent("Inside `structured_payload.report` (and other string fields), escape literal double quotes as `\\\"` (for example, `case \\\"$*\\\" in`) rather than quoting `structured_payload` as a string."),
 		jsonStringContent("Keep each limitation to\none concise sentence."),
 		jsonStringContent("state their count and effect instead of listing\npaths."),
 	} {
@@ -660,5 +661,118 @@ func TestHufuPRReviewerContextLocatorExclusivity(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestHufuPRReviewerStringifiedUnescapedQuotesStopsSafely(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture GitHub CLI uses a POSIX shell")
+	}
+	const deepseek = "deepseek-v4.1-flash:cloud"
+	const glm = "glm-5.3-flash:cloud"
+	const secretNote = "secret-review-note"
+	checkout, _ := fakePRLookupCheckout(t, nil)
+	var coordinator atomic.Pointer[Coordinator]
+	var requestsMu sync.Mutex
+	requests := map[string]int{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			_, _ = fmt.Fprint(w, `{"parameters":"num_ctx 131072","capabilities":["completion","tools"]}`)
+			return
+		}
+		var request struct {
+			Model    string         `json:"model"`
+			Messages jsontext.Value `json:"messages"`
+		}
+		if err := json.UnmarshalRead(r.Body, &request); err != nil {
+			t.Error(err)
+			http.Error(w, "invalid request", http.StatusBadRequest)
+			return
+		}
+		requestsMu.Lock()
+		requests[request.Model]++
+		turn := requests[request.Model]
+		requestsMu.Unlock()
+		switch turn {
+		case 1, 2:
+			for _, item := range coordinator.Load().taskTracker.TodoList().Items() {
+				if item.WorksetBinding != nil && len(item.WorksetBinding.Inputs) > 0 {
+					offset, limit := 0, 64
+					if turn == 2 {
+						offset, limit = 64, 16384
+					}
+					args := fmt.Sprintf(`{"artifact_ref":%q,"byte_offset":%d,"byte_limit":%d}`, item.WorksetBinding.Inputs[0].ID, offset, limit)
+					writePRCoordinatorTool(t, w, request.Model, "view_artifact", args, int64(turn))
+					return
+				}
+			}
+		case 3:
+			if request.Model == deepseek {
+				bad := `{"status":"success","summary":"Reviewed the assigned source part","structured_payload":"{\"requests\":[],\"context_status\":\"sufficient\",\"report\":\"` + secretNote + ` case \"$*\" in\",\"findings\":[],\"limitations\":[]}"}`
+				writePRCoordinatorTool(t, w, request.Model, submitResultToolName, bad, int64(turn))
+				return
+			}
+			valid := `{"status":"success","summary":"Reviewed the assigned source part","structured_payload":{"requests":[],"context_status":"sufficient","report":"Reviewed shell snippet: case \"$*\" in","findings":[],"limitations":[]}}`
+			writePRCoordinatorTool(t, w, request.Model, submitResultToolName, valid, int64(turn))
+		default:
+			t.Errorf("unexpected turn %d for %s", turn, request.Model)
+			http.Error(w, "unexpected turn", http.StatusBadRequest)
+		}
+	}))
+	t.Cleanup(server.Close)
+	selectors := []string{"ollama/" + deepseek, "ollama/" + glm}
+	c := newPRReviewCoordinatorForModels(t, checkout, server.URL, 0, 0, nil, selectors)
+	coordinator.Store(c)
+	ctx, _ := startPRReviewTestRun(t, c)
+	if _, err := c.ExecuteTasks(ctx, []TaskDef{{Agent: "reviewer", ContractID: "fetch-pr", Goal: "fetch-pr"}}); err != nil {
+		t.Fatalf("fetch-pr: %v", err)
+	}
+	if _, err := c.ExecuteTasks(ctx, []TaskDef{{Agent: "reviewer", ContractID: "analyze-pr", Goal: "analyze-pr"}}); err == nil {
+		t.Fatal("analyze-pr unexpectedly succeeded with unparseable stringified structured_payload")
+	}
+	events, err := c.EventJournal().ReadEvents(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observations, settlements := map[string]int{}, map[string]int{}
+	for _, event := range events {
+		switch event.Type {
+		case string(EventArtifactReadCoverageObserved):
+			observations[event.TaskID]++
+		case string(EventProviderInvocationSettled):
+			settlements[event.TaskID]++
+		}
+	}
+	for _, item := range c.taskTracker.TodoList().Items() {
+		if item.ContractID != "analyze-pr" {
+			continue
+		}
+		if item.WorksetBinding.Bindings["review_model"] == selectors[0] {
+			if item.Status != TaskBlocked || item.FailureEvent == nil || item.FailureEvent.FailureClass != FailureProtocol ||
+				item.ResultCandidate != nil || observations[item.ID] != 2 || settlements[item.ID] != 3 {
+				t.Fatalf("blocked reviewer task state: status=%s failure=%+v candidate=%v reads=%d calls=%d", item.Status, item.FailureEvent, item.ResultCandidate != nil, observations[item.ID], settlements[item.ID])
+			}
+			prov := item.ExecutionReceipt.RepairProvenance
+			if prov == nil || prov.FailureReason != RepairFailureSource || prov.Error != unparseableStringRuntimePayload ||
+				strings.Contains(prov.Error, secretNote) || strings.Contains(prov.Error, "$*") {
+				t.Fatalf("unexpected repair provenance: %+v", prov)
+			}
+			if validateResultRepairTarget(item) == nil {
+				t.Fatal("unparseable stringified payload unexpectedly allowed repair")
+			}
+			if grant, grantErr := c.directRepairGrant(ctx, item); grant != nil || grantErr == nil {
+				t.Fatalf("unexpected repair grant for unparseable stringified payload: %+v, %v", grant, grantErr)
+			}
+			continue
+		}
+		if item.Status != TaskDone || item.TypedResult == nil || item.TypedResult.Status != TaskResultStatusSuccess || observations[item.ID] != 2 {
+			t.Fatalf("valid reviewer task failed: status=%s result=%+v reads=%d", item.Status, item.TypedResult, observations[item.ID])
+		}
+		var payload struct {
+			Report string `json:"report"`
+		}
+		if err := json.Unmarshal(item.TypedResult.StructuredPayload.Value, &payload); err != nil || !strings.Contains(payload.Report, `case "$*" in`) {
+			t.Fatalf("valid reviewer report lost escaped shell quotes: %v %+v", err, payload)
+		}
 	}
 }

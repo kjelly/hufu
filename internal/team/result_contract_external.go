@@ -273,7 +273,7 @@ func authenticateExternalResultClaims(request AttemptRequest, raw string, reads 
 		}
 		if len(compiled.runtimeInputs) != 0 {
 			if _, object := value.(map[string]any); !object {
-				return rejectResultSourceRead(errors.New("structured payload must be an object to verify its runtime input bindings"))
+				return rejectResultSourceRead(nonObjectRuntimePayloadError(view))
 			}
 		}
 		if projectFixedRows {
@@ -298,6 +298,12 @@ func authenticateExternalResultClaims(request AttemptRequest, raw string, reads 
 	}
 	inspectView := func(view []byte) error {
 		return inspectProviderPayloadObjects(view, 0, inspect)
+	}
+	if len(raw) > resultPayloadMaxBytes {
+		return rejectResultSourceRead(fmt.Errorf("provider source inspection exceeds the response byte limit"))
+	}
+	if jsontext.Value(raw).IsValid() {
+		return inspectView([]byte(raw))
 	}
 	found, err := inspectProviderResultJSONFrames(raw, resultPayloadMaxBytes, func(frame string) error {
 		return inspectReadablePayloadViews(jsontext.Value(frame), inspectView)
