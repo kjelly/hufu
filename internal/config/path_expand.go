@@ -1,7 +1,9 @@
 package config
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"strings"
 )
@@ -41,6 +43,18 @@ func (c PathExpandContext) errorf(format string, args ...any) error {
 		return fmt.Errorf("%s: %s", prefix, msg)
 	}
 	return fmt.Errorf("%s", msg)
+}
+
+// PathErrorNamed returns err with the *fs.PathError it carries rebuilt against
+// name, so an error about an expanded path reports the configured value
+// instead of a path holding substituted environment values. Op and Err are
+// kept, so errors.Is keeps matching.
+func PathErrorNamed(err error, name string) error {
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) {
+		return &fs.PathError{Op: pathErr.Op, Path: name, Err: pathErr.Err}
+	}
+	return err
 }
 
 // ExpandConfigPath performs a single-pass, shell-free expansion of leading `~`

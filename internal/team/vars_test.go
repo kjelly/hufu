@@ -1,8 +1,11 @@
 package team
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -80,7 +83,7 @@ SINGLE_QUOTED='value with spaces'
 		t.Fatal(err)
 	}
 
-	m, err := LoadVarsFile(path)
+	m, err := LoadVarsFile(path, path)
 	if err != nil {
 		t.Fatalf("LoadVarsFile() error: %v", err)
 	}
@@ -118,7 +121,7 @@ max_rounds: 10
 		t.Fatal(err)
 	}
 
-	m, err := LoadVarsFile(path)
+	m, err := LoadVarsFile(path, path)
 	if err != nil {
 		t.Fatalf("LoadVarsFile() error: %v", err)
 	}
@@ -149,7 +152,7 @@ func TestLoadVarsFileYAMLNested(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	m, err := LoadVarsFile(path)
+	m, err := LoadVarsFile(path, path)
 	if err != nil {
 		t.Fatalf("LoadVarsFile() error: %v", err)
 	}
@@ -164,7 +167,7 @@ func TestLoadVarsFileYAMLNested(t *testing.T) {
 
 func TestLoadVarsFileNotFound(t *testing.T) {
 	t.Parallel()
-	_, err := LoadVarsFile("/nonexistent/vars.yaml")
+	_, err := LoadVarsFile("/nonexistent/vars.yaml", "/nonexistent/vars.yaml")
 	if err == nil {
 		t.Error("expected error for nonexistent file")
 	}
@@ -214,10 +217,23 @@ func TestMergeVars(t *testing.T) {
 	}
 }
 
+func TestLoadVarsFileNamesGivenValue(t *testing.T) {
+	_, err := LoadVarsFile("/nonexistent/vars.yaml", "$TOKEN/vars.yaml")
+	if err == nil {
+		t.Fatal("LoadVarsFile() error: nil, want an error")
+	}
+	if got := err.Error(); !strings.Contains(got, "failed to read var file $TOKEN/vars.yaml: open $TOKEN/vars.yaml") || strings.Contains(got, "/nonexistent/") {
+		t.Errorf("LoadVarsFile() error = %q, want it to name the given value only", got)
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("LoadVarsFile() error %q does not match fs.ErrNotExist", err)
+	}
+}
+
 func TestResolveVars(t *testing.T) {
 	t.Parallel()
 	t.Run("no vars", func(t *testing.T) {
-		m, err := ResolveVars(nil, nil)
+		m, err := ResolveVars(nil, nil, nil)
 		if err != nil {
 			t.Fatalf("ResolveVars() error: %v", err)
 		}
@@ -227,7 +243,7 @@ func TestResolveVars(t *testing.T) {
 	})
 
 	t.Run("flags only", func(t *testing.T) {
-		m, err := ResolveVars(nil, []string{"model=qwen3:8b"})
+		m, err := ResolveVars(nil, []string{"model=qwen3:8b"}, nil)
 		if err != nil {
 			t.Fatalf("ResolveVars() error: %v", err)
 		}
@@ -244,7 +260,7 @@ func TestResolveVars(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		m, err := ResolveVars([]string{path}, []string{"model=deepseek:14b"})
+		m, err := ResolveVars([]string{path}, []string{"model=deepseek:14b"}, nil)
 		if err != nil {
 			t.Fatalf("ResolveVars() error: %v", err)
 		}
@@ -271,7 +287,7 @@ func TestResolveVars(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		m, err := ResolveVars([]string{path1, path2}, nil)
+		m, err := ResolveVars([]string{path1, path2}, nil, nil)
 		if err != nil {
 			t.Fatalf("ResolveVars() error: %v", err)
 		}

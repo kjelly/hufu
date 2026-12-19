@@ -33,6 +33,11 @@ effective setting has been selected:
   whitespace-only expanded results, and home-directory resolution failures
   abort with an error identifying the source file, profile, flag/field, and
   variable name, without printing environment variable values.
+- **Configured values in file errors**: When a profile-expanded
+  `--input-file` or `--var-file` cannot be read or parsed, the error and the
+  `*fs.PathError` inside it name the configured value (such as
+  `$REVIEW_TOKEN/vars.env`) instead of the expanded path. Input evidence
+  records the same value.
 - **Preserved relative base**: Relative paths (such as `./vars.yaml`) stay
   relative to the process working directory rather than the directory of
   `~/.config/hufu/hufu.yaml`.

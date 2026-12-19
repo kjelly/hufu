@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -190,7 +192,7 @@ func TestRunProfileExpandsRepeatableInputAndVarFilesWithSpacesAndEscapes(t *test
 		t.Fatalf("varFiles = %q, want %q", resolved.varFiles, wantVarFiles)
 	}
 
-	vars, err := team.ResolveVars(resolved.varFiles, resolved.varFlags)
+	vars, err := team.ResolveVars(resolved.varFiles, resolved.varFlags, profilePathNames)
 	if err != nil {
 		t.Fatalf("ResolveVars: %v", err)
 	}
@@ -310,6 +312,119 @@ func TestRunProfileExpansionSelectionAndCLIOverride(t *testing.T) {
 	})
 }
 
+func TestRunProfileFileErrorsAfterExpansionNameConfiguredValue(t *testing.T) {
+	const secret = "secret-token-value-must-not-appear"
+	// The variable is a real directory, so the files behind it can be read.
+	dir := filepath.Join(t.TempDir(), secret)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REVIEW_TOKEN", dir)
+	expanded := func(file string) string { return filepath.Join(dir, file) }
+	for file, content := range map[string]string{
+		"broken.yaml":       "key: [unclosed",
+		"broken-input.yaml": "key: [unclosed",
+		"ok-input.yaml":     "pr.repo: kjelly/hufu\n",
+	} {
+		if err := os.WriteFile(expanded(file), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	readInputs := func(opts runOptions) error {
+		_, err := readRunInputAssignments(nil, opts.inputFiles)
+		return err
+	}
+	readVars := func(opts runOptions) error {
+		_, err := team.ResolveVars(opts.varFiles, opts.varFlags, profilePathNames)
+		return err
+	}
+	tests := []struct {
+		name        string
+		profile     string
+		args        []string
+		wantMessage string
+		notExist    bool
+		read        func(runOptions) error
+	}{
+		{
+			name:        "profile input file missing",
+			profile:     "    input-file: $REVIEW_TOKEN/missing.yaml\n",
+			wantMessage: `read --input-file "$REVIEW_TOKEN/missing.yaml": open $REVIEW_TOKEN/missing.yaml`,
+			notExist:    true,
+			read:        readInputs,
+		},
+		{
+			name:        "profile input file malformed",
+			profile:     "    input-file: $REVIEW_TOKEN/broken-input.yaml\n",
+			wantMessage: `decode --input-file "$REVIEW_TOKEN/broken-input.yaml" as JSON or YAML`,
+			read:        readInputs,
+		},
+		{
+			name:        "profile var file missing",
+			profile:     "    var-file: $REVIEW_TOKEN/missing.env\n",
+			wantMessage: "failed to read var file $REVIEW_TOKEN/missing.env: open $REVIEW_TOKEN/missing.env",
+			notExist:    true,
+			read:        readVars,
+		},
+		{
+			name:        "profile var file malformed",
+			profile:     "    var-file: $REVIEW_TOKEN/broken.yaml\n",
+			wantMessage: "failed to parse YAML $REVIEW_TOKEN/broken.yaml",
+			read:        readVars,
+		},
+		{
+			name:        "CLI input file keeps its path",
+			profile:     "    input-file: $REVIEW_TOKEN/missing.yaml\n",
+			args:        []string{"--input-file", "cli-in.yaml"},
+			wantMessage: `read --input-file "cli-in.yaml": open cli-in.yaml`,
+			notExist:    true,
+			read:        readInputs,
+		},
+		{
+			name:        "CLI var file keeps its path",
+			profile:     "    var-file: $REVIEW_TOKEN/missing.env\n",
+			args:        []string{"--var-file", "cli-vars.env"},
+			wantMessage: "failed to read var file cli-vars.env: open cli-vars.env",
+			notExist:    true,
+			read:        readVars,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setupDryRunProject(t, "", "profiles:\n  leak:\n"+tt.profile)
+			resolved, err := resolveProfileCommand(t, "leak", tt.args...)
+			if err != nil {
+				t.Fatalf("resolveCanonicalRunOptions: %v", err)
+			}
+			err = tt.read(resolved)
+			if err == nil {
+				t.Fatal("file error: nil, want an error")
+			}
+			if got := err.Error(); !strings.Contains(got, tt.wantMessage) || strings.Contains(got, secret) {
+				t.Errorf("file error = %q, want it to contain %q and not the expanded value", got, tt.wantMessage)
+			}
+			if tt.notExist && !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("file error %q does not match fs.ErrNotExist", err)
+			}
+		})
+	}
+
+	// A file that is read successfully is evidenced by its configured value.
+	setupDryRunProject(t, "", "profiles:\n  leak:\n    input-file: $REVIEW_TOKEN/ok-input.yaml\n")
+	resolved, err := resolveProfileCommand(t, "leak")
+	if err != nil {
+		t.Fatalf("resolveCanonicalRunOptions: %v", err)
+	}
+	assignments, err := readRunInputAssignments(nil, resolved.inputFiles)
+	if err != nil {
+		t.Fatalf("readRunInputAssignments: %v", err)
+	}
+	if len(assignments) != 1 || assignments[0].assignment.Location != "$REVIEW_TOKEN/ok-input.yaml:pr.repo" {
+		t.Fatalf("locations = %+v, want the configured value", assignments)
+	}
+}
+
 func TestRunProfilePathExpansionErrorsFailClosedWithoutLeakingValues(t *testing.T) {
 	const secret = "secret-token-value-must-not-appear"
 	t.Setenv("SECRET_PREFIX", secret)
@@ -405,7 +520,7 @@ profiles:
 		t.Fatalf("non-path input flag expanded unexpectedly: %q", resolved.inputFlags)
 	}
 
-	vars, err := team.ResolveVars(resolved.varFiles, resolved.varFlags)
+	vars, err := team.ResolveVars(resolved.varFiles, resolved.varFlags, profilePathNames)
 	if err != nil {
 		t.Fatalf("ResolveVars: %v", err)
 	}

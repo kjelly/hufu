@@ -161,6 +161,9 @@ func applyConfiguredProfile(cmd *cobra.Command, cfg *config.Config, profileName 
 				if err != nil {
 					return err
 				}
+				if expanded != item {
+					profilePathNames[expanded] = item
+				}
 				item = expanded
 			}
 			if err := fs.Set(name, item); err != nil {
@@ -182,6 +185,11 @@ func applyConfiguredProfile(cmd *cobra.Command, cfg *config.Config, profileName 
 const profileCommandLocalFlag = "hufu.profile.command-local"
 
 const workerModelFlag = "worker-model"
+
+// profilePathNames maps each path a profile expanded back to the value as
+// configured, so file errors and input evidence name that value and never
+// one holding substituted environment values.
+var profilePathNames = map[string]string{}
 
 var profilePathExpandedFlags = map[string]bool{
 	"input-file": true,
