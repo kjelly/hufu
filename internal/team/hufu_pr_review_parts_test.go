@@ -646,27 +646,9 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 			strings.Contains(report, longVerifierReason) {
 			t.Fatalf("default report did not summarize inconclusive candidates without listing details: %.500q", report)
 		}
-		events, err := readValidatedEventJournal(t.Context(), c.session.Workspace)
-		if err != nil {
-			t.Fatal(err)
-		}
-		runID := c.LastRunResult().RunID
-		index := slices.IndexFunc(events, func(event RunEvent) bool {
-			return event.Type == string(EventRunFinished) && event.RunID == runID
-		})
-		if index < 0 {
-			t.Fatal("missing terminal event for long-reason review")
-		}
-		saved, err := LoadRunReport(t.Context(), c.session.Workspace, events[index].ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		detailIdx := slices.IndexFunc(saved.Sections, func(section RunReportSection) bool {
-			return section.ID == "review-detail"
-		})
-		if detailIdx < 0 || !strings.Contains(saved.Sections[detailIdx].Markdown, "### Inconclusive candidates") ||
-			!strings.Contains(saved.Sections[detailIdx].Markdown, longVerifierReason[:100]) {
-			t.Fatalf("saved detail report section missing inconclusive record: %+v", saved.Sections)
+		detail := savedReviewDetailSection(t, c.session.Workspace, c.LastRunResult().RunID)
+		if !strings.Contains(detail, "### Inconclusive candidates") || !strings.Contains(detail, longVerifierReason[:100]) {
+			t.Fatalf("saved detail report section missing inconclusive record: %s", detail)
 		}
 		return
 	}
@@ -832,27 +814,7 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 		assertPRPublicationReport(t, workspace, runID, publicationURL)
 	}
 	if scenario == "source exhausted" {
-		events, err := readValidatedEventJournal(t.Context(), workspace)
-		if err != nil {
-			t.Fatal(err)
-		}
-		index := slices.IndexFunc(events, func(event RunEvent) bool {
-			return event.Type == string(EventRunFinished) && event.RunID == runID
-		})
-		if index < 0 {
-			t.Fatal("source-exhausted review has no terminal event")
-		}
-		saved, err := LoadRunReport(t.Context(), workspace, events[index].ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		detailIdx := slices.IndexFunc(saved.Sections, func(section RunReportSection) bool {
-			return section.ID == "review-detail"
-		})
-		if detailIdx < 0 {
-			t.Fatalf("missing review-detail section: %+v", saved.Sections)
-		}
-		detail := saved.Sections[detailIdx].Markdown
+		detail := savedReviewDetailSection(t, workspace, runID)
 		for _, want := range []string{"source-0.go", "source-1.go", "### Inconclusive candidates", "every allowed attempt to read the file at the frozen revision"} {
 			if !strings.Contains(detail, want) {
 				t.Errorf("detail report section missing %q:\n%s", want, detail)

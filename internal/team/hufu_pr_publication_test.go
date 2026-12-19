@@ -205,6 +205,48 @@ func assertPRPublicationReport(t *testing.T, workspace, runID, url string) {
 	}
 }
 
+// savedReviewDetailSection returns the review-detail section of the report saved for runID.
+func savedReviewDetailSection(t *testing.T, workspace, runID string) string {
+	t.Helper()
+	events, err := readValidatedEventJournal(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := slices.IndexFunc(events, func(event RunEvent) bool {
+		return event.Type == string(EventRunFinished) && event.RunID == runID
+	})
+	if index < 0 {
+		t.Fatal("review run has no terminal event")
+	}
+	saved, err := LoadRunReport(t.Context(), workspace, events[index].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	detailIdx := slices.IndexFunc(saved.Sections, func(section RunReportSection) bool {
+		return section.ID == "review-detail"
+	})
+	if detailIdx < 0 {
+		t.Fatalf("missing review-detail section: %+v", saved.Sections)
+	}
+	return saved.Sections[detailIdx].Markdown
+}
+
+// assertFindingReviewDetail checks the review_completion detail of the finish task against the
+// accepted dispositions of the shared finding review fixture.
+func assertFindingReviewDetail(t *testing.T, c *Coordinator, completionID string, wantRefuted int) {
+	t.Helper()
+	completion, _ := c.todoItemByID(completionID).TypedResult.RuntimeOutputs["review_completion"].(map[string]any)
+	detail, _ := completion["detail_report"].(string)
+	for _, want := range []string{"Subprocess lacks a timeout", "` old guard.go ` (old)", "### Inconclusive candidates (3)", "### Refuted candidates", "Pre-existing issue", "Contradictory anchor"} {
+		if !strings.Contains(detail, want) {
+			t.Errorf("detail report lost accepted disposition %q: %s", want, detail)
+		}
+	}
+	if got := strings.Count(detail, "Empty quote may match"); got != wantRefuted {
+		t.Errorf("detail report lists the refuted finding %d times, want %d: %s", got, wantRefuted, detail)
+	}
+}
+
 func assertPRPublicationResume(t *testing.T, c *Coordinator, providerURL, logPath string, visible bool, use func(*Coordinator)) {
 	t.Helper()
 	workspace, runID, profile := c.session.Workspace, c.LastRunResult().RunID, c.ExecutionProfile()

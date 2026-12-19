@@ -602,20 +602,11 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 			strings.Contains(final, "<details>") {
 			t.Fatalf("finish lost accepted dispositions or leaked unconfirmed details: %s", final)
 		}
-		completion, _ := c.todoItemByID(completionID).TypedResult.RuntimeOutputs["review_completion"].(map[string]any)
-		detail, _ := completion["detail_report"].(string)
 		wantRefuted := 1
 		if dual {
 			wantRefuted++
 		}
-		if !strings.Contains(detail, "Subprocess lacks a timeout") ||
-			!strings.Contains(detail, "` old guard.go ` (old)") ||
-			!strings.Contains(detail, "### Inconclusive candidates (3)") ||
-			!strings.Contains(detail, "### Refuted candidates") ||
-			strings.Count(detail, "Empty quote may match") != wantRefuted ||
-			!strings.Contains(detail, "Pre-existing issue") || !strings.Contains(detail, "Contradictory anchor") {
-			t.Fatalf("detail report lost accepted dispositions: %s", detail)
-		}
+		assertFindingReviewDetail(t, c, completionID, wantRefuted)
 	default:
 		if action == "review" && !strings.Contains(final, "No actionable findings confirmed.") {
 			t.Fatalf("empty review lost its outcome: %s", final)
