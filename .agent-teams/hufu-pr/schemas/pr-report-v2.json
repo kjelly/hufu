@@ -215,7 +215,7 @@
     }
   },
   "x-hufu-final-report-workset": "analyze-pr",
-  "x-hufu-final-report": "{{$root := .}}{{with verifiedOutput \"finish-finding-review\" \"review_completion\"}}{{.report}}{{with (index $root 0).Value.scope.unavailable_files}}\n## Missing or incomplete patches\n\n{{range .}}- {{.}}\n{{end}}{{end}}{{with verifiedOutput \"verify-pr-publication\" \"publication\"}}{{if .published}}\nPublished review: {{.url}}\n{{end}}{{end}}{{end}}",
+  "x-hufu-final-report": "{{with verifiedOutput \"finish-finding-review\" \"review_completion\"}}{{.report}}{{with verifiedOutput \"verify-pr-publication\" \"publication\"}}{{if .published}}\nPublished review: {{.url}}\n{{end}}{{end}}{{end}}",
   "x-hufu-runtime-inputs": [
     {"target": "/scope", "source_task": "fetch-pr", "output": "scope"}
   ],
