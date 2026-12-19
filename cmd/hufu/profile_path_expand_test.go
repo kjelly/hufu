@@ -318,7 +318,7 @@ func TestRunProfilePathExpansionErrorsFailClosedWithoutLeakingValues(t *testing.
 	tests := []struct {
 		name      string
 		profile   string
-		home      string
+		unsetHome bool
 		wantField string
 		wantMsg   string
 	}{
@@ -337,7 +337,7 @@ func TestRunProfilePathExpansionErrorsFailClosedWithoutLeakingValues(t *testing.
 		{
 			name:      "missing home for tilde",
 			profile:   "    input-file: ~/in.yaml\n",
-			home:      "",
+			unsetHome: true,
 			wantField: "--input-file",
 			wantMsg:   "cannot resolve home directory",
 		},
@@ -346,8 +346,8 @@ func TestRunProfilePathExpansionErrorsFailClosedWithoutLeakingValues(t *testing.
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			setupDryRunProject(t, "", "profiles:\n  broken:\n"+tt.profile)
-			if tt.name == "missing home for tilde" {
-				t.Setenv("HOME", tt.home)
+			if tt.unsetHome {
+				t.Setenv("HOME", "")
 			}
 			_, err := resolveProfileCommand(t, "broken")
 			if err == nil {

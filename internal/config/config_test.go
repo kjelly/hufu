@@ -1,10 +1,12 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -150,6 +152,23 @@ func TestLoadConfigProfileListsAndSources(t *testing.T) {
 	}
 	if !roundTrip["input-file"].IsList() || !slices.Equal(roundTrip["input-file"].Values(), []string{"${HOME}/first.yaml", "./second.yaml"}) {
 		t.Fatalf("YAML round-trip list = %#v", roundTrip["input-file"])
+	}
+}
+func TestLoadConfigRejectsNonScalarProfileValuesWithLine(t *testing.T) {
+	isolateHome(t)
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile("hufu.yaml", []byte(`profiles:
+  broken:
+    model:
+      nested: 1
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var diagnostics bytes.Buffer
+	LoadConfigWithDiagnostics(&diagnostics)
+	if got := diagnostics.String(); !strings.Contains(got, "failed to parse hufu.yaml: line 4: profile flag value must be a string or list of strings") {
+		t.Fatalf("diagnostics = %q, want the line of the mapping-valued profile flag", got)
 	}
 }
 

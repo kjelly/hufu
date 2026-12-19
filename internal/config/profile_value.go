@@ -72,7 +72,7 @@ func (p *ProfileValue) UnmarshalYAML(value *yaml.Node) error {
 		*p = ProfileValue{values: items, isList: true}
 		return nil
 	default:
-		return fmt.Errorf("profile flag value must be a string or list of strings")
+		return fmt.Errorf("line %d: profile flag value must be a string or list of strings", value.Line)
 	}
 }
 
