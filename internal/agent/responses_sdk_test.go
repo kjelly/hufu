@@ -93,10 +93,13 @@ func TestResponsesSDKReasoningOptions(t *testing.T) {
 		{"codex", "codex-mini-latest", "medium", true, true},
 		{"computer", "computer-use-preview", "medium", true, true},
 		{"case normalized gpt5", "GPT-5", "medium", true, true},
-		{"case sensitive o3", "O3-mini", "medium", true, false},
+		{"case normalized o3", "O3-mini", "medium", true, true},
 		{"chat exception", "gpt-5-chat-latest", "medium", true, false},
-		{"gpt6 limitation", "gpt-6", "medium", true, false},
-		{"custom alias limitation", "custom", "medium", true, false},
+		{"gpt4 non reasoning", "gpt-4.1-mini", "medium", true, false},
+		{"gpt3 non reasoning", "gpt-3.5-turbo", "medium", true, false},
+		{"chatgpt non reasoning", "chatgpt-4o-latest", "medium", true, false},
+		{"gpt6 reasoning", "gpt-6", "medium", true, true},
+		{"custom alias reasoning", "custom", "medium", true, true},
 		{"wrong options key", "gpt-5", "medium", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

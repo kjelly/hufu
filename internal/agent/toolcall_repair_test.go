@@ -119,6 +119,27 @@ func TestRepairConcatenatedToolCall(t *testing.T) {
 		}
 	})
 
+	t.Run("preserves duplicate key inside array object via jsonrepair v0.48.1", func(t *testing.T) {
+		original := fantasy.ToolCallContent{
+			ToolCallID: "call_dup",
+			ToolName:   "view",
+			Input:      `{"items":[{"key":"first","key":"second",}]}`,
+		}
+		got, err := RepairConcatenatedToolCall(context.Background(), fantasy.ToolCallRepairOptions{
+			OriginalToolCall: original,
+			ValidationError:  errors.New("invalid JSON input: invalid character '}' looking for beginning of object key string"),
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got == nil {
+			t.Fatal("expected jsonrepair to recover tool call, got nil")
+		}
+		if got.Input != `{"items": [{"key": "second"}]}` {
+			t.Errorf("Input = %q, want %q", got.Input, `{"items": [{"key": "second"}]}`)
+		}
+	})
+
 	t.Run("gives up on input that cannot be recovered at all", func(t *testing.T) {
 		original := fantasy.ToolCallContent{
 			ToolCallID: "call_3",

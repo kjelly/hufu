@@ -61,20 +61,18 @@ func (m *structuredResponseModel) APIProtocol() APIProtocolResolution {
 	return ModelAPIProtocol(m.LanguageModel)
 }
 
-// responsesSDKSendsReasoning pins the private getResponsesModelConfig behavior
-// of Fantasy v0.45.5. It is an adapter encoding capability, not a statement
-// about what the upstream accepts. Wire contract tests cover the branches.
+// responsesSDKSendsReasoning pins the private isResponsesReasoningModel
+// behavior of Fantasy v0.48.5. It is an adapter encoding capability, not a
+// statement about what the upstream accepts. Wire contract tests cover the
+// branches.
 func responsesSDKSendsReasoning(model string) bool {
 	lower := strings.ToLower(model)
-	if strings.Contains(lower, "gpt-5-chat") {
-		return false
-	}
-	for _, prefix := range []string{"o1", "o3", "o4", "oss"} {
-		if strings.HasPrefix(model, prefix) || strings.Contains(model, "-"+prefix) {
-			return true
+	for _, marker := range []string{"gpt-3", "gpt-4", "chatgpt-", "-chat"} {
+		if strings.Contains(lower, marker) {
+			return false
 		}
 	}
-	return strings.Contains(lower, "gpt-5") || strings.Contains(model, "codex-") || strings.Contains(model, "computer-use")
+	return true
 }
 
 func validateResponsesRequest(request ProviderRequest) error {

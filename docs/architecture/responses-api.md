@@ -7,9 +7,9 @@
 > Supersedes: —
 > Superseded-By: —
 > 狀態：WP 0–6 已完成離線實作與驗證；真實端點驗證仍待另行授權。
-> 修訂日期：2026-11-05。
+> 修訂日期：2026-12-19。
 > 程式查核基準：`9420c2f58118cb5647e582ace02cc840452cdfea`。
-> SDK 基準：`charm.land/fantasy v0.45.5`，以 repository 的 `go.mod`／`go.sum` 為準。
+> SDK 基準：`charm.land/fantasy v0.48.5`，以 repository 的 `go.mod`／`go.sum` 為準。
 > 交付範圍：由 coding agent 完成程式、離線測試、CI 與使用文件；不包含真實帳號設定、付費呼叫、外部發布或上游套件發布。
 > 本次保留明確協定選擇，移除自動判斷、探測與灰度 rollout 工作。真實端點驗證由使用者之後另行授權，並非本文件完成條件。
 
@@ -25,7 +25,7 @@
 - 不新增逐模型協定覆寫。需要同一 URL 混用兩種協定時，使用不同 provider key，並按現有規則分別管理配額；不宣稱它們共享 provider quota。
 - 不新增 hosted tools、`store: true`、`previous_response_id` 或服務端 conversation chain。
 - 不新增 reasoning items 的保存／重送能力；首版只支援 SDK 現有的可見 history 與 function call/result 往返，以及可驗證會送出的 reasoning effort。不能宣稱支援 reasoning 狀態延續。
-- 不自行維護 Responses parser、不修改 module cache、不引入本地 SDK fork、不要求上游發布。保留 v0.45.5，透過明確支援邊界和 preflight 錯誤處理其限制。
+- 不自行維護 Responses parser、不修改 module cache、不引入本地 SDK fork、不要求上游發布。SDK 版本以 repository 的 `go.mod` 為準（目前 v0.48.5），升級時以同一組離線契約測試重新對照，並透過明確支援邊界和 preflight 錯誤處理其限制。
 - 不在 request 送出後換協定重播；不修改歷史 receipts、事件或 snapshot hashes。
 - Responses 在設定、transport、admission、結算、durable binding 與離線整合測試全部完成前不得對 production 呼叫開放。
 
@@ -42,12 +42,12 @@
 | `internal/scripted/provider.go`、`boundary.go` | 只支援 Chat／models 路徑 | 新增 Responses fixtures 與 allowlist，保留既有腳本語意 |
 | `internal/team/execution_policy_snapshot.go` | 支援多個歷史 snapshot 版本，含 selected dependency view | 遍歷實作當下所有受支援版本，不只測 v3／v4／v5 |
 
-Fantasy v0.45.5 的已知限制必須寫成離線回歸測試與使用文件：
+Fantasy v0.48.5 的已知限制必須寫成離線回歸測試與使用文件：
 
 1. `WithUseResponsesAPI()` 和 `WithResponsesAPIFunc()` 必須一起配置；後者固定依已綁定協定回傳，不呼叫 `IsResponsesModel()`。
 2. `IsResponsesModel()` 包含寬鬆名稱 regex，不能作為端點能力或精確支援清單。首版不使用它選協定。
 3. Responses `prepareParams()` 只讀 `ProviderOptions[openai.Name]` 的 Responses options。
-4. `getResponsesModelConfig()` 的內部分類與 `IsResponsesReasoningModel()` 不是同一個判斷。一般 `gpt-6` 名稱、自訂 alias 可能不會送出 reasoning effort；不能只換 options key 就宣稱生效。
+4. `getResponsesModelConfig()` 使用私有的 `isResponsesReasoningModel()`，與 public `IsResponsesReasoningModel()`（另需通過 `IsResponsesModel()`）不是同一個判斷。名稱含 `gpt-3`、`gpt-4`、`chatgpt-` 或 `-chat` 時不會送出 reasoning effort；一般 `gpt-6` 名稱與自訂 alias 會送出，但 SDK 送出不代表上游接受。
 5. `toResponsesPrompt()` 略過 reasoning items；首版不提供 encrypted reasoning replay。可見文字與工具往返的測試成功，不代表 reasoning continuity 已支援。
 6. SDK 預設 `store:false`；保留此值，且不允許本功能的其他 options 合併將它改為 true。
 7. SDK 已停用底層自動重試；契約測試仍須斷言失敗 generation 的實際 HTTP 次數，避免之後升級改變行為。
@@ -115,7 +115,7 @@ API key 沿用現有 credential 機制，不新增 YAML 環境變數插值語法
 ### 4.1 可由 coding agent 完成的 capability gate
 
 - 建立 Hufu 私有的「SDK 能否傳送指定 reasoning effort」判斷。它只表示 pinned adapter 的實際行為，不宣稱上游一定接受。
-- 用 v0.45.5 `getResponsesModelConfig()` 的分支建立 table-driven HTTP payload tests；將判斷和 pinned SDK 行為用同一組 fixtures 對照，涵蓋非 reasoning 分支、o1 特例、gpt-5-chat 特例、SDK 已辨識的 reasoning 分支、一般 gpt-6、自訂 alias 及大小寫。
+- 用 v0.48.5 `getResponsesModelConfig()` 的分支建立 table-driven HTTP payload tests；將判斷和 pinned SDK 行為用同一組 fixtures 對照，涵蓋非 reasoning 分支、o1 特例、gpt-5-chat 特例、SDK 已辨識的 reasoning 分支、一般 gpt-6、自訂 alias 及大小寫。
 - 所有實際選中模型均檢查，包括 fallback／retry／escalation 的新 target。已顯式配置 effort、但 SDK 不會傳送時，在該模型 request 的 invocation commit 前拒絕；錯誤說明設定無法由此 adapter 傳送。不可靜默移除 effort、換協定或換模型。
 - 允許值維持 Hufu 的 `none | low | medium | high`；不新增值，也不把 `none` 當成未配置。未配置 effort 不強加預設 effort。
 - SDK 會傳送但上游拒絕的 effort，正常回傳 provider error，不重送。離線測試不宣稱已驗證特定真實模型接受它。
@@ -178,7 +178,7 @@ WP 0 → 1 → 2 → 3 → 4 → 5 → 6。可分 commit，但 production 啟用
 |---|---|
 | 配置 | legacy 空值、explicit Chat、Responses、大小寫／空白、非法 auto、global/team merge、canonical/legacy、alias conflict、agent backend 誤填 |
 | Transport | default／named／fallback／sidecar、三種 boundary 路徑、base path、四個 SDK entry points、Responses SSE bytes 不變 |
-| Options | Chat regression；已辨識模型 effort 實際送出；gpt-6／custom alias 顯式 effort 被 gate 擋下；none 不當空值；sampler warnings |
+| Options | Chat regression；已辨識模型 effort 實際送出，含 gpt-6／custom alias；gpt-3／gpt-4／chatgpt-／-chat 名稱的顯式 effort 被 gate 擋下；none 不當空值；sampler warnings |
 | History | 多輪文字、parallel function calls／results、call IDs；SDK 略過 reasoning 的能力限制被明確斷言，不能宣稱 replay 已支援 |
 | Admission | captured wire 與 estimate 內容對照；中文／emoji／大 schema／長 history／structured output；容量邊界；Responses 媒體零 generation |
 | 結算 | cached／reasoning／missing／zeros；raw → SDK → ledger 正規化；每 invocation 至多 settle 一次 |
@@ -224,9 +224,9 @@ TMPDIR="$task_tmp" GOMAXPROCS=2 mise exec -- go build -p 2 -o /dev/null ./cmd/hu
 本地程式依 §1 查核基準；實作前確認當前檔案，不能沿用舊行號或舊 snapshot version 清單。
 
 - Hufu：`go.mod`、`internal/config/config.go`、`cmd/hufu/backend_config.go`、`internal/agent/{agent,provider_ref,provider_request,reasoning_options,tool_call_index,provider_usage_observation}.go`、`internal/team/{token_counter,execution_policy_snapshot,result_transport}.go`、`internal/scripted/{provider,boundary}.go`。
-- [Fantasy v0.45.5 openaicompat](https://github.com/charmbracelet/fantasy/blob/v0.45.5/providers/openaicompat/openaicompat.go)：Responses 啟用 options。
-- [Fantasy v0.45.5 Responses encoder](https://github.com/charmbracelet/fantasy/blob/v0.45.5/providers/openai/responses_language_model.go)：`prepareParams`、`getResponsesModelConfig`、`toResponsesPrompt`、`responsesUsage` 與 stream terminal 行為。
-- [Fantasy v0.45.5 Responses options](https://github.com/charmbracelet/fantasy/blob/v0.45.5/providers/openai/responses_options.go)：options 型別與 public model heuristics。
+- [Fantasy v0.48.5 openaicompat](https://github.com/charmbracelet/fantasy/blob/v0.48.5/providers/openaicompat/openaicompat.go)：Responses 啟用 options。
+- [Fantasy v0.48.5 Responses encoder](https://github.com/charmbracelet/fantasy/blob/v0.48.5/providers/openai/responses_language_model.go)：`prepareParams`、`getResponsesModelConfig`、`toResponsesPrompt`、`responsesUsage` 與 stream terminal 行為。
+- [Fantasy v0.48.5 Responses options](https://github.com/charmbracelet/fantasy/blob/v0.48.5/providers/openai/responses_options.go)：options 型別與 public model heuristics。
 - [OpenAI Responses migration](https://developers.openai.com/api/docs/guides/migrate-to-responses)：function schema、storage 與 stateless history。
 - [OpenAI reasoning guide](https://developers.openai.com/api/docs/guides/reasoning)：reasoning items 往返及 reasoning/output token 語意；首版無 reasoning replay，不宣稱涵蓋全部建議能力。
 

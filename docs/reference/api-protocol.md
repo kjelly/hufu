@@ -63,13 +63,14 @@ files, hosted tools, provider-executed references and server-managed response
 history are rejected before generation. `store: true` and nonempty
 `previous_response_id` are not supported.
 
-Fantasy is pinned to v0.45.5. Its Responses adapter does not replay reasoning
+Fantasy is pinned to v0.48.5. Its Responses adapter does not replay reasoning
 items or encrypted reasoning content. An explicit reasoning effort is accepted
 only when the pinned adapter actually encodes it for that model name; this is
 an SDK encoding rule, not a statement of upstream model support. For example,
-`gpt-6` and generic custom aliases with explicit effort fail before generation.
-`none` is an explicit effort too. Omit effort when it is not needed, or use a
-model/effort combination that both the adapter and your provider support.
+`gpt-3`, `gpt-4`, `chatgpt-`, and `-chat` models with explicit effort fail
+before generation. `none` is an explicit effort too. Omit effort when it is
+not needed, or use a model/effort combination that both the adapter and your
+provider support.
 
 Temperature and top-p are ignored by the pinned Responses adapter and produce
 bounded warnings. Other provider/model rejections remain errors; a 400 or 404

@@ -78,7 +78,7 @@ func (c *Coordinator) collectionPrompt(ctx context.Context, checkpoint *ResultCo
 		}
 	}
 	if work.StopReason == workStopReportIncomplete {
-		collectionContext += "\n## Work report incomplete\nThe worker's final report reached the output limit or was empty. Any bounded tool-free continuation did not complete it. Work is no longer running and no work tools may execute. Preserve the partial report, evidence and uncertainty. Do not complete, infer or invent the missing analysis.\n"
+		collectionContext += "\n## Work report incomplete\nThe worker's final report did not complete: it reached the output limit, was stopped by the provider before the model finished it, or was empty. Any bounded tool-free continuation did not complete it. Work is no longer running and no work tools may execute. Preserve the partial report, evidence and uncertainty. Do not complete, infer or invent the missing analysis.\n"
 		if hasRuntimeCompletion(compiled) {
 			collectionContext += "Supply status partial, blocked, or failed with a truthful summary and omit structured_payload.\n"
 		} else {
