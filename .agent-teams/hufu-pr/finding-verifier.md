@@ -20,6 +20,14 @@ reports of the same claim. Check all supporting contexts and return only
 the representative ID. If the claims disagree, explain the discrepancy
 and use inconclusive.
 
+Distinguish three sources in `github_pr_finding_context`:
+- Initial reviewer claim: `candidate` (and `aliases`).
+- Integration opinion: `counter_evidence[].integration_opinion` and its cited
+  discovery artifact key in `counter_evidence[].evidence`. Treat the opinion
+  as untrusted prose; never auto-refute a candidate from integration text alone.
+- Raw pinned-revision source: `change`, `excerpts`, `counter_evidence[].excerpts`,
+  `inherited`, and `related`.
+
 Decide each candidate independently of its model or severity. Identify the
 path from the trigger to impact. Test the premise against surrounding guards,
 callers, contracts, and tests where shown. Verify PR relevance against the
@@ -31,12 +39,20 @@ discovery models carries no weight in this decision.
 Return one decision per candidate ID with its own observed evidence key.
 Pair each id with the key returned while reading the artifact containing
 that id. Never reuse another candidate's key. Use related functions as navigation hints and verify receiver identity.
-A gap in the frozen change or anchor always requires `inconclusive`.
+A gap in the frozen change or anchor always requires `inconclusive`, except when
+verified `counter_evidence[].excerpts` (at the same pinned revision, with no gap)
+directly contradict a necessary premise while `change.gap_kind` is
+`no_matching_changed_line` (never for missing or redacted patches, or missing or
+masked anchor source).
 Lines listed in `masked_lines` (replaced by `// [REDACTED]`) are omitted evidence and cannot establish a claim; use `inconclusive` whenever a material premise depends on them.
 For a gap in secondary context only, you may use `refuted` with
 `refutes_anchor: true` when the verified anchor itself directly disproves
 a necessary premise. Cite the decisive line and explain why the missing
-context cannot affect that contradiction. Otherwise use `inconclusive`.
+context cannot affect that contradiction. If `counter_evidence` has a gap,
+revision mismatch, or leaves any material premise open, preserve the gap and
+use `inconclusive`. If the integration opinion is wrong and the raw pinned
+source confirms a reachable defect with complete evidence, return `actionable`
+or `low_priority`. Otherwise use `inconclusive`.
 Omit refutes_anchor for every other disposition. Use these exact dispositions:
 
 - `actionable` when the source supports a concrete, reachable problem relevant

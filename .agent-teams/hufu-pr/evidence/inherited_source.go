@@ -63,11 +63,26 @@ func inheritSources(sources, requested []sourceExcerpt) []sourceExcerpt {
 	for _, e := range requested {
 		seen[e.Location] = true
 	}
+	alreadyShown := func(e sourceExcerpt) bool {
+		if seen[e.Location] {
+			return true
+		}
+		if e.First <= 0 || e.Last < e.First {
+			return false
+		}
+		for _, r := range requested {
+			if r.Gap == "" && r.SHA == e.SHA && r.Location.Path == e.Location.Path && r.Location.Side == e.Location.Side &&
+				r.First > 0 && r.First <= e.First && e.Last <= r.Last {
+				return true
+			}
+		}
+		return false
+	}
 	var out []sourceExcerpt
 	remaining := 24 << 10
 	for _, local := range []bool{true, false} {
 		for _, e := range sources {
-			if seen[e.Location] || e.Gap != "" || (path.Dir(e.Location.Path) == path.Dir(requested[0].Location.Path)) != local {
+			if alreadyShown(e) || e.Gap != "" || (path.Dir(e.Location.Path) == path.Dir(requested[0].Location.Path)) != local {
 				continue
 			}
 			raw, err := json.Marshal(e)

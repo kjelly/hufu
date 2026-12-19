@@ -245,8 +245,12 @@ func invalidAcceptedEvidence(value any, tokens []string, pointer string, observe
 	if !ok {
 		return fmt.Errorf("accepted evidence selector requires an object")
 	}
+	child, present := object[tokens[0]]
+	if !present {
+		return nil
+	}
 	token := strings.ReplaceAll(strings.ReplaceAll(tokens[0], "~", "~0"), "/", "~1")
-	return invalidAcceptedEvidence(object[tokens[0]], tokens[1:], pointer+"/"+token, observed, invalid)
+	return invalidAcceptedEvidence(child, tokens[1:], pointer+"/"+token, observed, invalid)
 }
 
 func (c *Coordinator) assessAcceptedResultRepair(ctx context.Context, item *TodoItem, cp *ResultCollectionCheckpoint, work *resultCollectionWork, compiled *CompiledResultContract) (*AcceptedResultRepair, error) {

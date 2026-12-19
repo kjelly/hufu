@@ -503,3 +503,73 @@ func TestRuntimeOwnedFilesReadSelectionSchema(t *testing.T) {
 		})
 	}
 }
+
+func TestObservedFilesReadAllowsOmittedOptionalEvidenceSelector(t *testing.T) {
+	t.Parallel()
+	const optionalSchema = `{
+ "type":"object","additionalProperties":false,"required":["claims"],
+ "properties":{
+   "claims":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["evidence"],"properties":{"evidence":{"type":"array","minItems":1,"items":{"type":"string","pattern":"^sha256-[0-9a-f]{64}$"}}}}},
+   "notes":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["evidence"],"properties":{"evidence":{"type":"array","minItems":1,"items":{"type":"string","pattern":"^sha256-[0-9a-f]{64}$"}}}}}
+ },
+ "x-hufu-evidence-keys":{"runtime_owned_files_read":true,"pointers":["/claims/*/evidence/*","/notes/*/evidence/*"]}}`
+
+	for _, tc := range []struct {
+		name      string
+		payload   func(key string) string
+		wantValid bool
+		wantRead  bool
+	}{
+		{
+			name:      "omits optional notes",
+			payload:   func(_ string) string { return `{"claims":[]}` },
+			wantValid: true,
+		},
+		{
+			name:      "includes optional notes with observed key",
+			payload:   func(key string) string { return fmt.Sprintf(`{"claims":[],"notes":[{"evidence":[%q]}]}`, key) },
+			wantValid: true,
+			wantRead:  true,
+		},
+		{
+			name:      "rejects optional notes with unobserved key",
+			payload:   func(_ string) string { return `{"claims":[],"notes":[{"evidence":["ev_000000000000"]}]}` },
+			wantValid: false,
+		},
+		{
+			name:      "rejects explicit null optional notes",
+			payload:   func(_ string) string { return `{"claims":[],"notes":null}` },
+			wantValid: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := artifactKeysFixtureForSchema(t, optionalSchema)
+			f.readSource(t)
+			tool := f.c.gatePolicyTools([]fantasy.AgentTool{&submitResultTool{coordinator: f.c, todoID: f.item.ID}})[0]
+			input := fmt.Sprintf(`{"status":"success","summary":"reviewed","structured_payload":%s}`, tc.payload(f.key))
+			resp, err := tool.Run(f.ctx, fantasy.ToolCall{Name: submitResultToolName, Input: input})
+			if err != nil {
+				t.Fatalf("tool.Run error = %v", err)
+			}
+			if !tc.wantValid {
+				if !resp.IsError || f.c.GetTaskResult(f.item.ID) != nil {
+					t.Fatalf("accepted invalid submission: %#v", resp)
+				}
+				return
+			}
+			if resp.IsError {
+				t.Fatalf("rejected valid submission: %s", resp.Content)
+			}
+			result := f.c.GetTaskResult(f.item.ID)
+			if result == nil || result.StructuredPayload == nil {
+				t.Fatalf("missing accepted result: %#v", result)
+			}
+			if tc.wantRead && !slices.Equal(result.FilesRead, []FileRef{{Path: f.ref.ID}}) {
+				t.Fatalf("files_read = %+v, want [%s]", result.FilesRead, f.ref.ID)
+			}
+			if tc.wantRead && !strings.Contains(string(result.StructuredPayload.Value), f.ref.ID) {
+				t.Fatalf("canonical payload did not resolve key: %s", result.StructuredPayload.Value)
+			}
+		})
+	}
+}

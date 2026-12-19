@@ -70,7 +70,11 @@ func validateObservedReferencePath(value any, tokens []string, pointer string, o
 	if !ok {
 		return fmt.Errorf("%s: observed evidence selector requires an object", pointer)
 	}
-	return validateObservedReferencePath(object[tokens[0]], tokens[1:], pointer+"/"+escapeJSONPointerToken(tokens[0]), observed)
+	child, present := object[tokens[0]]
+	if !present {
+		return nil
+	}
+	return validateObservedReferencePath(child, tokens[1:], pointer+"/"+escapeJSONPointerToken(tokens[0]), observed)
 }
 
 func (a *localResultAdmission) bindObservedFilesRead(ctx context.Context, compiled *CompiledResultContract, input SubmitResultInput, result *TaskResult, contract taskResultSubmissionContract) error {
