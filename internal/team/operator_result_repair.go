@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/kjelly/hufu/internal/utils"
 )
 
 type resultOnlyRepairKey struct{}
@@ -82,9 +84,27 @@ func validateResultRepairTarget(item *TodoItem) error {
 	}
 	if hasBoundProtocolSchemaRepair(item.ExecutionReceipt) && (item.ResultCandidate == nil || !item.ResultCandidate.Prepared) &&
 		item.ExecutionReceipt.RepairProvenance.RepairAttempts >= protocolRepairLimit(item.ExecutionReceipt.WorkSubmissionFailure, protocolRepairHistory(item.ExecutionReceipt)) {
+		if repairStoppedBeforeSchemaCorrection(item.ExecutionReceipt.RepairProvenance) {
+			if _, detail, found := strings.Cut(item.ExecutionReceipt.RepairProvenance.Error, candidateReviewMarker); found {
+				return fmt.Errorf("result-only repair stopped during preparation before using the schema correction: %s", utils.RedactSecrets(strings.TrimSpace(detail)))
+			}
+			return fmt.Errorf("result-only repair stopped during preparation before using the schema correction")
+		}
 		return fmt.Errorf("result-only repair already consumed the schema correction")
 	}
 	return nil
+}
+
+func repairStoppedBeforeSchemaCorrection(proof *RepairProvenance) bool {
+	if proof == nil || proof.FailureReason != repairFailurePreparation || protocolSchemaCorrectionConsumed(proof.History) {
+		return false
+	}
+	for _, attempt := range proof.History {
+		if attempt.FailureReason != repairFailurePreparation || attempt.Generation.Steps != 0 || attempt.Generation.ToolCalls != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // validateRepairProvenancePresent names why a blocked protocol task has no

@@ -37,7 +37,8 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 			return "", fmt.Errorf("candidate_requires_review: %s satisfies multiple exclusive alternatives; edits cannot discard a submitted value", issue.Pointer)
 		}
 		if pinned && issue.Code == "additional_property" {
-			if !candidateHasMoveDestination(schema, value, issue.Pointer, item.ResultCandidate.Issues) {
+			if !candidateHasMoveDestination(schema, value, issue.Pointer, item.ResultCandidate.Issues) &&
+				!candidateRemovableNullProperty(schema, value, issue.Pointer) {
 				return "", fmt.Errorf("candidate_requires_review: %s has no declared destination with the same name; edits cannot rename or discard it", issue.Pointer)
 			}
 		}
@@ -85,7 +86,7 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 	if err != nil {
 		return "", err
 	}
-	guidance := "## Schema-only repair of preserved result candidate\nThe runtime has preserved the complete rejected result and all its original evidence. Call submit_result exactly once with edits only, using its current tool schema. Do not regenerate the report or copy IDs/hashes. Move misplaced fields without rewriting their values. Only fill a missing value when it follows from the existing evidence; do not invent judgments or replace evidence with placeholders. Never remove findings, sources, collection entries, or change valid verdicts. No work or browsing is permitted. If a required correction is ambiguous, do not guess."
+	guidance := "## Schema-only repair of preserved result candidate\nThe runtime has preserved the complete rejected result and all its original evidence. Call submit_result exactly once with edits only, using its current tool schema. Do not regenerate the report or copy IDs/hashes. Move misplaced fields without rewriting their values. Remove may only withdraw an undeclared additional_property whose value is null. Only fill a missing value when it follows from the existing evidence; do not invent judgments or replace evidence with placeholders. Never remove findings, sources, collection entries, non-null values, or change valid verdicts. No work or browsing is permitted. If a required correction is ambiguous, do not guess."
 	if pinned {
 		guidance += " A pinned replacement may only trim surrounding whitespace to satisfy a length limit or use the exact runtime-projected status. A type or enum error does not authorize choosing a different value."
 	}

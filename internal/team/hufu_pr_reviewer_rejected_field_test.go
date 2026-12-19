@@ -448,8 +448,186 @@ func TestHufuPRReviewerRequestHypothesisLengthBoundary(t *testing.T) {
 						t.Errorf("hint lacks %q: %s", want, hint)
 					}
 				}
-				if err := validateResultRepairTarget(item); err == nil || !strings.Contains(err.Error(), "already consumed the schema correction") {
-					t.Fatalf("repair preflight err = %v, want schema correction consumed", err)
+				if err := validateResultRepairTarget(item); err == nil || !strings.Contains(err.Error(), "stopped during preparation before using the schema correction") || strings.Contains(err.Error(), "already consumed") {
+					t.Fatalf("repair preflight err = %v, want preparation stop without consumed claim", err)
+				}
+			}
+		})
+	}
+}
+
+func TestHufuPRReviewerNullExtraFieldExplicitWithdrawal(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture GitHub CLI uses a POSIX shell")
+	}
+	const deepseek = "deepseek-v4.1-flash:cloud"
+	const glm = "glm-5.3-flash:cloud"
+	const pointer = "/structured_payload/requests_note_omitted"
+
+	for _, tc := range []struct {
+		name         string
+		extraField   string
+		repairInput  string
+		wantDone     bool
+		wantCalls    int
+		wantPreflight string
+		notPreflight  string
+	}{
+		{
+			name:      "omitted control passes directly",
+			wantDone:  true,
+			wantCalls: 3,
+		},
+		{
+			name:        "null placeholder explicitly withdrawn",
+			extraField:  `,"requests_note_omitted":null`,
+			repairInput: `{"edits":[{"operation":"remove","path":"` + pointer + `"}]}`,
+			wantDone:    true,
+			wantCalls:   4,
+		},
+		{
+			name:          "null placeholder rejected repair blocks without silent deletion",
+			extraField:    `,"requests_note_omitted":null`,
+			repairInput:   `{"edits":[{"operation":"replace","path":"` + pointer + `","value":""}]}`,
+			wantDone:      false,
+			wantCalls:     4,
+			wantPreflight: "already consumed the schema correction",
+		},
+		{
+			name:          "non-null placeholder stops in preparation",
+			extraField:    `,"requests_note_omitted":"none"`,
+			wantDone:      false,
+			wantCalls:     3,
+			wantPreflight: "stopped during preparation before using the schema correction",
+			notPreflight:  "already consumed",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkout, _ := fakePRLookupCheckout(t, nil)
+			var mu sync.Mutex
+			turns := map[string]int{}
+			var coordinator *Coordinator
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/chat/completions" {
+					_, _ = fmt.Fprint(w, `{"parameters":"num_ctx 131072","capabilities":["completion","tools"]}`)
+					return
+				}
+				var req struct {
+					Model string `json:"model"`
+					Tools []struct {
+						Function struct {
+							Name string `json:"name"`
+						} `json:"function"`
+					} `json:"tools"`
+				}
+				if err := json.UnmarshalRead(r.Body, &req); err != nil {
+					t.Error(err)
+					http.Error(w, "invalid request", http.StatusBadRequest)
+					return
+				}
+				mu.Lock()
+				turns[req.Model]++
+				turn := turns[req.Model]
+				mu.Unlock()
+				if turn < 3 {
+					for _, item := range coordinator.taskTracker.TodoList().Items() {
+						if item.WorksetBinding != nil && len(item.WorksetBinding.Inputs) > 0 {
+							offset, limit := 0, 64
+							if turn == 2 {
+								offset, limit = 64, 16384
+							}
+							args := fmt.Sprintf(`{"artifact_ref":%q,"byte_offset":%d,"byte_limit":%d}`, item.WorksetBinding.Inputs[0].ID, offset, limit)
+							writePRCoordinatorTool(t, w, req.Model, "view_artifact", args, int64(turn))
+							return
+						}
+					}
+				}
+				if turn == 3 {
+					raw := reviewerSubmission(t, TaskResultStatusSuccess, nil)
+					if req.Model == deepseek && tc.extraField != "" {
+						raw = strings.Replace(raw, `"requests":[]`, `"requests":[]`+tc.extraField, 1)
+					}
+					writePRCoordinatorTool(t, w, req.Model, submitResultToolName, raw, int64(turn))
+					return
+				}
+				if turn == 4 && req.Model == deepseek && tc.repairInput != "" {
+					for _, tool := range req.Tools {
+						if tool.Function.Name != submitResultToolName {
+							t.Errorf("repair turn exposed non-submit tool %q", tool.Function.Name)
+						}
+					}
+					writePRCoordinatorTool(t, w, req.Model, submitResultToolName, tc.repairInput, int64(turn))
+					return
+				}
+				t.Errorf("unexpected turn %d for %s", turn, req.Model)
+				http.Error(w, "unexpected turn", http.StatusBadRequest)
+			}))
+			t.Cleanup(server.Close)
+
+			c := newPRReviewCoordinatorForModels(t, checkout, server.URL, 0, 0, nil, []string{"ollama/" + deepseek, "ollama/" + glm})
+			coordinator = c
+			ctx, _ := startPRReviewTestRun(t, c)
+			if _, err := c.ExecuteTasks(ctx, []TaskDef{{Agent: "reviewer", ContractID: "fetch-pr", Goal: "fetch-pr"}}); err != nil {
+				t.Fatalf("fetch-pr: %v", err)
+			}
+			_, analyzeErr := c.ExecuteTasks(ctx, []TaskDef{{Agent: "reviewer", ContractID: "analyze-pr", Goal: "analyze-pr"}})
+			if (analyzeErr == nil) != tc.wantDone {
+				t.Fatalf("analyze-pr err = %v, wantDone = %t", analyzeErr, tc.wantDone)
+			}
+			events, err := c.EventJournal().ReadEvents(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reads, calls := map[string]int{}, map[string]int{}
+			for _, ev := range events {
+				switch ev.Type {
+				case string(EventArtifactReadCoverageObserved):
+					reads[ev.TaskID]++
+				case string(EventProviderInvocationSettled):
+					calls[ev.TaskID]++
+				}
+			}
+			for _, item := range c.taskTracker.TodoList().Items() {
+				if item.ContractID != "analyze-pr" {
+					continue
+				}
+				if item.WorksetBinding.Bindings["review_model"] != "ollama/"+deepseek {
+					if item.Status != TaskDone || item.TypedResult == nil || item.TypedResult.Status != TaskResultStatusSuccess {
+						t.Fatalf("peer reviewer status=%s result=%+v", item.Status, item.TypedResult)
+					}
+					continue
+				}
+				if reads[item.ID] != 2 || calls[item.ID] != tc.wantCalls {
+					t.Fatalf("reads=%d calls=%d, want 2 and %d", reads[item.ID], calls[item.ID], tc.wantCalls)
+				}
+				if tc.wantDone {
+					if item.Status != TaskDone || item.TypedResult == nil || item.TypedResult.StructuredPayload == nil {
+						t.Fatalf("status=%s result=%+v", item.Status, item.TypedResult)
+					}
+					if strings.Contains(string(item.TypedResult.StructuredPayload.Value), "requests_note_omitted") {
+						t.Fatalf("admitted payload still contains omitted key: %s", item.TypedResult.StructuredPayload.Value)
+					}
+					if tc.extraField != "" && (item.ExecutionReceipt == nil || item.ExecutionReceipt.RepairProvenance == nil || !item.ExecutionReceipt.RepairProvenance.Success || item.ExecutionReceipt.RepairProvenance.RepairAttempts != 1) {
+						t.Fatalf("expected successful 1-attempt repair provenance, got %+v", item.ExecutionReceipt)
+					}
+					continue
+				}
+				if item.Status != TaskBlocked || item.ResultCandidate == nil || item.ResultCandidate.Prepared {
+					t.Fatalf("expected blocked unprepared candidate, got status=%s cand=%+v", item.Status, item.ResultCandidate)
+				}
+				doc, err := c.loadResultCandidate(ctx, item, item.ResultCandidate)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := resolveJSONPointer(doc, pointer); err != nil {
+					t.Fatalf("candidate lost rejected field %s: %v", pointer, err)
+				}
+				preflightErr := validateResultRepairTarget(item)
+				if preflightErr == nil || !strings.Contains(preflightErr.Error(), tc.wantPreflight) {
+					t.Fatalf("preflight err = %v, want %q", preflightErr, tc.wantPreflight)
+				}
+				if tc.notPreflight != "" && strings.Contains(preflightErr.Error(), tc.notPreflight) {
+					t.Fatalf("preflight err = %v, must not contain %q", preflightErr, tc.notPreflight)
 				}
 			}
 		})

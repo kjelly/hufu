@@ -189,9 +189,10 @@ func TestReviewerPromptSeparatesRequestsHypothesesAndLimitations(t *testing.T) {
 		t.Fatalf("the file beyond the request cap must be a missing_context limitation: %v", limitations)
 	}
 	for name, mutate := range map[string]func(map[string]any){
-		"top-level rationale": func(p map[string]any) { p["requests_note"] = "read these files" },
-		"request rationale":   func(p map[string]any) { p["requests"].([]any)[0].(map[string]any)["note"] = "why" },
-		"limitation locator":  func(p map[string]any) { p["limitations"].([]any)[0].(map[string]any)["path"] = "internal/c/x.go" },
+		"top-level rationale":  func(p map[string]any) { p["requests_note"] = "read these files" },
+		"null placeholder key": func(p map[string]any) { p["requests_note_omitted"] = nil },
+		"request rationale":    func(p map[string]any) { p["requests"].([]any)[0].(map[string]any)["note"] = "why" },
+		"limitation locator":   func(p map[string]any) { p["limitations"].([]any)[0].(map[string]any)["path"] = "internal/c/x.go" },
 	} {
 		t.Run("rejects "+name, func(t *testing.T) {
 			raw, err := json.Marshal(payload)
@@ -221,6 +222,9 @@ func TestReviewerPromptSeparatesRequestsHypothesesAndLimitations(t *testing.T) {
 		"`requests[].hypothesis` is the unverified\npremise",
 		"`limitations[].impact` is how a gap weakens\nthe conclusion",
 		"Never add another key, such as `requests_note`",
+		"placeholder key such as `requests_note_omitted: null`",
+		"leave its key out of the JSON object\ncompletely",
+		"omit any field that does not apply instead of sending a `null`\nplaceholder key",
 	} {
 		if !strings.Contains(string(data), want) {
 			t.Errorf("reviewer prompt lacks %q", want)

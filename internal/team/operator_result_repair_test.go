@@ -457,17 +457,57 @@ func TestResultRepairTargetNamesWhyRepairIsUnavailable(t *testing.T) {
 			ExecutionReceipt: receipt,
 		}
 	}
+	blockedSchema := func(proof *RepairProvenance) *TodoItem {
+		item := blocked(proof)
+		item.ExecutionReceipt.WorkSubmissionFailure = RepairFailureInvalidSchema
+		return item
+	}
 	missing := blocked(nil)
 	tests := []struct {
-		name string
-		item *TodoItem
-		want string // empty means the target is repairable
+		name      string
+		item      *TodoItem
+		want      string // empty means the target is repairable
+		notWanted string
 	}{
 		{name: "no receipt", item: missing, want: "none is recorded"},
 		{name: "rejected but never repaired", item: blocked(&RepairProvenance{FailureReason: RepairFailureSource, SubmissionReceiptID: "receipt-3ec9", Error: "rejected"}), want: "receipt-3ec9"},
 		{name: "non-terminal failure never repaired", item: blocked(&RepairProvenance{FailureReason: RepairFailureNoToolCall}), want: "repair never started"},
 		{name: "already repaired", item: blocked(&RepairProvenance{Attempted: true, Success: true}), want: "already repaired"},
 		{name: "attempted failed submission", item: blocked(&RepairProvenance{Attempted: true, FailureReason: RepairFailureNoToolCall}), want: ""},
+		{
+			name: "preparation stop with candidate review marker",
+			item: blockedSchema(&RepairProvenance{
+				Attempted:      true,
+				RepairAttempts: 1,
+				FailureReason:  repairFailurePreparation,
+				Error:          "prepare protocol repair prompt: candidate_requires_review: /structured_payload/extra has no declared destination",
+				History:        []RepairAttemptProvenance{{Attempt: 1, FailureReason: repairFailurePreparation}},
+			}),
+			want:      "stopped during preparation before using the schema correction: /structured_payload/extra has no declared destination",
+			notWanted: "already consumed",
+		},
+		{
+			name: "preparation stop without marker",
+			item: blockedSchema(&RepairProvenance{
+				Attempted:      true,
+				RepairAttempts: 1,
+				FailureReason:  repairFailurePreparation,
+				Error:          "prepare protocol repair prompt: generic failure",
+				History:        []RepairAttemptProvenance{{Attempt: 1, FailureReason: repairFailurePreparation}},
+			}),
+			want:      "stopped during preparation before using the schema correction",
+			notWanted: "already consumed",
+		},
+		{
+			name: "consumed schema correction",
+			item: blockedSchema(&RepairProvenance{
+				Attempted:      true,
+				RepairAttempts: 1,
+				FailureReason:  RepairFailureInvalidSchema,
+				History:        []RepairAttemptProvenance{{Attempt: 1, FailureReason: RepairFailureInvalidSchema, Generation: RepairGenerationDiagnostic{Steps: 1, ToolCalls: 1}}},
+			}),
+			want: "already consumed the schema correction",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -477,6 +517,9 @@ func TestResultRepairTargetNamesWhyRepairIsUnavailable(t *testing.T) {
 				t.Fatalf("repairable target rejected: %v", err)
 			case tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)):
 				t.Fatalf("error = %v, want mention of %q", err, tt.want)
+			}
+			if tt.notWanted != "" && err != nil && strings.Contains(err.Error(), tt.notWanted) {
+				t.Fatalf("error = %v, must not mention %q", err, tt.notWanted)
 			}
 			if tt.name == "rejected but never repaired" && strings.Contains(err.Error(), "original failed submission receipt") {
 				t.Fatalf("rejected submission reported as a missing receipt: %v", err)
