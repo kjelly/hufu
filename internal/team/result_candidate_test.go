@@ -706,3 +706,59 @@ func TestPreparedCandidateAppendFailureCannotCommit(t *testing.T) {
 		t.Fatal("failed prepared append published a result or leaked reservation")
 	}
 }
+
+func TestPinnedCandidateRemoveNullAdditionalProperty(t *testing.T) {
+	t.Parallel()
+	c, item, ctx, _ := resultCandidateFixture(t)
+	const raw = `{"status":"success","summary":"audit","structured_payload":{"summary":"review","requests_note_omitted":null,"findings":[{"claim":"keep","verdict":"supported"}]}}`
+	candidate := rejectCandidate(t, c, item, ctx, raw)
+	if _, err := c.resultCandidateRepairPrompt(context.WithValue(ctx, todoIDKey{}, item.ID), "repair"); err != nil {
+		t.Fatalf("expected null additional_property to enter repair, got: %v", err)
+	}
+	info := (&submitResultTool{coordinator: c, todoID: item.ID, candidate: candidate}).Info()
+	editsProp, _ := info.Parameters["edits"].(map[string]any)["items"].(map[string]any)["properties"].(map[string]any)
+	ops, _ := editsProp["operation"].(map[string]any)["enum"].([]string)
+	if !slices.Contains(ops, "remove") {
+		t.Fatalf("patch tool operations = %v, want remove", ops)
+	}
+	resp, err := (&submitResultTool{coordinator: c, todoID: item.ID, candidate: candidate}).Run(ctx, fantasy.ToolCall{
+		Name: submitResultToolName, Input: `{"edits":[{"operation":"remove","path":"/structured_payload/requests_note_omitted"}]}`,
+	})
+	if err != nil || resp.IsError {
+		t.Fatalf("remove null additional_property failed: %s %v", resp.Content, err)
+	}
+	res := c.GetTaskResult(item.ID)
+	if res == nil || res.StructuredPayload == nil || strings.Contains(string(res.StructuredPayload.Value), "requests_note_omitted") {
+		t.Fatalf("admitted payload = %+v", res)
+	}
+
+	fullSchema := submissionSchema((&submitResultTool{coordinator: c, todoID: item.ID}).candidateValidationInfo())
+	for name, tc := range map[string]struct {
+		doc    string
+		issues []ResultSubmissionIssue
+		edit   resultCandidateEdit
+	}{
+		"empty string":     {`{"structured_payload":{"extra":""}}`, []ResultSubmissionIssue{{Code: "additional_property", Pointer: "/structured_payload/extra"}}, resultCandidateEdit{Operation: "remove", Path: "/structured_payload/extra"}},
+		"false":            {`{"structured_payload":{"extra":false}}`, []ResultSubmissionIssue{{Code: "additional_property", Pointer: "/structured_payload/extra"}}, resultCandidateEdit{Operation: "remove", Path: "/structured_payload/extra"}},
+		"zero":             {`{"structured_payload":{"extra":0}}`, []ResultSubmissionIssue{{Code: "additional_property", Pointer: "/structured_payload/extra"}}, resultCandidateEdit{Operation: "remove", Path: "/structured_payload/extra"}},
+		"empty array":      {`{"structured_payload":{"extra":[]}}`, []ResultSubmissionIssue{{Code: "additional_property", Pointer: "/structured_payload/extra"}}, resultCandidateEdit{Operation: "remove", Path: "/structured_payload/extra"}},
+		"empty object":     {`{"structured_payload":{"extra":{}}}`, []ResultSubmissionIssue{{Code: "additional_property", Pointer: "/structured_payload/extra"}}, resultCandidateEdit{Operation: "remove", Path: "/structured_payload/extra"}},
+		"declared null":    {`{"structured_payload":{"summary":null}}`, []ResultSubmissionIssue{{Code: "additional_property", Pointer: "/structured_payload/summary"}}, resultCandidateEdit{Operation: "remove", Path: "/structured_payload/summary"}},
+		"non additional":   {`{"structured_payload":{"extra":null}}`, []ResultSubmissionIssue{{Code: "invalid_type", Pointer: "/structured_payload/extra"}}, resultCandidateEdit{Operation: "remove", Path: "/structured_payload/extra"}},
+		"remove with from": {`{"structured_payload":{"extra":null}}`, []ResultSubmissionIssue{{Code: "additional_property", Pointer: "/structured_payload/extra"}}, resultCandidateEdit{Operation: "remove", Path: "/structured_payload/extra", From: "/structured_payload/other"}},
+		"remove with val":  {`{"structured_payload":{"extra":null}}`, []ResultSubmissionIssue{{Code: "additional_property", Pointer: "/structured_payload/extra"}}, resultCandidateEdit{Operation: "remove", Path: "/structured_payload/extra", Value: []byte(`null`)}},
+	} {
+		t.Run("reject_"+name, func(t *testing.T) {
+			docVal, _ := decodeResultContractJSON([]byte(tc.doc))
+			if err := applyResultCandidateEdit(docVal.(map[string]any), tc.edit, tc.issues, fullSchema, true); err == nil {
+				t.Fatalf("expected remove rejection for %s", name)
+			}
+		})
+	}
+
+	c2, item2, ctx2, _ := resultCandidateFixture(t)
+	rejectCandidate(t, c2, item2, ctx2, `{"status":"success","summary":"audit","structured_payload":{"summary":"review","requests_note_omitted":null,"requests_note":"keep","findings":[{"claim":"keep","verdict":"supported"}]}}`)
+	if _, err := c2.resultCandidateRepairPrompt(context.WithValue(ctx2, todoIDKey{}, item2.ID), "repair"); err == nil || !strings.Contains(err.Error(), "candidate_requires_review") {
+		t.Fatalf("expected review stop when non-null additional_property accompanies null key, got: %v", err)
+	}
+}

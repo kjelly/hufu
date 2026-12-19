@@ -102,8 +102,10 @@ Three fields carry three different things, and none takes another's content.
 `match`, and optionally `hypothesis`. `requests[].hypothesis` is the unverified
 premise to test at that location (at most 180 characters). `limitations[].impact` is how a gap weakens
 the conclusion; it is not a read plan. Why the reads are needed belongs at the
-start of `report`. Never add another key, such as `requests_note`: the tool
-rejects it. When several files are missing, send one request per file for the
+start of `report`. Never add another key, such as `requests_note`, or a `null`
+placeholder key such as `requests_note_omitted: null`: the tool rejects it. If
+a field is omitted or inapplicable, leave its key out of the JSON object
+completely. When several files are missing, send one request per file for the
 two that matter most, and state the effect of the rest in one `missing_context`
 limitation.
 
@@ -113,7 +115,8 @@ for unavailable source, and `other` for other gaps. Give only the distinct
 effect in impact. Omit generic masking notices and part boundaries entirely.
 
 Use this argument shape for an English review with complete evidence and zero
-findings.
+findings; omit any field that does not apply instead of sending a `null`
+placeholder key.
 
 ```json
 {

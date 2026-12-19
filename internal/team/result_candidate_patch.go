@@ -27,12 +27,12 @@ type resultCandidateEdit struct {
 
 func resultPatchToolInfo(candidate *ResultCandidate) fantasy.ToolInfo {
 	errors, _ := json.Marshal(candidate.Issues)
-	return fantasy.ToolInfo{Name: submitResultToolName, Description: "Repair the runtime-pinned rejected candidate. Submit only edits, never regenerate the report. Move preserves an existing value; add fills a missing property; replace corrects an invalid scalar. No deletions or overwriting valid fields. Runtime revalidates the complete result and evidence before committing. Issues: " + string(errors), Required: []string{"edits"}, Parameters: map[string]any{
+	return fantasy.ToolInfo{Name: submitResultToolName, Description: "Repair the runtime-pinned rejected candidate. Submit only edits, never regenerate the report. Move preserves an existing value; add fills a missing property; replace corrects an invalid scalar; remove withdraws only an undeclared additional_property whose value is null. No deleting non-null values or overwriting valid fields. Runtime revalidates the complete result and evidence before committing. Issues: " + string(errors), Required: []string{"edits"}, Parameters: map[string]any{
 		"edits": map[string]any{"type": "array", "minItems": 1, "maxItems": 16, "items": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"operation", "path"}, "properties": map[string]any{
-			"operation": map[string]any{"type": "string", "enum": []string{"add", "replace", "move"}},
-			"path":      map[string]any{"type": "string", "description": "Destination JSON Pointer in the COMPLETE submit_result arguments."},
+			"operation": map[string]any{"type": "string", "enum": []string{"add", "replace", "move", "remove"}},
+			"path":      map[string]any{"type": "string", "description": "Destination or target JSON Pointer in the COMPLETE submit_result arguments."},
 			"from":      map[string]any{"type": "string", "description": "For move only: existing misplaced value's JSON Pointer."},
-			"value":     map[string]any{"description": "For add/replace only: corrected value. Omit for move."},
+			"value":     map[string]any{"description": "For add/replace only: corrected value. Omit for move and remove."},
 		}}},
 	}}
 }
@@ -200,10 +200,54 @@ func applyResultCandidateEdit(document map[string]any, edit resultCandidateEdit,
 	if edit.Operation == "move" {
 		return moveResultCandidateValue(document, edit, issues, schema)
 	}
+	if edit.Operation == "remove" {
+		return removeResultCandidateValue(document, edit, issues, schema)
+	}
 	if edit.Operation != "add" && edit.Operation != "replace" {
 		return fmt.Errorf("unknown edit operation")
 	}
 	return correctResultCandidateValue(document, edit, issues, schema, pinnedRepair)
+}
+
+func removeResultCandidateValue(document map[string]any, edit resultCandidateEdit, issues []ResultSubmissionIssue, schema map[string]any) error {
+	if edit.From != "" || len(edit.Value) != 0 {
+		return fmt.Errorf("remove cannot specify from or value")
+	}
+	allowed := false
+	for _, issue := range issues {
+		if issue.Code == "additional_property" && issue.Pointer == edit.Path {
+			allowed = true
+			break
+		}
+	}
+	if !allowed {
+		return fmt.Errorf("remove requires a diagnosed additional_property at the target path")
+	}
+	if candidateSchemaAt(schema, edit.Path) != nil {
+		return fmt.Errorf("remove cannot delete a declared schema property")
+	}
+	parent, key, err := candidateObjectParent(document, edit.Path)
+	if err != nil {
+		return err
+	}
+	v, exists := parent[key]
+	if !exists || v != nil {
+		return fmt.Errorf("remove only withdraws an undeclared property whose value is null")
+	}
+	delete(parent, key)
+	return nil
+}
+
+func candidateRemovableNullProperty(schema, document map[string]any, pointer string) bool {
+	if pointer == "" || validateJSONPointer(pointer) != nil || candidateSchemaAt(schema, pointer) != nil {
+		return false
+	}
+	parent, key, err := candidateObjectParent(document, pointer)
+	if err != nil {
+		return false
+	}
+	v, exists := parent[key]
+	return exists && v == nil
 }
 
 func moveResultCandidateValue(document map[string]any, edit resultCandidateEdit, issues []ResultSubmissionIssue, schema map[string]any) error {
