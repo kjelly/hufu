@@ -232,23 +232,90 @@ func TestReviewerPromptSeparatesRequestsHypothesesAndLimitations(t *testing.T) {
 	}
 }
 
+func normalizePromptWhitespace(text string) string {
+	return strings.Join(strings.Fields(text), " ")
+}
+
+func missingReviewerPromptGapLabelGuidance(prompt string) []string {
+	normalized := normalizePromptWhitespace(prompt)
+	var missing []string
+	for _, want := range []string{
+		"omit `structured_payload.labels` and `structured_payload.gap_labels` entirely",
+		"Keep each translated value short.",
+		"exactly one entry per listed key and no other key",
+		"When it says `none`, omit `gap_labels`",
+		"never a `gap_labels` key",
+		"single label that covers all of them",
+	} {
+		if !strings.Contains(normalized, normalizePromptWhitespace(want)) {
+			missing = append(missing, want)
+		}
+	}
+	return missing
+}
+
 func TestReviewerPromptGapLabelGuidance(t *testing.T) {
 	data, err := os.ReadFile("../reviewer.md")
 	if err != nil {
 		t.Fatal(err)
 	}
 	prompt := string(data)
-	for _, want := range []string{
-		"omit `structured_payload.labels` and\n`structured_payload.gap_labels` entirely",
-		"Keep each translated value short.",
-		"exactly one\nentry per listed key and no other key",
-		"When it says `none`, omit `gap_labels`",
-		"never a\n`gap_labels` key",
-		"single label that covers all of them",
-	} {
-		if !strings.Contains(prompt, want) {
-			t.Errorf("reviewer prompt lacks %q", want)
-		}
+	if missing := missingReviewerPromptGapLabelGuidance(prompt); len(missing) > 0 {
+		t.Fatalf("reviewer prompt lacks %q", missing)
+	}
+
+	base := normalizePromptWhitespace(prompt)
+	tests := []struct {
+		name        string
+		mutate      func(string) string
+		wantMissing []string
+	}{
+		{
+			name: "pure markdown rewrap single line",
+			mutate: func(s string) string {
+				return s
+			},
+		},
+		{
+			name: "pure markdown rewrap every word wrapped",
+			mutate: func(s string) string {
+				return strings.ReplaceAll(s, " ", "\n")
+			},
+		},
+		{
+			name: "missing one entry per listed key guidance",
+			mutate: func(s string) string {
+				return strings.ReplaceAll(s, "exactly one entry per listed key and no other key", "")
+			},
+			wantMissing: []string{"exactly one entry per listed key and no other key"},
+		},
+		{
+			name: "missing omit gap_labels for english guidance",
+			mutate: func(s string) string {
+				return strings.ReplaceAll(s, "omit `structured_payload.labels` and `structured_payload.gap_labels` entirely", "")
+			},
+			wantMissing: []string{"omit `structured_payload.labels` and `structured_payload.gap_labels` entirely"},
+		},
+		{
+			name: "missing omit gap_labels when none guidance",
+			mutate: func(s string) string {
+				return strings.ReplaceAll(s, "When it says `none`, omit `gap_labels`", "")
+			},
+			wantMissing: []string{"When it says `none`, omit `gap_labels`"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			mutated := tc.mutate(base)
+			if len(tc.wantMissing) > 0 && mutated == base {
+				t.Fatal("test mutation did not change prompt")
+			}
+			got := missingReviewerPromptGapLabelGuidance(mutated)
+			if !slices.Equal(got, tc.wantMissing) {
+				t.Fatalf("missing guidance = %q, want %q", got, tc.wantMissing)
+			}
+		})
 	}
 }
 
