@@ -687,8 +687,8 @@ hufu run --team dev-team --profile coding-balanced -- "implement feature X"
 ```
 
 For repeated runs in one project, put `default-profile` in that project's
-`hufu.yaml`. The named profile can select the team as well as model and run
-options:
+`hufu.yaml`. The named profile can select the team as well as model, file
+inputs (`input-file`, `var-file`), and run options:
 
 ```yaml
 default-profile: coding
@@ -697,12 +697,28 @@ profiles:
     team: dev-team
     model: ollama/qwen3:8b
     plan: "true"
+  pr-review-a:
+    team: hufu-pr
+    input-file:
+      - ${HOME}/.config/hufu/pr-review-a.yaml
+      - ./project-overrides.yaml
+    var-file: ~/vars/$$shared.env
 ```
 
 ```bash
 hufu run -- "implement feature X"
 hufu config             # inspect the project default and named profiles
 ```
+
+In an active profile, `input-file` and `var-file` support single-pass `~`, `~/`,
+`$VAR`, `${VAR}`, and `$$` (literal `$`) expansion after profile selection and
+CLI `--input-file`/`--var-file` overrides, without recursion or shell
+execution. Relative paths remain relative to the current working directory.
+Unset/empty variables and home lookup failures fail closed without printing
+variable values, while prompts, `vars`, `inputs` payloads, schemas, and
+commands remain unexpanded. See
+[Configuration path expansion](docs/reference/config-path-expansion.md) for the
+full path-field inventory and rules.
 
 The project default applies to `hufu run` only. An explicit `--profile` selects
 another profile, and explicit run flags override values from the selected

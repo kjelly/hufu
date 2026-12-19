@@ -1,10 +1,14 @@
 package config
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
+
+	"go.yaml.in/yaml/v3"
 
 	"github.com/kjelly/hufu/internal/llmtimeout"
 )
@@ -57,14 +61,95 @@ func TestLoadConfigProfiles(t *testing.T) {
 	if len(cfg.Profiles) != 2 {
 		t.Fatalf("expected 2 profiles, got %d (%v)", len(cfg.Profiles), cfg.Profiles)
 	}
-	if cfg.Profiles["batch"]["unattended"] != "true" {
-		t.Errorf("batch.unattended = %q, want true", cfg.Profiles["batch"]["unattended"])
+	if cfg.Profiles["batch"]["unattended"].String() != "true" {
+		t.Errorf("batch.unattended = %q, want true", cfg.Profiles["batch"]["unattended"].String())
 	}
-	if cfg.Profiles["batch"]["max-duration"] != "600" {
-		t.Errorf("batch.max-duration = %q, want 600", cfg.Profiles["batch"]["max-duration"])
+	if cfg.Profiles["batch"]["max-duration"].String() != "600" {
+		t.Errorf("batch.max-duration = %q, want 600", cfg.Profiles["batch"]["max-duration"].String())
 	}
-	if cfg.Profiles["safe"]["no-net"] != "true" {
-		t.Errorf("safe.no-net = %q, want true", cfg.Profiles["safe"]["no-net"])
+	if cfg.Profiles["safe"]["no-net"].String() != "true" {
+		t.Errorf("safe.no-net = %q, want true", cfg.Profiles["safe"]["no-net"].String())
+	}
+}
+
+func TestLoadConfigProfileListsAndSources(t *testing.T) {
+	home := isolateHome(t)
+	userDir := filepath.Join(home, ".config", "hufu")
+	if err := os.MkdirAll(userDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	userConfigPath := filepath.Join(userDir, "hufu.yaml")
+	if err := os.WriteFile(userConfigPath, []byte(`profiles:
+  user-only:
+    input-file: ~/user.yaml
+  shared:
+    input-file: ~/old.yaml
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	projectDir := t.TempDir()
+	t.Chdir(projectDir)
+	if err := os.WriteFile("hufu.yaml", []byte(`profiles:
+  shared:
+    model: project-model
+    input-file:
+      - ${HOME}/first.yaml
+      - ./second.yaml
+    var-file:
+      - ~/a.env
+      - $VARS_DIR/b.yaml
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := LoadConfig()
+	if got := cfg.ProfileSource("user-only"); got != userConfigPath {
+		t.Fatalf("ProfileSource(user-only) = %q, want %q", got, userConfigPath)
+	}
+	if got := cfg.ProfileSource("shared"); got != "hufu.yaml" {
+		t.Fatalf("ProfileSource(shared) = %q, want hufu.yaml", got)
+	}
+	shared := cfg.Profiles["shared"]
+	if shared["model"].IsList() || shared["model"].String() != "project-model" {
+		t.Fatalf("shared.model = %#v", shared["model"])
+	}
+	if !shared["input-file"].IsList() || !slices.Equal(shared["input-file"].Values(), []string{"${HOME}/first.yaml", "./second.yaml"}) {
+		t.Fatalf("shared.input-file = %#v", shared["input-file"])
+	}
+	if !shared["var-file"].IsList() || !slices.Equal(shared["var-file"].Values(), []string{"~/a.env", "$VARS_DIR/b.yaml"}) {
+		t.Fatalf("shared.var-file = %#v", shared["var-file"])
+	}
+
+	jsonBytes, err := json.Marshal(shared)
+	if err != nil {
+		t.Fatalf("json.Marshal(shared): %v", err)
+	}
+	var decodedJSON map[string]any
+	if err := json.Unmarshal(jsonBytes, &decodedJSON); err != nil {
+		t.Fatalf("json.Unmarshal: %v", err)
+	}
+	if decodedJSON["model"] != "project-model" {
+		t.Fatalf("JSON scalar = %#v, want string", decodedJSON["model"])
+	}
+	listAny, ok := decodedJSON["input-file"].([]any)
+	if !ok || len(listAny) != 2 {
+		t.Fatalf("JSON list = %#v, want 2-element array", decodedJSON["input-file"])
+	}
+
+	yamlBytes, err := yaml.Marshal(shared)
+	if err != nil {
+		t.Fatalf("yaml.Marshal(shared): %v", err)
+	}
+	var roundTrip map[string]ProfileValue
+	if err := yaml.Unmarshal(yamlBytes, &roundTrip); err != nil {
+		t.Fatalf("yaml.Unmarshal round-trip: %v", err)
+	}
+	if roundTrip["model"].IsList() || roundTrip["model"].String() != "project-model" {
+		t.Fatalf("YAML round-trip scalar = %#v", roundTrip["model"])
+	}
+	if !roundTrip["input-file"].IsList() || !slices.Equal(roundTrip["input-file"].Values(), []string{"${HOME}/first.yaml", "./second.yaml"}) {
+		t.Fatalf("YAML round-trip list = %#v", roundTrip["input-file"])
 	}
 }
 
@@ -81,14 +166,14 @@ func TestLoadConfigDefaultProfileIsProjectLocal(t *testing.T) {
 	project := t.TempDir()
 	t.Chdir(project)
 
-	if cfg := LoadConfig(); cfg.DefaultProfile != "" || cfg.Profiles["global"]["model"] != "user-model" {
+	if cfg := LoadConfig(); cfg.DefaultProfile != "" || cfg.Profiles["global"]["model"].String() != "user-model" {
 		t.Fatalf("user config changed project default: %+v", cfg)
 	}
 	projectConfig := "default-profile: coding\nprofiles:\n  coding:\n    team: dev-team\n"
 	if err := os.WriteFile("hufu.yaml", []byte(projectConfig), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if cfg := LoadConfig(); cfg.DefaultProfile != "coding" || cfg.Profiles["coding"]["team"] != "dev-team" {
+	if cfg := LoadConfig(); cfg.DefaultProfile != "coding" || cfg.Profiles["coding"]["team"].String() != "dev-team" {
 		t.Fatalf("project default profile not loaded: %+v", cfg)
 	}
 }

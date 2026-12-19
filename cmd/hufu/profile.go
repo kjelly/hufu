@@ -96,7 +96,7 @@ func applyConfiguredProfile(cmd *cobra.Command, cfg *config.Config, profileName 
 		}
 		return nil
 	}
-	if profile["event-format"] == "jsonl" {
+	if val := profile["event-format"]; !val.IsList() && val.String() == "jsonl" {
 		if fs := lookup("event-format"); fs != nil && !fs.Changed("event-format") {
 			// Select framing before validating the rest of the profile.
 			if err := fs.Set("event-format", "jsonl"); err != nil {
@@ -145,8 +145,27 @@ func applyConfiguredProfile(cmd *cobra.Command, cfg *config.Config, profileName 
 		if fs.Changed(name) {
 			continue // explicit CLI flag wins
 		}
-		if err := fs.Set(name, profile[name]); err != nil {
-			return fmt.Errorf("profile %q: invalid value for --%s: %w", profileName, name, err)
+		pv := profile[name]
+		if pv.IsList() {
+			if _, ok := fs.Lookup(name).Value.(pflag.SliceValue); !ok {
+				return fmt.Errorf("profile %q: --%s does not accept a list value", profileName, name)
+			}
+		}
+		for _, item := range pv.Values() {
+			if profilePathExpandedFlags[name] {
+				expanded, err := config.ExpandConfigPath(item, config.PathExpandContext{
+					Source:  cfg.ProfileSource(profileName),
+					Profile: profileName,
+					Field:   "--" + name,
+				})
+				if err != nil {
+					return err
+				}
+				item = expanded
+			}
+			if err := fs.Set(name, item); err != nil {
+				return fmt.Errorf("profile %q: invalid value for --%s: %w", profileName, name, err)
+			}
 		}
 	}
 	// JSONL is a framing contract on diagnostics as well as status events.
@@ -164,23 +183,30 @@ const profileCommandLocalFlag = "hufu.profile.command-local"
 
 const workerModelFlag = "worker-model"
 
+var profilePathExpandedFlags = map[string]bool{
+	"input-file": true,
+	"var-file":   true,
+}
+
 // applyProfileWorkerModels merges a profile's worker-model entries into the
 // --worker-model flag by agent instead of skipping the whole flag when the
 // CLI set it: explicit CLI entries replace profile entries for the same agent
 // and every other profile entry is kept. An explicit CLI --model outranks all
 // profile worker entries, so they are ignored (unparsed) in that case; this
 // keeps `-m` meaning "use this worker target for this run".
-func applyProfileWorkerModels(fs *pflag.FlagSet, profileName, value string, explicitModel bool) error {
+func applyProfileWorkerModels(fs *pflag.FlagSet, profileName string, value config.ProfileValue, explicitModel bool) error {
 	if explicitModel {
 		return nil
 	}
-	profileEntries, err := parseWorkerModelOverrides([]string{value})
+	profileEntries, err := parseWorkerModelOverrides(value.Values())
 	if err != nil {
 		return fmt.Errorf("profile %q: invalid value for --%s: %w", profileName, workerModelFlag, err)
 	}
 	if !fs.Changed(workerModelFlag) {
-		if err := fs.Set(workerModelFlag, value); err != nil {
-			return fmt.Errorf("profile %q: invalid value for --%s: %w", profileName, workerModelFlag, err)
+		for _, item := range value.Values() {
+			if err := fs.Set(workerModelFlag, item); err != nil {
+				return fmt.Errorf("profile %q: invalid value for --%s: %w", profileName, workerModelFlag, err)
+			}
 		}
 		return nil
 	}

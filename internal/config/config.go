@@ -209,11 +209,14 @@ type Config struct {
 	// sources records which file last supplied each model-related key, so
 	// callers can show where an effective value came from.
 	sources map[string]string
+	// profileSources records which file last supplied each named profile.
+	profileSources map[string]string
 	// Profiles are named bundles of CLI flag values, selectable with --profile.
-	// Each value maps a flag name to a string the flag knows how to parse, e.g.
+	// Each value maps a flag name to a scalar string (or list of strings for
+	// repeatable flags) that the flag knows how to parse, e.g.
 	//   profiles:
 	//     batch: {unattended: "true", max-duration: "600"}
-	Profiles map[string]map[string]string `yaml:"profiles"`
+	Profiles map[string]map[string]ProfileValue `yaml:"profiles"`
 	// DefaultProfile applies to hufu run when no --profile is supplied. Only
 	// the project-local hufu.yaml may set it; user config defaults are ignored.
 	DefaultProfile string `yaml:"default-profile,omitempty" json:"default-profile,omitempty"`
@@ -327,11 +330,15 @@ func (c *Config) mergeFromFileWithDiagnostics(path string, diagnostics io.Writer
 	}
 	if len(fileCfg.Profiles) > 0 {
 		if c.Profiles == nil {
-			c.Profiles = make(map[string]map[string]string)
+			c.Profiles = make(map[string]map[string]ProfileValue)
+		}
+		if c.profileSources == nil {
+			c.profileSources = make(map[string]string)
 		}
 		// Later files (./hufu.yaml) override earlier ones (~/.config) per profile name.
 		for name, flags := range fileCfg.Profiles {
 			c.Profiles[name] = flags
+			c.profileSources[name] = path
 		}
 	}
 	c.mergeProviders(fileCfg.Providers)
@@ -425,6 +432,15 @@ func (c *Config) Source(key string) string {
 		return ""
 	}
 	return c.sources[key]
+}
+
+// ProfileSource returns the file that supplied the named profile, or "" when
+// no loaded file defined it.
+func (c *Config) ProfileSource(name string) string {
+	if c == nil {
+		return ""
+	}
+	return c.profileSources[name]
 }
 
 func (c *Config) mergeHooks(hooks map[string]string) {
