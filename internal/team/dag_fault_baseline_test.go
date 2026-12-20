@@ -276,7 +276,55 @@ func assertNoSecretLeakInBaseline(t *testing.T, c *Coordinator, runResult *RunRe
 	}
 }
 
-func assertRecoveredMatchesControl(t *testing.T, control, recovered dagFaultBaselineSnapshot, items []*TodoItem) {
+func normalizeReceiptForReplayComparison(receipt ExecutionReceipt) ExecutionReceipt {
+	receipt.StartedAt = receipt.StartedAt.UTC()
+	receipt.FinishedAt = receipt.FinishedAt.UTC()
+	receipt.SubagentProvider = ""
+	return receipt
+}
+
+func assertReplayedReceiptsMatchLive(t *testing.T, agentName string, replayed, live []ExecutionReceipt) {
+	t.Helper()
+	if len(replayed) != len(live) {
+		t.Fatalf("replayed receipts len for %s = %d, live = %d", agentName, len(replayed), len(live))
+	}
+	for i := range replayed {
+		got := normalizeReceiptForReplayComparison(replayed[i])
+		want := normalizeReceiptForReplayComparison(live[i])
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("replayed receipt[%d] for %s diverged from live item: replayed=%#v live=%#v", i, agentName, got, want)
+		}
+	}
+}
+
+func assertReceiptOutcomeMatchesControl(t *testing.T, agentName string, got, want ExecutionReceipt) {
+	t.Helper()
+	if !want.Succeeded() || !got.Succeeded() {
+		t.Fatalf("%s receipt outcome mismatch: got succeeded=%t (exit=%v), want succeeded=%t (exit=%v)", agentName, got.Succeeded(), got.ExitCode, want.Succeeded(), want.ExitCode)
+	}
+	if got.RunID == "" || got.RunID == want.RunID {
+		t.Fatalf("%s receipt RunID = %q, want non-empty and distinct from control %q", agentName, got.RunID, want.RunID)
+	}
+	if got.Backend != want.Backend || got.Model != want.Model {
+		t.Fatalf("%s receipt backend/model = (%q,%q), want (%q,%q)", agentName, got.Backend, got.Model, want.Backend, want.Model)
+	}
+	if got.HandoffState != want.HandoffState || got.ResultValidation != want.ResultValidation || got.ResultValidationFailures != want.ResultValidationFailures || got.WorkStopReason != want.WorkStopReason {
+		t.Fatalf("%s receipt handoff/validation = (%q,%q,%d,%q), want (%q,%q,%d,%q)",
+			agentName, got.HandoffState, got.ResultValidation, got.ResultValidationFailures, got.WorkStopReason,
+			want.HandoffState, want.ResultValidation, want.ResultValidationFailures, want.WorkStopReason)
+	}
+	if got.VerifyResult != nil && got.VerifyResult.ExitCode != 0 {
+		t.Fatalf("%s final receipt VerifyResult exit_code = %d, want 0", agentName, got.VerifyResult.ExitCode)
+	}
+	if !reflect.DeepEqual(got.Usage, want.Usage) {
+		t.Fatalf("%s receipt usage = %#v, want %#v", agentName, got.Usage, want.Usage)
+	}
+	if !reflect.DeepEqual(got.SubmittedResult, want.SubmittedResult) || !reflect.DeepEqual(got.AcceptedResult, want.AcceptedResult) {
+		t.Fatalf("%s receipt results mismatch: got (%#v, %#v), want (%#v, %#v)", agentName, got.SubmittedResult, got.AcceptedResult, want.SubmittedResult, want.AcceptedResult)
+	}
+}
+
+func assertRecoveredMatchesControl(t *testing.T, control, recovered dagFaultBaselineSnapshot, items []*TodoItem, wantClass TaskFailureClass) {
 	t.Helper()
 	if len(recovered.ledger) != len(control.ledger) {
 		t.Fatalf("replayed ledger length = %d, want %d", len(recovered.ledger), len(control.ledger))
@@ -296,10 +344,60 @@ func assertRecoveredMatchesControl(t *testing.T, control, recovered dagFaultBase
 		if rec.TypedResult.Status != ctrl.TypedResult.Status || rec.TypedResult.Summary != ctrl.TypedResult.Summary {
 			t.Fatalf("ledger[%d] TypedResult = %#v, want %#v", i, rec.TypedResult, ctrl.TypedResult)
 		}
-		current := todoItemByID(items, rec.ID)
-		if current == nil || len(current.ExecutionReceipts) == 0 {
-			t.Fatalf("item %s missing ExecutionReceipts: %#v", rec.Agent, current)
+		if len(ctrl.ExecutionReceipts) != 1 {
+			t.Fatalf("control ledger[%s] ExecutionReceipts len = %d, want 1", ctrl.Agent, len(ctrl.ExecutionReceipts))
 		}
+		ctrlReceipt := ctrl.ExecutionReceipts[0]
+		if ctrlReceipt.TaskID != ctrl.ID || ctrlReceipt.Attempt != 1 || ctrlReceipt.OccurrenceAttempt != 1 || !ctrlReceipt.Succeeded() {
+			t.Fatalf("control ledger[%s] receipt = %#v, want attempt=1 occurrence_attempt=1 succeeded=true", ctrl.Agent, ctrlReceipt)
+		}
+
+		current := todoItemByID(items, rec.ID)
+		if current == nil {
+			t.Fatalf("live item %s (%s) missing", rec.Agent, rec.ID)
+		}
+		assertReplayedReceiptsMatchLive(t, rec.Agent, rec.ExecutionReceipts, current.ExecutionReceipts)
+
+		if rec.Agent == "producer" {
+			if len(rec.ExecutionReceipts) != 2 {
+				t.Fatalf("replayed producer receipts len = %d, want 2 (failed + recovered)", len(rec.ExecutionReceipts))
+			}
+			failedReceipt := rec.ExecutionReceipts[0]
+			if failedReceipt.TaskID != rec.ID || failedReceipt.Attempt != 1 || failedReceipt.OccurrenceAttempt != 1 {
+				t.Fatalf("replayed producer attempt 1 identity = (task=%q, attempt=%d, occ=%d), want (task=%q, 1, 1)", failedReceipt.TaskID, failedReceipt.Attempt, failedReceipt.OccurrenceAttempt, rec.ID)
+			}
+			if failedReceipt.Succeeded() || failedReceipt.ExitCode == nil || *failedReceipt.ExitCode == 0 {
+				t.Fatalf("replayed producer attempt 1 unexpectedly succeeded: %#v", failedReceipt)
+			}
+			switch wantClass {
+			case FailureVerify:
+				if failedReceipt.HandoffState != ResultHandoffSubmitted {
+					t.Fatalf("replayed producer attempt 1 HandoffState = %q, want %q before verifier rejection", failedReceipt.HandoffState, ResultHandoffSubmitted)
+				}
+				if failedReceipt.VerifyResult != nil && failedReceipt.VerifyResult.ExitCode == 0 {
+					t.Fatalf("replayed producer attempt 1 VerifyResult = %#v, want non-zero verification failure", failedReceipt.VerifyResult)
+				}
+			case FailureExecution:
+				if failedReceipt.VerifyResult != nil {
+					t.Fatalf("replayed producer attempt 1 VerifyResult = %#v, want nil on execution failure", failedReceipt.VerifyResult)
+				}
+			}
+			recoveredReceipt := rec.ExecutionReceipts[1]
+			if recoveredReceipt.TaskID != rec.ID || recoveredReceipt.Attempt != 1 || recoveredReceipt.OccurrenceAttempt != 2 {
+				t.Fatalf("replayed producer attempt 2 identity = (task=%q, attempt=%d, occ=%d), want (task=%q, 1, 2)", recoveredReceipt.TaskID, recoveredReceipt.Attempt, recoveredReceipt.OccurrenceAttempt, rec.ID)
+			}
+			assertReceiptOutcomeMatchesControl(t, rec.Agent, recoveredReceipt, ctrlReceipt)
+			continue
+		}
+
+		if len(rec.ExecutionReceipts) != 1 {
+			t.Fatalf("replayed %s receipts len = %d, want 1", rec.Agent, len(rec.ExecutionReceipts))
+		}
+		recReceipt := rec.ExecutionReceipts[0]
+		if recReceipt.TaskID != rec.ID || recReceipt.Attempt != 1 || recReceipt.OccurrenceAttempt != 1 {
+			t.Fatalf("replayed %s receipt identity = (task=%q, attempt=%d, occ=%d), want (task=%q, 1, 1)", rec.Agent, recReceipt.TaskID, recReceipt.Attempt, recReceipt.OccurrenceAttempt, rec.ID)
+		}
+		assertReceiptOutcomeMatchesControl(t, rec.Agent, recReceipt, ctrlReceipt)
 	}
 }
 
@@ -550,7 +648,7 @@ func TestDAGFaultBaselineDependencyAndAcceptanceRecovery(t *testing.T) {
 				recoveryLat:    recoveryLatency,
 				ledger:         ReduceToTodoList(events),
 			}
-			assertRecoveredMatchesControl(t, control, recovered, finalItems)
+			assertRecoveredMatchesControl(t, control, recovered, finalItems, scenario.wantClass)
 			if recovered.totalTokens <= control.totalTokens {
 				t.Fatalf("recovered total tokens = %d, want > control %d", recovered.totalTokens, control.totalTokens)
 			}
