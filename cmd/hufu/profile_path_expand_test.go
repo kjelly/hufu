@@ -231,6 +231,49 @@ func TestRunProfileRejectsListForScalarFlag(t *testing.T) {
 	}
 }
 
+// A profile key with no value decodes to the empty string, as it did before
+// list values existed: its flag receives that value and validates it, unless
+// an explicit CLI flag wins first.
+func TestRunProfileBlankScalarReachesItsFlagUnlessOverriddenByCLI(t *testing.T) {
+	tests := []struct {
+		name         string
+		profile      string
+		args         []string
+		wantErr      string
+		wantDryRun   bool
+		wantVarFiles []string
+	}{
+		{name: "blank dry-run fails closed", profile: "dry-run:", wantErr: "--dry-run"},
+		{name: "true", profile: `dry-run: "true"`, wantDryRun: true},
+		{name: "blank dry-run overridden true", profile: "dry-run:", args: []string{"--dry-run"}, wantDryRun: true},
+		{name: "blank dry-run overridden false", profile: "dry-run:", args: []string{"--dry-run=false"}},
+		{name: "blank var-file fails closed", profile: "var-file:", wantErr: "--var-file"},
+		{name: "blank var-file overridden", profile: "var-file:", args: []string{"--var-file", "cli-vars.env"}, wantVarFiles: []string{"cli-vars.env"}},
+		{name: "blank worker-model fails closed", profile: "worker-model:", wantErr: "--worker-model"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setupDryRunProject(t, "", "profiles:\n  blank:\n    "+tt.profile+"\n")
+			resolved, err := resolveProfileCommand(t, "blank", tt.args...)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("error = %v, want it to name %s", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("resolveProfileCommand: %v", err)
+			}
+			if resolved.dryRun != tt.wantDryRun {
+				t.Fatalf("dry-run = %v, want %v", resolved.dryRun, tt.wantDryRun)
+			}
+			if !slices.Equal(resolved.varFiles, tt.wantVarFiles) {
+				t.Fatalf("var-file = %q, want %q", resolved.varFiles, tt.wantVarFiles)
+			}
+		})
+	}
+}
+
 func TestRunProfileRelativePathAndNonPrefixTildePreserved(t *testing.T) {
 	root := setupDryRunProject(t, `profiles:
   user-profile:

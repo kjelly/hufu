@@ -50,7 +50,9 @@ effective setting has been selected:
 - **Repeatable profile flags**: Repeatable path flags (`input-file`,
   `var-file`) accept either a single scalar string or a YAML sequence of
   strings; each element is expanded independently and applied in order. Non-list
-  flags reject YAML sequence values.
+  flags reject YAML sequence values. A key with no value (`var-file:`) is an
+  empty string rather than an empty list: `--input-file` and `--var-file` reject
+  it as an empty path, and every other flag validates it like any other value.
 
 ## Path-field inventory and support table
 

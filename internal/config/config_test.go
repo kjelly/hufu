@@ -154,6 +154,33 @@ func TestLoadConfigProfileListsAndSources(t *testing.T) {
 		t.Fatalf("YAML round-trip list = %#v", roundTrip["input-file"])
 	}
 }
+
+// The YAML decoder skips unmarshalers for null scalars and leaves the zero
+// ProfileValue, which must still report the single empty string it decodes to.
+func TestLoadConfigProfileNullScalarDecodesToEmptyString(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+	}{
+		{name: "blank", value: "dry-run:"},
+		{name: "null", value: "dry-run: null"},
+		{name: "tilde", value: "dry-run: ~"},
+		{name: "quoted empty", value: `dry-run: ""`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			isolateHome(t)
+			t.Chdir(t.TempDir())
+			if err := os.WriteFile("hufu.yaml", []byte("profiles:\n  p:\n    "+tt.value+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			got := LoadConfig().Profiles["p"]["dry-run"]
+			if got.IsList() || got.String() != "" || !slices.Equal(got.Values(), []string{""}) {
+				t.Fatalf("dry-run = %#v, want one empty value", got)
+			}
+		})
+	}
+}
 func TestLoadConfigRejectsNonScalarProfileValuesWithLine(t *testing.T) {
 	isolateHome(t)
 	t.Chdir(t.TempDir())

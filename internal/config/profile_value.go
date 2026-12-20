@@ -31,8 +31,13 @@ func (p ProfileValue) IsList() bool {
 	return p.isList
 }
 
-// Values returns a copy of the configured values in order.
+// Values returns a copy of the configured values in order. A null scalar such
+// as `dry-run:` is never handed to UnmarshalYAML and leaves the zero value, so
+// it reports one empty value: the string a null decodes to.
 func (p ProfileValue) Values() []string {
+	if len(p.values) == 0 && !p.isList {
+		return []string{""}
+	}
 	return slices.Clone(p.values)
 }
 
