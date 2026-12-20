@@ -4,10 +4,11 @@ import "context"
 
 // Dispatch admission reserves a model worker's share of the run token budget
 // before the DAG scheduler starts it, so concurrently launched workers cannot
-// all observe the same remaining budget. Native action tasks take no such
-// hold: they run a provider rather than a model worker, so their existing
-// start-time budget check still applies and any model call they make reserves
-// at its own step. The layers are checked as one unit:
+// all observe the same remaining budget. Tasks whose known execution path
+// creates no model output take no such hold: native actions run a provider,
+// and structured steps run by the default declared-tool runner execute exact
+// tools. Their existing start-time budget check still applies, and any model
+// call they make reserves at its own step. The layers are checked as one unit:
 //
 //   - team: the max-concurrent slot, acquired by launchReady before this runs;
 //   - worker: the estimate is clamped to the worker's per-attempt content cap;
@@ -54,14 +55,29 @@ func (c *Coordinator) dispatchTokenEstimate(td TaskDef, desc string) int64 {
 	return estimate
 }
 
+// dispatchUsesModelOutput reports whether the task's known execution path
+// creates model output. The scheduler must classify before starting the task,
+// so this mirrors executeTask's deterministic branches rather than discovering
+// the path after a hold was taken.
+func (c *Coordinator) dispatchUsesModelOutput(td TaskDef) bool {
+	if td.Action != nil {
+		return false
+	}
+	if len(td.Execution.Steps) == 0 {
+		return true
+	}
+	_, exactToolRunner := c.configuredStructuredStepRunner().(*coordinatorDeclaredToolRunner)
+	return !exactToolRunner
+}
+
 // admitDispatch admits one model worker dispatch against the run token budget.
-// Native action tasks return nil: they take no model-output hold, and their
+// Tasks that create no model output return nil: they take no hold, and their
 // start-time budget check remains the ordinary one. Otherwise the returned
 // admission is never nil; a non-nil refusal means the run budget cannot absorb
 // the dispatch and nothing was reserved. With no token limit configured the
 // call is a no-op.
 func (c *Coordinator) admitDispatch(td TaskDef, desc string) *dispatchAdmission {
-	if td.Action != nil {
+	if !c.dispatchUsesModelOutput(td) {
 		return nil
 	}
 	admission := &dispatchAdmission{}
@@ -104,8 +120,8 @@ func (c *Coordinator) reserveTokenStepFor(ctx context.Context, amount int64) (to
 // budget. Token exhaustion observed here may come from a sibling's step
 // reservation filling the ledger after this task's own dispatch was admitted;
 // this task's held share is still valid, and its first step admission decides
-// how much of the ledger it can use. A native action has no dispatch hold, so
-// it keeps the ordinary token-budget check.
+// how much of the ledger it can use. A task that creates no model output has
+// no dispatch hold, so it keeps the ordinary token-budget check.
 func dispatchAdmissionErrorFor(ctx context.Context, c *Coordinator) error {
 	admission := dispatchAdmissionFromContext(ctx)
 	if admission != nil && admission.refusal != nil {

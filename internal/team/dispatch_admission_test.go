@@ -210,6 +210,38 @@ func TestNativeActionDispatchSkipsModelBudgetHold(t *testing.T) {
 	}
 }
 
+func TestExactStructuredDispatchSkipsModelBudgetHold(t *testing.T) {
+	t.Parallel()
+	c := &Coordinator{session: &TeamSession{Config: agent.TeamConfig{
+		Generation: agent.GenerationParams{MaxTokens: "4096"},
+	}}}
+	c.SetBudget(0, 4096)
+	c.budgetLedger.addTokens(3596) // 500 left: below a 4096-output model hold.
+	c.structuredStepRunner = &coordinatorDeclaredToolRunner{c: c}
+	structured := TaskDef{Agent: "worker", Goal: "probe", Execution: ExecutionContract{
+		Steps: []ExecutionStep{{ID: "probe", Tool: "probe", Effect: ExecutionEffectRead}},
+	}}
+	if admission := c.admitDispatch(structured, structured.Goal); admission != nil {
+		t.Fatalf("exact-tool structured admission = %#v, want no model-output hold", admission)
+	}
+	if got := c.Budget().Reserved(); got != 0 {
+		t.Fatalf("Reserved() = %d after admitting exact structured steps, want 0", got)
+	}
+	if err := dispatchAdmissionErrorFor(t.Context(), c); err != nil {
+		t.Fatalf("low-budget exact structured task was refused: %v", err)
+	}
+	// A structured task whose runner is not the exact declared-tool runner can
+	// still invoke a model for repair or selection, so it keeps the hold.
+	c.structuredStepRunner = StructuredStepRunnerFunc(func(context.Context, StructuredStepRequest) (ExecutionStepResult, error) {
+		return ExecutionStepResult{}, nil
+	})
+	admission := c.admitDispatch(structured, structured.Goal)
+	if admission == nil || admission.refusal == nil {
+		t.Fatalf("model-backed structured admission = %#v, want a budget refusal", admission)
+	}
+	c.releaseDispatch(admission)
+}
+
 // gatedWorker blocks every worker until released and counts how many started.
 type gatedWorker struct {
 	started atomic.Int64
@@ -387,6 +419,83 @@ func TestDAGSchedulerDispatchAdmissionRefusesWhenNothingCanFree(t *testing.T) {
 	}
 	if got := len(scheduler.sem); got != 0 {
 		t.Fatalf("held team slots = %d, want 0", got)
+	}
+}
+
+func newExactStructuredAdmissionScheduler(t *testing.T, used, limit int64) (*Coordinator, *dagScheduler, *TodoItem) {
+	t.Helper()
+	contract := ExecutionContract{Steps: []ExecutionStep{{
+		ID: "probe", Tool: "probe", Effect: ExecutionEffectRead,
+		Outputs: []ExecutionStepOutput{{Name: "value", Kind: ExecutionOutputFact, Schema: "integer"}},
+	}}}
+	c := &Coordinator{
+		session: &TeamSession{
+			Workspace: dagSchedulerTestWorkspace(t),
+			Config:    agent.TeamConfig{Name: "dispatch-admission-exact"},
+			Agents: map[string]*agent.AgentDef{
+				"worker": {Name: "worker", Role: "worker", Tools: "probe", Generation: agent.GenerationParams{Model: "test", MaxTokens: "100"}},
+			},
+		},
+		coreTools: []fantasy.AgentTool{&artifactAwareStructuredTestTool{structuredTestTool: &structuredTestTool{name: "probe", run: func(context.Context, fantasy.ToolCall) (fantasy.ToolResponse, error) {
+			return fantasy.NewTextResponse(`{"value":1}`), nil
+		}}}},
+		taskTracker:   NewTaskTracker(),
+		reportStatus:  func(StatusEvent) {},
+		maxConcurrent: 1,
+		sessionTime:   time.Now(),
+		taskCache:     newDefaultTaskCache(taskCacheDependencies{}),
+	}
+	c.SetBudget(0, limit)
+	c.budgetLedger.addTokens(used)
+	c.structuredStepRunner = &coordinatorDeclaredToolRunner{c: c}
+	items := c.taskTracker.TodoList().AddBatch([]TodoSpec{{Agent: "worker", Desc: "probe", Execution: contract}})
+	tasks := []TaskDef{{Agent: "worker", Goal: "probe", Execution: contract}}
+	return c, mustNewDAGScheduler(t, c, tasks, items, nil), items[0]
+}
+
+func TestDAGSchedulerExactStructuredDispatchSkipsModelBudgetHold(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name        string
+		used        int64
+		limit       int64
+		wantRun     bool
+		wantRefused bool
+	}{
+		// The exact tool runs without model output, so a budget too small for
+		// the 102-token model estimate must not refuse it.
+		{name: "low budget still runs exact tools", used: 9, limit: 10, wantRun: true},
+		// Genuine exhaustion still reaches the ordinary start-time check.
+		{name: "exhausted budget refuses", used: 10, limit: 10, wantRefused: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			c, scheduler, item := newExactStructuredAdmissionScheduler(t, tt.used, tt.limit)
+			results, err := scheduler.run(t.Context())
+			if err != nil {
+				t.Fatalf("run: %v", err)
+			}
+			if len(results) != 1 {
+				t.Fatalf("results = %d, want 1", len(results))
+			}
+			refused := isBudgetAdmissionError(results[0].err)
+			if refused != tt.wantRefused {
+				t.Fatalf("result error = %v, want budget refusal=%v", results[0].err, tt.wantRefused)
+			}
+			if tt.wantRun && results[0].err != nil {
+				t.Fatalf("exact structured task error = %v", results[0].err)
+			}
+			if tt.wantRun && item.Status != TaskDone {
+				t.Fatalf("item status = %s, want done", item.Status)
+			}
+			if tt.wantRefused && item.Status != TaskError {
+				t.Fatalf("item status = %s, want terminal error", item.Status)
+			}
+			if got := c.Budget().Reserved(); got != 0 {
+				t.Fatalf("Reserved() = %d, want no partial charge", got)
+			}
+		})
 	}
 }
 
