@@ -365,7 +365,6 @@ func runDAGFaultBaselineControl(t *testing.T) dagFaultBaselineSnapshot {
 }
 
 func TestDAGFaultBaselineDependencyAndAcceptanceRecovery(t *testing.T) {
-	t.Parallel()
 	control := runDAGFaultBaselineControl(t)
 
 	for _, scenario := range []struct {
@@ -569,5 +568,65 @@ func TestDAGFaultBaselineLiveModelOptIn(t *testing.T) {
 	if os.Getenv("HUFU_LIVE_FAULT_BASELINE") != "1" {
 		t.Skip("offline by default; set HUFU_LIVE_FAULT_BASELINE=1 to opt in to live model verification")
 	}
-	t.Log("live model fault-baseline probe enabled via HUFU_LIVE_FAULT_BASELINE=1")
+	model := strings.TrimSpace(os.Getenv("HUFU_LIVE_FAULT_BASELINE_MODEL"))
+	if model == "" {
+		t.Fatal("HUFU_LIVE_FAULT_BASELINE=1 requires HUFU_LIVE_FAULT_BASELINE_MODEL to be set")
+	}
+	baseURL := strings.TrimSpace(os.Getenv("HUFU_LIVE_FAULT_BASELINE_BASE_URL"))
+	if baseURL == "" {
+		baseURL = "http://127.0.0.1:11434/v1"
+	}
+	apiKey := strings.TrimSpace(os.Getenv("HUFU_LIVE_FAULT_BASELINE_API_KEY"))
+	if apiKey == "" {
+		apiKey = "ollama"
+	}
+
+	session, err := LoadTeam(filepath.Join("..", "..", "evals", "dag-fault-baseline", "team"), nil, nil, nil)
+	if err != nil {
+		t.Fatalf("LoadTeam: %v", err)
+	}
+	session.Workspace = t.TempDir()
+	if err := os.WriteFile(filepath.Join(session.Workspace, "acceptance-ready.txt"), []byte("ok\n"), 0o600); err != nil {
+		t.Fatalf("write acceptance-ready.txt: %v", err)
+	}
+	for _, agentDef := range session.Agents {
+		if agentDef != nil {
+			agentDef.Generation.Model = model
+		}
+	}
+
+	c, err := NewCoordinator(session, baseURL, apiKey, nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false)
+	if err != nil {
+		t.Fatalf("NewCoordinator: %v", err)
+	}
+	defer func() { _ = c.Close() }()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+	if _, err := c.Run(ctx, "Run the 4-node DAG baseline (sibling, producer, descendant, publisher) and publish the outputs."); err != nil {
+		t.Fatalf("Coordinator.Run: %v", err)
+	}
+	res := c.LastRunResult()
+	if res == nil {
+		t.Fatal("LastRunResult = nil, want non-nil RunResult")
+	}
+	if res.Outcome != RunOutcomeCompleted {
+		t.Fatalf("outcome = %s (stop_reason=%s reason=%q warnings=%v), want completed", res.Outcome, res.StopReason, res.Reason, res.Warnings)
+	}
+	if res.Acceptance == nil || res.Acceptance.EffectiveState() != AcceptancePassed {
+		t.Fatalf("acceptance = %#v, want passed", res.Acceptance)
+	}
+	if res.Stats.TasksDone != 4 {
+		t.Fatalf("TasksDone = %d, want 4", res.Stats.TasksDone)
+	}
+	if c.eventStore == nil {
+		t.Fatal("eventStore = nil, want initialized event store")
+	}
+	events, err := c.eventStore.ReadEvents()
+	if err != nil {
+		t.Fatalf("ReadEvents: %v", err)
+	}
+	if tokens := sumObservedTokensFromEvents(events); tokens <= 0 {
+		t.Fatalf("observed tokens = %d, want > 0", tokens)
+	}
 }
