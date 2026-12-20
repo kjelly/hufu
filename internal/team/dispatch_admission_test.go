@@ -142,6 +142,40 @@ func TestDispatchHoldReleaseNeverErasesUsage(t *testing.T) {
 	}
 }
 
+func TestAdmittedDispatchIsNotRefusedBySiblingTokenReservation(t *testing.T) {
+	t.Parallel()
+	c := &Coordinator{}
+	c.SetBudget(0, 100)
+	var admissions []*dispatchAdmission
+	for range 2 {
+		admission := c.admitDispatch(TaskDef{Agent: "worker"}, strings.Repeat("x", 40)) // 10
+		if admission.refusal != nil {
+			t.Fatalf("dispatch refused: %v", admission.refusal)
+		}
+		admissions = append(admissions, admission)
+	}
+	// A sibling's first step fills the ledger while both dispatch holds remain.
+	if _, err := c.reserveTokenStep(80); err != nil {
+		t.Fatalf("sibling step reservation: %v", err)
+	}
+	if exceeded, _ := c.Budget().Exceeded(0); !exceeded {
+		t.Fatal("control: the ledger is not at the exhausted threshold")
+	}
+	ctx := withDispatchAdmission(context.Background(), admissions[1])
+	if err := dispatchAdmissionErrorFor(ctx, c); err != nil {
+		t.Fatalf("admitted dispatch refused by a sibling's step reservation: %v", err)
+	}
+	if err := dispatchAdmissionErrorFor(context.Background(), c); err == nil {
+		t.Fatal("control: a task without a dispatch admission must observe token exhaustion")
+	}
+	c.budgetLedger.setLimits(1, 0)
+	err := dispatchAdmissionErrorFor(ctx, c)
+	budget, ok := err.(budgetAdmissionError)
+	if !ok || !budget.wallClock {
+		t.Fatalf("an admitted dispatch must still observe the wall-clock budget, got %v", err)
+	}
+}
+
 // gatedWorker blocks every worker until released and counts how many started.
 type gatedWorker struct {
 	started atomic.Int64

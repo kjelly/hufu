@@ -92,10 +92,21 @@ func (c *Coordinator) reserveTokenStepFor(ctx context.Context, amount int64) (to
 }
 
 // dispatchAdmissionErrorFor reports why a task that already owns its team slot
-// must not run: the refusal recorded at dispatch, else an exhausted run budget.
+// must not run: the refusal recorded at dispatch, else an exhausted wall-clock
+// budget. Token exhaustion observed here may come from a sibling's step
+// reservation filling the ledger after this task's own dispatch was admitted;
+// this task's held share is still valid, and its first step admission decides
+// how much of the ledger it can use.
 func dispatchAdmissionErrorFor(ctx context.Context, c *Coordinator) error {
-	if admission := dispatchAdmissionFromContext(ctx); admission != nil && admission.refusal != nil {
+	admission := dispatchAdmissionFromContext(ctx)
+	if admission != nil && admission.refusal != nil {
 		return admission.refusal
 	}
-	return budgetAdmissionErrorFor(c)
+	err := budgetAdmissionErrorFor(c)
+	if admission != nil {
+		if budget, ok := err.(budgetAdmissionError); ok && !budget.wallClock {
+			return nil
+		}
+	}
+	return err
 }

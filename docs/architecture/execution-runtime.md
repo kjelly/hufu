@@ -1617,6 +1617,10 @@ pending in input order and is retried when a running worker settles; with
 nothing running it ends through the ordinary budget-admission error without
 invoking the provider.
 
+An admitted dispatch is not re-refused when a sibling's step reservation later
+fills the ledger: its held share remains valid, and its own first step
+admission decides how much of the ledger it can use.
+
 The hold is in memory only and is not persisted. The worker's first model step
 takes over the hold instead of stacking on it, and the scheduler releases
 whatever is left when the task ends, is cancelled or is deferred. Releasing
