@@ -271,6 +271,11 @@ func (w *gatedWorker) Stream(ctx context.Context, _ fantasy.AgentStreamCall) (*f
 // and the worker's configured 100 output tokens.
 func newDispatchAdmissionScheduler(t *testing.T, tokenLimit int64) (*Coordinator, *dagScheduler, []*TodoItem, *gatedWorker) {
 	t.Helper()
+	return newDispatchAdmissionSchedulerWithGoals(t, tokenLimit, "task one", "task two", nil)
+}
+
+func newDispatchAdmissionSchedulerWithGoals(t *testing.T, tokenLimit int64, first, second string, duplicates map[int]bool) (*Coordinator, *dagScheduler, []*TodoItem, *gatedWorker) {
+	t.Helper()
 	c := &Coordinator{
 		session: &TeamSession{
 			Workspace: dagSchedulerTestWorkspace(t),
@@ -287,16 +292,16 @@ func newDispatchAdmissionScheduler(t *testing.T, tokenLimit int64) (*Coordinator
 	}
 	c.SetBudget(0, tokenLimit)
 	items := c.taskTracker.TodoList().AddBatch([]TodoSpec{
-		{Agent: "worker", Desc: "task one"},
-		{Agent: "worker", Desc: "task two"},
+		{Agent: "worker", Desc: first},
+		{Agent: "worker", Desc: second},
 	})
 	tasks := []TaskDef{
-		{Agent: "worker", Goal: "task one"},
-		{Agent: "worker", Goal: "task two"},
+		{Agent: "worker", Goal: first},
+		{Agent: "worker", Goal: second},
 	}
 	worker := &gatedWorker{release: make(chan struct{})}
 	c.workerAgentOverride = worker
-	return c, mustNewDAGScheduler(t, c, tasks, items, nil), items, worker
+	return c, mustNewDAGScheduler(t, c, tasks, items, duplicates), items, worker
 }
 
 func waitForStarted(t *testing.T, w *gatedWorker, want int64) {
@@ -392,6 +397,122 @@ func TestDAGSchedulerRefusedDispatchStartsAfterRunningHoldIsReleased(t *testing.
 	}
 	if got := c.Budget().Reserved(); got != 0 {
 		t.Fatalf("Reserved() = %d after both settled, want 0", got)
+	}
+}
+
+func seedPinnedCachedTask(t *testing.T, c *Coordinator, envelope TaskExecutionEnvelope, agentKey, task, output string) {
+	t.Helper()
+	c.TaskCache().Store(TaskCacheStoreRequest{
+		AgentKey: agentKey, Task: task, Output: output,
+		LogicalToolsetDigest: envelope.LogicalToolsetDigest, ResourceScopeDigest: envelope.ResourceScopeDigest,
+	})
+	cache := c.TaskCache().(*defaultTaskCache)
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	for i := range cache.entries[agentKey] {
+		if cache.entries[agentKey][i].taskDesc == task {
+			cache.entries[agentKey][i].pinned = true
+		}
+	}
+}
+
+func TestDAGSchedulerCachedTaskRunsWhenDispatchHoldRefused(t *testing.T) {
+	t.Parallel()
+	c, scheduler, items, worker := newDispatchAdmissionScheduler(t, 50)
+	close(worker.release)
+	seedPinnedCachedTask(t, c, scheduler.envelopes[0], "worker", "task one", "cached result")
+
+	results, err := scheduler.run(t.Context())
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if got := worker.started.Load(); got != 0 {
+		t.Fatalf("cached or refused dispatch invoked the provider %d time(s)", got)
+	}
+	if len(results) != 2 {
+		t.Fatalf("results = %d, want 2", len(results))
+	}
+	if results[0].err != nil || results[0].output != "cached result" {
+		t.Fatalf("cached result = %q, err = %v", results[0].output, results[0].err)
+	}
+	if !isBudgetAdmissionError(results[1].err) {
+		t.Fatalf("uncached result error = %v, want budget admission error", results[1].err)
+	}
+	if items[0].Status != TaskDone {
+		t.Fatalf("cached item status = %s, want done", items[0].Status)
+	}
+	if items[1].Status != TaskError {
+		t.Fatalf("uncached item status = %s, want terminal error", items[1].Status)
+	}
+	if got := c.Budget().Reserved(); got != 0 {
+		t.Fatalf("Reserved() = %d, want no partial charge", got)
+	}
+}
+
+func TestDAGSchedulerCachedTaskDoesNotBypassWallClockExhaustion(t *testing.T) {
+	t.Parallel()
+	c, scheduler, items, worker := newDispatchAdmissionScheduler(t, 50)
+	close(worker.release)
+	c.SetBudget(1, 50)
+	c.sessionTime = time.Now().Add(-2 * time.Second)
+	seedPinnedCachedTask(t, c, scheduler.envelopes[0], "worker", "task one", "cached result")
+
+	results, err := scheduler.run(t.Context())
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if got := worker.started.Load(); got != 0 {
+		t.Fatalf("wall-clock exhaustion invoked the provider %d time(s)", got)
+	}
+	if len(results) != 2 {
+		t.Fatalf("results = %d, want 2", len(results))
+	}
+	if results[0].output != "" || !isBudgetAdmissionError(results[0].err) {
+		t.Fatalf("cached result = %q, err = %v, want no output and a budget admission error", results[0].output, results[0].err)
+	}
+	if items[0].Status != TaskError {
+		t.Fatalf("cached item status = %s, want terminal error", items[0].Status)
+	}
+	if got := c.Budget().Reserved(); got != 0 {
+		t.Fatalf("Reserved() = %d, want no partial charge", got)
+	}
+}
+
+func TestDAGSchedulerRefusedInFlightOwnerReleasesWaiters(t *testing.T) {
+	t.Parallel()
+	c, scheduler, items, worker := newDispatchAdmissionSchedulerWithGoals(t, 50, "same task", "same task", map[int]bool{})
+	close(worker.release)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	results, err := scheduler.run(ctx)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if len(results) != 2 {
+		t.Fatalf("results = %d, want 2", len(results))
+	}
+	for _, res := range results {
+		if res.output != "" || !isBudgetAdmissionError(res.err) {
+			t.Fatalf("result = %q, %v, want no output and a budget admission error", res.output, res.err)
+		}
+	}
+	if got := worker.started.Load(); got != 0 {
+		t.Fatalf("refused tasks invoked the provider %d time(s)", got)
+	}
+	for i, item := range items {
+		if item.Status != TaskError {
+			t.Fatalf("item[%d] status = %s, want terminal error", i, item.Status)
+		}
+	}
+	scheduler.inflightMu.Lock()
+	inflight := len(scheduler.inflight)
+	scheduler.inflightMu.Unlock()
+	if inflight != 0 {
+		t.Fatalf("in-flight waiters left behind: %d", inflight)
+	}
+	if got := c.Budget().Reserved(); got != 0 {
+		t.Fatalf("Reserved() = %d, want no partial charge", got)
 	}
 }
 

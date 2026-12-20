@@ -42,6 +42,11 @@ func isBudgetAdmissionError(err error) bool {
 	return ok
 }
 
+func isWallClockBudgetAdmissionError(err error) bool {
+	budget, ok := err.(budgetAdmissionError)
+	return ok && budget.wallClock
+}
+
 func budgetAdmissionErrorFor(c *Coordinator) error {
 	owner := c.tokenBudgetRoot()
 	if owner == nil {
@@ -919,6 +924,38 @@ func formatStrandedDependencies(deps []strandedDependency) (string, TaskFailureC
 	return strandedDependencyPrefix + strings.Join(parts, "; "), class
 }
 
+// deferrableDispatchRefusal separates a dispatch refusal that the exact result
+// cache may still serve from one that must stop the task before it starts.
+// Wall-clock exhaustion always stops the task.
+func (s *dagScheduler) deferrableDispatchRefusal(ctx context.Context, cacheEligible bool) (deferred, blocked error) {
+	err := dispatchAdmissionErrorFor(ctx, s.coord)
+	if err == nil {
+		return nil, nil
+	}
+	admission := dispatchAdmissionFromContext(ctx)
+	if cacheEligible && admission != nil && admission.refusal != nil && !isWallClockBudgetAdmissionError(budgetAdmissionErrorFor(s.coord)) {
+		return err, nil
+	}
+	return nil, err
+}
+
+// finishDeferredAdmission reports a cache miss under a deferred dispatch
+// refusal and releases any in-flight waiters so they observe the same error.
+func (s *dagScheduler) finishDeferredAdmission(cacheKey string, isOwner bool, res agentTaskResult) {
+	if isOwner {
+		s.inflightMu.Lock()
+		if ch, ok := s.inflight[cacheKey]; ok {
+			select {
+			case ch <- res:
+			default:
+			}
+			delete(s.inflight, cacheKey)
+		}
+		s.inflightMu.Unlock()
+	}
+	s.eventCh <- res
+}
+
 func (s *dagScheduler) taskDesc(i int) string {
 	desc := s.tasks[i].Goal
 	if s.tasks[i].Constraints != "" {
@@ -942,26 +979,19 @@ func (s *dagScheduler) runTask(ctx context.Context, td TaskDef, tid string, idx 
 	agentKey := strings.ToLower(td.Agent)
 	envelope := cloneTaskExecutionEnvelope(s.envelopes[idx])
 	logicalToolsetDigest := envelope.LogicalToolsetDigest
-	cacheKey := agentKey + ":" + taskCacheIdentityWithSpec(desc, td.VerifySpec, td.Verify, td.VerifyMode)
-	cacheKey += taskExecutionInputCacheIdentity(td)
-	cacheKey += ":logical-tools:" + logicalToolsetDigest
-	cacheKey += ":resource-scope:" + envelope.ResourceScopeDigest
-	// Actions can have external side effects. They must never be satisfied by
-	// an output cache or coalesced with an identical in-flight request.
-	if td.Action != nil {
-		cacheKey += ":action:" + tid
-	}
-	// A verbatim task owns a per-todo evidence artifact. Identical concurrent
-	// tasks must not share an in-flight result, or the follower would report a
-	// manifest for the owner's transcript instead of producing its own evidence.
-	if taskUsesVerbatimTranscript(td) {
-		cacheKey += ":verbatim:" + tid
-	}
-	var isOwner bool
-	if err := dispatchAdmissionErrorFor(ctx, c); err != nil {
-		s.eventCh <- agentTaskResult{agentName: td.Agent, todoID: tid, task: desc, err: err, idx: idx}
+	cacheKey := taskRunCacheKey(agentKey, desc, td, logicalToolsetDigest, envelope.ResourceScopeDigest, tid)
+	requiresOwnEvidence := c.taskRequiresOwnEvidence(ctx, td)
+	// A dispatch hold is only needed to create model output. The exact result
+	// cache can still serve a task whose hold was refused, so consult it
+	// before failing the dispatch; a miss still reports the refusal below,
+	// before any model call.
+	cacheEligible := !requiresOwnEvidence && td.InvariantVerification == "" && td.Action == nil && !td.Sidecar && !td.Summarize && !taskUsesVerbatimTranscript(td)
+	deferredAdmissionErr, admissionBlocked := s.deferrableDispatchRefusal(ctx, cacheEligible)
+	if admissionBlocked != nil {
+		s.eventCh <- agentTaskResult{agentName: td.Agent, todoID: tid, task: desc, err: admissionBlocked, idx: idx}
 		return
 	}
+	var isOwner bool
 	if s.budgetDrain {
 		ctx = c.withAdmittedWorksetBudgetTask(ctx, tid)
 	}
@@ -1023,7 +1053,6 @@ func (s *dagScheduler) runTask(ctx context.Context, td TaskDef, tid string, idx 
 		return
 	}
 
-	requiresOwnEvidence := c.taskRequiresOwnEvidence(ctx, td)
 	// In-flight dedup: the first task with a given key runs; identical
 	// concurrent tasks release their slot and wait to share its result.
 	if td.InvariantVerification == "" && !requiresOwnEvidence {
@@ -1046,7 +1075,7 @@ func (s *dagScheduler) runTask(ctx context.Context, td TaskDef, tid string, idx 
 	// Check the task result cache before running. Sidecar tasks, summarized
 	// tasks, and verbatim-output tasks always run fresh: a cached prose result
 	// cannot satisfy a new runner-owned transcript contract.
-	if !requiresOwnEvidence && td.InvariantVerification == "" && td.Action == nil && !td.Sidecar && !td.Summarize && !taskUsesVerbatimTranscript(td) {
+	if cacheEligible {
 		lookup, ok := c.TaskCache().Lookup(ctx, TaskCacheLookupRequest{
 			Scope: TaskCacheLookupExecution, AgentKey: agentKey, Task: desc,
 			VerifySpec: td.VerifySpec, Verify: td.Verify, VerifyMode: td.VerifyMode,
@@ -1076,6 +1105,10 @@ func (s *dagScheduler) runTask(ctx context.Context, td TaskDef, tid string, idx 
 		}
 	}
 
+	if deferredAdmissionErr != nil {
+		s.finishDeferredAdmission(cacheKey, isOwner, agentTaskResult{agentName: td.Agent, todoID: tid, task: desc, err: deferredAdmissionErr, idx: idx})
+		return
+	}
 	var output string
 	var err error
 	if td.Sidecar {
@@ -1108,6 +1141,25 @@ func (s *dagScheduler) runTask(ctx context.Context, td TaskDef, tid string, idx 
 		s.inflightMu.Unlock()
 	}
 	s.eventCh <- result
+}
+
+func taskRunCacheKey(agentKey, desc string, td TaskDef, logicalToolsetDigest, resourceScopeDigest, todoID string) string {
+	key := agentKey + ":" + taskCacheIdentityWithSpec(desc, td.VerifySpec, td.Verify, td.VerifyMode)
+	key += taskExecutionInputCacheIdentity(td)
+	key += ":logical-tools:" + logicalToolsetDigest
+	key += ":resource-scope:" + resourceScopeDigest
+	// Actions can have external side effects. They must never be satisfied by
+	// an output cache or coalesced with an identical in-flight request.
+	if td.Action != nil {
+		key += ":action:" + todoID
+	}
+	// A verbatim task owns a per-todo evidence artifact. Identical concurrent
+	// tasks must not share an in-flight result, or the follower would report a
+	// manifest for the owner's transcript instead of producing its own evidence.
+	if taskUsesVerbatimTranscript(td) {
+		key += ":verbatim:" + todoID
+	}
+	return key
 }
 
 func taskExecutionInputCacheIdentity(task TaskDef) string {
