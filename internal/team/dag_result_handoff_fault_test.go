@@ -55,6 +55,7 @@ type handoffFaultRun struct {
 	// repairValid decides whether the result-only repair turn submits a valid
 	// result. cancelOnRepair cancels the run from inside the repair turn.
 	repairValid    bool
+	repairInvalid  bool
 	cancelOnRepair func()
 	// crashImage, when set, is called as the repair turn starts and models
 	// the process dying at that instant: the durable bytes it captures are
@@ -125,7 +126,7 @@ func (r *handoffFaultRun) rejectedSubmitLoop(ctx context.Context, call fantasy.A
 }
 
 func (r *handoffFaultRun) repairAgent() fantasy.Agent {
-	return &scriptedRepairAgent{
+	agent := &scriptedRepairAgent{
 		calls: &r.ledger.repairCalls,
 		onContext: func(ctx context.Context) {
 			if r.crashImage != nil || r.cancelOnRepair != nil {
@@ -154,6 +155,17 @@ func (r *handoffFaultRun) repairAgent() fantasy.Agent {
 			}
 		},
 	}
+	// Read the mode at call time: configure runs after the coordinator captured
+	// this agent. A retryable schema rejection keeps the result-only loop
+	// running until the per-task repair budget is spent, without replaying the
+	// worker.
+	agent.steps = func(int) []fantasy.StepResult {
+		if r.repairInvalid {
+			return invalidSchemaRepairSteps()
+		}
+		return nil
+	}
+	return agent
 }
 
 // newHandoffFaultCoordinator builds one coordinator generation on workspace.
@@ -295,7 +307,10 @@ func copyHandoffFaultImage(t *testing.T, src string) string {
 		return os.WriteFile(target, data, 0o600)
 	})
 	if err != nil {
-		t.Fatalf("copy workspace image: %v", err)
+		// Called from the scheduler's task goroutine: Fatalf would Goexit that
+		// goroutine and leave the run waiting forever for its completion.
+		t.Errorf("copy workspace image: %v", err)
+		return ""
 	}
 	return dst
 }
@@ -414,19 +429,30 @@ func TestDAGResultHandoffFaultInjection(t *testing.T) {
 	})
 
 	t.Run("exhausted repair publishes nothing and a restart grants no new turn", func(t *testing.T) {
-		run, tasks, items := startHandoffFault(t, "exhausted", func(*handoffFaultRun) {})
+		run, tasks, items := startHandoffFault(t, "exhausted", func(r *handoffFaultRun) {
+			r.repairInvalid = true
+		})
 		ctx := withTestProtocolRepairInvocationContext(t.Context())
 		if _, err := mustNewDAGScheduler(t, run.c, tasks, items, nil).run(ctx); err != nil {
 			t.Fatalf("scheduler.run: %v", err)
 		}
 		dispatched := map[string]int{"sibling": 1, "producer": 1, "producer-continuation": 1}
-		assertHandoffCounts(t, run.ledger, 1, 0, 1, dispatched)
+		assertHandoffCounts(t, run.ledger, 1, 0, 2, dispatched)
 		producer := handoffFaultItem(t, run.c, "producer")
 		if producer.Status != TaskBlocked || producer.FailureEvent == nil || producer.FailureEvent.RetryDisposition != ReconcileOnly {
 			t.Fatalf("producer = %s failure=%#v, want blocked with reconcile-only disposition", producer.Status, producer.FailureEvent)
 		}
 		if producer.TypedResult == nil || producer.TypedResult.Status == TaskResultStatusSuccess || len(producer.ExecutionReceipts) != 1 {
 			t.Fatalf("producer result/receipts = %#v/%d, want a non-success runtime result and the original receipt", producer.TypedResult, len(producer.ExecutionReceipts))
+		}
+		repair := producer.ExecutionReceipts[0].RepairProvenance
+		if repair == nil || !repair.Attempted || repair.Success || repair.RepairAttempts != 2 || len(repair.History) != 2 {
+			t.Fatalf("producer repair provenance = %#v, want the two-turn repair budget spent", repair)
+		}
+		for i, attempt := range repair.History {
+			if attempt.Success || attempt.FailureReason != RepairFailureInvalidSchema {
+				t.Fatalf("repair attempt %d = %#v, want a retryable schema rejection", i, attempt)
+			}
 		}
 		if handoffFaultItem(t, run.c, "sibling").Status != TaskDone {
 			t.Fatal("completed sibling was not preserved as done")
@@ -440,6 +466,7 @@ func TestDAGResultHandoffFaultInjection(t *testing.T) {
 
 		restarted := restartHandoffFault(t, run, "run-handoff-exhausted")
 		assertHandoffDurableStateKept(t, before, captureHandoffFaultState(t, restarted.c))
+		restarted.repairInvalid = false
 		restarted.repairValid = true // a granted turn would succeed, so a call would be visible
 		if n, err := restarted.c.ResumeInterruptedTasks(withTestProtocolRepairInvocationContext(WithSessionResume(t.Context()))); err != nil || n != 0 {
 			t.Fatalf("ResumeInterruptedTasks = (%d, %v), want no resumed task", n, err)
@@ -447,7 +474,7 @@ func TestDAGResultHandoffFaultInjection(t *testing.T) {
 		if _, err := runHandoffDAG(ctx, t, restarted, tasks); err != nil {
 			t.Fatalf("restarted scheduler.run: %v", err)
 		}
-		assertHandoffCounts(t, run.ledger, 1, 0, 1, dispatched)
+		assertHandoffCounts(t, run.ledger, 1, 0, 2, dispatched)
 		assertHandoffDurableStateKept(t, before, captureHandoffFaultState(t, restarted.c))
 	})
 
