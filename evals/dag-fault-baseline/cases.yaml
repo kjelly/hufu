@@ -1,0 +1,96 @@
+version: 1
+name: dag-fault-baseline
+team: ./team
+mode: deterministic
+cases:
+  - id: dag-control-success
+    prompt: "Run the 4-node DAG baseline and publish the outputs."
+    provider-fixture: fixtures/dag-control-success.json
+    workspace-files:
+      acceptance-ready.txt: "ok\n"
+    expect:
+      run-outcome: completed
+      acceptance: passed
+      task-count: 4
+      tasks:
+        - agent: sibling
+          status: done
+          attempts: 1
+        - agent: producer
+          status: done
+          attempts: 1
+        - agent: descendant
+          status: done
+          attempts: 1
+        - agent: publisher
+          status: done
+          attempts: 1
+      durable-events:
+        counts:
+          - type: task_completed
+            count: 4
+          - type: task_failed
+            count: 0
+          - type: task_blocked
+            count: 0
+  - id: dag-dependency-failure
+    prompt: "Run the 4-node DAG baseline when the upstream producer fails."
+    provider-fixture: fixtures/dag-dependency-failure.json
+    workspace-files:
+      acceptance-ready.txt: "ok\n"
+    expect:
+      run-outcome: partial
+      acceptance: failed
+      task-count: 4
+      tasks:
+        - agent: sibling
+          status: done
+          attempts: 1
+        - agent: producer
+          status: error
+          failure-class: execution
+          attempts: 1
+        - agent: descendant
+          status: blocked
+          attempts: 0
+        - agent: publisher
+          status: blocked
+          attempts: 0
+      durable-events:
+        counts:
+          - type: task_completed
+            count: 1
+          - type: task_failed
+            count: 1
+          - type: task_blocked
+            count: 2
+  - id: dag-acceptance-rejection
+    prompt: "Run the 4-node DAG baseline when the upstream producer fails verification and acceptance."
+    provider-fixture: fixtures/dag-acceptance-rejection.json
+    expect:
+      run-outcome: partial
+      acceptance: failed
+      task-count: 4
+      tasks:
+        - agent: sibling
+          status: done
+          attempts: 1
+        - agent: producer
+          status: error
+          verification: failed
+          failure-class: verification
+          attempts: 1
+        - agent: descendant
+          status: blocked
+          attempts: 0
+        - agent: publisher
+          status: blocked
+          attempts: 0
+      durable-events:
+        counts:
+          - type: task_completed
+            count: 1
+          - type: task_failed
+            count: 1
+          - type: task_blocked
+            count: 2

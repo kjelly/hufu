@@ -1,0 +1,13 @@
+# Scripted fixtures exercise the legacy reporting protocol.
+result-transport: tool
+name: eval-dag-fault-baseline
+description: Fixed 4-node DAG baseline for dependency-failure and acceptance-rejection fault injection
+max-retries: 0
+acceptance:
+  required-artifacts:
+    - acceptance-ready.txt
+  required-workers:
+    - sibling
+    - producer
+    - descendant
+    - publisher

@@ -1,0 +1,37 @@
+{
+  "steps": [
+    {
+      "usage": {"input_tokens": 120, "output_tokens": 45},
+      "tool_call": {
+        "name": "agent",
+        "arguments": "{\"tasks\":[{\"agent\":\"sibling\",\"goal\":\"Produce sibling artifact safely.\"},{\"agent\":\"producer\",\"goal\":\"Produce primary upstream output.\",\"verify\":\"exit 1\"},{\"agent\":\"descendant\",\"goal\":\"Build descendant summary from upstream.\",\"depends_on\":[1]},{\"agent\":\"publisher\",\"goal\":\"Publish final release bundle.\",\"depends_on\":[0,2]}]}"
+      }
+    },
+    {
+      "usage": {"input_tokens": 80, "output_tokens": 20},
+      "tool_call": {
+        "name": "submit_result",
+        "arguments": "{\"status\":\"success\",\"summary\":\"Sibling artifact completed.\"}"
+      }
+    },
+    {
+      "usage": {"input_tokens": 85, "output_tokens": 22},
+      "tool_call": {
+        "name": "submit_result",
+        "arguments": "{\"status\":\"success\",\"summary\":\"Producer claimed completion before verification.\"}"
+      }
+    },
+    {
+      "usage": {"input_tokens": 140, "output_tokens": 30},
+      "tool_call": {
+        "name": "finish",
+        "arguments": "{\"response\":\"Producer verification and acceptance rejected; sibling preserved without premature publication.\",\"acknowledge_failed_tasks\":true}"
+      }
+    },
+    {
+      "match": {"contains": "FINISHED:"},
+      "forbidden": true,
+      "content": "unexpected provider call after finish"
+    }
+  ]
+}

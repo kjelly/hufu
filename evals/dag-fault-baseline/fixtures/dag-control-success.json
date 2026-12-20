@@ -1,0 +1,51 @@
+{
+  "steps": [
+    {
+      "usage": {"input_tokens": 120, "output_tokens": 45},
+      "tool_call": {
+        "name": "agent",
+        "arguments": "{\"tasks\":[{\"agent\":\"sibling\",\"goal\":\"Produce sibling artifact safely.\"},{\"agent\":\"producer\",\"goal\":\"Produce primary upstream output.\"},{\"agent\":\"descendant\",\"goal\":\"Build descendant summary from upstream.\",\"depends_on\":[1]},{\"agent\":\"publisher\",\"goal\":\"Publish final release bundle.\",\"depends_on\":[0,2]}]}"
+      }
+    },
+    {
+      "usage": {"input_tokens": 80, "output_tokens": 20},
+      "tool_call": {
+        "name": "submit_result",
+        "arguments": "{\"status\":\"success\",\"summary\":\"Sibling artifact completed.\"}"
+      }
+    },
+    {
+      "usage": {"input_tokens": 85, "output_tokens": 22},
+      "tool_call": {
+        "name": "submit_result",
+        "arguments": "{\"status\":\"success\",\"summary\":\"Producer upstream output completed.\"}"
+      }
+    },
+    {
+      "usage": {"input_tokens": 90, "output_tokens": 24},
+      "tool_call": {
+        "name": "submit_result",
+        "arguments": "{\"status\":\"success\",\"summary\":\"Descendant transformation completed.\"}"
+      }
+    },
+    {
+      "usage": {"input_tokens": 95, "output_tokens": 26},
+      "tool_call": {
+        "name": "submit_result",
+        "arguments": "{\"status\":\"success\",\"summary\":\"Published final release bundle.\"}"
+      }
+    },
+    {
+      "usage": {"input_tokens": 150, "output_tokens": 30},
+      "tool_call": {
+        "name": "finish",
+        "arguments": "{\"response\":\"All 4 DAG tasks completed and published.\"}"
+      }
+    },
+    {
+      "match": {"contains": "FINISHED:"},
+      "forbidden": true,
+      "content": "unexpected provider call after finish"
+    }
+  ]
+}
