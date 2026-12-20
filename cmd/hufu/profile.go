@@ -17,9 +17,10 @@ import (
 // applyProfile applies a named flag bundle from hufu.yaml `profiles:` to the
 // current command's flags. Precedence is: explicit CLI flag > profile > default,
 // achieved by skipping any flag the user already set (flag.Changed). Flag values
-// are stored as strings the flag itself parses, so type handling is automatic.
-// A flag named in the profile that this command does not define is reported as
-// an error rather than silently ignored, so typos surface early.
+// are stored as strings (or string lists for allowlisted repeatable flags) the
+// flag itself parses, so type handling is automatic. A flag named in the profile
+// that this command does not define is reported as an error rather than silently
+// ignored, so typos surface early.
 //
 // worker-model is the one keyed flag: see applyProfileWorkerModels.
 func applyProfile(cmd *cobra.Command) error {
@@ -80,6 +81,8 @@ func applyConfiguredProfile(cmd *cobra.Command, cfg *config.Config, profileName 
 		return fmt.Errorf("profile %q not found. Available: %s", profileName, strings.Join(names, ", "))
 	}
 
+	clear(profilePathNames)
+
 	// Resolve a flag by name against this command, then its root (for flags
 	// bound on the root command while a subcommand is executing).
 	lookup := func(name string) *pflag.FlagSet {
@@ -96,7 +99,7 @@ func applyConfiguredProfile(cmd *cobra.Command, cfg *config.Config, profileName 
 		}
 		return nil
 	}
-	if profile["event-format"] == "jsonl" {
+	if ev, ok := profile["event-format"]; ok && !ev.IsList() && ev.Scalar() == "jsonl" {
 		if fs := lookup("event-format"); fs != nil && !fs.Changed("event-format") {
 			// Select framing before validating the rest of the profile.
 			if err := fs.Set("event-format", "jsonl"); err != nil {
@@ -136,8 +139,15 @@ func applyConfiguredProfile(cmd *cobra.Command, cfg *config.Config, profileName 
 				continue
 			}
 		}
+		val := profile[name]
 		if name == workerModelFlag {
-			if err := applyProfileWorkerModels(fs, profileName, profile[name], explicitModel); err != nil {
+			if val.IsList() {
+				if explicitModel {
+					continue
+				}
+				return profileFlagError(cfg.ProfileSource(profileName), profileName, "--"+name, "list values are not supported")
+			}
+			if err := applyProfileWorkerModels(fs, profileName, val.Scalar(), explicitModel); err != nil {
 				return err
 			}
 			continue
@@ -145,23 +155,8 @@ func applyConfiguredProfile(cmd *cobra.Command, cfg *config.Config, profileName 
 		if fs.Changed(name) {
 			continue // explicit CLI flag wins
 		}
-		value := profile[name]
-		if profilePathExpandedFlags[name] {
-			expanded, err := config.ExpandConfigPath(value, config.PathExpandContext{
-				Source:  cfg.ProfileSource(profileName),
-				Profile: profileName,
-				Field:   "--" + name,
-			})
-			if err != nil {
-				return err
-			}
-			if expanded != value {
-				profilePathNames[expanded] = value
-			}
-			value = expanded
-		}
-		if err := fs.Set(name, value); err != nil {
-			return fmt.Errorf("profile %q: invalid value for --%s: %w", profileName, name, err)
+		if err := applyProfileFlag(fs, cfg.ProfileSource(profileName), profileName, name, val); err != nil {
+			return err
 		}
 	}
 	// JSONL is a framing contract on diagnostics as well as status events.
@@ -187,6 +182,82 @@ var profilePathNames = map[string]string{}
 var profilePathExpandedFlags = map[string]bool{
 	"input-file": true,
 	"var-file":   true,
+}
+
+var profileListFlags = map[string]bool{
+	"input-file": true,
+	"var-file":   true,
+}
+
+func applyProfileFlag(fs *pflag.FlagSet, source, profileName, name string, val config.ProfileValue) error {
+	if val.IsList() {
+		if !profileListFlags[name] {
+			return profileFlagError(source, profileName, "--"+name, "list values are not supported")
+		}
+		items := val.Values()
+		if len(items) == 0 {
+			return profileFlagError(source, profileName, "--"+name, "list must not be empty")
+		}
+		// Validate and expand every item before mutating flags or provenance
+		// so a malformed later entry never leaves partial inputs applied.
+		expandedItems := make([]string, len(items))
+		for i, raw := range items {
+			expanded, err := config.ExpandConfigPath(raw, config.PathExpandContext{
+				Source:  source,
+				Profile: profileName,
+				Field:   fmt.Sprintf("--%s[%d]", name, i+1),
+			})
+			if err != nil {
+				return err
+			}
+			expandedItems[i] = expanded
+		}
+		for i, expanded := range expandedItems {
+			if expanded != items[i] {
+				profilePathNames[expanded] = items[i]
+			}
+			if err := fs.Set(name, expanded); err != nil {
+				return fmt.Errorf("profile %q: invalid value for --%s[%d]: %w", profileName, name, i+1, err)
+			}
+		}
+		return nil
+	}
+	value := val.Scalar()
+	if profilePathExpandedFlags[name] {
+		expanded, err := config.ExpandConfigPath(value, config.PathExpandContext{
+			Source:  source,
+			Profile: profileName,
+			Field:   "--" + name,
+		})
+		if err != nil {
+			return err
+		}
+		if expanded != value {
+			profilePathNames[expanded] = value
+		}
+		value = expanded
+	}
+	if err := fs.Set(name, value); err != nil {
+		return fmt.Errorf("profile %q: invalid value for --%s: %w", profileName, name, err)
+	}
+	return nil
+}
+
+func profileFlagError(source, profileName, field, msg string) error {
+	var parts []string
+	if profileName != "" {
+		parts = append(parts, fmt.Sprintf("profile %q", profileName))
+	}
+	if field != "" {
+		parts = append(parts, field)
+	}
+	if source != "" {
+		parts = append(parts, fmt.Sprintf("in %s", source))
+	}
+	if len(parts) > 0 {
+		return fmt.Errorf("%s: %s", strings.Join(parts, " "), msg)
+	}
+	return fmt.Errorf("%s", msg)
 }
 
 // applyProfileWorkerModels merges a profile's worker-model entries into the

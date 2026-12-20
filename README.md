@@ -699,8 +699,12 @@ profiles:
     plan: "true"
   pr-review-a:
     team: hufu-pr
-    input-file: ${HOME}/.config/hufu/pr-review-a.yaml
-    var-file: ~/vars/$$shared.env
+    input-file:
+      - ${HOME}/.config/hufu/pr-review-base.yaml
+      - "${CFG_DIR}/extra inputs.yaml"
+    var-file:
+      - ~/vars/$$shared.env
+      - ./vars/override.yaml
 ```
 
 ```bash
@@ -708,16 +712,22 @@ hufu run -- "implement feature X"
 hufu config             # inspect the project default and named profiles
 ```
 
-In an active profile, `input-file` and `var-file` support single-pass `~`, `~/`,
-`$VAR`, `${VAR}`, and `$$` (literal `$`) expansion after profile selection and
-CLI `--input-file`/`--var-file` overrides, without recursion or shell
-execution. Relative paths remain relative to the current working directory.
-Passing repeated `--input-file` or `--var-file` flags on the CLI replaces the
-corresponding profile setting as a whole. Unset/empty variables and home lookup
-failures fail closed without printing variable values, while prompts, `vars`,
-`inputs` payloads, schemas, and commands remain unexpanded. See
+In an active profile, `input-file` and `var-file` accept either a scalar string
+or a YAML list of strings and support single-pass `~`, `~/`, `$VAR`, `${VAR}`,
+and `$$` (literal `$`) expansion item by item after profile selection and CLI
+`--input-file`/`--var-file` overrides, without recursion or shell execution.
+List order, spaces, and literal commas are preserved (later `var-file` entries
+override earlier keys), and relative paths remain relative to the current
+working directory. Empty lists (`[]`), `null`/blank entries, and whitespace-only
+entries in an active list fail closed with source, profile, flag, and item
+position instead of dropping elements; single-value flags and `worker-model`
+keep scalar profile strings and reject YAML lists. Passing `--input-file` or
+`--var-file` on the CLI replaces the corresponding profile scalar or list as a
+whole. Unset/empty variables and home lookup failures fail closed without
+printing variable values, while prompts, `vars`, `inputs` payloads, schemas, and
+commands remain unexpanded. See
 [Configuration path expansion](docs/reference/config-path-expansion.md) for the
-full path-field inventory and rules.
+full path-field inventory, repeatable profile flag rules, and limitations.
 
 The project default applies to `hufu run` only. An explicit `--profile` selects
 another profile, and explicit run flags override values from the selected
