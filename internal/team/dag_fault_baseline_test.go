@@ -627,10 +627,12 @@ func TestDAGFaultBaselineLiveModelOptIn(t *testing.T) {
 	if res.Stats.TasksDone != 4 {
 		t.Fatalf("TasksDone = %d, want 4", res.Stats.TasksDone)
 	}
-	if c.eventStore == nil {
-		t.Fatal("eventStore = nil, want initialized event store")
+	store, err := OpenEventStoreReadOnly(session.Workspace)
+	if err != nil {
+		t.Fatalf("OpenEventStoreReadOnly: %v", err)
 	}
-	events, err := c.eventStore.ReadEvents()
+	defer func() { _ = store.Close() }()
+	events, err := store.ReadEvents()
 	if err != nil {
 		t.Fatalf("ReadEvents: %v", err)
 	}
