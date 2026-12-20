@@ -1605,17 +1605,23 @@ provider failure did not fall back records `fallback_denied_reason`.
 
 ## Dispatch token admission
 
-With `--max-total-tokens` set, the DAG scheduler reserves each worker's share
-of the run budget before it starts the worker, so concurrent workers cannot all
-see the same remaining budget. The dispatch is admitted as one unit: the
-`max-concurrent` team slot, the worker's per-attempt content cap, and the run
-token ledger. The reservation is the task text plus the worker's configured
+With `--max-total-tokens` set, the DAG scheduler reserves each model worker's
+share of the run budget before it starts the worker, so concurrent workers
+cannot all see the same remaining budget. The dispatch is admitted as one unit:
+the `max-concurrent` team slot, the worker's per-attempt content cap, and the
+run token ledger. The reservation is the task text plus the worker's configured
 `max-tokens`, clamped to `max-tokens-per-attempt`, and it must leave the run
 below the exhausted threshold. A refusal returns the team slot and leaves the
 ledger unchanged. While another worker is running, the refused task stays
 pending in input order and is retried when a running worker settles; with
 nothing running it ends through the ordinary budget-admission error without
 invoking the provider.
+
+Native action tasks take no model-output hold. They run a provider rather than
+a model worker, so they keep the existing start-time token-budget check, and
+any model call they make reserves at its own step. This preserves the
+pre-reservation behavior for a deterministic action that needs no model tokens
+even when the remaining budget is smaller than a worker's output estimate.
 
 An admitted dispatch is not re-refused when a sibling's step reservation later
 fills the ledger: its held share remains valid, and its own first step

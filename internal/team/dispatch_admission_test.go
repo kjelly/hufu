@@ -176,6 +176,40 @@ func TestAdmittedDispatchIsNotRefusedBySiblingTokenReservation(t *testing.T) {
 	}
 }
 
+func TestNativeActionDispatchSkipsModelBudgetHold(t *testing.T) {
+	t.Parallel()
+	c := &Coordinator{session: &TeamSession{Config: agent.TeamConfig{
+		Generation: agent.GenerationParams{MaxTokens: "4096"},
+	}}}
+	c.SetBudget(0, 4096)
+	c.budgetLedger.addTokens(3596) // 500 left: below a 4096-output model hold.
+	action := TaskDef{Agent: "worker", Goal: "verify", Action: &Action{Capability: "structured-actions", Type: "verify"}}
+	admission := c.admitDispatch(action, action.Goal)
+	if admission != nil {
+		t.Fatalf("native action admission = %#v, want no model-output hold", admission)
+	}
+	if got := c.Budget().Reserved(); got != 0 {
+		t.Fatalf("Reserved() = %d after admitting a native action, want 0", got)
+	}
+	// The ordinary start-time check still admits the action because the run is
+	// below its limit, matching the pre-reservation behavior.
+	if err := dispatchAdmissionErrorFor(t.Context(), c); err != nil {
+		t.Fatalf("low-budget native action was refused: %v", err)
+	}
+	// Control: a model worker with the same remaining budget is refused because
+	// its 4096-token output estimate does not fit.
+	worker := c.admitDispatch(TaskDef{Agent: "worker", Goal: "task"}, "task")
+	if worker == nil || worker.refusal == nil {
+		t.Fatalf("model worker admission = %#v, want a budget refusal", worker)
+	}
+	// A native action still observes genuine exhaustion through the existing
+	// start-time check.
+	c.budgetLedger.addTokens(500)
+	if err := dispatchAdmissionErrorFor(t.Context(), c); err == nil {
+		t.Fatal("native action was admitted after the token budget was exhausted")
+	}
+}
+
 // gatedWorker blocks every worker until released and counts how many started.
 type gatedWorker struct {
 	started atomic.Int64

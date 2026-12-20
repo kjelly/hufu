@@ -373,20 +373,24 @@ func (s *dagScheduler) launchReady(ctx context.Context) {
 			teamSlot.release()
 			return
 		}
-		// Reserve the run budget before the task becomes in-progress. A refusal
-		// leaves nothing reserved: the team slot goes back and the task stays
-		// pending in input order until a running task settles its hold. With
-		// nothing running there is nothing left to wait for, so the task is
-		// started only to report the refusal through the ordinary budget path.
+		// Reserve the run budget for a model worker before the task becomes
+		// in-progress. Native actions take no hold and keep the ordinary
+		// start-time check. A refusal leaves nothing reserved: the team slot
+		// goes back and the task stays pending in input order until a running
+		// task settles its hold. With nothing running there is nothing left to
+		// wait for, so the task is started only to report the refusal through
+		// the ordinary budget path.
 		admission := s.coord.admitDispatch(t, s.taskDesc(i))
-		if admission.refusal != nil && s.inProgress > 0 {
+		if admission != nil && admission.refusal != nil && s.inProgress > 0 {
 			teamSlot.release()
 			return
 		}
-		if s.dispatchHolds == nil {
-			s.dispatchHolds = make(map[int]*dispatchAdmission)
+		if admission != nil {
+			if s.dispatchHolds == nil {
+				s.dispatchHolds = make(map[int]*dispatchAdmission)
+			}
+			s.dispatchHolds[i] = admission
 		}
-		s.dispatchHolds[i] = admission
 
 		s.states[i] = TaskInProgress
 		s.advancePendingFrom(i)
