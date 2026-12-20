@@ -135,9 +135,12 @@ type dagScheduler struct {
 	inProgress           int
 	activeResources      map[int][]ResourceClaim
 	teamSlots            map[int]*taskCapacity
-	capacityWake         chan struct{}
-	running              bool
-	dispatchStopped      bool
+	// dispatchHolds are the token reservations of in-flight tasks. They are
+	// scheduler-local and rebuilt on resume, never persisted.
+	dispatchHolds   map[int]*dispatchAdmission
+	capacityWake    chan struct{}
+	running         bool
+	dispatchStopped bool
 
 	inflightMu sync.Mutex
 	inflight   map[string]chan agentTaskResult
@@ -301,6 +304,10 @@ func (s *dagScheduler) releaseInProgress(res agentTaskResult) {
 		slot.release()
 		delete(s.teamSlots, res.idx)
 	}
+	if hold, ok := s.dispatchHolds[res.idx]; ok {
+		s.coord.releaseDispatch(hold)
+		delete(s.dispatchHolds, res.idx)
+	}
 	s.inProgress--
 	delete(s.activeResources, res.idx)
 }
@@ -366,6 +373,20 @@ func (s *dagScheduler) launchReady(ctx context.Context) {
 			teamSlot.release()
 			return
 		}
+		// Reserve the run budget before the task becomes in-progress. A refusal
+		// leaves nothing reserved: the team slot goes back and the task stays
+		// pending in input order until a running task settles its hold. With
+		// nothing running there is nothing left to wait for, so the task is
+		// started only to report the refusal through the ordinary budget path.
+		admission := s.coord.admitDispatch(t, s.taskDesc(i))
+		if admission.refusal != nil && s.inProgress > 0 {
+			teamSlot.release()
+			return
+		}
+		if s.dispatchHolds == nil {
+			s.dispatchHolds = make(map[int]*dispatchAdmission)
+		}
+		s.dispatchHolds[i] = admission
 
 		s.states[i] = TaskInProgress
 		s.advancePendingFrom(i)
@@ -373,7 +394,7 @@ func (s *dagScheduler) launchReady(ctx context.Context) {
 		s.activeResources[i] = slices.Clone(s.envelopes[i].ResourceScope.Claims)
 		capacity := &taskCapacity{parent: ctx, slot: teamSlot, wake: s.capacityWake}
 		s.teamSlots[i] = capacity
-		taskCtx := tools.WithTaskCapacity(ctx, capacity)
+		taskCtx := withDispatchAdmission(tools.WithTaskCapacity(ctx, capacity), admission)
 		go s.runTask(taskCtx, t, s.todoItems[i].ID, i, s.duplicates[i])
 	}
 }
@@ -933,7 +954,7 @@ func (s *dagScheduler) runTask(ctx context.Context, td TaskDef, tid string, idx 
 		cacheKey += ":verbatim:" + tid
 	}
 	var isOwner bool
-	if err := budgetAdmissionErrorFor(c); err != nil {
+	if err := dispatchAdmissionErrorFor(ctx, c); err != nil {
 		s.eventCh <- agentTaskResult{agentName: td.Agent, todoID: tid, task: desc, err: err, idx: idx}
 		return
 	}

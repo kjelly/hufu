@@ -185,3 +185,46 @@ func (l *budgetLedger) commit(reservation *tokenStepReservation, total int64) bo
 	}
 	return true
 }
+
+// reserveDispatch admits one worker dispatch. Unlike a step reservation it
+// must also leave the run below Exceeded's threshold, so a dispatch that is
+// admitted can never make the run look exhausted to its own worker.
+func (l *budgetLedger) reserveDispatch(amount int64) (tokenStepReservation, error) {
+	if amount <= 0 {
+		return tokenStepReservation{}, nil
+	}
+	l.tokenBudgetMu.Lock()
+	defer l.tokenBudgetMu.Unlock()
+	if l.tokenBudget <= 0 {
+		return tokenStepReservation{}, nil
+	}
+	used := l.tokensUsed.Load()
+	if used+l.tokenReservations+amount >= l.tokenBudget {
+		return tokenStepReservation{}, fmt.Errorf("dispatch token reservation refused (%d requested, %d used, %d reserved, limit %d)", amount, used, l.tokenReservations, l.tokenBudget)
+	}
+	l.tokenReservations += amount
+	return tokenStepReservation{amount: amount}, nil
+}
+
+// reserveReplacing admits a step while handing over the worker's dispatch hold:
+// the hold is released and the step reserved under one lock, so the worker is
+// neither double-counted nor briefly unreserved. On refusal the hold is kept.
+func (l *budgetLedger) reserveReplacing(hold *tokenStepReservation, amount int64) (tokenStepReservation, error) {
+	l.tokenBudgetMu.Lock()
+	defer l.tokenBudgetMu.Unlock()
+	if l.tokenBudget <= 0 {
+		return tokenStepReservation{}, nil
+	}
+	var held int64
+	if !hold.settled {
+		held = hold.amount
+	}
+	used := l.tokensUsed.Load()
+	if used+l.tokenReservations-held+amount > l.tokenBudget {
+		return tokenStepReservation{}, fmt.Errorf("token budget admission refused (%d requested, %d used, %d reserved, limit %d)", amount, used, l.tokenReservations-held, l.tokenBudget)
+	}
+	l.tokenReservations += amount - held
+	hold.amount = 0
+	hold.settled = true
+	return tokenStepReservation{amount: amount}, nil
+}

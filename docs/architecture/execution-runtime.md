@@ -1603,6 +1603,28 @@ receipt records the target it ran on, its `candidate_index`, and on a fallback
 attempt `fallback_from` and `fallback_failure_class`; an attempt whose
 provider failure did not fall back records `fallback_denied_reason`.
 
+## Dispatch token admission
+
+With `--max-total-tokens` set, the DAG scheduler reserves each worker's share
+of the run budget before it starts the worker, so concurrent workers cannot all
+see the same remaining budget. The dispatch is admitted as one unit: the
+`max-concurrent` team slot, the worker's per-attempt content cap, and the run
+token ledger. The reservation is the task text plus the worker's configured
+`max-tokens`, clamped to `max-tokens-per-attempt`, and it must leave the run
+below the exhausted threshold. A refusal returns the team slot and leaves the
+ledger unchanged. While another worker is running, the refused task stays
+pending in input order and is retried when a running worker settles; with
+nothing running it ends through the ordinary budget-admission error without
+invoking the provider.
+
+The hold is in memory only and is not persisted. The worker's first model step
+takes over the hold instead of stacking on it, and the scheduler releases
+whatever is left when the task ends, is cancelled or is deferred. Releasing
+never changes tokens already charged. The hold is an estimate: settling it
+against provider usage, retry and resume de-duplication, shared provider quota
+and TPM are separate budget work, and paths outside the DAG scheduler still
+reserve per model step only.
+
 ## Transient provider requests
 
 Coordinator-managed model calls recover temporary provider failures at the

@@ -1,0 +1,101 @@
+package team
+
+import "context"
+
+// Dispatch admission reserves a worker's share of the run token budget before
+// the DAG scheduler starts it, so concurrently launched workers cannot all
+// observe the same remaining budget. The layers are checked as one unit:
+//
+//   - team: the max-concurrent slot, acquired by launchReady before this runs;
+//   - worker: the estimate is clamped to the worker's per-attempt content cap;
+//   - run: the token ledger reservation, made atomically under its mutex.
+//
+// A refusal at any layer leaves the ledger untouched and the caller releases
+// the team slot, so no layer keeps a partial charge. The hold is an estimate
+// (task prompt plus the worker's configured output cap); exact settlement from
+// provider usage stays with the per-step reservations that follow.
+type dispatchAdmissionKey struct{}
+
+// dispatchAdmission is one worker dispatch's reservation. hold is guarded by
+// the run ledger's mutex; refusal is set before the task goroutine starts and
+// never changes afterwards.
+type dispatchAdmission struct {
+	hold    tokenStepReservation
+	refusal error
+}
+
+func withDispatchAdmission(ctx context.Context, admission *dispatchAdmission) context.Context {
+	if admission == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, dispatchAdmissionKey{}, admission)
+}
+
+func dispatchAdmissionFromContext(ctx context.Context) *dispatchAdmission {
+	admission, _ := ctx.Value(dispatchAdmissionKey{}).(*dispatchAdmission)
+	return admission
+}
+
+// dispatchTokenEstimate is the conservative size of one worker dispatch: the
+// task text plus the output the worker is configured to generate, never more
+// than the worker's per-attempt content cap.
+func (c *Coordinator) dispatchTokenEstimate(td TaskDef, desc string) int64 {
+	estimate := int64((len(desc) + 3) / 4)
+	estimate += int64(c.resolveAgentMaxOutputTokens(c.agentDefByName(td.Agent)))
+	if estimate < 1 {
+		estimate = 1
+	}
+	if limit := int64(c.reliabilityConfig().MaxTokensPerAttempt); limit > 0 && estimate > limit {
+		estimate = limit
+	}
+	return estimate
+}
+
+// admitDispatch admits one worker dispatch against the run token budget.
+// The returned admission is never nil; a non-nil refusal means the run budget
+// cannot absorb the dispatch and nothing was reserved. With no token limit
+// configured the call is a no-op.
+func (c *Coordinator) admitDispatch(td TaskDef, desc string) *dispatchAdmission {
+	admission := &dispatchAdmission{}
+	owner := c.tokenBudgetRoot()
+	if owner == nil {
+		return admission
+	}
+	reservation, err := owner.reserveDispatch(c.dispatchTokenEstimate(td, desc))
+	if err != nil {
+		admission.refusal = budgetAdmissionError{reason: err.Error()}
+		return admission
+	}
+	admission.hold = reservation
+	return admission
+}
+
+// releaseDispatch returns an unused hold to the ledger. It never changes
+// tokens already charged and is safe to call after the hold was handed off.
+func (c *Coordinator) releaseDispatch(admission *dispatchAdmission) {
+	if admission == nil {
+		return
+	}
+	c.releaseTokenStep(&admission.hold)
+}
+
+// reserveTokenStepFor reserves one model step. The first step of a dispatched
+// worker takes over that worker's dispatch hold instead of stacking on top of
+// it; later steps, and callers outside the DAG scheduler, reserve normally.
+func (c *Coordinator) reserveTokenStepFor(ctx context.Context, amount int64) (tokenStepReservation, error) {
+	admission := dispatchAdmissionFromContext(ctx)
+	owner := c.tokenBudgetRoot()
+	if admission == nil || owner == nil || amount <= 0 {
+		return c.reserveTokenStep(amount)
+	}
+	return owner.reserveReplacing(&admission.hold, amount)
+}
+
+// dispatchAdmissionErrorFor reports why a task that already owns its team slot
+// must not run: the refusal recorded at dispatch, else an exhausted run budget.
+func dispatchAdmissionErrorFor(ctx context.Context, c *Coordinator) error {
+	if admission := dispatchAdmissionFromContext(ctx); admission != nil && admission.refusal != nil {
+		return admission.refusal
+	}
+	return budgetAdmissionErrorFor(c)
+}

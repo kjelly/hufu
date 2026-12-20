@@ -1,0 +1,354 @@
+package team
+
+import (
+	"context"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"charm.land/fantasy"
+	"github.com/kjelly/hufu/internal/agent"
+)
+
+func TestBudgetLedgerDispatchReservation(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name      string
+		limit     int64
+		used      int64
+		reserved  int64
+		amount    int64
+		wantAdmit bool
+		wantHeld  int64
+	}{
+		{name: "no token limit is a no-op", amount: 500, wantAdmit: true},
+		{name: "fits the remaining budget", limit: 100, used: 20, reserved: 30, amount: 40, wantAdmit: true, wantHeld: 70},
+		{name: "exact fill is refused so the run is not exhausted by its own hold", limit: 100, used: 20, reserved: 30, amount: 50, wantHeld: 30},
+		{name: "over the remaining budget is refused without a partial charge", limit: 100, used: 60, reserved: 30, amount: 20, wantHeld: 30},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var l budgetLedger
+			l.setLimits(0, tt.limit)
+			l.addTokens(tt.used)
+			if tt.reserved > 0 {
+				if _, err := l.reserve(tt.reserved); err != nil {
+					t.Fatalf("seed reservation: %v", err)
+				}
+			}
+			_, err := l.reserveDispatch(tt.amount)
+			if (err == nil) != tt.wantAdmit {
+				t.Fatalf("reserveDispatch error = %v, want admit=%v", err, tt.wantAdmit)
+			}
+			if got := l.Reserved(); got != tt.wantHeld {
+				t.Fatalf("Reserved() = %d, want %d", got, tt.wantHeld)
+			}
+			if got := l.TokensUsed(); got != tt.used {
+				t.Fatalf("TokensUsed() = %d, want untouched %d", got, tt.used)
+			}
+		})
+	}
+}
+
+func TestBudgetLedgerDispatchReservationIsAtomicUnderContention(t *testing.T) {
+	t.Parallel()
+	var l budgetLedger
+	// Each hold is 30; 100 tokens leave room for three (3*30 < 100, 4*30 >= 100).
+	l.setLimits(0, 100)
+	const workers = 8
+	var admitted atomic.Int64
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			if _, err := l.reserveDispatch(30); err == nil {
+				admitted.Add(1)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	if got := admitted.Load(); got != 3 {
+		t.Fatalf("admitted %d dispatches, want 3", got)
+	}
+	if got := l.Reserved(); got != 90 {
+		t.Fatalf("Reserved() = %d, want 90", got)
+	}
+}
+
+func TestDispatchHoldHandsOffToFirstStepAndKeepsUsage(t *testing.T) {
+	t.Parallel()
+	c := &Coordinator{}
+	c.SetBudget(0, 100)
+	c.budgetLedger.addTokens(10)
+	td := TaskDef{Agent: "worker"}
+	admission := c.admitDispatch(td, strings.Repeat("x", 40)) // 10 tokens
+	if admission.refusal != nil {
+		t.Fatalf("dispatch refused: %v", admission.refusal)
+	}
+	held := c.Budget().Reserved()
+	ctx := withDispatchAdmission(context.Background(), admission)
+
+	// Without the hand-off the step would stack on the hold: 10+10+85 > 100.
+	if _, err := c.reserveTokenStep(85); err == nil {
+		t.Fatal("control: a stacked step reservation unexpectedly fit")
+	}
+	step, err := c.reserveTokenStepFor(ctx, 85)
+	if err != nil {
+		t.Fatalf("first step did not take over the dispatch hold: %v", err)
+	}
+	if got := c.Budget().Reserved(); got != 85 {
+		t.Fatalf("Reserved() = %d after hand-off, want 85 (hold %d released)", got, held)
+	}
+	// A refused later step keeps the earlier accounting; nothing is half charged.
+	if _, err := c.reserveTokenStepFor(ctx, 85); err == nil {
+		t.Fatal("second step stacked past the budget")
+	}
+	if got := c.Budget().Reserved(); got != 85 {
+		t.Fatalf("Reserved() = %d after refused step, want 85", got)
+	}
+	c.commitTokenStep(&step, 25)
+	c.releaseDispatch(admission) // already handed off: must be a no-op
+	if got, want := c.Budget().Reserved(), int64(0); got != want {
+		t.Fatalf("Reserved() = %d, want %d", got, want)
+	}
+	if got := c.TokensUsed(); got != 35 {
+		t.Fatalf("TokensUsed() = %d, want 35", got)
+	}
+}
+
+func TestDispatchHoldReleaseNeverErasesUsage(t *testing.T) {
+	t.Parallel()
+	c := &Coordinator{}
+	c.SetBudget(0, 1000)
+	c.budgetLedger.addTokens(40)
+	admission := c.admitDispatch(TaskDef{Agent: "worker"}, "some task text")
+	if got := c.Budget().Reserved(); got == 0 {
+		t.Fatal("dispatch reserved nothing")
+	}
+	c.releaseDispatch(admission)
+	c.releaseDispatch(admission)
+	if got := c.Budget().Reserved(); got != 0 {
+		t.Fatalf("Reserved() = %d after release, want 0", got)
+	}
+	if got := c.TokensUsed(); got != 40 {
+		t.Fatalf("TokensUsed() = %d, want 40 preserved", got)
+	}
+}
+
+// gatedWorker blocks every worker until released and counts how many started.
+type gatedWorker struct {
+	started atomic.Int64
+	release chan struct{}
+}
+
+func (w *gatedWorker) run(ctx context.Context) (*fantasy.AgentResult, error) {
+	w.started.Add(1)
+	select {
+	case <-w.release:
+		return &fantasy.AgentResult{Response: fantasy.Response{Content: fantasy.ResponseContent{fantasy.TextContent{Text: "completed"}}}}, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (w *gatedWorker) Generate(ctx context.Context, _ fantasy.AgentCall) (*fantasy.AgentResult, error) {
+	return w.run(ctx)
+}
+
+func (w *gatedWorker) Stream(ctx context.Context, _ fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
+	return w.run(ctx)
+}
+
+// newDispatchAdmissionScheduler builds a two-worker scheduler with room for two
+// concurrent workers. Each dispatch estimates 102 tokens: 2 for the goal text
+// and the worker's configured 100 output tokens.
+func newDispatchAdmissionScheduler(t *testing.T, tokenLimit int64) (*Coordinator, *dagScheduler, []*TodoItem, *gatedWorker) {
+	t.Helper()
+	c := &Coordinator{
+		session: &TeamSession{
+			Workspace: dagSchedulerTestWorkspace(t),
+			Config:    agent.TeamConfig{Name: "dispatch-admission"},
+			Agents: map[string]*agent.AgentDef{
+				"worker": {Name: "worker", Role: "worker", Generation: agent.GenerationParams{Model: "test", MaxTokens: "100"}},
+			},
+		},
+		taskTracker:   NewTaskTracker(),
+		reportStatus:  func(StatusEvent) {},
+		maxConcurrent: 2,
+		sessionTime:   time.Now(),
+		taskCache:     newDefaultTaskCache(taskCacheDependencies{}),
+	}
+	c.SetBudget(0, tokenLimit)
+	items := c.taskTracker.TodoList().AddBatch([]TodoSpec{
+		{Agent: "worker", Desc: "task one"},
+		{Agent: "worker", Desc: "task two"},
+	})
+	tasks := []TaskDef{
+		{Agent: "worker", Goal: "task one"},
+		{Agent: "worker", Goal: "task two"},
+	}
+	worker := &gatedWorker{release: make(chan struct{})}
+	c.workerAgentOverride = worker
+	return c, mustNewDAGScheduler(t, c, tasks, items, nil), items, worker
+}
+
+func waitForStarted(t *testing.T, w *gatedWorker, want int64) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for w.started.Load() < want {
+		if time.Now().After(deadline) {
+			t.Fatalf("started workers = %d, want %d", w.started.Load(), want)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestDAGSchedulerDispatchAdmissionCompetesForRemainingBudget(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name        string
+		tokenLimit  int64
+		wantStarted int
+	}{
+		{name: "room for only one worker", tokenLimit: 150, wantStarted: 1},
+		{name: "room for both workers", tokenLimit: 500, wantStarted: 2},
+		{name: "no token limit is compatible", tokenLimit: 0, wantStarted: 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			c, scheduler, items, worker := newDispatchAdmissionScheduler(t, tt.tokenLimit)
+			ctx, cancel := context.WithCancel(t.Context())
+			t.Cleanup(func() {
+				cancel()
+				close(worker.release)
+				for scheduler.inProgress > 0 {
+					scheduler.settleDrainedResult(<-scheduler.eventCh)
+				}
+			})
+
+			scheduler.launchReady(ctx)
+			waitForStarted(t, worker, int64(tt.wantStarted))
+			if scheduler.inProgress != tt.wantStarted {
+				t.Fatalf("in_progress = %d, want %d", scheduler.inProgress, tt.wantStarted)
+			}
+			if got := len(scheduler.sem); got != tt.wantStarted {
+				t.Fatalf("held team slots = %d, want %d (a refused dispatch must return its slot)", got, tt.wantStarted)
+			}
+			wantReserved := int64(0)
+			if tt.tokenLimit > 0 {
+				wantReserved = int64(102 * tt.wantStarted)
+			}
+			if got := c.Budget().Reserved(); got != wantReserved {
+				t.Fatalf("Reserved() = %d, want exactly %d for the started workers", got, wantReserved)
+			}
+			if got := c.TokensUsed(); got != 0 {
+				t.Fatalf("TokensUsed() = %d, want 0 before any provider usage", got)
+			}
+			if tt.wantStarted == 1 {
+				// The refused worker stays pending in both projections and pins the scan.
+				if scheduler.states[1] != TaskPending || items[1].Status != TaskPending {
+					t.Fatalf("refused task state = %s/%s, want pending/pending", scheduler.states[1], items[1].Status)
+				}
+				if scheduler.pendingFrom != 1 {
+					t.Fatalf("pendingFrom = %d, want 1", scheduler.pendingFrom)
+				}
+			}
+		})
+	}
+}
+
+func TestDAGSchedulerRefusedDispatchStartsAfterRunningHoldIsReleased(t *testing.T) {
+	t.Parallel()
+	c, scheduler, items, worker := newDispatchAdmissionScheduler(t, 150)
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+
+	scheduler.launchReady(ctx)
+	waitForStarted(t, worker, 1)
+	close(worker.release)
+	for done := 0; done < 2; done++ {
+		select {
+		case res := <-scheduler.eventCh:
+			scheduler.handleEvent(ctx, res)
+		case <-time.After(30 * time.Second):
+			t.Fatalf("completion %d did not arrive", done+1)
+		}
+	}
+	if got := worker.started.Load(); got != 2 {
+		t.Fatalf("started workers = %d, want both to run one after the other", got)
+	}
+	for i, item := range items {
+		if item.Status != TaskDone {
+			t.Fatalf("item[%d] status = %s, want done", i, item.Status)
+		}
+	}
+	if got := c.Budget().Reserved(); got != 0 {
+		t.Fatalf("Reserved() = %d after both settled, want 0", got)
+	}
+}
+
+func TestDAGSchedulerDispatchAdmissionRefusesWhenNothingCanFree(t *testing.T) {
+	t.Parallel()
+	c, scheduler, items, worker := newDispatchAdmissionScheduler(t, 50)
+	close(worker.release)
+	results, err := scheduler.run(t.Context())
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if got := worker.started.Load(); got != 0 {
+		t.Fatalf("a refused dispatch invoked the provider %d time(s)", got)
+	}
+	for i, result := range results {
+		if !isBudgetAdmissionError(result.err) {
+			t.Fatalf("result[%d] error = %v, want budget admission error", i, result.err)
+		}
+		if items[i].Status != TaskError {
+			t.Fatalf("item[%d] status = %s, want terminal error", i, items[i].Status)
+		}
+	}
+	if got := c.Budget().Reserved(); got != 0 {
+		t.Fatalf("Reserved() = %d, want no partial charge", got)
+	}
+	if got := len(scheduler.sem); got != 0 {
+		t.Fatalf("held team slots = %d, want 0", got)
+	}
+}
+
+func TestDAGSchedulerCancellationReleasesDispatchHoldsAndKeepsUsage(t *testing.T) {
+	t.Parallel()
+	c, scheduler, _, worker := newDispatchAdmissionScheduler(t, 500)
+	c.budgetLedger.addTokens(25)
+	ctx, cancel := context.WithCancel(t.Context())
+	resultCh := make(chan error, 1)
+	go func() {
+		_, err := scheduler.run(ctx)
+		resultCh <- err
+	}()
+	waitForStarted(t, worker, 2)
+	if got := c.Budget().Reserved(); got != 204 {
+		t.Fatalf("Reserved() = %d while both run, want 204", got)
+	}
+	cancel()
+	select {
+	case err := <-resultCh:
+		if err == nil {
+			t.Fatal("cancelled run returned no error")
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("scheduler did not stop after cancellation")
+	}
+	if got := c.Budget().Reserved(); got != 0 {
+		t.Fatalf("Reserved() = %d after cancellation, want 0", got)
+	}
+	if got := c.TokensUsed(); got != 25 {
+		t.Fatalf("TokensUsed() = %d, want the observed 25 preserved", got)
+	}
+}
