@@ -14,6 +14,7 @@ import (
 
 	"charm.land/fantasy"
 	"github.com/kjelly/hufu/internal/agent"
+	"github.com/kjelly/hufu/internal/providerproxy"
 )
 
 const dagFaultBaselineSecret = "sk-dag-fault-baseline-secret-98765"
@@ -577,9 +578,6 @@ func TestDAGFaultBaselineLiveModelOptIn(t *testing.T) {
 		baseURL = "http://127.0.0.1:11434/v1"
 	}
 	apiKey := strings.TrimSpace(os.Getenv("HUFU_LIVE_FAULT_BASELINE_API_KEY"))
-	if apiKey == "" {
-		apiKey = "ollama"
-	}
 
 	session, err := LoadTeam(filepath.Join("..", "..", "evals", "dag-fault-baseline", "team"), nil, nil, nil)
 	if err != nil {
@@ -595,7 +593,17 @@ func TestDAGFaultBaselineLiveModelOptIn(t *testing.T) {
 		}
 	}
 
-	c, err := NewCoordinator(session, baseURL, apiKey, nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false)
+	c, err := NewCoordinator(
+		session, baseURL, apiKey,
+		nil, nil, RoleModels{},
+		1, false, false, false,
+		nil, nil, nil,
+		false, "", false, false,
+		nil, false, false,
+		WithProviderBoundaryFactory(func(ctx context.Context, _ string, cfg providerproxy.Config) (providerproxy.Boundary, error) {
+			return providerproxy.StartInProcess(ctx, cfg)
+		}),
+	)
 	if err != nil {
 		t.Fatalf("NewCoordinator: %v", err)
 	}
