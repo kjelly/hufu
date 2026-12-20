@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/kjelly/hufu/internal/config"
 	"github.com/kjelly/hufu/internal/yamlutil"
 )
 
@@ -30,30 +31,32 @@ func ParseVarFlags(flags []string) map[string]string {
 	return result
 }
 
-// LoadVarsFile reads a variable file and returns key-value pairs.
+// LoadVarsFile reads a variable file and returns key-value pairs. name is the
+// value its errors report; pass the value as configured when path was expanded
+// from it.
 // Supports:
 //   - .yaml / .yml: parsed as flat key-value pairs (nested keys are joined with '.')
 //   - other files: KEY=VALUE lines (comments with #, blank lines skipped)
-func LoadVarsFile(path string) (map[string]string, error) {
+func LoadVarsFile(path, name string) (map[string]string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read var file %s: %w", path, err)
+		return nil, fmt.Errorf("failed to read var file %s: %w", name, config.PathErrorNamed(err, name))
 	}
 
 	ext := strings.ToLower(filepath.Ext(path))
 	switch ext {
 	case ".yaml", ".yml":
-		return parseYAMLVars(data, path)
+		return parseYAMLVars(data, name)
 	default:
-		return parseEnvVars(data, path)
+		return parseEnvVars(data, name)
 	}
 }
 
-func parseYAMLVars(data []byte, path string) (map[string]string, error) {
-	return yamlutil.FlattenYAMLBytes(data, path)
+func parseYAMLVars(data []byte, name string) (map[string]string, error) {
+	return yamlutil.FlattenYAMLBytes(data, name)
 }
 
-func parseEnvVars(data []byte, path string) (map[string]string, error) {
+func parseEnvVars(data []byte, name string) (map[string]string, error) {
 	result := make(map[string]string)
 	scanner := bufio.NewScanner(strings.NewReader(string(data)))
 	for scanner.Scan() {
@@ -73,7 +76,7 @@ func parseEnvVars(data []byte, path string) (map[string]string, error) {
 		result[key] = val
 	}
 	if err := scanner.Err(); err != nil {
-		return nil, fmt.Errorf("error reading var file %s: %w", path, err)
+		return nil, fmt.Errorf("error reading var file %s: %w", name, err)
 	}
 	return result, nil
 }
@@ -90,13 +93,19 @@ func MergeVars(maps ...map[string]string) map[string]string {
 }
 
 // ResolveVars resolves all variable sources into a single variable map.
+// names maps a var file path to the value its errors report instead; a path
+// absent from it is reported as given.
 // Processing order: var-files first (in order), then --var flags (in order).
 // Later entries overwrite earlier ones.
-func ResolveVars(varFiles []string, varFlags []string) (map[string]string, error) {
+func ResolveVars(varFiles []string, varFlags []string, names map[string]string) (map[string]string, error) {
 	var maps []map[string]string
 
 	for _, vf := range varFiles {
-		m, err := LoadVarsFile(vf)
+		name := vf
+		if configured, ok := names[vf]; ok {
+			name = configured
+		}
+		m, err := LoadVarsFile(vf, name)
 		if err != nil {
 			return nil, err
 		}

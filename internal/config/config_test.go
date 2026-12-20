@@ -68,6 +68,71 @@ func TestLoadConfigProfiles(t *testing.T) {
 	}
 }
 
+func TestLoadConfigProfileSources(t *testing.T) {
+	home := isolateHome(t)
+	userDir := filepath.Join(home, ".config", "hufu")
+	if err := os.MkdirAll(userDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	userConfigPath := filepath.Join(userDir, "hufu.yaml")
+	if err := os.WriteFile(userConfigPath, []byte(`profiles:
+  user-only:
+    input-file: ~/user.yaml
+  shared:
+    input-file: ~/old.yaml
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	projectDir := t.TempDir()
+	t.Chdir(projectDir)
+	if err := os.WriteFile("hufu.yaml", []byte(`profiles:
+  shared:
+    model: project-model
+    input-file: ${HOME}/first.yaml
+    var-file: ~/a.env
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := LoadConfig()
+	if got := cfg.ProfileSource("user-only"); got != userConfigPath {
+		t.Fatalf("ProfileSource(user-only) = %q, want %q", got, userConfigPath)
+	}
+	if got := cfg.ProfileSource("shared"); got != "hufu.yaml" {
+		t.Fatalf("ProfileSource(shared) = %q, want hufu.yaml", got)
+	}
+	shared := cfg.Profiles["shared"]
+	if shared["model"] != "project-model" || shared["input-file"] != "${HOME}/first.yaml" || shared["var-file"] != "~/a.env" {
+		t.Fatalf("shared = %#v", shared)
+	}
+}
+
+func TestLoadConfigProfileNullScalarDecodesToEmptyString(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+	}{
+		{name: "blank", value: "dry-run:"},
+		{name: "null", value: "dry-run: null"},
+		{name: "tilde", value: "dry-run: ~"},
+		{name: "quoted empty", value: `dry-run: ""`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			isolateHome(t)
+			t.Chdir(t.TempDir())
+			if err := os.WriteFile("hufu.yaml", []byte("profiles:\n  p:\n    "+tt.value+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			got, ok := LoadConfig().Profiles["p"]["dry-run"]
+			if !ok || got != "" {
+				t.Fatalf("dry-run = (%q, %v), want (\"\", true)", got, ok)
+			}
+		})
+	}
+}
+
 func TestLoadConfigDefaultProfileIsProjectLocal(t *testing.T) {
 	home := isolateHome(t)
 	userDir := filepath.Join(home, ".config", "hufu")

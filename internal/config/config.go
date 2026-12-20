@@ -209,6 +209,8 @@ type Config struct {
 	// sources records which file last supplied each model-related key, so
 	// callers can show where an effective value came from.
 	sources map[string]string
+	// profileSources records which file last supplied each named profile.
+	profileSources map[string]string
 	// Profiles are named bundles of CLI flag values, selectable with --profile.
 	// Each value maps a flag name to a string the flag knows how to parse, e.g.
 	//   profiles:
@@ -329,9 +331,13 @@ func (c *Config) mergeFromFileWithDiagnostics(path string, diagnostics io.Writer
 		if c.Profiles == nil {
 			c.Profiles = make(map[string]map[string]string)
 		}
+		if c.profileSources == nil {
+			c.profileSources = make(map[string]string)
+		}
 		// Later files (./hufu.yaml) override earlier ones (~/.config) per profile name.
 		for name, flags := range fileCfg.Profiles {
 			c.Profiles[name] = flags
+			c.profileSources[name] = path
 		}
 	}
 	c.mergeProviders(fileCfg.Providers)
@@ -425,6 +431,15 @@ func (c *Config) Source(key string) string {
 		return ""
 	}
 	return c.sources[key]
+}
+
+// ProfileSource returns the file that supplied the named profile, or "" when
+// no loaded file defined it.
+func (c *Config) ProfileSource(name string) string {
+	if c == nil {
+		return ""
+	}
+	return c.profileSources[name]
 }
 
 func (c *Config) mergeHooks(hooks map[string]string) {

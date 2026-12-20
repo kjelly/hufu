@@ -145,7 +145,22 @@ func applyConfiguredProfile(cmd *cobra.Command, cfg *config.Config, profileName 
 		if fs.Changed(name) {
 			continue // explicit CLI flag wins
 		}
-		if err := fs.Set(name, profile[name]); err != nil {
+		value := profile[name]
+		if profilePathExpandedFlags[name] {
+			expanded, err := config.ExpandConfigPath(value, config.PathExpandContext{
+				Source:  cfg.ProfileSource(profileName),
+				Profile: profileName,
+				Field:   "--" + name,
+			})
+			if err != nil {
+				return err
+			}
+			if expanded != value {
+				profilePathNames[expanded] = value
+			}
+			value = expanded
+		}
+		if err := fs.Set(name, value); err != nil {
 			return fmt.Errorf("profile %q: invalid value for --%s: %w", profileName, name, err)
 		}
 	}
@@ -163,6 +178,16 @@ func applyConfiguredProfile(cmd *cobra.Command, cfg *config.Config, profileName 
 const profileCommandLocalFlag = "hufu.profile.command-local"
 
 const workerModelFlag = "worker-model"
+
+// profilePathNames maps each path a profile expanded back to the value as
+// configured, so file errors and input evidence name that value and never
+// one holding substituted environment values.
+var profilePathNames = map[string]string{}
+
+var profilePathExpandedFlags = map[string]bool{
+	"input-file": true,
+	"var-file":   true,
+}
 
 // applyProfileWorkerModels merges a profile's worker-model entries into the
 // --worker-model flag by agent instead of skipping the whole flag when the

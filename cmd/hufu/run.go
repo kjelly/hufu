@@ -74,7 +74,7 @@ func runTeam(cmd *cobra.Command, args []string) (runErr error) {
 		stderrLog("%s Temp workspace: %s\n", stepStyle.Render("⟳"), opts.workspace)
 	}
 
-	vars, err := team.ResolveVars(opts.varFiles, opts.varFlags)
+	vars, err := team.ResolveVars(opts.varFiles, opts.varFlags, profilePathNames)
 	if err != nil {
 		return fmt.Errorf("failed to resolve template variables: %w", err)
 	}

@@ -12,6 +12,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/kjelly/hufu/internal/config"
 	"github.com/kjelly/hufu/internal/team"
 )
 
@@ -147,27 +148,33 @@ func readRunInputAssignments(flags, files []string) ([]qualifiedRunInputAssignme
 }
 
 func readRunInputFile(path string) ([]qualifiedRunInputAssignment, error) {
+	// A profile-expanded path may hold environment values; name the value as
+	// configured instead.
+	name := path
+	if configured, ok := profilePathNames[path]; ok {
+		name = configured
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("read --input-file %q: %w", path, err)
+		return nil, fmt.Errorf("read --input-file %q: %w", name, config.PathErrorNamed(err, name))
 	}
 	var values map[string]any
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.UseNumber()
 	if err := decoder.Decode(&values); err != nil {
 		if yamlErr := yaml.Unmarshal(data, &values); yamlErr != nil {
-			return nil, fmt.Errorf("decode --input-file %q as JSON or YAML: %w", path, err)
+			return nil, fmt.Errorf("decode --input-file %q as JSON or YAML: %w", name, err)
 		}
 	} else {
 		var trailing any
 		if err := decoder.Decode(&trailing); err == nil {
-			return nil, fmt.Errorf("decode --input-file %q: trailing JSON value is not allowed", path)
+			return nil, fmt.Errorf("decode --input-file %q: trailing JSON value is not allowed", name)
 		} else if err != io.EOF {
-			return nil, fmt.Errorf("decode --input-file %q trailing JSON: %w", path, err)
+			return nil, fmt.Errorf("decode --input-file %q trailing JSON: %w", name, err)
 		}
 	}
 	if values == nil {
-		return nil, fmt.Errorf("decode --input-file %q: top-level mapping is required", path)
+		return nil, fmt.Errorf("decode --input-file %q: top-level mapping is required", name)
 	}
 	keys := make([]string, 0, len(values))
 	for key := range values {
@@ -178,11 +185,11 @@ func readRunInputFile(path string) ([]qualifiedRunInputAssignment, error) {
 	for _, key := range keys {
 		encoded, err := json.Marshal(values[key])
 		if err != nil {
-			return nil, fmt.Errorf("encode --input-file %q key %q: %w", path, key, err)
+			return nil, fmt.Errorf("encode --input-file %q key %q: %w", name, key, err)
 		}
 		teamName, inputName := splitQualifiedRunInputName(key)
 		assignments = append(assignments, qualifiedRunInputAssignment{teamName: teamName, assignment: team.RunInputAssignment{
-			Name: inputName, RawValue: encoded, Source: team.RunInputSourceFile, Location: path + ":" + key,
+			Name: inputName, RawValue: encoded, Source: team.RunInputSourceFile, Location: name + ":" + key,
 		}})
 	}
 	return assignments, nil

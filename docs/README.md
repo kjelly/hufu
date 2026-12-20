@@ -163,6 +163,9 @@ to re-create an abstraction that already exists in the runtime.
 - [Improvement artifact schemas](reference/improvement-artifact-schemas.md)
 - [Controlled harness probes](reference/controlled-harness-probes.md)
 - [Agent definition format](reference/agent-format.md)
+- [Configuration path expansion](reference/config-path-expansion.md) — single-pass
+  `~`/`$VAR`/`${VAR}` expansion rules for effective profile `input-file` and
+  `var-file` settings, `$$` escaping, and the path-field support inventory.
 - [Skill discovery](reference/skill-discovery.md)
 - [Execution compatibility sunset](deprecations/execution-compatibility.md)
 - [Workset path fan-out deprecation](deprecations/workset-path-fanout.md)
