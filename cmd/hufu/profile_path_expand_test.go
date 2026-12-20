@@ -139,20 +139,15 @@ func TestRunProfileExpandsInputFileToIdenticalTypedInputs(t *testing.T) {
 	}
 }
 
-func TestRunProfileExpandsRepeatableInputAndVarFilesWithSpacesAndEscapes(t *testing.T) {
+func TestRunProfileExpandsScalarInputAndVarFilesWithSpacesAndEscapes(t *testing.T) {
 	root := setupDryRunProject(t, "", `profiles:
-  multi:
+  spaced:
     team: review-preview
-    input-file:
-      - "~/space dir/first inputs.yaml"
-      - "${CFG_DIR}/cost$$100.yaml"
-    var-file:
-      - "$CFG_DIR/base vars.yaml"
-      - "./local vars.env"
+    input-file: "~/space dir/first inputs.yaml"
+    var-file: "${CFG_DIR}/cost$$100 vars.env"
 `)
 	spaceDir := filepath.Join(root, "home", "space dir")
 	cfgDir := filepath.Join(root, "cfg dir")
-	projectDir := filepath.Join(root, "project")
 	for _, dir := range []string{spaceDir, cfgDir} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
@@ -160,34 +155,22 @@ func TestRunProfileExpandsRepeatableInputAndVarFilesWithSpacesAndEscapes(t *test
 	}
 	t.Setenv("CFG_DIR", cfgDir)
 
-	if err := os.WriteFile(filepath.Join(spaceDir, "first inputs.yaml"), []byte("pr.repo: kjelly/hufu\npr.count: 2\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(spaceDir, "first inputs.yaml"), []byte("pr.repo: kjelly/hufu\npr.count: 2\npr.note: \"literal ${HOME} and ~\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(cfgDir, "cost$100.yaml"), []byte("pr.note: \"literal ${HOME} and ~\"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(cfgDir, "base vars.yaml"), []byte("project_note: from-base\nshared: base\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(projectDir, "local vars.env"), []byte("shared=override\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(cfgDir, "cost$100 vars.env"), []byte("project_note=from-cost-env\nshared=file\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	resolved, err := resolveProfileCommand(t, "multi", "--var", "cli=wins")
+	resolved, err := resolveProfileCommand(t, "spaced", "--var", "cli=wins")
 	if err != nil {
 		t.Fatalf("resolveCanonicalRunOptions: %v", err)
 	}
-	wantInputFiles := []string{
-		filepath.Join(spaceDir, "first inputs.yaml"),
-		filepath.Join(cfgDir, "cost$100.yaml"),
-	}
+	wantInputFiles := []string{filepath.Join(spaceDir, "first inputs.yaml")}
 	if !slices.Equal(resolved.inputFiles, wantInputFiles) {
 		t.Fatalf("inputFiles = %q, want %q", resolved.inputFiles, wantInputFiles)
 	}
-	wantVarFiles := []string{
-		filepath.Join(cfgDir, "base vars.yaml"),
-		"./local vars.env",
-	}
+	wantVarFiles := []string{filepath.Join(cfgDir, "cost$100 vars.env")}
 	if !slices.Equal(resolved.varFiles, wantVarFiles) {
 		t.Fatalf("varFiles = %q, want %q", resolved.varFiles, wantVarFiles)
 	}
@@ -196,7 +179,7 @@ func TestRunProfileExpandsRepeatableInputAndVarFilesWithSpacesAndEscapes(t *test
 	if err != nil {
 		t.Fatalf("ResolveVars: %v", err)
 	}
-	if vars["project_note"] != "from-base" || vars["shared"] != "override" || vars["cli"] != "wins" {
+	if vars["project_note"] != "from-cost-env" || vars["shared"] != "file" || vars["cli"] != "wins" {
 		t.Fatalf("vars = %v", vars)
 	}
 
@@ -220,14 +203,6 @@ func TestRunProfileExpandsRepeatableInputAndVarFilesWithSpacesAndEscapes(t *test
 	}
 	if got["pr.repo"] != `"kjelly/hufu"` || got["pr.count"] != "2" || got["pr.note"] != `"literal ${HOME} and ~"` {
 		t.Fatalf("resolved inputs = %v", got)
-	}
-}
-
-func TestRunProfileRejectsListForScalarFlag(t *testing.T) {
-	setupDryRunProject(t, "", "profiles:\n  bad:\n    model:\n      - a\n      - b\n")
-	_, err := resolveProfileCommand(t, "bad")
-	if err == nil || !strings.Contains(err.Error(), "does not accept a list value") {
-		t.Fatalf("error = %v, want list rejection", err)
 	}
 }
 
@@ -274,79 +249,15 @@ func TestRunProfileBlankScalarReachesItsFlagUnlessOverriddenByCLI(t *testing.T) 
 	}
 }
 
-func TestRunProfileNullListItemFailsClosedUnlessOverriddenByCLI(t *testing.T) {
-	tests := []struct {
-		name           string
-		profile        string
-		args           []string
-		wantErr        []string
-		wantInputFiles []string
-		wantVarFiles   []string
-	}{
-		{
-			name:    "inline null input-file item fails closed",
-			profile: "    input-file: [base.yaml, null]\n",
-			wantErr: []string{"--input-file", "path is empty"},
-		},
-		{
-			name:           "inline null input-file overridden by CLI",
-			profile:        "    input-file: [base.yaml, null]\n",
-			args:           []string{"--input-file", "cli-in.yaml"},
-			wantInputFiles: []string{"cli-in.yaml"},
-		},
-		{
-			name:    "trailing blank dash var-file fails closed",
-			profile: "    var-file:\n      - base.env\n      -\n",
-			wantErr: []string{"--var-file", "path is empty"},
-		},
-		{
-			name:         "trailing blank dash var-file overridden by CLI",
-			profile:      "    var-file:\n      - base.env\n      -\n",
-			args:         []string{"--var-file", "cli-vars.env"},
-			wantVarFiles: []string{"cli-vars.env"},
-		},
-		{
-			name:    "null worker-model item fails closed",
-			profile: "    worker-model: [coder=A, null]\n",
-			wantErr: []string{"--worker-model"},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			setupDryRunProject(t, "", "profiles:\n  blanklist:\n"+tt.profile)
-			resolved, err := resolveProfileCommand(t, "blanklist", tt.args...)
-			if len(tt.wantErr) > 0 {
-				if err == nil {
-					t.Fatalf("resolveProfileCommand succeeded, want error containing %q", tt.wantErr)
-				}
-				for _, substr := range tt.wantErr {
-					if !strings.Contains(err.Error(), substr) {
-						t.Fatalf("error = %v, want substring %q", err, substr)
-					}
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("resolveProfileCommand: %v", err)
-			}
-			if !slices.Equal(resolved.inputFiles, tt.wantInputFiles) {
-				t.Fatalf("input-file = %q, want %q", resolved.inputFiles, tt.wantInputFiles)
-			}
-			if !slices.Equal(resolved.varFiles, tt.wantVarFiles) {
-				t.Fatalf("var-file = %q, want %q", resolved.varFiles, tt.wantVarFiles)
-			}
-		})
-	}
-}
-
 func TestRunProfileRelativePathAndNonPrefixTildePreserved(t *testing.T) {
 	root := setupDryRunProject(t, `profiles:
   user-profile:
     team: review-preview
     input-file: ./project-inputs.yaml
-    var-file:
-      - ~otheruser/vars.env
-      - dir/~/vars.env
+    var-file: ~otheruser/vars.env
+  inner-tilde:
+    team: review-preview
+    var-file: dir/~/vars.env
 `, "")
 	projectDir := filepath.Join(root, "project")
 	if err := os.WriteFile(filepath.Join(projectDir, "project-inputs.yaml"), []byte("pr.repo: kjelly/hufu\npr.count: 1\n"), 0o644); err != nil {
@@ -360,8 +271,16 @@ func TestRunProfileRelativePathAndNonPrefixTildePreserved(t *testing.T) {
 	if !slices.Equal(resolved.inputFiles, []string{"./project-inputs.yaml"}) {
 		t.Fatalf("inputFiles = %q, want [./project-inputs.yaml]", resolved.inputFiles)
 	}
-	if !slices.Equal(resolved.varFiles, []string{"~otheruser/vars.env", "dir/~/vars.env"}) {
-		t.Fatalf("varFiles = %q, want literal non-prefix tilde paths", resolved.varFiles)
+	if !slices.Equal(resolved.varFiles, []string{"~otheruser/vars.env"}) {
+		t.Fatalf("varFiles = %q, want literal non-prefix tilde path", resolved.varFiles)
+	}
+
+	innerResolved, err := resolveProfileCommand(t, "inner-tilde")
+	if err != nil {
+		t.Fatalf("resolveCanonicalRunOptions(inner-tilde): %v", err)
+	}
+	if !slices.Equal(innerResolved.varFiles, []string{"dir/~/vars.env"}) {
+		t.Fatalf("inner varFiles = %q, want [dir/~/vars.env]", innerResolved.varFiles)
 	}
 
 	assignments, err := readRunInputAssignments(nil, resolved.inputFiles)
@@ -384,14 +303,47 @@ func TestRunProfileExpansionSelectionAndCLIOverride(t *testing.T) {
   shared:
     input-file: ${PROJECT_DIR}/shared.yaml
   overridden:
+    team: review-preview
     input-file: $UNSET_PROFILE_INPUT/in.yaml
+    var-file: $UNSET_PROFILE_VAR/vars.env
+  partial-input-override:
+    team: review-preview
+    input-file: $UNSET_PROFILE_INPUT/in.yaml
+    var-file: ${CFG_DIR}/profile-vars.env
+  partial-var-override:
+    team: review-preview
+    input-file: ${CFG_DIR}/profile-inputs.yaml
     var-file: $UNSET_PROFILE_VAR/vars.env
   unused-project:
     var-file: $UNSET_UNUSED_PROJECT/vars.env
 `
 	root := setupDryRunProject(t, homeYAML, projectYAML)
 	projectDir := filepath.Join(root, "project")
+	cfgDir := filepath.Join(root, "cfg")
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("PROJECT_DIR", projectDir)
+	t.Setenv("CFG_DIR", cfgDir)
+
+	if err := os.WriteFile(filepath.Join(projectDir, "cli-in-1.yaml"), []byte("pr.repo: kjelly/hufu\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, "cli-in-2.yaml"), []byte("pr.count: 7\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, "cli-vars-1.env"), []byte("project_note=from-first\nshared=first\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, "cli-vars-2.env"), []byte("shared=second\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "profile-vars.env"), []byte("project_note=from-profile-var\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "profile-inputs.yaml"), []byte("pr.repo: kjelly/from-profile\npr.count: 9\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	t.Run("unselected profiles with unset vars do not fail", func(t *testing.T) {
 		resolved, err := resolveProfileCommand(t, "shared")
@@ -409,13 +361,82 @@ func TestRunProfileExpansionSelectionAndCLIOverride(t *testing.T) {
 		}
 	})
 
-	t.Run("CLI flags override profile without expanding profile values", func(t *testing.T) {
-		resolved, err := resolveProfileCommand(t, "overridden", "--input-file", "cli-in.yaml", "--var-file", "cli-vars.env")
+	t.Run("repeated CLI flags replace profile without expanding profile values", func(t *testing.T) {
+		resolved, err := resolveProfileCommand(t, "overridden",
+			"--input-file", "cli-in-1.yaml", "--input-file", "cli-in-2.yaml",
+			"--var-file", "cli-vars-1.env", "--var-file", "cli-vars-2.env",
+		)
 		if err != nil {
 			t.Fatalf("resolveCanonicalRunOptions(cli override): %v", err)
 		}
-		if !slices.Equal(resolved.inputFiles, []string{"cli-in.yaml"}) || !slices.Equal(resolved.varFiles, []string{"cli-vars.env"}) {
+		if !slices.Equal(resolved.inputFiles, []string{"cli-in-1.yaml", "cli-in-2.yaml"}) ||
+			!slices.Equal(resolved.varFiles, []string{"cli-vars-1.env", "cli-vars-2.env"}) {
 			t.Fatalf("CLI override lost: input=%q var=%q", resolved.inputFiles, resolved.varFiles)
+		}
+		vars, err := team.ResolveVars(resolved.varFiles, resolved.varFlags, profilePathNames)
+		if err != nil {
+			t.Fatalf("ResolveVars: %v", err)
+		}
+		if vars["project_note"] != "from-first" || vars["shared"] != "second" {
+			t.Fatalf("vars = %v, want later --var-file to override shared key", vars)
+		}
+		registry := writeProfileFixtureTeam(t, root, "review-preview", profileInputPreviewTeamYAML)
+		opts = resolved
+		tcLoaded, err := loadTeamByName(t.Context(), "review-preview", registry, "", "", nil, vars, nil, false, false)
+		if err != nil {
+			t.Fatalf("loadTeamByName: %v", err)
+		}
+		t.Cleanup(func() { _ = tcLoaded.Close() })
+		if err := configureRunInputAssignments(map[string]*teamContext{"review-preview": tcLoaded}); err != nil {
+			t.Fatalf("configureRunInputAssignments: %v", err)
+		}
+		dryResult, err := tcLoaded.coordinator.DryRun(t.Context(), "check")
+		if err != nil {
+			t.Fatalf("DryRun: %v", err)
+		}
+		got := map[string]string{}
+		for _, item := range dryResult.ResolvedRunInputs.Inputs {
+			got[item.Name] = string(item.CanonicalValue)
+		}
+		if got["pr.repo"] != `"kjelly/hufu"` || got["pr.count"] != "7" {
+			t.Fatalf("resolved inputs = %v, want both CLI input files", got)
+		}
+	})
+
+	t.Run("overriding only input-file still expands profile var-file", func(t *testing.T) {
+		resolved, err := resolveProfileCommand(t, "partial-input-override",
+			"--input-file", "cli-in-1.yaml", "--input-file", "cli-in-2.yaml",
+		)
+		if err != nil {
+			t.Fatalf("resolveCanonicalRunOptions(partial input): %v", err)
+		}
+		if !slices.Equal(resolved.inputFiles, []string{"cli-in-1.yaml", "cli-in-2.yaml"}) {
+			t.Fatalf("inputFiles = %q", resolved.inputFiles)
+		}
+		if !slices.Equal(resolved.varFiles, []string{filepath.Join(cfgDir, "profile-vars.env")}) {
+			t.Fatalf("varFiles = %q", resolved.varFiles)
+		}
+		vars, err := team.ResolveVars(resolved.varFiles, resolved.varFlags, profilePathNames)
+		if err != nil {
+			t.Fatalf("ResolveVars: %v", err)
+		}
+		if vars["project_note"] != "from-profile-var" {
+			t.Fatalf("vars = %v", vars)
+		}
+	})
+
+	t.Run("overriding only var-file still expands profile input-file", func(t *testing.T) {
+		resolved, err := resolveProfileCommand(t, "partial-var-override",
+			"--var-file", "cli-vars-1.env", "--var-file", "cli-vars-2.env",
+		)
+		if err != nil {
+			t.Fatalf("resolveCanonicalRunOptions(partial var): %v", err)
+		}
+		if !slices.Equal(resolved.inputFiles, []string{filepath.Join(cfgDir, "profile-inputs.yaml")}) {
+			t.Fatalf("inputFiles = %q", resolved.inputFiles)
+		}
+		if !slices.Equal(resolved.varFiles, []string{"cli-vars-1.env", "cli-vars-2.env"}) {
+			t.Fatalf("varFiles = %q", resolved.varFiles)
 		}
 	})
 }

@@ -48,14 +48,13 @@ effective setting has been selected:
   explicit CLI flag precedence checks (`flag.Changed`). Unselected profiles,
   overridden global profile entries, and flags overridden on the CLI are not
   expanded and do not fail if they reference unset variables.
-- **Repeatable profile flags**: Repeatable path flags (`input-file`,
-  `var-file`) accept either a single scalar string or a YAML sequence of
-  strings; each element is expanded independently and applied in order. Non-list
-  flags reject YAML sequence values. A key with no value (`var-file:`) or a
-  null/blank sequence item (such as `[base.yaml, null]` or a blank `-`) is
-  preserved as an empty string rather than dropped: `--input-file` and
-  `--var-file` reject it as an empty path, and every other flag validates it
-  like any other value.
+- **Scalar profile values and CLI repeatable flags**: In `hufu.yaml`,
+  profile entries map flag names to scalar strings (`input-file`, `var-file`).
+  Passing `--input-file` or `--var-file` on the CLI (including repeated flags)
+  replaces the same-named profile entry as a whole. A profile key with no value
+  (`dry-run:`, `var-file:`) decodes to `""` and is validated by its flag unless
+  an explicit CLI flag overrides it (`--input-file` and `--var-file` reject it
+  as an empty path). YAML list values in profiles are deferred to #258.
 
 ## Path-field inventory and support table
 
@@ -67,8 +66,8 @@ follow-up #215 are marked **existing / deferred (#215)**.
 
 | Field | Semantics | Status | Notes |
 | --- | --- | --- | --- |
-| `profiles.<name>.input-file` | Typed run input file(s) (`--input-file`) | single-pass (#251) | Scalar or YAML list; relative to CWD; expanded after selection and CLI override |
-| `profiles.<name>.var-file` | Template variable file(s) (`--var-file`) | single-pass (#251) | Scalar or YAML list; relative to CWD; expanded after selection and CLI override |
+| `profiles.<name>.input-file` | Typed run input file (`--input-file`) | single-pass (#251) | Scalar string; relative to CWD; expanded after selection and CLI override |
+| `profiles.<name>.var-file` | Template variable file (`--var-file`) | single-pass (#251) | Scalar string; relative to CWD; expanded after selection and CLI override |
 | `profiles.<name>.workspace` | Exact team workspace (`--workspace`) | existing / deferred (#215) | Passed verbatim to `--workspace` in #251 |
 | `profiles.<name>.workspace-root` | Workspace parent root (`--workspace-root`) | existing / deferred (#215) | Passed verbatim to `--workspace-root` in #251 |
 | `profiles.<name>.allow-path` | Allowed path flag (`--allow-path`) | existing / deferred (#215) | Passed verbatim to `--allow-path` in #251; `buildAllowedPaths` normalizes via `os.ExpandEnv` + `~` |
@@ -118,9 +117,11 @@ verbatim:
 ## Known limitations
 
 - Only `profiles.<name>.input-file` and `profiles.<name>.var-file` use the
-  single-pass helper in #251. Profile `workspace`, `workspace-root`,
-  `allow-path`, and top-level/team `allowed-paths` and `restricted-path` keep
-  their existing behavior until #215.
+  single-pass helper in #251, as scalar strings. YAML list values for
+  repeatable profile flags are deferred to #258; repeated `--input-file` /
+  `--var-file` CLI flags can still be used on the command line. Profile
+  `workspace`, `workspace-root`, `allow-path`, and top-level/team
+  `allowed-paths` and `restricted-path` keep their existing behavior until #215.
 - `~otheruser` is treated as a literal path component and is not resolved via
   system user databases.
 - Windows `%VAR%` and `~\` syntax are not supported; Hufu targets POSIX-style

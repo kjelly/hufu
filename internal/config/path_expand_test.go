@@ -128,6 +128,18 @@ func TestExpandConfigPathWith(t *testing.T) {
 			want: "dir/~/a~b.yaml",
 		},
 		{
+			name: "glob characters remain literal",
+			raw:  "~/dir/file-*?[0-9].yaml",
+			env:  baseEnv,
+			want: "/home/alice/dir/file-*?[0-9].yaml",
+		},
+		{
+			name: "env var path with literal glob characters",
+			raw:  "$XDG_CONFIG_HOME/item-*.env",
+			env:  baseEnv,
+			want: "/home/alice/.xdg/item-*.env",
+		},
+		{
 			name: "non-recursive env value with $OTHER",
 			raw:  "$WITH_VAR/inputs.yaml",
 			env:  baseEnv,

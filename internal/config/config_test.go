@@ -1,16 +1,10 @@
 package config
 
 import (
-	"bytes"
-	"encoding/json"
 	"os"
 	"path/filepath"
-	"slices"
-	"strings"
 	"testing"
 	"time"
-
-	"go.yaml.in/yaml/v3"
 
 	"github.com/kjelly/hufu/internal/llmtimeout"
 )
@@ -63,18 +57,18 @@ func TestLoadConfigProfiles(t *testing.T) {
 	if len(cfg.Profiles) != 2 {
 		t.Fatalf("expected 2 profiles, got %d (%v)", len(cfg.Profiles), cfg.Profiles)
 	}
-	if cfg.Profiles["batch"]["unattended"].String() != "true" {
-		t.Errorf("batch.unattended = %q, want true", cfg.Profiles["batch"]["unattended"].String())
+	if cfg.Profiles["batch"]["unattended"] != "true" {
+		t.Errorf("batch.unattended = %q, want true", cfg.Profiles["batch"]["unattended"])
 	}
-	if cfg.Profiles["batch"]["max-duration"].String() != "600" {
-		t.Errorf("batch.max-duration = %q, want 600", cfg.Profiles["batch"]["max-duration"].String())
+	if cfg.Profiles["batch"]["max-duration"] != "600" {
+		t.Errorf("batch.max-duration = %q, want 600", cfg.Profiles["batch"]["max-duration"])
 	}
-	if cfg.Profiles["safe"]["no-net"].String() != "true" {
-		t.Errorf("safe.no-net = %q, want true", cfg.Profiles["safe"]["no-net"].String())
+	if cfg.Profiles["safe"]["no-net"] != "true" {
+		t.Errorf("safe.no-net = %q, want true", cfg.Profiles["safe"]["no-net"])
 	}
 }
 
-func TestLoadConfigProfileListsAndSources(t *testing.T) {
+func TestLoadConfigProfileSources(t *testing.T) {
 	home := isolateHome(t)
 	userDir := filepath.Join(home, ".config", "hufu")
 	if err := os.MkdirAll(userDir, 0o755); err != nil {
@@ -95,12 +89,8 @@ func TestLoadConfigProfileListsAndSources(t *testing.T) {
 	if err := os.WriteFile("hufu.yaml", []byte(`profiles:
   shared:
     model: project-model
-    input-file:
-      - ${HOME}/first.yaml
-      - ./second.yaml
-    var-file:
-      - ~/a.env
-      - $VARS_DIR/b.yaml
+    input-file: ${HOME}/first.yaml
+    var-file: ~/a.env
 `), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -113,50 +103,11 @@ func TestLoadConfigProfileListsAndSources(t *testing.T) {
 		t.Fatalf("ProfileSource(shared) = %q, want hufu.yaml", got)
 	}
 	shared := cfg.Profiles["shared"]
-	if shared["model"].IsList() || shared["model"].String() != "project-model" {
-		t.Fatalf("shared.model = %#v", shared["model"])
-	}
-	if !shared["input-file"].IsList() || !slices.Equal(shared["input-file"].Values(), []string{"${HOME}/first.yaml", "./second.yaml"}) {
-		t.Fatalf("shared.input-file = %#v", shared["input-file"])
-	}
-	if !shared["var-file"].IsList() || !slices.Equal(shared["var-file"].Values(), []string{"~/a.env", "$VARS_DIR/b.yaml"}) {
-		t.Fatalf("shared.var-file = %#v", shared["var-file"])
-	}
-
-	jsonBytes, err := json.Marshal(shared)
-	if err != nil {
-		t.Fatalf("json.Marshal(shared): %v", err)
-	}
-	var decodedJSON map[string]any
-	if err := json.Unmarshal(jsonBytes, &decodedJSON); err != nil {
-		t.Fatalf("json.Unmarshal: %v", err)
-	}
-	if decodedJSON["model"] != "project-model" {
-		t.Fatalf("JSON scalar = %#v, want string", decodedJSON["model"])
-	}
-	listAny, ok := decodedJSON["input-file"].([]any)
-	if !ok || len(listAny) != 2 {
-		t.Fatalf("JSON list = %#v, want 2-element array", decodedJSON["input-file"])
-	}
-
-	yamlBytes, err := yaml.Marshal(shared)
-	if err != nil {
-		t.Fatalf("yaml.Marshal(shared): %v", err)
-	}
-	var roundTrip map[string]ProfileValue
-	if err := yaml.Unmarshal(yamlBytes, &roundTrip); err != nil {
-		t.Fatalf("yaml.Unmarshal round-trip: %v", err)
-	}
-	if roundTrip["model"].IsList() || roundTrip["model"].String() != "project-model" {
-		t.Fatalf("YAML round-trip scalar = %#v", roundTrip["model"])
-	}
-	if !roundTrip["input-file"].IsList() || !slices.Equal(roundTrip["input-file"].Values(), []string{"${HOME}/first.yaml", "./second.yaml"}) {
-		t.Fatalf("YAML round-trip list = %#v", roundTrip["input-file"])
+	if shared["model"] != "project-model" || shared["input-file"] != "${HOME}/first.yaml" || shared["var-file"] != "~/a.env" {
+		t.Fatalf("shared = %#v", shared)
 	}
 }
 
-// The YAML decoder skips unmarshalers for null scalars and leaves the zero
-// ProfileValue, which must still report the single empty string it decodes to.
 func TestLoadConfigProfileNullScalarDecodesToEmptyString(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -174,92 +125,11 @@ func TestLoadConfigProfileNullScalarDecodesToEmptyString(t *testing.T) {
 			if err := os.WriteFile("hufu.yaml", []byte("profiles:\n  p:\n    "+tt.value+"\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			got := LoadConfig().Profiles["p"]["dry-run"]
-			if got.IsList() || got.String() != "" || !slices.Equal(got.Values(), []string{""}) {
-				t.Fatalf("dry-run = %#v, want one empty value", got)
+			got, ok := LoadConfig().Profiles["p"]["dry-run"]
+			if !ok || got != "" {
+				t.Fatalf("dry-run = (%q, %v), want (\"\", true)", got, ok)
 			}
 		})
-	}
-}
-
-func TestLoadConfigProfileNullListItemsDecodeToEmptyString(t *testing.T) {
-	tests := []struct {
-		name    string
-		yaml    string
-		key     string
-		want    []string
-		wantErr string
-	}{
-		{
-			name: "inline null item",
-			yaml: "profiles:\n  p:\n    input-file: [base.yaml, null]\n",
-			key:  "input-file",
-			want: []string{"base.yaml", ""},
-		},
-		{
-			name: "block trailing blank dash",
-			yaml: "profiles:\n  p:\n    var-file:\n      - base.env\n      -\n",
-			key:  "var-file",
-			want: []string{"base.env", ""},
-		},
-		{
-			name: "inline tilde null item",
-			yaml: "profiles:\n  p:\n    var-file: [base.env, ~]\n",
-			key:  "var-file",
-			want: []string{"base.env", ""},
-		},
-		{
-			name: "quoted empty item",
-			yaml: "profiles:\n  p:\n    input-file: [base.yaml, \"\"]\n",
-			key:  "input-file",
-			want: []string{"base.yaml", ""},
-		},
-		{
-			name:    "non-scalar list item reports line",
-			yaml:    "profiles:\n  p:\n    input-file:\n      - base.yaml\n      - nested: 1\n",
-			wantErr: "failed to parse hufu.yaml: line 5: profile flag list item must be a string",
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			isolateHome(t)
-			t.Chdir(t.TempDir())
-			if err := os.WriteFile("hufu.yaml", []byte(tt.yaml), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			var diagnostics bytes.Buffer
-			cfg := LoadConfigWithDiagnostics(&diagnostics)
-			if tt.wantErr != "" {
-				if got := diagnostics.String(); !strings.Contains(got, tt.wantErr) {
-					t.Fatalf("diagnostics = %q, want %q", got, tt.wantErr)
-				}
-				return
-			}
-			if diagnostics.Len() != 0 {
-				t.Fatalf("unexpected diagnostics: %s", diagnostics.String())
-			}
-			got := cfg.Profiles["p"][tt.key]
-			if !got.IsList() || !slices.Equal(got.Values(), tt.want) {
-				t.Fatalf("%s = %#v, want list %q", tt.key, got, tt.want)
-			}
-		})
-	}
-}
-func TestLoadConfigRejectsNonScalarProfileValuesWithLine(t *testing.T) {
-	isolateHome(t)
-	t.Chdir(t.TempDir())
-	if err := os.WriteFile("hufu.yaml", []byte(`profiles:
-  broken:
-    model:
-      nested: 1
-`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	var diagnostics bytes.Buffer
-	LoadConfigWithDiagnostics(&diagnostics)
-	if got := diagnostics.String(); !strings.Contains(got, "failed to parse hufu.yaml: line 4: profile flag value must be a string or list of strings") {
-		t.Fatalf("diagnostics = %q, want the line of the mapping-valued profile flag", got)
 	}
 }
 
@@ -276,14 +146,14 @@ func TestLoadConfigDefaultProfileIsProjectLocal(t *testing.T) {
 	project := t.TempDir()
 	t.Chdir(project)
 
-	if cfg := LoadConfig(); cfg.DefaultProfile != "" || cfg.Profiles["global"]["model"].String() != "user-model" {
+	if cfg := LoadConfig(); cfg.DefaultProfile != "" || cfg.Profiles["global"]["model"] != "user-model" {
 		t.Fatalf("user config changed project default: %+v", cfg)
 	}
 	projectConfig := "default-profile: coding\nprofiles:\n  coding:\n    team: dev-team\n"
 	if err := os.WriteFile("hufu.yaml", []byte(projectConfig), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if cfg := LoadConfig(); cfg.DefaultProfile != "coding" || cfg.Profiles["coding"]["team"].String() != "dev-team" {
+	if cfg := LoadConfig(); cfg.DefaultProfile != "coding" || cfg.Profiles["coding"]["team"] != "dev-team" {
 		t.Fatalf("project default profile not loaded: %+v", cfg)
 	}
 }

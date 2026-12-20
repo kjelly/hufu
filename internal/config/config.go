@@ -212,11 +212,10 @@ type Config struct {
 	// profileSources records which file last supplied each named profile.
 	profileSources map[string]string
 	// Profiles are named bundles of CLI flag values, selectable with --profile.
-	// Each value maps a flag name to a scalar string (or list of strings for
-	// repeatable flags) that the flag knows how to parse, e.g.
+	// Each value maps a flag name to a string the flag knows how to parse, e.g.
 	//   profiles:
 	//     batch: {unattended: "true", max-duration: "600"}
-	Profiles map[string]map[string]ProfileValue `yaml:"profiles"`
+	Profiles map[string]map[string]string `yaml:"profiles"`
 	// DefaultProfile applies to hufu run when no --profile is supplied. Only
 	// the project-local hufu.yaml may set it; user config defaults are ignored.
 	DefaultProfile string `yaml:"default-profile,omitempty" json:"default-profile,omitempty"`
@@ -330,7 +329,7 @@ func (c *Config) mergeFromFileWithDiagnostics(path string, diagnostics io.Writer
 	}
 	if len(fileCfg.Profiles) > 0 {
 		if c.Profiles == nil {
-			c.Profiles = make(map[string]map[string]ProfileValue)
+			c.Profiles = make(map[string]map[string]string)
 		}
 		if c.profileSources == nil {
 			c.profileSources = make(map[string]string)

@@ -699,9 +699,7 @@ profiles:
     plan: "true"
   pr-review-a:
     team: hufu-pr
-    input-file:
-      - ${HOME}/.config/hufu/pr-review-a.yaml
-      - ./project-overrides.yaml
+    input-file: ${HOME}/.config/hufu/pr-review-a.yaml
     var-file: ~/vars/$$shared.env
 ```
 
@@ -714,9 +712,10 @@ In an active profile, `input-file` and `var-file` support single-pass `~`, `~/`,
 `$VAR`, `${VAR}`, and `$$` (literal `$`) expansion after profile selection and
 CLI `--input-file`/`--var-file` overrides, without recursion or shell
 execution. Relative paths remain relative to the current working directory.
-Unset/empty variables and home lookup failures fail closed without printing
-variable values, while prompts, `vars`, `inputs` payloads, schemas, and
-commands remain unexpanded. See
+Passing repeated `--input-file` or `--var-file` flags on the CLI replaces the
+corresponding profile setting as a whole. Unset/empty variables and home lookup
+failures fail closed without printing variable values, while prompts, `vars`,
+`inputs` payloads, schemas, and commands remain unexpanded. See
 [Configuration path expansion](docs/reference/config-path-expansion.md) for the
 full path-field inventory and rules.
 
