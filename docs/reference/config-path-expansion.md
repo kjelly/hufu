@@ -48,13 +48,38 @@ effective setting has been selected:
   explicit CLI flag precedence checks (`flag.Changed`). Unselected profiles,
   overridden global profile entries, and flags overridden on the CLI are not
   expanded and do not fail if they reference unset variables.
-- **Scalar profile values and CLI repeatable flags**: In `hufu.yaml`,
-  profile entries map flag names to scalar strings (`input-file`, `var-file`).
-  Passing `--input-file` or `--var-file` on the CLI (including repeated flags)
-  replaces the same-named profile entry as a whole. A profile key with no value
-  (`dry-run:`, `var-file:`) decodes to `""` and is validated by its flag unless
-  an explicit CLI flag overrides it (`--input-file` and `--var-file` reject it
-  as an empty path). YAML list values in profiles are deferred to #258.
+- **Profile values, YAML lists, and CLI repeatable flags**: In `hufu.yaml`,
+  `profiles.<name>.input-file` and `profiles.<name>.var-file` accept either a
+  scalar string or a YAML list of strings (`[a.yaml, b.yaml]` or block `- ...`).
+  List element positions are preserved during YAML decoding (`null`, `~`, and
+  blank `-` entries remain `""` at their exact index rather than being dropped).
+  After profile selection and CLI precedence (`flag.Changed`), an active list is
+  validated and expanded atomically item-by-item before mutating flags: empty
+  lists (`[]`), `null`/blank entries, `""`, whitespace-only items, and missing
+  env vars fail closed with source file, profile, flag, and 1-based item index
+  without leaking variable values. Order, spaces, and literal commas are
+  preserved (later `var-file` entries override earlier same-named keys). Passing
+  `--input-file` or `--var-file` on the CLI (once or repeatedly) replaces the
+  same-named profile scalar or list as a whole, so overridden or unselected
+  profile lists never block execution. Single-value flags and non-allowlisted
+  repeatable profile flags reject YAML lists explicitly. A scalar profile key
+  with no value (`dry-run:`, `var-file:`) still decodes to `""` and is
+  validated by its flag unless overridden on the CLI.
+
+## Repeatable profile flag inventory
+
+Only `input-file` and `var-file` accept YAML lists in `profiles.<name>` (#258).
+All other flags in `profiles.<name>` require scalar values and reject YAML
+sequences explicitly:
+
+| Flag | CLI binding | Profile YAML shape | Semantics & precedence |
+| --- | --- | --- | --- |
+| `input-file` | `StringArrayVar` | Scalar or YAML list (#258) | Single-pass expanded per item in order; literal commas preserved; CLI `--input-file` replaces profile setting as a whole |
+| `var-file` | `StringArrayVar` | Scalar or YAML list (#258) | Single-pass expanded per item in order; later files override earlier keys; literal commas preserved; CLI `--var-file` replaces profile setting as a whole |
+| `worker-model` | `StringSliceVar` | Scalar string only | Comma-separated `agent=target` pairs via pflag; CLI `--worker-model` merges per agent and CLI `-m`/`--model` suppresses profile entries; YAML list rejected |
+| `allow-path` | `StringSliceVar` | Scalar string only | Preserves pflag comma-separated parsing; YAML list rejected; path expansion deferred (#215) |
+| `image` | `StringArrayVar` | Scalar string only | YAML list rejected in profiles; CLI `--image` remains repeatable and ordered; path expansion deferred (#215) |
+| `var`, `input`, `skill`, `inherit-result`, `repair-reference`, `ignore` | `StringArrayVar` | Scalar string only | Non-path repeatable CLI flags; YAML list rejected in profiles; repeated flags remain available on the CLI |
 
 ## Path-field inventory and support table
 
@@ -66,8 +91,8 @@ follow-up #215 are marked **existing / deferred (#215)**.
 
 | Field | Semantics | Status | Notes |
 | --- | --- | --- | --- |
-| `profiles.<name>.input-file` | Typed run input file (`--input-file`) | single-pass (#251) | Scalar string; relative to CWD; expanded after selection and CLI override |
-| `profiles.<name>.var-file` | Template variable file (`--var-file`) | single-pass (#251) | Scalar string; relative to CWD; expanded after selection and CLI override |
+| `profiles.<name>.input-file` | Typed run input file (`--input-file`) | single-pass (#251, #258) | Scalar string or YAML list; relative to CWD; expanded item-by-item after selection and CLI override |
+| `profiles.<name>.var-file` | Template variable file (`--var-file`) | single-pass (#251, #258) | Scalar string or YAML list; relative to CWD; expanded item-by-item after selection and CLI override |
 | `profiles.<name>.workspace` | Exact team workspace (`--workspace`) | existing / deferred (#215) | Passed verbatim to `--workspace` in #251 |
 | `profiles.<name>.workspace-root` | Workspace parent root (`--workspace-root`) | existing / deferred (#215) | Passed verbatim to `--workspace-root` in #251 |
 | `profiles.<name>.allow-path` | Allowed path flag (`--allow-path`) | existing / deferred (#215) | Passed verbatim to `--allow-path` in #251; `buildAllowedPaths` normalizes via `os.ExpandEnv` + `~` |
@@ -117,9 +142,10 @@ verbatim:
 ## Known limitations
 
 - Only `profiles.<name>.input-file` and `profiles.<name>.var-file` use the
-  single-pass helper in #251, as scalar strings. YAML list values for
-  repeatable profile flags are deferred to #258; repeated `--input-file` /
-  `--var-file` CLI flags can still be used on the command line. Profile
+  single-pass helper (#251) and support YAML lists (#258). Other repeatable
+  profile flags (`worker-model`, `allow-path`, `image`, `var`, `input`,
+  `skill`, etc.) remain scalar strings in `hufu.yaml` profiles and reject YAML
+  lists; repeated flags can still be passed on the command line. Profile
   `workspace`, `workspace-root`, `allow-path`, and top-level/team
   `allowed-paths` and `restricted-path` keep their existing behavior until #215.
 - `~otheruser` is treated as a literal path component and is not resolved via
