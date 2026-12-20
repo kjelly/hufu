@@ -70,9 +70,27 @@ func (p *ProfileValue) UnmarshalYAML(value *yaml.Node) error {
 		*p = ProfileValue{values: []string{s}}
 		return nil
 	case yaml.SequenceNode:
-		var items []string
-		if err := value.Decode(&items); err != nil {
-			return err
+		items := make([]string, 0, len(value.Content))
+		for _, elem := range value.Content {
+			if elem != nil && elem.Kind == yaml.AliasNode && elem.Alias != nil {
+				elem = elem.Alias
+			}
+			if elem == nil {
+				items = append(items, "")
+				continue
+			}
+			if elem.Kind != yaml.ScalarNode {
+				return fmt.Errorf("line %d: profile flag list item must be a string", elem.Line)
+			}
+			if elem.Tag == "!!null" {
+				items = append(items, "")
+				continue
+			}
+			var s string
+			if err := elem.Decode(&s); err != nil {
+				return err
+			}
+			items = append(items, s)
 		}
 		*p = ProfileValue{values: items, isList: true}
 		return nil

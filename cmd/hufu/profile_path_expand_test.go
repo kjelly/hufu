@@ -274,6 +274,71 @@ func TestRunProfileBlankScalarReachesItsFlagUnlessOverriddenByCLI(t *testing.T) 
 	}
 }
 
+func TestRunProfileNullListItemFailsClosedUnlessOverriddenByCLI(t *testing.T) {
+	tests := []struct {
+		name           string
+		profile        string
+		args           []string
+		wantErr        []string
+		wantInputFiles []string
+		wantVarFiles   []string
+	}{
+		{
+			name:    "inline null input-file item fails closed",
+			profile: "    input-file: [base.yaml, null]\n",
+			wantErr: []string{"--input-file", "path is empty"},
+		},
+		{
+			name:           "inline null input-file overridden by CLI",
+			profile:        "    input-file: [base.yaml, null]\n",
+			args:           []string{"--input-file", "cli-in.yaml"},
+			wantInputFiles: []string{"cli-in.yaml"},
+		},
+		{
+			name:    "trailing blank dash var-file fails closed",
+			profile: "    var-file:\n      - base.env\n      -\n",
+			wantErr: []string{"--var-file", "path is empty"},
+		},
+		{
+			name:         "trailing blank dash var-file overridden by CLI",
+			profile:      "    var-file:\n      - base.env\n      -\n",
+			args:         []string{"--var-file", "cli-vars.env"},
+			wantVarFiles: []string{"cli-vars.env"},
+		},
+		{
+			name:    "null worker-model item fails closed",
+			profile: "    worker-model: [coder=A, null]\n",
+			wantErr: []string{"--worker-model"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setupDryRunProject(t, "", "profiles:\n  blanklist:\n"+tt.profile)
+			resolved, err := resolveProfileCommand(t, "blanklist", tt.args...)
+			if len(tt.wantErr) > 0 {
+				if err == nil {
+					t.Fatalf("resolveProfileCommand succeeded, want error containing %q", tt.wantErr)
+				}
+				for _, substr := range tt.wantErr {
+					if !strings.Contains(err.Error(), substr) {
+						t.Fatalf("error = %v, want substring %q", err, substr)
+					}
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("resolveProfileCommand: %v", err)
+			}
+			if !slices.Equal(resolved.inputFiles, tt.wantInputFiles) {
+				t.Fatalf("input-file = %q, want %q", resolved.inputFiles, tt.wantInputFiles)
+			}
+			if !slices.Equal(resolved.varFiles, tt.wantVarFiles) {
+				t.Fatalf("var-file = %q, want %q", resolved.varFiles, tt.wantVarFiles)
+			}
+		})
+	}
+}
+
 func TestRunProfileRelativePathAndNonPrefixTildePreserved(t *testing.T) {
 	root := setupDryRunProject(t, `profiles:
   user-profile:

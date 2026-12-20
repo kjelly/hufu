@@ -181,6 +181,70 @@ func TestLoadConfigProfileNullScalarDecodesToEmptyString(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadConfigProfileNullListItemsDecodeToEmptyString(t *testing.T) {
+	tests := []struct {
+		name    string
+		yaml    string
+		key     string
+		want    []string
+		wantErr string
+	}{
+		{
+			name: "inline null item",
+			yaml: "profiles:\n  p:\n    input-file: [base.yaml, null]\n",
+			key:  "input-file",
+			want: []string{"base.yaml", ""},
+		},
+		{
+			name: "block trailing blank dash",
+			yaml: "profiles:\n  p:\n    var-file:\n      - base.env\n      -\n",
+			key:  "var-file",
+			want: []string{"base.env", ""},
+		},
+		{
+			name: "inline tilde null item",
+			yaml: "profiles:\n  p:\n    var-file: [base.env, ~]\n",
+			key:  "var-file",
+			want: []string{"base.env", ""},
+		},
+		{
+			name: "quoted empty item",
+			yaml: "profiles:\n  p:\n    input-file: [base.yaml, \"\"]\n",
+			key:  "input-file",
+			want: []string{"base.yaml", ""},
+		},
+		{
+			name:    "non-scalar list item reports line",
+			yaml:    "profiles:\n  p:\n    input-file:\n      - base.yaml\n      - nested: 1\n",
+			wantErr: "failed to parse hufu.yaml: line 5: profile flag list item must be a string",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			isolateHome(t)
+			t.Chdir(t.TempDir())
+			if err := os.WriteFile("hufu.yaml", []byte(tt.yaml), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			var diagnostics bytes.Buffer
+			cfg := LoadConfigWithDiagnostics(&diagnostics)
+			if tt.wantErr != "" {
+				if got := diagnostics.String(); !strings.Contains(got, tt.wantErr) {
+					t.Fatalf("diagnostics = %q, want %q", got, tt.wantErr)
+				}
+				return
+			}
+			if diagnostics.Len() != 0 {
+				t.Fatalf("unexpected diagnostics: %s", diagnostics.String())
+			}
+			got := cfg.Profiles["p"][tt.key]
+			if !got.IsList() || !slices.Equal(got.Values(), tt.want) {
+				t.Fatalf("%s = %#v, want list %q", tt.key, got, tt.want)
+			}
+		})
+	}
+}
 func TestLoadConfigRejectsNonScalarProfileValuesWithLine(t *testing.T) {
 	isolateHome(t)
 	t.Chdir(t.TempDir())

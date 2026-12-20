@@ -24,8 +24,9 @@ effective setting has been selected:
 - **Non-recursive**: Expanded values from `~` or environment variables are
   written directly without re-scanning for `$VAR`, `~`, or `$$`.
 - **No shell execution**: Command substitutions (`$(...)`), parameter
-  expressions (`${VAR:-default}`), globs, and bare/numeric `$` references are
-  rejected instead of invoking a shell.
+  expressions (`${VAR:-default}`), and bare/numeric `$` references are
+  rejected instead of invoking a shell; glob characters (`*`, `?`, `[...]`) are
+  not expanded and remain literal.
 - **Literal non-prefix `~`**: `~otheruser`, `~otheruser/file.yaml`, and
   non-leading `~` (such as `dir/~/file.yaml`) remain literal and are never
   mapped to the current user's home directory.
@@ -50,9 +51,11 @@ effective setting has been selected:
 - **Repeatable profile flags**: Repeatable path flags (`input-file`,
   `var-file`) accept either a single scalar string or a YAML sequence of
   strings; each element is expanded independently and applied in order. Non-list
-  flags reject YAML sequence values. A key with no value (`var-file:`) is an
-  empty string rather than an empty list: `--input-file` and `--var-file` reject
-  it as an empty path, and every other flag validates it like any other value.
+  flags reject YAML sequence values. A key with no value (`var-file:`) or a
+  null/blank sequence item (such as `[base.yaml, null]` or a blank `-`) is
+  preserved as an empty string rather than dropped: `--input-file` and
+  `--var-file` reject it as an empty path, and every other flag validates it
+  like any other value.
 
 ## Path-field inventory and support table
 
