@@ -163,6 +163,9 @@ func (c *Coordinator) initEventStore() {
 	} else {
 		branchEvents := FilterEventsForBranch(events, st, activeBranch)
 		stepReceiptEvents = branchEvents
+		if err := c.restoreProviderTokens(branchEvents); err != nil {
+			c.markSessionRecovery("token ledger replay failed: " + utils.RedactSecrets(err.Error()))
+		}
 		c.hydrateDecisionPrimitiveResults(branchEvents)
 		c.hydrateContextWindowTelemetry(branchEvents)
 		c.rebuildTeamActionProposals(branchEvents)

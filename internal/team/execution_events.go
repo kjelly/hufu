@@ -125,7 +125,8 @@ type LifecycleEventPayload struct {
 	FailureSignature string                          `json:"failure_signature"`
 
 	// Extended fields used for specific events (e.g. run_started, run_finished, reliability_eval)
-	Team string `json:"team,omitempty"`
+	Team          string `json:"team,omitempty"`
+	SessionResume bool   `json:"session_resume,omitempty"`
 	// TeamRevision hashes the team and agent definitions a run started with
 	// (teamDefinitionRevision). run_started carries it for telemetry.
 	TeamRevision                  string                       `json:"team_revision,omitempty"`
@@ -357,7 +358,8 @@ func (c *Coordinator) beginInvocationExecutionRunWithLease(parent context.Contex
 	}
 	runStartedDurable := c.eventStore != nil
 	if err := c.emitEvent("run_started", "coordinator", "", LifecycleEventPayload{
-		Team: teamName, TeamRevision: teamRevision, HufuBuild: new(buildinfo.Current()),
+		SessionResume: c.sessionResume.Load(),
+		Team:          teamName, TeamRevision: teamRevision, HufuBuild: new(buildinfo.Current()),
 		ReportSectionPins: c.pinRunReportSections(),
 	}); err == nil && runStartedDurable {
 		c.clearSupersededPendingWrapUp(runID)

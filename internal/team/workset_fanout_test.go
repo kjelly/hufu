@@ -43,12 +43,16 @@ func TestWorksetBudgetStopResumesPendingOccurrences(t *testing.T) {
 		{"repeated failure fingerprint", errors.New("read-only work failed transiently"), errors.New("read-only work failed transiently"), 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			testWorksetBudgetStopResumesPendingOccurrences(t, tc.pauseError, tc.resumeError, tc.maxRetries)
+			testWorksetBudgetStopResumesPendingOccurrences(t, tc.pauseError, tc.resumeError, tc.maxRetries, false)
 		})
 	}
 }
 
-func testWorksetBudgetStopResumesPendingOccurrences(t *testing.T, pauseError, resumeError error, maxRetries int) {
+func TestWorksetTokenExhaustionResumesPendingOccurrences(t *testing.T) {
+	testWorksetBudgetStopResumesPendingOccurrences(t, nil, nil, 0, true)
+}
+
+func testWorksetBudgetStopResumesPendingOccurrences(t *testing.T, pauseError, resumeError error, maxRetries int, exhaustTokens bool) {
 	t.Helper()
 	const concurrency, leafCount = 3, 7
 	c, store := newDrainedWorkflow(t, concurrency, true)
@@ -71,7 +75,18 @@ func testWorksetBudgetStopResumesPendingOccurrences(t *testing.T, pauseError, re
 	}
 	writeWorksetManifest(t, c.session.Workspace, string(data))
 	var paused atomic.Bool
-	first := concurrentWorksetTestWorker(concurrency, func() { c.SetBudget(1, 0) }, func(ctx context.Context) error {
+	exhaust := func() {
+		if exhaustTokens {
+			c.SetBudget(0, 1)
+			c.addTokens(1)
+			return
+		}
+		c.SetBudget(1, 0)
+	}
+	first := concurrentWorksetTestWorker(concurrency, exhaust, func(ctx context.Context) error {
+		if exhaustTokens {
+			return nil
+		}
 		model, _ := ctx.Value(modelKey{}).(string)
 		if !c.ownsWorksetQuotaDrain(ctx, model) || c.hasProviderRecoveryBudget() {
 			return errors.New("already dispatched worker lost its exact workset drain admission")

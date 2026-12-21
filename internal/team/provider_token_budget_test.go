@@ -139,3 +139,99 @@ func TestProviderTokenEstimateUncertainty(t *testing.T) {
 		t.Errorf("reported zero charge=%d estimated=%t", total, estimated)
 	}
 }
+
+func TestProviderTokenRestart(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		want, estimated int64
+	}{
+		{"reserved", 40, 40}, {"usage recorded", 10, 0}, {"charged", 10, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			workspace := t.TempDir()
+			open := func(resume bool) (*Coordinator, func()) {
+				c := newTestCoordinator(t, withCoordinatorWorkspace(workspace))
+				c.sessionResume.Store(resume)
+				c.SetBudget(0, 50)
+				end := c.beginExecutionRun()
+				return c, func() {
+					end()
+					if err := c.Close(); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			c, closeOriginal := open(false)
+			const model = "ollama/gpt"
+			req := agent.ProviderRequest{ModelID: model, InvocationID: "request-one", AdmissionContext: providerAdmissionTestContext(t, model)}
+			result := agent.ProviderInvocationResult{Outcome: agent.ProviderInvocationProviderError, Usage: &agent.ProviderInvocationUsage{TotalTokens: 10}}
+			start := func(c *Coordinator, amount int64) context.Context {
+				r, err := c.reserveTokenStep(amount)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ctx := context.WithValue(t.Context(), tokenStepKey{}, &tokenStepAdmission{reservation: r, estimate: amount})
+				if err := (providerRequestAdmission{c: c}).CommitProviderInvocation(ctx, req); err != nil {
+					t.Fatal(err)
+				}
+				return ctx
+			}
+			ctx := start(c, 40)
+			switch tc.name {
+			case "usage recorded":
+				c.recordProviderInvocationSettlement(ctx, req, result)
+			case "charged":
+				a := providerRequestAdmission{c: c}
+				a.SettleProviderInvocation(ctx, req, result)
+				a.SettleProviderInvocation(ctx, req, result)
+				if c.TokensUsed() != 10 {
+					t.Fatal("duplicate callback charged twice")
+				}
+			}
+			closeOriginal()
+			for range 2 {
+				resumed, closeResume := open(true)
+				events := mustReadEvents(t, resumed.eventStore)
+				if err := resumed.restoreProviderTokens(events); err != nil {
+					t.Fatal(err)
+				}
+				estimated, overrun := resumed.Budget().TokenAdjustments()
+				if resumed.TokensUsed() != tc.want || estimated != tc.estimated || overrun != 0 || resumed.Budget().Reserved() != 0 {
+					t.Fatalf("used=%d estimated=%d overrun=%d reserved=%d", resumed.TokensUsed(), estimated, overrun, resumed.Budget().Reserved())
+				}
+				closeResume()
+			}
+			retry, closeRetry := open(true)
+			req.InvocationID = "request-two"
+			ctx = start(retry, 10)
+			(providerRequestAdmission{c: retry}).SettleProviderInvocation(ctx, req, result)
+			closeRetry()
+			final, closeFinal := open(true)
+			if final.TokensUsed() != tc.want+10 {
+				t.Fatalf("retry used=%d", final.TokensUsed())
+			}
+			hold, err := final.reserveDispatch(1)
+			final.releaseTokenStep(&hold)
+			if (err != nil) != (tc.want == 40) {
+				t.Fatalf("dispatch after retry: %v", err)
+			}
+			calls := 0
+			for _, event := range mustReadEvents(t, final.eventStore) {
+				if event.Type == string(EventModelProfileResolved) {
+					calls++
+				}
+			}
+			if calls != 2 {
+				t.Fatalf("got %d requests", calls)
+			}
+			closeFinal()
+			fresh, closeFresh := open(false)
+			closeFresh()
+			next, closeNext := open(true)
+			defer closeNext()
+			if fresh.TokensUsed() != 0 || next.TokensUsed() != 0 {
+				t.Fatal("fresh run inherited usage")
+			}
+		})
+	}
+}

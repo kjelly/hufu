@@ -192,7 +192,7 @@ func (a providerRequestAdmission) CommitProviderInvocation(ctx context.Context, 
 		}
 	}
 	if a.c.costManager == nil {
-		return commitStructuredStepInvocation(ctx, a.c, request, profileEvent)
+		return a.c.commitProviderStep(ctx, request, profileEvent)
 	}
 	requestTokens, err := defaultCounter.CountProviderRequest(ctx, request.ModelID, request)
 	if err != nil {
@@ -216,7 +216,7 @@ func (a providerRequestAdmission) CommitProviderInvocation(ctx context.Context, 
 	if err != nil {
 		return err
 	}
-	return commitStructuredStepInvocation(ctx, a.c, request, profileEvent)
+	return a.c.commitProviderStep(ctx, request, profileEvent)
 }
 
 // SettleProviderInvocation records terminal accounting without changing the
@@ -227,11 +227,14 @@ func (a providerRequestAdmission) SettleProviderInvocation(ctx context.Context, 
 		return
 	}
 	if step, _ := ctx.Value(tokenStepKey{}).(*tokenStepAdmission); step != nil {
+		a.c.recordProviderInvocationSettlement(ctx, request, result)
 		step.settleInvocation(ctx, a.c, request.InvocationID, result)
+	} else {
+		defer a.c.recordProviderInvocationSettlement(ctx, request, result)
 	}
 	observeOutputLimit(ctx, result)
 	settleToolModelInputs(ctx, request, result)
-	defer a.c.recordProviderInvocationSettlement(ctx, request, result)
+
 	if scope := structuredStepScopeFromContext(ctx); scope != nil {
 		scope.observe(ctx, a.c, request, result)
 	}

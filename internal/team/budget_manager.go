@@ -53,11 +53,12 @@ type BudgetManager interface {
 // lived directly on Coordinator so promotion keeps every existing reference,
 // including tests, resolving to this one storage.
 type budgetLedger struct {
-	runIdle       waitbudget.RunIdleClock
-	maxWallClock  time.Duration // 0 = unlimited
-	tokenBudget   int64         // 0 = unlimited; cumulative LLM tokens
-	tokensUsed    atomic.Int64
-	tokenBudgetMu sync.Mutex
+	runIdle         waitbudget.RunIdleClock
+	maxWallClock    time.Duration // 0 = unlimited
+	tokenBudget     int64         // 0 = unlimited; cumulative LLM tokens
+	tokensUsed      atomic.Int64
+	tokenBudgetMu   sync.Mutex
+	providerCharges map[string]providerTokenChargeRecord
 	// stepTokens is admitted model work that is in flight: request plus
 	// output cap reserved at each step and settled against provider usage.
 	stepTokens      int64
@@ -233,17 +234,41 @@ func (l *budgetLedger) commit(reservation *tokenStepReservation, total int64) bo
 	return l.commitLocked(reservation, total)
 }
 
+type providerTokenChargeRecord struct {
+	total, estimated, overrun int64
+}
+
+func tokenChargeRecord(total, estimate int64, estimated bool) providerTokenChargeRecord {
+	r := providerTokenChargeRecord{total: total, overrun: max(0, total-estimate)}
+	if estimated {
+		r.estimated = total
+	}
+	return r
+}
+
+// Apply only the difference from a previous projection, including when
+// durable usage supersedes an uncertain charge. Preserve non-provider usage.
+func (l *budgetLedger) applyProviderChargeLocked(id string, r providerTokenChargeRecord) {
+	var old providerTokenChargeRecord
+	if id != "" {
+		if l.providerCharges == nil {
+			l.providerCharges = make(map[string]providerTokenChargeRecord)
+		}
+		old = l.providerCharges[id]
+		l.providerCharges[id] = r
+	}
+	l.tokensUsed.Add(r.total - old.total)
+	l.estimatedTokens += r.estimated - old.estimated
+	l.overrunTokens += r.overrun - old.overrun
+}
+
 func (l *budgetLedger) commitProviderTokens(reservation *tokenStepReservation, total, estimate int64, estimated bool) bool {
 	l.tokenBudgetMu.Lock()
 	defer l.tokenBudgetMu.Unlock()
-	if !l.commitLocked(reservation, total) {
+	if !l.commitLocked(reservation, 0) {
 		return false
 	}
-	if estimated {
-		l.estimatedTokens += total
-	} else if total > estimate {
-		l.overrunTokens += total - estimate
-	}
+	l.applyProviderChargeLocked(reservation.eventID, tokenChargeRecord(total, estimate, estimated))
 	return true
 }
 
