@@ -721,3 +721,97 @@ func TestWorkItemOwnershipFenceAllowsRuntimeAttemptRestart(t *testing.T) {
 		t.Fatalf("foreign task err = %v, want ErrWorkItemLeaseStale", err)
 	}
 }
+
+// TestWorkItemOwnershipVerifierLoopReclaimsWriterAfterReset is the regression
+// for a review finding: a writer completes, its verifier fails and on_failure
+// routes the wave back to the writer, and the coordinator resets that writer
+// occurrence in place (commitTaskResetForRetry keeps the task ID and advances
+// its occurrence revision). The registry still records the binding as
+// completed by that same task, and Claim used to reject the authorized repair
+// as a duplicate delegation, so the writer could never run again. The
+// duplicate rejection must stay reserved for another task claiming a
+// completed work item.
+func TestWorkItemOwnershipVerifierLoopReclaimsWriterAfterReset(t *testing.T) {
+	var writerRuns, verifierRuns atomic.Int32
+	fx := newIsolatedTeamFixture(t, func(c *Coordinator) fantasy.Agent {
+		return scriptWorker(scriptedTurn{
+			stream: func(ctx context.Context, _ fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
+				todoID, _ := ctx.Value(todoIDKey{}).(string)
+				item := c.todoItemByID(todoID)
+				if item == nil {
+					return nil, fmt.Errorf("missing todo item for dispatch %q", todoID)
+				}
+				if strings.Contains(item.Goal, "verify") {
+					verifierRuns.Add(1)
+					// The first verifier occurrence reports a genuine
+					// semantic rejection, so the DAG has to route on_failure
+					// back to the writer; the loop only passes once the
+					// writer has run again.
+					status, summary := "failed", "verification rejected the submitted change"
+					if writerRuns.Load() >= 2 {
+						status, summary = "success", "verification passed"
+					}
+					resp, err := (&submitResultTool{coordinator: c, todoID: todoID}).Run(ctx, fantasy.ToolCall{
+						Name:  submitResultToolName,
+						Input: fmt.Sprintf(`{"status":%q,"summary":%q}`, status, summary),
+					})
+					if err != nil {
+						return nil, err
+					}
+					if resp.IsError {
+						return nil, errors.New(resp.Content)
+					}
+					return textAgentResult(summary), nil
+				}
+				writerRuns.Add(1)
+				resp, err := (&submitResultTool{coordinator: c, todoID: todoID}).Run(ctx, fantasy.ToolCall{
+					Name:  submitResultToolName,
+					Input: `{"status":"success","summary":"wrote the work item"}`,
+				})
+				if err != nil {
+					return nil, err
+				}
+				if resp.IsError {
+					return nil, errors.New(resp.Content)
+				}
+				return textAgentResult("wrote the work item"), nil
+			},
+		})
+	})
+
+	writer := TaskDef{
+		Agent:      "worker",
+		Goal:       "write the work item",
+		SideEffect: SideEffectWorkspaceWrite,
+		WorkItem:   &WorkItemBinding{WorkItemID: "beta", OwnershipMode: WorkItemOwnershipWriter},
+	}
+	verifier := TaskDef{
+		Agent:      "worker",
+		Goal:       "verify the work item",
+		DependsOn:  []int{0},
+		OnFailure:  intPtr(0),
+		MaxRetries: 1,
+	}
+	_, runErr := fx.c.ExecuteTasks(context.Background(), []TaskDef{writer, verifier})
+	items := fx.c.taskTracker.TodoList().Items()
+	if len(items) != 2 {
+		t.Fatalf("tracked items = %d, want 2", len(items))
+	}
+	if got := writerRuns.Load(); got != 2 {
+		t.Fatalf("writer runs = %d, want 2 (initial writer plus the on_failure repair); run error: %v", got, runErr)
+	}
+	if got := verifierRuns.Load(); got < 2 {
+		t.Fatalf("verifier runs = %d, want at least 2 (rejected occurrence plus re-verification)", got)
+	}
+	for _, item := range items {
+		if item.Status != TaskDone {
+			t.Fatalf("task %s (%s) status = %s detail=%q, want done; run error: %v", item.ID, item.Goal, item.Status, item.Detail, runErr)
+		}
+		if item.FailureEvent != nil {
+			t.Fatalf("task %s (%s) kept failure %+v after the repaired loop", item.ID, item.Goal, item.FailureEvent)
+		}
+	}
+	if items[0].Retries < 1 {
+		t.Fatalf("writer retries = %d, want at least 1 reset for the on_failure repair", items[0].Retries)
+	}
+}

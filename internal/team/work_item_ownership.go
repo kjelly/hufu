@@ -332,6 +332,7 @@ func (r *workItemOwnershipRegistry) Claim(req WorkItemClaimRequest) (WorkItemLea
 	if occRev <= 0 {
 		occRev = 1
 	}
+	taskID := strings.TrimSpace(req.TaskID)
 	switch req.Binding.OwnershipMode {
 	case WorkItemOwnershipReadOnly, WorkItemOwnershipJudge:
 		slot.nextFence++
@@ -356,7 +357,7 @@ func (r *workItemOwnershipRegistry) Claim(req WorkItemClaimRequest) (WorkItemLea
 			return WorkItemLease{}, fmt.Errorf("%w: %s owned by %s (task=%s fence=%d)",
 				ErrWorkItemAlreadyOwned, req.Binding.WorkItemID, slot.active.OwnerAgent, slot.active.TaskID, slot.active.FenceToken)
 		}
-		if prev, done := slot.completed[req.Binding.Digest]; done {
+		if prev, done := slot.completed[req.Binding.Digest]; done && !authorizedWorkItemRerun(prev, taskID, occRev) {
 			return WorkItemLease{}, fmt.Errorf("%w: %s already completed by %s (task=%s fence=%d)",
 				ErrWorkItemDuplicateDispatch, req.Binding.WorkItemID, prev.OwnerAgent, prev.TaskID, prev.FenceToken)
 		}
@@ -379,8 +380,11 @@ func (r *workItemOwnershipRegistry) Claim(req WorkItemClaimRequest) (WorkItemLea
 		return lease, nil
 	case WorkItemOwnershipRevision:
 		if req.Binding.Revision <= slot.lastRevision {
-			return WorkItemLease{}, fmt.Errorf("%w: %s revision %d <= last accepted revision %d",
-				ErrWorkItemDuplicateDispatch, req.Binding.WorkItemID, req.Binding.Revision, slot.lastRevision)
+			prev, _ := slot.completed[req.Binding.Digest]
+			if !authorizedWorkItemRerun(prev, taskID, occRev) {
+				return WorkItemLease{}, fmt.Errorf("%w: %s revision %d <= last accepted revision %d",
+					ErrWorkItemDuplicateDispatch, req.Binding.WorkItemID, req.Binding.Revision, slot.lastRevision)
+			}
 		}
 		if slot.active != nil {
 			return WorkItemLease{}, fmt.Errorf("%w: %s owned by %s (task=%s fence=%d)",
@@ -406,6 +410,18 @@ func (r *workItemOwnershipRegistry) Claim(req WorkItemClaimRequest) (WorkItemLea
 	default:
 		return WorkItemLease{}, fmt.Errorf("%w: unsupported ownership_mode %q", ErrWorkItemInvalidBinding, req.Binding.OwnershipMode)
 	}
+}
+
+// authorizedWorkItemRerun reports whether req re-claims a binding whose last
+// accepted attempt completed under the same task at an earlier occurrence
+// revision. The coordinator only advances a task's occurrence revision by
+// resetting that occurrence for an authorized retry
+// (commitTaskResetForRetry), so this is the DAG repair loop re-running its own
+// completed occurrence — for example when a verifier rejects the writer and
+// on_failure routes back to it. A completed binding claimed by any other task
+// is still a duplicate delegation.
+func authorizedWorkItemRerun(prev WorkItemLease, taskID string, occurrenceRevision int) bool {
+	return taskID != "" && prev.TaskID == taskID && occurrenceRevision > prev.OccurrenceRevision
 }
 
 // Reassign atomically revokes any active exclusive lease for the work item,
