@@ -138,6 +138,7 @@ type dagScheduler struct {
 	eventCh              chan agentTaskResult
 	inProgress           int
 	activeResources      map[int][]ResourceClaim
+	workItemLeases       map[int]WorkItemLease
 	teamSlots            map[int]*taskCapacity
 	// dispatchHolds are the token reservations of in-flight tasks. They are
 	// scheduler-local and rebuilt on resume, never persisted.
@@ -176,6 +177,7 @@ func newDAGScheduler(c *Coordinator, tasks []TaskDef, todoItems []*TodoItem, env
 		eventCh:              make(chan agentTaskResult, len(tasks)),
 		inflight:             make(map[string]chan agentTaskResult),
 		activeResources:      make(map[int][]ResourceClaim),
+		workItemLeases:       make(map[int]WorkItemLease),
 		teamSlots:            make(map[int]*taskCapacity),
 		capacityWake:         make(chan struct{}, 1),
 		sem:                  sem,
@@ -311,6 +313,15 @@ func (s *dagScheduler) releaseInProgress(res agentTaskResult) {
 		s.coord.releaseDispatch(hold)
 		delete(s.dispatchHolds, res.idx)
 	}
+	if lease, ok := s.workItemLeases[res.idx]; ok {
+		if res.err == nil && s.coord != nil {
+			_ = s.coord.workItemOwnershipRegistry().Submit(lease, s.coord.GetTaskResult(res.todoID), true)
+		}
+		if s.coord != nil {
+			_ = s.coord.workItemOwnershipRegistry().Release(lease)
+		}
+		delete(s.workItemLeases, res.idx)
+	}
 	s.inProgress--
 	delete(s.activeResources, res.idx)
 }
@@ -397,6 +408,43 @@ func (s *dagScheduler) launchReady(ctx context.Context) {
 			s.dispatchHolds[i] = admission
 		}
 
+		var (
+			claimedLease    WorkItemLease
+			hasClaimedLease bool
+		)
+		if item := s.todoItems[i]; item != nil && item.WorkItem != nil && !s.duplicates[i] {
+			claimReq := WorkItemClaimRequest{
+				RunID:              s.coord.executionRunID,
+				BranchID:           s.coord.activeBranchID(),
+				Binding:            item.WorkItem,
+				OwnerAgent:         t.Agent,
+				TaskID:             item.ID,
+				Attempt:            item.Retries + 1,
+				OccurrenceRevision: item.OccurrenceRevision,
+				DispatchID:         item.DispatchID,
+			}
+			lease, claimErr := s.coord.workItemOwnershipRegistry().Claim(claimReq)
+			if claimErr != nil {
+				teamSlot.release()
+				s.coord.releaseDispatch(admission)
+				if s.dispatchHolds != nil {
+					delete(s.dispatchHolds, i)
+				}
+				desc := s.taskDesc(i)
+				s.coord.PersistFailureWithClass(t.Agent, desc, item.ID, s.coord.FailureDetail(claimErr, FailureSourceError), RetryNone, FailureContract)
+				s.states[i] = TaskError
+				s.results[i] = agentTaskResult{agentName: t.Agent, todoID: item.ID, task: desc, err: claimErr, idx: i}
+				s.advancePendingFrom(i)
+				continue
+			}
+			claimedLease = lease
+			hasClaimedLease = true
+			if s.workItemLeases == nil {
+				s.workItemLeases = make(map[int]WorkItemLease)
+			}
+			s.workItemLeases[i] = lease
+		}
+
 		s.states[i] = TaskInProgress
 		s.advancePendingFrom(i)
 		s.inProgress++
@@ -404,6 +452,9 @@ func (s *dagScheduler) launchReady(ctx context.Context) {
 		capacity := &taskCapacity{parent: ctx, slot: teamSlot, wake: s.capacityWake}
 		s.teamSlots[i] = capacity
 		taskCtx := withDispatchAdmission(tools.WithTaskCapacity(ctx, capacity), admission)
+		if hasClaimedLease {
+			taskCtx = withWorkItemLease(taskCtx, claimedLease)
+		}
 		go s.runTask(taskCtx, t, s.todoItems[i].ID, i, s.duplicates[i])
 	}
 }
@@ -1164,6 +1215,12 @@ func taskRunCacheKey(agentKey, desc string, td TaskDef, logicalToolsetDigest, re
 	// manifest for the owner's transcript instead of producing its own evidence.
 	if taskUsesVerbatimTranscript(td) {
 		key += ":verbatim:" + todoID
+	}
+	if td.WorkItem != nil {
+		key += fmt.Sprintf(":work_item:%s:%s:%d:%s", td.WorkItem.WorkItemID, td.WorkItem.OwnershipMode, td.WorkItem.Revision, td.WorkItem.Digest)
+		if td.WorkItem.OwnershipMode == WorkItemOwnershipReadOnly || td.WorkItem.OwnershipMode == WorkItemOwnershipJudge {
+			key += ":todo:" + todoID
+		}
 	}
 	return key
 }

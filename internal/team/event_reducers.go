@@ -949,6 +949,7 @@ func reduceTodoEventStream(events iter.Seq[RunEvent]) todoReplayResult {
 			HistoricalResultBinding  *HistoricalResultTaskBinding      `json:"historical_result_binding"`
 			DependencyResultView     *DependencyResultViewSpec         `json:"dependency_result_view,omitempty"`
 			WorkerWorkspace          *WorkerWorkspacePolicy            `json:"worker_workspace"`
+			WorkItem                 *WorkItemBinding                  `json:"work_item,omitempty"`
 			ExecutionRoute           *ExecutionRouteBinding            `json:"execution_route"`
 			CatalogAction            *CatalogActionBinding             `json:"catalog_action"`
 		}
@@ -1076,6 +1077,7 @@ func reduceTodoEventStream(events iter.Seq[RunEvent]) todoReplayResult {
 				HistoricalResultBinding:       payload.HistoricalResultBinding.clone(),
 				DependencyResultView:          payload.DependencyResultView.clone(),
 				WorkerWorkspace:               payload.WorkerWorkspace.clone(),
+				WorkItem:                      payload.WorkItem.clone(),
 				ExecutionRoute:                payload.ExecutionRoute.clone(),
 				CatalogAction:                 payload.CatalogAction.clone(),
 				FailureEvent:                  failureEvent,
@@ -1330,6 +1332,9 @@ func reduceTodoEventStream(events iter.Seq[RunEvent]) todoReplayResult {
 		}
 		if payload.WorkerWorkspace != nil {
 			item.WorkerWorkspace = payload.WorkerWorkspace.clone()
+		}
+		if payload.WorkItem != nil {
+			item.WorkItem = payload.WorkItem.clone()
 		}
 		if payload.ExecutionRoute != nil {
 			item.ExecutionRoute = payload.ExecutionRoute.clone()

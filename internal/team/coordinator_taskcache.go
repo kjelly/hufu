@@ -798,6 +798,41 @@ func (c *Coordinator) taskRequiresOwnEvidence(ctx context.Context, task TaskDef)
 		c.runInputWorkerRequiresEvidence(task.Agent) || c.taskNeedsOwnMediaExecution(ctx, task)
 }
 
+func (c *Coordinator) checkDuplicateWorkItems(tasks []TaskDef, duplicates map[int]bool, warnings []string) []string {
+	batchWriterWorkItems := make(map[string]int)
+	for i, t := range tasks {
+		if t.WorkItem == nil {
+			continue
+		}
+		mode := WorkItemOwnershipMode(strings.ToLower(strings.TrimSpace(string(t.WorkItem.OwnershipMode))))
+		if mode == "" {
+			if t.DecisionProfile != "" && t.DecisionProfile != DecisionProfileOff {
+				mode = WorkItemOwnershipJudge
+			} else if t.SideEffect == "" || readOnlyProjectSideEffect(t.SideEffect) {
+				mode = WorkItemOwnershipReadOnly
+			} else {
+				mode = WorkItemOwnershipWriter
+			}
+		}
+		if mode != WorkItemOwnershipWriter {
+			// Read-only exploration, JUDGE, and explicit revisions must not be
+			// rejected as duplicate writers.
+			continue
+		}
+		workItemID := strings.TrimSpace(t.WorkItem.WorkItemID)
+		if workItemID == "" {
+			continue
+		}
+		if batchWriterWorkItems[workItemID] > 0 || c.workItemOwnershipRegistry().IsWriterOwnedOrCompleted(t.WorkItem) {
+			warnings = append(warnings, fmt.Sprintf("DUPLICATE WORK ITEM WRITER: %s (agent=%s)", workItemID, t.Agent))
+			duplicates[i] = true
+			continue
+		}
+		batchWriterWorkItems[workItemID]++
+	}
+	return warnings
+}
+
 func (c *Coordinator) checkDuplicateTasks(ctx context.Context, tasks []TaskDef) ([]string, map[int]bool, map[int]*duplicateTodoMatch) {
 	var warnings []string
 	duplicates := make(map[int]bool)
@@ -806,7 +841,7 @@ func (c *Coordinator) checkDuplicateTasks(ctx context.Context, tasks []TaskDef) 
 	// First pass: build local counts for this batch to handle duplicates within the batch
 	localCounts := make(map[string]int)
 	for _, t := range tasks {
-		if c.taskRequiresOwnEvidence(ctx, t) || t.InvariantVerification != "" || t.CatalogAction != nil {
+		if t.WorkItem != nil || c.taskRequiresOwnEvidence(ctx, t) || t.InvariantVerification != "" || t.CatalogAction != nil {
 			continue
 		}
 		desc := t.Goal
@@ -818,12 +853,14 @@ func (c *Coordinator) checkDuplicateTasks(ctx context.Context, tasks []TaskDef) 
 	}
 	_ = localCounts
 
+	warnings = c.checkDuplicateWorkItems(tasks, duplicates, warnings)
+
 	c.delegatedTasksMu.Lock()
 	// Second pass: check exact duplicates and increment global counts
 	// Track how many we've seen in this batch so far (for in-batch dedup: first instance proceeds, rest are duplicates)
 	batchSeen := make(map[string]int)
 	for i, t := range tasks {
-		if c.taskRequiresOwnEvidence(ctx, t) || t.InvariantVerification != "" || t.CatalogAction != nil {
+		if t.WorkItem != nil || c.taskRequiresOwnEvidence(ctx, t) || t.InvariantVerification != "" || t.CatalogAction != nil {
 			continue
 		}
 		desc := t.Goal
@@ -850,7 +887,7 @@ func (c *Coordinator) checkDuplicateTasks(ctx context.Context, tasks []TaskDef) 
 
 	// Increment global counts for all non-duplicate tasks
 	for i, t := range tasks {
-		if duplicates[i] || c.taskRequiresOwnEvidence(ctx, t) || t.InvariantVerification != "" || t.CatalogAction != nil {
+		if duplicates[i] || t.WorkItem != nil || c.taskRequiresOwnEvidence(ctx, t) || t.InvariantVerification != "" || t.CatalogAction != nil {
 			continue
 		}
 		desc := t.Goal
@@ -864,7 +901,7 @@ func (c *Coordinator) checkDuplicateTasks(ctx context.Context, tasks []TaskDef) 
 
 	// Third pass: current todo-list duplicate check (active work and recent failures).
 	for i, t := range tasks {
-		if duplicates[i] || c.taskRequiresOwnEvidence(ctx, t) || t.InvariantVerification != "" || t.CatalogAction != nil {
+		if duplicates[i] || t.WorkItem != nil || c.taskRequiresOwnEvidence(ctx, t) || t.InvariantVerification != "" || t.CatalogAction != nil {
 			continue
 		}
 		desc := t.Goal
@@ -885,7 +922,7 @@ func (c *Coordinator) checkDuplicateTasks(ctx context.Context, tasks []TaskDef) 
 	// duplicate of last run's work.
 	if !c.ExecutionProfile().DisableSemanticDedup {
 		for i, t := range tasks {
-			if duplicates[i] || c.taskRequiresOwnEvidence(ctx, t) || t.InvariantVerification != "" || t.CatalogAction != nil {
+			if duplicates[i] || t.WorkItem != nil || c.taskRequiresOwnEvidence(ctx, t) || t.InvariantVerification != "" || t.CatalogAction != nil {
 				continue
 			}
 			desc := t.Goal

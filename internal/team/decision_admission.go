@@ -175,6 +175,7 @@ func decisionOccurrenceInputDigest(task TaskOccurrenceProjection) (string, error
 		CatalogAction                                                        *CatalogActionBinding             `json:"catalog_action,omitempty"`
 		HistoricalResultBinding                                              *HistoricalResultTaskBinding      `json:"historical_result_binding,omitempty"`
 		DependencyResultView                                                 *DependencyResultViewSpec         `json:"dependency_result_view,omitempty"`
+		WorkItem                                                             *WorkItemBinding                  `json:"work_item,omitempty"`
 	}{
 		ID: task.ID, PlanTaskID: task.PlanTaskID, Phase: string(task.Phase), Agent: task.Agent, Desc: task.Desc, Goal: task.Goal, Constraints: task.Constraints, Model: task.Model, Source: task.Source, PlanFirst: task.PlanFirst, ModelTopology: task.ModelTopology,
 		Sidecar: task.Sidecar, Summarize: task.Summarize, OutputMode: task.OutputMode, ContextFiles: task.ContextFiles, Requires: task.Requires,
@@ -191,6 +192,7 @@ func decisionOccurrenceInputDigest(task TaskOccurrenceProjection) (string, error
 		CatalogAction:            task.CatalogAction,
 		HistoricalResultBinding:  task.HistoricalResultBinding.clone(),
 		DependencyResultView:     task.DependencyResultView.clone(),
+		WorkItem:                 task.WorkItem.clone(),
 	}
 	b, err := json.Marshal(v)
 	if err != nil {

@@ -458,6 +458,7 @@ type canonicalTaskShadow struct {
 	HistoricalResultBinding  *HistoricalResultTaskBinding      `json:"historical_result_binding,omitempty"`
 	DependencyResultView     *DependencyResultViewSpec         `json:"dependency_result_view,omitempty"`
 	WorkerWorkspace          *WorkerWorkspacePolicy            `json:"worker_workspace,omitempty"`
+	WorkItem                 *WorkItemBinding                  `json:"work_item,omitempty"`
 	ExecutionRoute           *ExecutionRouteBinding            `json:"execution_route,omitempty"`
 	CatalogAction            *CatalogActionBinding             `json:"catalog_action,omitempty"`
 }
@@ -536,6 +537,7 @@ func toCanonicalTaskShadow(item *TodoItem) canonicalTaskShadow {
 		HistoricalResultBinding:       item.HistoricalResultBinding.clone(),
 		DependencyResultView:          item.DependencyResultView.clone(),
 		WorkerWorkspace:               item.WorkerWorkspace.clone(),
+		WorkItem:                      item.WorkItem.clone(),
 		ExecutionRoute:                item.ExecutionRoute.clone(),
 		CatalogAction:                 item.CatalogAction.clone(),
 		ExecutionReceipts:             toCanonicalReceipts(item.ExecutionReceipts, item.ExecutionReceipt),

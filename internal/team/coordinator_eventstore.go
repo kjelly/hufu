@@ -1890,6 +1890,9 @@ func taskTransitionPayloadWithCoordinator(item *TodoItem, c *Coordinator) map[st
 	if item.WorkerWorkspace != nil {
 		payload["worker_workspace"] = item.WorkerWorkspace.clone()
 	}
+	if item.WorkItem != nil {
+		payload["work_item"] = item.WorkItem.clone()
+	}
 	if item.ExecutionRoute != nil {
 		payload["execution_route"] = item.ExecutionRoute.clone()
 	}
