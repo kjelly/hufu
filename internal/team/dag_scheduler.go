@@ -1073,10 +1073,14 @@ func (s *dagScheduler) runTask(ctx context.Context, td TaskDef, tid string, idx 
 	// tasks, and verbatim-output tasks always run fresh: a cached prose result
 	// cannot satisfy a new runner-owned transcript contract.
 	if cacheEligible {
+		// A deferred dispatch refusal may still settle from an exact hit, but a
+		// semantic similarity probe is itself a model call the refused dispatch
+		// could not afford.
 		lookup, ok := c.TaskCache().Lookup(ctx, TaskCacheLookupRequest{
 			Scope: TaskCacheLookupExecution, AgentKey: agentKey, Task: desc,
 			VerifySpec: td.VerifySpec, Verify: td.Verify, VerifyMode: td.VerifyMode,
 			LogicalToolsetDigest: logicalToolsetDigest, ResourceScopeDigest: envelope.ResourceScopeDigest,
+			ExactOnly: deferredAdmissionErr != nil,
 		})
 		if ok {
 			cached := lookup.Output

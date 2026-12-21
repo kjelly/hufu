@@ -165,6 +165,27 @@ func (tc *defaultTaskCache) entriesFor(agentKey string) []cachedTaskEntry {
 	return slices.Clone(tc.entries[agentKey])
 }
 
+// exactCachedResult scans the newest matching exact entry, first within the
+// current generation and then across generations. It never probes the model.
+func (tc *defaultTaskCache) exactCachedResult(all []cachedTaskEntry, req TaskCacheLookupRequest, evidenceSpec *VerificationSpec, target CacheIdentity) (TaskCacheLookupResult, bool) {
+	if req.Scope == TaskCacheLookupExecution {
+		generation := tc.generation.Load()
+		for i := len(all) - 1; i >= 0; i-- {
+			entry := all[i]
+			if entry.generation == generation && entry.matchesWithSpec(req.Task, req.VerifySpec, req.Verify, req.VerifyMode) && entry.verificationEvidenceFresh(evidenceSpec) && tc.isFresh(entry, target) {
+				return TaskCacheLookupResult{Output: entry.output, MatchedTask: entry.taskDesc}, true
+			}
+		}
+	}
+	for i := len(all) - 1; i >= 0; i-- {
+		entry := all[i]
+		if entry.matchesWithSpec(req.Task, req.VerifySpec, req.Verify, req.VerifyMode) && entry.verificationEvidenceFresh(evidenceSpec) && tc.isFresh(entry, target) {
+			return TaskCacheLookupResult{Output: entry.output, MatchedTask: entry.taskDesc}, true
+		}
+	}
+	return TaskCacheLookupResult{}, false
+}
+
 func (tc *defaultTaskCache) Lookup(ctx context.Context, req TaskCacheLookupRequest) (TaskCacheLookupResult, bool) {
 	if tc == nil || req.MediaInputDigest != "" || tc.agentForbidden(req.AgentKey) {
 		return TaskCacheLookupResult{}, false
@@ -203,24 +224,13 @@ func (tc *defaultTaskCache) Lookup(ctx context.Context, req TaskCacheLookupReque
 	}
 
 	target := tc.identity(req)
-	if req.Scope == TaskCacheLookupExecution {
-		generation := tc.generation.Load()
-		for i := len(all) - 1; i >= 0; i-- {
-			entry := all[i]
-			if entry.generation == generation && entry.matchesWithSpec(req.Task, req.VerifySpec, req.Verify, req.VerifyMode) && entry.verificationEvidenceFresh(evidenceSpec) && tc.isFresh(entry, target) {
-				return TaskCacheLookupResult{Output: entry.output, MatchedTask: entry.taskDesc}, true
-			}
-		}
+	if hit, ok := tc.exactCachedResult(all, req, evidenceSpec, target); ok {
+		return hit, true
 	}
 
-	for i := len(all) - 1; i >= 0; i-- {
-		entry := all[i]
-		if entry.matchesWithSpec(req.Task, req.VerifySpec, req.Verify, req.VerifyMode) && entry.verificationEvidenceFresh(evidenceSpec) && tc.isFresh(entry, target) {
-			return TaskCacheLookupResult{Output: entry.output, MatchedTask: entry.taskDesc}, true
-		}
-	}
-
-	if tc.deps.SimilarTask == nil {
+	// The semantic fallback probes the model, so an exact-only lookup stops here
+	// after the exact scans above.
+	if req.ExactOnly || tc.deps.SimilarTask == nil {
 		return TaskCacheLookupResult{}, false
 	}
 	semanticEntries := all

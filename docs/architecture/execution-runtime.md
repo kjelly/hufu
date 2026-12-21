@@ -1614,13 +1614,14 @@ run token ledger. The reservation is the task text plus the worker's configured
 below the exhausted threshold. A refusal returns the team slot and leaves the
 ledger unchanged. While another worker is running, the refused task stays
 pending in input order and is retried when a running worker settles. A refused
-dispatch hold is deferred to the exact task result cache only while the
-ordinary start-time budget check still passes: an exact hit settles the task
-from cache without invoking the provider, while a miss ends through the
-ordinary budget-admission error and releases any identical in-flight waiters
-with that error. Token exhaustion that already fails the ordinary check, like
-wall-clock exhaustion, stops the task before capability probes and the cache
-lookup.
+dispatch hold is deferred to the task result cache only while the ordinary
+start-time budget check still passes: an exact hit settles the task from cache
+without invoking the provider, while a miss ends through the ordinary
+budget-admission error and releases any identical in-flight waiters with that
+error. A deferred lookup is exact-only, because the semantic similarity
+fallback is itself a model probe that a refused dispatch could not afford.
+Token exhaustion that already fails the ordinary check, like wall-clock
+exhaustion, stops the task before capability probes and the cache lookup.
 
 Native action tasks take no model-output hold. They run a provider rather than
 a model worker, so they keep the existing start-time token-budget check, and
@@ -1630,7 +1631,14 @@ even when the remaining budget is smaller than a worker's output estimate.
 
 An admitted dispatch is not re-refused when a sibling's step reservation later
 fills the ledger: its held share remains valid, and its own first step
-admission decides how much of the ledger it can use.
+admission decides how much of the ledger it can use. When only a sibling's
+provisional dispatch hold keeps that step out, the worker returns its own
+provisional share and waits for the ledger to change instead of failing the
+dispatch the run already admitted; the sibling may settle without a model
+call, as an exact cache hit does. The wait also keeps two first-step waiters
+from blocking each other, and ends with the ordinary refusal when the step
+cannot fit even after every sibling reservation is released, or when the run
+context ends.
 
 The hold is in memory only and is not persisted. The worker's first model step
 takes over the hold instead of stacking on it, and the scheduler releases

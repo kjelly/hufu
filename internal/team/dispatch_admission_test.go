@@ -416,6 +416,71 @@ func seedPinnedCachedTask(t *testing.T, c *Coordinator, envelope TaskExecutionEn
 	}
 }
 
+// TestFirstModelStepHandoffWaitsForSiblingHold drives the real PrepareStep
+// admission boundary: only a sibling's provisional dispatch hold keeps the
+// first step out, so the worker gives back its own provisional share and waits
+// for the sibling to settle instead of failing the dispatch the run admitted.
+func TestFirstModelStepHandoffWaitsForSiblingHold(t *testing.T) {
+	t.Parallel()
+	c := &Coordinator{
+		session: &TeamSession{
+			Workspace: t.TempDir(),
+			Config: agent.TeamConfig{
+				Name:       "dispatch-handoff",
+				Generation: agent.GenerationParams{MaxTokens: "4096"},
+			},
+		},
+		taskTracker:  NewTaskTracker(),
+		reportStatus: func(StatusEvent) {},
+	}
+	td := TaskDef{Agent: "worker"}
+	desc := strings.Repeat("d", 4000)
+	hold := c.dispatchTokenEstimate(td, desc)
+	c.SetBudget(0, 2*hold+1)
+	first := c.admitDispatch(td, desc)
+	sibling := c.admitDispatch(td, desc)
+	if first == nil || first.refusal != nil || sibling == nil || sibling.refusal != nil {
+		t.Fatalf("dispatch admissions = %+v / %+v, want both admitted", first, sibling)
+	}
+	// The step's own request is larger than the sibling's provisional hold, so
+	// it fits only once that hold is gone.
+	stream := &attemptBudgetStreamAgent{
+		messages: []fantasy.Message{fantasy.NewUserMessage(strings.Repeat("x", 4100))},
+		usages:   make([]fantasy.Usage, 1),
+	}
+	item := c.taskTracker.TodoList().AddBatch([]TodoSpec{{Agent: "worker", Desc: "prompt"}})[0]
+	ctx := context.WithValue(withDispatchAdmission(t.Context(), first), todoIDKey{}, item.ID)
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := c.runAgentWithStatusAndHistory(ctx, stream, "worker", "prompt", nil, &taskTiming{})
+		done <- err
+	}()
+
+	deadline := time.Now().Add(30 * time.Second)
+	for c.Budget().Reserved() != hold {
+		select {
+		case err := <-done:
+			t.Fatalf("run ended before the first step waited: %v", err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("Reserved() = %d, want only the sibling hold %d while the first step waits", c.Budget().Reserved(), hold)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	// The sibling settles without a model call, like an exact cache hit.
+	c.releaseDispatch(sibling)
+	if err := <-done; err != nil {
+		t.Fatalf("run agent after the sibling settled: %v", err)
+	}
+	if stream.prepareCalls != 1 {
+		t.Fatalf("PrepareStep calls = %d, want the waiting step prepared once", stream.prepareCalls)
+	}
+	if got := c.Budget().Reserved(); got != 0 {
+		t.Fatalf("Reserved() = %d after completion, want 0", got)
+	}
+}
+
 func TestDAGSchedulerCachedTaskRunsWhenDispatchHoldRefused(t *testing.T) {
 	t.Parallel()
 	c, scheduler, items, worker := newDispatchAdmissionScheduler(t, 50)
@@ -472,6 +537,45 @@ func TestDAGSchedulerCachedTaskDoesNotBypassWallClockExhaustion(t *testing.T) {
 	}
 	if items[0].Status != TaskError {
 		t.Fatalf("cached item status = %s, want terminal error", items[0].Status)
+	}
+	if got := c.Budget().Reserved(); got != 0 {
+		t.Fatalf("Reserved() = %d, want no partial charge", got)
+	}
+}
+
+func TestDAGSchedulerRefusedDispatchCacheSkipsSemanticProbe(t *testing.T) {
+	t.Parallel()
+	c, scheduler, items, worker := newDispatchAdmissionSchedulerWithGoals(t, 50, "task one", "task two", map[int]bool{})
+	var semanticCalls atomic.Int64
+	c.taskCache = newDefaultTaskCache(taskCacheDependencies{
+		SimilarTask: func(context.Context, string, []string, time.Duration) (int, error) {
+			semanticCalls.Add(1)
+			return 0, nil
+		},
+	})
+	c.storeTaskCache("worker", "cached sibling", "cached result")
+	results, err := scheduler.run(t.Context())
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if got := semanticCalls.Load(); got != 0 {
+		t.Fatalf("semantic cache probes = %d, want none under a refused dispatch", got)
+	}
+	if got := worker.started.Load(); got != 0 {
+		t.Fatalf("refused dispatch invoked the provider %d time(s)", got)
+	}
+	if len(results) != 2 {
+		t.Fatalf("results = %d, want 2", len(results))
+	}
+	for _, res := range results {
+		if res.output != "" || !isBudgetAdmissionError(res.err) {
+			t.Fatalf("result = %q, %v, want no output and a budget admission error", res.output, res.err)
+		}
+	}
+	for i, item := range items {
+		if item.Status != TaskError {
+			t.Fatalf("item[%d] status = %s, want terminal error", i, item.Status)
+		}
 	}
 	if got := c.Budget().Reserved(); got != 0 {
 		t.Fatalf("Reserved() = %d, want no partial charge", got)

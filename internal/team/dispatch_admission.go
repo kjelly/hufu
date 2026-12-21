@@ -17,7 +17,10 @@ import "context"
 // A refusal at any layer leaves the ledger untouched and the caller releases
 // the team slot, so no layer keeps a partial charge. The hold is an estimate
 // (task prompt plus the worker's configured output cap); exact settlement from
-// provider usage stays with the per-step reservations that follow.
+// provider usage stays with the per-step reservations that follow. A first
+// step that a sibling's provisional hold would block gives the worker's own
+// provisional share back and waits for the ledger to change instead of failing,
+// because the sibling may settle without a model call.
 type dispatchAdmissionKey struct{}
 
 // dispatchAdmission is one worker dispatch's reservation. hold is guarded by
@@ -105,14 +108,16 @@ func (c *Coordinator) releaseDispatch(admission *dispatchAdmission) {
 
 // reserveTokenStepFor reserves one model step. The first step of a dispatched
 // worker takes over that worker's dispatch hold instead of stacking on top of
-// it; later steps, and callers outside the DAG scheduler, reserve normally.
+// it, waiting out a sibling's provisional hold when that is the only thing
+// between the step and admission; later steps, and callers outside the DAG
+// scheduler, reserve normally.
 func (c *Coordinator) reserveTokenStepFor(ctx context.Context, amount int64) (tokenStepReservation, error) {
 	admission := dispatchAdmissionFromContext(ctx)
 	owner := c.tokenBudgetRoot()
 	if admission == nil || owner == nil || amount <= 0 {
 		return c.reserveTokenStep(amount)
 	}
-	return owner.reserveReplacing(&admission.hold, amount)
+	return owner.reserveStepHandoff(ctx, &admission.hold, amount)
 }
 
 // dispatchAdmissionErrorFor reports why a task that already owns its team slot
