@@ -186,6 +186,11 @@ func (a providerRequestAdmission) CommitProviderInvocation(ctx context.Context, 
 	if err := a.c.recordToolModelInputs(ctx, request); err != nil {
 		return err
 	}
+	if step, _ := ctx.Value(tokenStepKey{}).(*tokenStepAdmission); step != nil {
+		if err := step.beginInvocation(a.c, request.InvocationID); err != nil {
+			return err
+		}
+	}
 	if a.c.costManager == nil {
 		return commitStructuredStepInvocation(ctx, a.c, request, profileEvent)
 	}
@@ -220,6 +225,9 @@ func (a providerRequestAdmission) CommitProviderInvocation(ctx context.Context, 
 func (a providerRequestAdmission) SettleProviderInvocation(ctx context.Context, request agent.ProviderRequest, result agent.ProviderInvocationResult) {
 	if a.c == nil || request.InvocationID == "" {
 		return
+	}
+	if step, _ := ctx.Value(tokenStepKey{}).(*tokenStepAdmission); step != nil {
+		step.settleInvocation(ctx, a.c, request.InvocationID, result)
 	}
 	observeOutputLimit(ctx, result)
 	settleToolModelInputs(ctx, request, result)

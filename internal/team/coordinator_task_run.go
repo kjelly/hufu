@@ -4890,6 +4890,7 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 	}
 	ctx = context.WithValue(ctx, coordinatorStreamFailureKey{}, coordinatorFailure)
 	attemptTokens, _ := ctx.Value(attemptBudgetKey{}).(*attemptBudget)
+	var outputFailure coordinatorStreamFailure
 	var tokenStateMu sync.Mutex
 	var tokenSteps []*tokenStepAdmission
 	var activeTokenStep *tokenStepAdmission
@@ -5013,6 +5014,9 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 		RepairToolCall: agent.RepairConcatenatedToolCall,
 		PrepareStep: func(ctx context.Context, opts fantasy.PrepareStepFunctionOptions) (context.Context, fantasy.PrepareStepResult, error) {
 			submissionTurn.Store(false)
+			if err := outputFailure.failure(); err != nil {
+				return ctx, fantasy.PrepareStepResult{}, err
+			}
 			if err := toolMediaFailure.failure(); err != nil {
 				return ctx, fantasy.PrepareStepResult{}, err
 			}
@@ -5297,7 +5301,8 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 			if err != nil {
 				return ctx, fantasy.PrepareStepResult{}, err
 			}
-			admission := &tokenStepAdmission{reservation: reserved, requestTokens: requestTokens}
+			admission := &tokenStepAdmission{reservation: reserved, requestTokens: requestTokens, estimate: admissionTokens, outputFailure: &outputFailure}
+			ctx = context.WithValue(ctx, tokenStepKey{}, admission)
 			tokenStateMu.Lock()
 			tokenSteps = append(tokenSteps, admission)
 			activeTokenStep = admission
@@ -5344,6 +5349,9 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 			return nil
 		},
 		OnToolCall: func(tc fantasy.ToolCallContent) error {
+			if err := outputFailure.failure(); err != nil {
+				return err
+			}
 			if err := submitResultLoopFailure(); err != nil {
 				return err
 			}
@@ -5690,11 +5698,11 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 				directStreamUsageRecorded = true
 			}
 			observedStreamUsageMu.Unlock()
-			settled := c.commitTokenStep(&admission.reservation, totalTokens)
+			settled := admission.settleFallback(c, totalTokens)
 			if settled && newDirectUsage {
 				c.recordNoProgressTokens(totalTokens)
 			}
-			if attemptTokens != nil {
+			if settled && attemptTokens != nil {
 				// Only generated output is charged here. Input tokens are the
 				// resent conversation, which reserveContext already accounted
 				// for as growth; charging them again is what turned this guard
@@ -5779,14 +5787,14 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 						admission = newTokenStepSettlement(requestTokens)
 					}
 					total := stepFallbackTokens(admission, step)
-					if c.commitTokenStep(&admission.reservation, total) {
+					if admission.settleFallback(c, total) {
 						accounted += total
 					}
 				}
 			} else {
 				var admission *tokenStepAdmission
 				for _, candidate := range admissions {
-					if !candidate.reservation.settled {
+					if candidate.awaitingFallback() {
 						admission = candidate
 						break
 					}
@@ -5806,7 +5814,7 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 					if total <= 0 {
 						total = admission.requestTokens
 					}
-					if c.commitTokenStep(&admission.reservation, total) {
+					if admission.settleFallback(c, total) {
 						accounted += total
 					}
 				}
@@ -5817,9 +5825,9 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 		// failed stream before an independent context-overflow retry reserves its
 		// own capacity.
 		for _, admission := range admissions {
-			c.releaseTokenStep(&admission.reservation)
+			accounted += admission.reconcile(c)
 		}
-		return accounted, nil
+		return accounted, outputFailure.failure()
 	}
 	var receiptResponseUsage int64
 	recordResponseOnlyReceiptUsage := func(delta int64) {
