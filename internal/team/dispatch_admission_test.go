@@ -2,6 +2,8 @@ package team
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -12,6 +14,7 @@ import (
 	"github.com/kjelly/hufu/internal/agent"
 	"github.com/kjelly/hufu/internal/config"
 	"github.com/kjelly/hufu/internal/execution"
+	"github.com/kjelly/hufu/internal/tools"
 )
 
 func TestBudgetLedgerDispatchReservation(t *testing.T) {
@@ -679,6 +682,162 @@ func TestDAGSchedulerRunsNativeActionWhileSiblingHoldFillsLedger(t *testing.T) {
 	if items[0].Status != TaskDone {
 		t.Fatalf("item status = %s, want done", items[0].Status)
 	}
+}
+
+// A worker that parks on the shared backend yields its team slot to a pending
+// action. The sibling's streamed step plus that worker's provisional hold then
+// fill the ledger: only a start check that leaves provisional holds out admits
+// the action.
+func TestDAGSchedulerRunsPendingActionThroughCapacityYield(t *testing.T) {
+	t.Parallel()
+	provider := &signalledActionProvider{ran: make(chan struct{})}
+	provider.result = ActionResult{Outputs: map[string]any{"applied": true}}
+	c, session := newActionProviderCoordinator(t, provider, "run-capacity-yield")
+	c.reportStatus = func(StatusEvent) {}
+	c.sessionData = NewSession()
+	// A limit is configured before the run so dispatch holds and model steps are
+	// real ledger entries; the test lowers it while the workers are in flight.
+	c.SetBudget(0, 1_000_000)
+	c.taskCache = newDefaultTaskCache(taskCacheDependencies{})
+	c.maxConcurrent = 2
+	c.sessionTime = time.Now()
+	session.Agents["preparer"].Generation.MaxTokens = "4096"
+	session.Agents["auditor"].Generation.MaxTokens = "4096"
+
+	backend := make(chan struct{}, 1)
+	action := &Action{Capability: "structured-actions", Type: "apply"}
+	items := c.taskTracker.TodoList().AddBatch([]TodoSpec{
+		{Agent: "preparer", Desc: "stream a step"},
+		{Agent: "auditor", Desc: "wait for the backend"},
+		{PlanTaskID: "execute", Agent: "executor", Desc: "apply", Phase: PhaseExecute, ContractID: "execute", Action: action},
+	})
+	streamingID, waitingID := items[0].ID, items[1].ID
+	stepReserved := make(chan struct{})
+	limitSet := make(chan struct{})
+	worker := scriptWorker(scriptedTurn{stream: func(ctx context.Context, call fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
+		id, _ := ctx.Value(todoIDKey{}).(string)
+		switch id {
+		case streamingID:
+			slot, err := acquireSem(ctx, backend)
+			if err != nil {
+				return nil, err
+			}
+			defer slot.release()
+			if call.PrepareStep == nil {
+				return nil, errors.New("stream call has no step preparation")
+			}
+			if _, _, err := call.PrepareStep(ctx, fantasy.PrepareStepFunctionOptions{
+				Model:      attemptBudgetTestModel{},
+				StepNumber: 0,
+				Messages:   []fantasy.Message{fantasy.NewUserMessage(strings.Repeat("x", 4000))},
+			}); err != nil {
+				return nil, err
+			}
+			close(stepReserved)
+			<-provider.ran
+			return textAgentResult("streamed"), nil
+		case waitingID:
+			<-limitSet
+			// The backend is held by the streaming sibling, so this task yields
+			// its team slot while it waits and lets the pending action start.
+			if err := tools.AcquireTaskResource(ctx, backend); err != nil {
+				return nil, err
+			}
+			<-backend
+			return textAgentResult("resumed"), nil
+		}
+		return nil, fmt.Errorf("unexpected task %q", id)
+	}})
+	c.workerAgentOverride = worker
+
+	tasks := []TaskDef{
+		{Agent: "preparer", Goal: "stream a step"},
+		{Agent: "auditor", Goal: "wait for the backend"},
+		{Agent: "executor", Goal: "apply", Phase: PhaseExecute, Action: action},
+	}
+	s := mustNewDAGScheduler(t, c, tasks, items, nil)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	finished := make(chan struct{})
+	var runErr error
+	go func() {
+		defer close(finished)
+		_, runErr = s.run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-finished:
+		case <-time.After(20 * time.Second):
+			t.Error("scheduler did not stop after the test released its tasks")
+		}
+	})
+
+	awaitChannel(t, stepReserved, "the streaming worker never reserved a step")
+	steps, holds := ledgerShares(c)
+	if steps == 0 {
+		t.Fatalf("the streaming worker reserved no step tokens (holds=%d)", holds)
+	}
+	if holds < 2 {
+		t.Fatalf("pending hold = %d, want the parked sibling's dispatch hold", holds)
+	}
+	c.SetBudget(0, steps+holds-1)
+	if exceeded, _ := c.Budget().Exceeded(0); !exceeded {
+		t.Fatal("stop policy stopped counting the provisional hold")
+	}
+	close(limitSet)
+
+	awaitChannel(t, provider.ran, "the action never started while the held worker filled the ledger")
+	awaitChannel(t, finished, "the scheduler did not drain after the action completed")
+	if runErr != nil {
+		t.Fatalf("run: %v", runErr)
+	}
+	if provider.executed != 1 {
+		t.Fatalf("provider calls = %d, want the action executed once", provider.executed)
+	}
+	for i, item := range items {
+		if item.Status != TaskDone {
+			t.Fatalf("item[%d] status = %s, want done", i, item.Status)
+		}
+	}
+	if got := c.Budget().Reserved(); got != 0 {
+		t.Fatalf("Reserved() = %d after the run, want everything settled", got)
+	}
+}
+
+// ledgerShares reports the ledger's admitted steps and provisional holds.
+func ledgerShares(c *Coordinator) (steps, holds int64) {
+	l := c.tokenBudgetRoot()
+	l.tokenBudgetMu.Lock()
+	defer l.tokenBudgetMu.Unlock()
+	return l.stepTokens, l.holdTokens
+}
+
+// awaitChannel fails the test when ch never closes.
+func awaitChannel(t *testing.T, ch <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(20 * time.Second):
+		t.Fatal(what)
+	}
+}
+
+// signalledActionProvider reports the action's completion so a scheduler test
+// can observe it while sibling capacity is still held.
+type signalledActionProvider struct {
+	recordingActionProvider
+	ran chan struct{}
+}
+
+func (p *signalledActionProvider) Execute(ctx context.Context, action Action) (interface{}, error) {
+	result, err := p.recordingActionProvider.Execute(ctx, action)
+	select {
+	case <-p.ran:
+	default:
+		close(p.ran)
+	}
+	return result, err
 }
 
 func TestDAGSchedulerCachedTaskRunsWhenDispatchHoldRefused(t *testing.T) {
