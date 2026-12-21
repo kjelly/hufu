@@ -32,6 +32,9 @@ type BudgetLimits struct {
 type BudgetManager interface {
 	// TokensUsed returns cumulative LLM tokens charged to the run.
 	TokensUsed() int64
+	// TokenAdjustments reports the portion charged by estimate and the sum
+	// of observed overruns for this run. Neither is added to TokensUsed again.
+	TokenAdjustments() (estimated, overrun int64)
 	// Reserved returns tokens admitted for in-flight steps but not yet settled.
 	Reserved() int64
 	// Limits returns the configured caps (0 = unlimited).
@@ -57,7 +60,9 @@ type budgetLedger struct {
 	tokenBudgetMu sync.Mutex
 	// stepTokens is admitted model work that is in flight: request plus
 	// output cap reserved at each step and settled against provider usage.
-	stepTokens int64
+	stepTokens      int64
+	estimatedTokens int64
+	overrunTokens   int64
 	// holdTokens is the launch-time estimate held by admitted DAG dispatches
 	// for their first model step. The two shares stay recorded apart because
 	// admission decides on steps only: counting a sibling's hold would make a
@@ -103,6 +108,12 @@ func (l *budgetLedger) setLimits(maxWallClockSeconds, maxTotalTokens int64) {
 
 // TokensUsed implements BudgetManager.
 func (l *budgetLedger) TokensUsed() int64 { return l.tokensUsed.Load() }
+
+func (l *budgetLedger) TokenAdjustments() (estimated, overrun int64) {
+	l.tokenBudgetMu.Lock()
+	defer l.tokenBudgetMu.Unlock()
+	return l.estimatedTokens, l.overrunTokens
+}
 
 // Reserved implements BudgetManager.
 func (l *budgetLedger) Reserved() int64 {
@@ -219,6 +230,24 @@ func (l *budgetLedger) reserveStepLocked(amount int64) (tokenStepReservation, er
 func (l *budgetLedger) commit(reservation *tokenStepReservation, total int64) bool {
 	l.tokenBudgetMu.Lock()
 	defer l.tokenBudgetMu.Unlock()
+	return l.commitLocked(reservation, total)
+}
+
+func (l *budgetLedger) commitProviderTokens(reservation *tokenStepReservation, total, estimate int64, estimated bool) bool {
+	l.tokenBudgetMu.Lock()
+	defer l.tokenBudgetMu.Unlock()
+	if !l.commitLocked(reservation, total) {
+		return false
+	}
+	if estimated {
+		l.estimatedTokens += total
+	} else if total > estimate {
+		l.overrunTokens += total - estimate
+	}
+	return true
+}
+
+func (l *budgetLedger) commitLocked(reservation *tokenStepReservation, total int64) bool {
 	if reservation.settled {
 		return false
 	}
