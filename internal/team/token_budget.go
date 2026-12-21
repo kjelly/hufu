@@ -92,11 +92,11 @@ func (s *tokenStepAdmission) beginInvocation(c *Coordinator, id string) error {
 func providerTokenCharge(result agent.ProviderInvocationResult, estimate int64) (total, output int64, estimated bool) {
 	u := result.Usage
 	if u != nil && u.InputTokens >= 0 && u.OutputTokens >= 0 && u.CacheReadTokens >= 0 && u.CacheCreationTokens >= 0 && u.TotalTokens >= 0 {
-		if u.TotalTokens > 0 && u.TotalTokens >= u.InputTokens+u.OutputTokens {
+		sum := u.InputTokens + u.OutputTokens + u.CacheReadTokens + u.CacheCreationTokens
+		if u.TotalTokens > 0 && u.TotalTokens >= sum {
 			return u.TotalTokens, u.OutputTokens, false
 		}
 		if u.TotalTokens == 0 {
-			sum := u.InputTokens + u.OutputTokens + u.CacheReadTokens + u.CacheCreationTokens
 			if sum > 0 || result.UsageReported && *u == (agent.ProviderInvocationUsage{}) {
 				return sum, u.OutputTokens, false
 			}
@@ -112,11 +112,16 @@ func (s *tokenStepAdmission) settleInvocation(ctx context.Context, c *Coordinato
 		return
 	}
 	total, output, estimated := providerTokenCharge(result, s.estimate)
-	if !c.commitTokenStep(&s.reservation, total) {
+	if !c.tokenBudgetRoot().commitProviderTokens(&s.reservation, total, s.estimate, estimated) {
 		return
 	}
 	s.charged += total
 	attempt, _ := ctx.Value(attemptBudgetKey{}).(*attemptBudget)
+	if estimated {
+		// reserveContext already charged input growth. Retain the output
+		// allowance when committed work has no reliable usage.
+		output = max(0, s.estimate-s.requestTokens)
+	}
 	s.outputFailure.record(attempt.chargeOutput(output))
 	if estimated || total > s.estimate {
 		hulog.Printf("provider token settlement invocation=%s reserved=%d charged=%d delta=%+d estimated=%t\n", id, s.estimate, total, total-s.estimate, estimated)

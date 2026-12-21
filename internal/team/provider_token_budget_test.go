@@ -33,6 +33,7 @@ func TestProviderTokenSettlement(t *testing.T) {
 		{"components", &agent.ProviderInvocationUsage{InputTokens: 7, CacheReadTokens: 5, CacheCreationTokens: 2, OutputTokens: 3}, 17, false},
 		{"reported zero", &agent.ProviderInvocationUsage{}, 0, false},
 		{"unknown", nil, -1, true},
+		{"inconsistent cache total", &agent.ProviderInvocationUsage{InputTokens: 7, OutputTokens: 3, CacheReadTokens: 5, TotalTokens: 10}, -1, false},
 		{"overrun", &agent.ProviderInvocationUsage{TotalTokens: 10001, OutputTokens: 3}, 10001, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -73,14 +74,22 @@ func TestProviderTokenSettlement(t *testing.T) {
 				t.Fatalf("calls=%d held=%d err=%v", inner.calls, held, err)
 			}
 			want := tc.want
+			var wantEstimate, wantOutput int64
 			if want < 0 {
 				want = held
+				wantEstimate = held
+				wantOutput = held - before
+			} else {
+				wantOutput = tc.usage.OutputTokens
+			}
+			if estimated, overrun := c.Budget().TokenAdjustments(); estimated != wantEstimate || overrun != max(0, want-held) {
+				t.Errorf("estimated=%d overrun=%d, want %d and %d", estimated, overrun, wantEstimate, max(0, want-held))
 			}
 			if c.TokensUsed() != want || c.Budget().Reserved() != 0 {
 				t.Errorf("used=%d reserved=%d want %d and 0", c.TokensUsed(), c.Budget().Reserved(), want)
 			}
-			if used, _ := attempt.snapshot(); tc.usage != nil && used-before != tc.usage.OutputTokens {
-				t.Errorf("worker output charge=%d, want %d", used-before, tc.usage.OutputTokens)
+			if used, _ := attempt.snapshot(); used-before != wantOutput {
+				t.Errorf("worker output charge=%d, want %d", used-before, wantOutput)
 			}
 			hold, err := c.reserveDispatch(1)
 			c.releaseTokenStep(&hold)
