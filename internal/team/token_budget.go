@@ -7,6 +7,9 @@ package team
 type tokenStepReservation struct {
 	amount  int64
 	settled bool
+	// hold marks a DAG dispatch hold: a launch-time estimate of a worker's
+	// first model step, released or taken over by that step.
+	hold bool
 }
 
 type tokenStepAdmission struct {

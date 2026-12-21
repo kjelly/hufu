@@ -5293,7 +5293,7 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 			if admissionTokens <= 0 {
 				admissionTokens = 1
 			}
-			reserved, err := c.reserveTokenStep(admissionTokens)
+			reserved, err := c.reserveTokenStepFor(ctx, admissionTokens)
 			if err != nil {
 				return ctx, fantasy.PrepareStepResult{}, err
 			}

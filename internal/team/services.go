@@ -176,6 +176,9 @@ type TaskCacheLookupRequest struct {
 	VerifyMode           string
 	LogicalToolsetDigest string
 	ResourceScopeDigest  string
+	// ExactOnly skips the semantic similarity fallback, whose probe is itself a
+	// model call, while still serving an exact result.
+	ExactOnly bool
 }
 
 type TaskCacheLookupResult struct {

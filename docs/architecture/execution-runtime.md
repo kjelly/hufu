@@ -1603,6 +1603,53 @@ receipt records the target it ran on, its `candidate_index`, and on a fallback
 attempt `fallback_from` and `fallback_failure_class`; an attempt whose
 provider failure did not fall back records `fallback_denied_reason`.
 
+## Dispatch token admission
+
+With `--max-total-tokens` set, the DAG scheduler reserves each model worker's
+share of the run budget before it starts the worker, so concurrent workers
+cannot all see the same remaining budget. The dispatch is admitted as one unit:
+the `max-concurrent` team slot, the worker's per-attempt content cap, and the
+run token ledger. The reservation is the task text plus the worker's configured
+`max-tokens`, clamped to `max-tokens-per-attempt`, and it must leave the run
+below the exhausted threshold. A refusal returns the team slot and leaves the
+ledger unchanged. While another worker is running, the refused task stays
+pending in input order and is retried when a running worker settles. A refused
+dispatch hold is deferred to the task result cache only while the ordinary
+start-time budget check still passes: an exact hit settles the task from cache
+without invoking the provider, while a miss ends through the ordinary
+budget-admission error and releases any identical in-flight waiters with that
+error. A deferred lookup is exact-only, because the semantic similarity
+fallback is itself a model probe that a refused dispatch could not afford.
+Token exhaustion that already fails the ordinary check, like wall-clock
+exhaustion, stops the task before capability probes and the cache lookup.
+
+Native action tasks take no model-output hold. They run a provider rather than
+a model worker, so they keep the existing start-time token-budget check, and
+any model call they make reserves at its own step. This preserves the
+pre-reservation behavior for a deterministic action that needs no model tokens
+even when the remaining budget is smaller than a worker's output estimate. The
+ledger therefore records in-flight steps and dispatch holds apart: stop policy
+counts both, because the run has already committed to the held work, while the
+start-time check counts usage and in-flight steps only, so a sibling's hold
+never fails a deterministic task that needs no model call.
+
+An admitted dispatch is not re-refused when a sibling's step reservation later
+fills the ledger: its held share remains valid, and its own first step
+admission decides how much of the ledger it can use. That step is admitted
+against observed usage and other in-flight steps only, never against a
+sibling's dispatch hold: the hold estimates work that has not started, and the
+worker reserves its step while it already holds its execution backend slot, so
+waiting for a sibling could deadlock when the sibling still needs that slot to
+reach its own step. A step that does not fit keeps the ordinary refusal.
+
+The hold is in memory only and is not persisted. The worker's first model step
+takes over the hold instead of stacking on it, and the scheduler releases
+whatever is left when the task ends, is cancelled or is deferred. Releasing
+never changes tokens already charged. The hold is an estimate: settling it
+against provider usage, retry and resume de-duplication, shared provider quota
+and TPM are separate budget work, and paths outside the DAG scheduler still
+reserve per model step only.
+
 ## Transient provider requests
 
 Coordinator-managed model calls recover temporary provider failures at the

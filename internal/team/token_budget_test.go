@@ -242,8 +242,8 @@ func TestRunAgentResultOnlyMultiStepSettlesEachStepOnce(t *testing.T) {
 	if got := c.TokensUsed(); got != 10 {
 		t.Fatalf("result-only multi-step usage = %d, want 10", got)
 	}
-	if c.tokenReservations != 0 {
-		t.Fatalf("result-only multi-step left %d reserved tokens", c.tokenReservations)
+	if c.Budget().Reserved() != 0 {
+		t.Fatalf("result-only multi-step left %d reserved tokens", c.Budget().Reserved())
 	}
 }
 
@@ -278,8 +278,8 @@ func TestRunAgentProviderErrorReleasesOutstandingAdmission(t *testing.T) {
 	if _, _, err := c.runAgentWithStatusAndHistory(context.Background(), tokenBudgetLifecycleAgent{mode: "error", calls: &calls}, "worker", "prompt", nil, &taskTiming{}); err == nil {
 		t.Fatal("provider error unexpectedly succeeded")
 	}
-	if c.tokenReservations != 0 {
-		t.Fatalf("provider error left %d reserved tokens", c.tokenReservations)
+	if c.Budget().Reserved() != 0 {
+		t.Fatalf("provider error left %d reserved tokens", c.Budget().Reserved())
 	}
 }
 
@@ -296,8 +296,8 @@ func TestRunAgentContextOverflowDoesNotReplayAndReleasesReservation(t *testing.T
 	if got := c.TokensUsed(); got != 0 {
 		t.Fatalf("context overflow charged %d tokens without provider usage, want 0", got)
 	}
-	if c.tokenReservations != 0 {
-		t.Fatalf("context overflow left %d reserved tokens", c.tokenReservations)
+	if c.Budget().Reserved() != 0 {
+		t.Fatalf("context overflow left %d reserved tokens", c.Budget().Reserved())
 	}
 }
 
@@ -341,8 +341,8 @@ func TestTokenBudgetSettlementIsIdempotent(t *testing.T) {
 	if got := c.TokensUsed(); got != 37 {
 		t.Fatalf("duplicate settlement charged %d tokens, want 37", got)
 	}
-	if c.tokenReservations != 0 {
-		t.Fatalf("reservation count = %d, want 0", c.tokenReservations)
+	if c.Budget().Reserved() != 0 {
+		t.Fatalf("reservation count = %d, want 0", c.Budget().Reserved())
 	}
 }
 
@@ -381,8 +381,8 @@ func TestTokenBudgetFallbackSettlementAndAdmissionAreAtomic(t *testing.T) {
 	if got := c.TokensUsed(); got != 105 {
 		t.Fatalf("fallback settlement usage = %d, want 105", got)
 	}
-	if c.tokenReservations != 0 {
-		t.Fatalf("fallback settlement left %d reserved tokens", c.tokenReservations)
+	if c.Budget().Reserved() != 0 {
+		t.Fatalf("fallback settlement left %d reserved tokens", c.Budget().Reserved())
 	}
 	if _, err := c.reserveTokenStep(1); err == nil {
 		t.Fatal("admitted capacity after fallback usage exhausted the cap")
@@ -445,8 +445,8 @@ func assertLowBudgetSettlement(t *testing.T, c *Coordinator, wantNoProgress int6
 	if got := c.noProgressCounters().Tokens; got != wantNoProgress {
 		t.Fatalf("no-progress usage = %d, want %d", got, wantNoProgress)
 	}
-	if c.tokenReservations != 0 {
-		t.Fatalf("settlement left %d reserved tokens", c.tokenReservations)
+	if c.Budget().Reserved() != 0 {
+		t.Fatalf("settlement left %d reserved tokens", c.Budget().Reserved())
 	}
 	if _, err := c.reserveTokenStep(1); err == nil {
 		t.Fatal("next token admission was accepted after the ledger was exhausted")

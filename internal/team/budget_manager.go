@@ -50,12 +50,21 @@ type BudgetManager interface {
 // lived directly on Coordinator so promotion keeps every existing reference,
 // including tests, resolving to this one storage.
 type budgetLedger struct {
-	runIdle           waitbudget.RunIdleClock
-	maxWallClock      time.Duration // 0 = unlimited
-	tokenBudget       int64         // 0 = unlimited; cumulative LLM tokens
-	tokensUsed        atomic.Int64
-	tokenBudgetMu     sync.Mutex
-	tokenReservations int64
+	runIdle       waitbudget.RunIdleClock
+	maxWallClock  time.Duration // 0 = unlimited
+	tokenBudget   int64         // 0 = unlimited; cumulative LLM tokens
+	tokensUsed    atomic.Int64
+	tokenBudgetMu sync.Mutex
+	// stepTokens is admitted model work that is in flight: request plus
+	// output cap reserved at each step and settled against provider usage.
+	stepTokens int64
+	// holdTokens is the launch-time estimate held by admitted DAG dispatches
+	// for their first model step. The two shares stay recorded apart because
+	// admission decides on steps only: counting a sibling's hold would make a
+	// fitting step or a task that needs no model call wait or fail for work
+	// that has not started. Stop policy counts both, because the run already
+	// committed to the held work.
+	holdTokens int64
 }
 
 // runBudgetElapsed is the single elapsed-duration view used by run admission,
@@ -99,7 +108,7 @@ func (l *budgetLedger) TokensUsed() int64 { return l.tokensUsed.Load() }
 func (l *budgetLedger) Reserved() int64 {
 	l.tokenBudgetMu.Lock()
 	defer l.tokenBudgetMu.Unlock()
-	return l.tokenReservations
+	return l.stepTokens + l.holdTokens
 }
 
 // Limits implements BudgetManager.
@@ -116,19 +125,50 @@ func (l *budgetLedger) addTokens(total int64) {
 	}
 }
 
-// Exceeded implements BudgetManager.
+// wallClockExceeded is the wall-clock clause shared by stop policy and
+// admission decisions.
+func wallClockExceeded(elapsed, limit time.Duration) (bool, string) {
+	if limit > 0 && elapsed > limit {
+		return true, fmt.Sprintf("wall-clock budget exceeded (%s > %s)", elapsed.Round(time.Second), limit)
+	}
+	return false, ""
+}
+
+// Exceeded implements BudgetManager. Stop policy counts both shares: admitted
+// steps and the provisional hold of every dispatch the run already started.
 func (l *budgetLedger) Exceeded(elapsed time.Duration) (bool, string) {
 	l.tokenBudgetMu.Lock()
 	maxWallClock := l.maxWallClock
 	tokenBudget := l.tokenBudget
-	reservations := l.tokenReservations
+	reserved := l.stepTokens + l.holdTokens
 	l.tokenBudgetMu.Unlock()
-	used := l.tokensUsed.Load()
-	if maxWallClock > 0 && elapsed > maxWallClock {
-		return true, fmt.Sprintf("wall-clock budget exceeded (%s > %s)", elapsed.Round(time.Second), maxWallClock)
+	if exceeded, reason := wallClockExceeded(elapsed, maxWallClock); exceeded {
+		return true, reason
 	}
-	if tokenBudget > 0 && used+reservations >= tokenBudget {
-		return true, fmt.Sprintf("token budget exceeded (%d >= %d)", used+reservations, tokenBudget)
+	used := l.tokensUsed.Load()
+	if tokenBudget > 0 && used+reserved >= tokenBudget {
+		return true, fmt.Sprintf("token budget exceeded (%d >= %d)", used+reserved, tokenBudget)
+	}
+	return false, ""
+}
+
+// admissionExceeded decides a task's start-time budget check. It counts
+// usage and admitted steps only: a dispatch hold estimates work that has not
+// started, so neither a sibling's hold nor this task's own may fail a task
+// that makes no model call of its own. Exceeded keeps counting holds for stop
+// policy.
+func (l *budgetLedger) admissionExceeded(elapsed time.Duration) (bool, string) {
+	l.tokenBudgetMu.Lock()
+	maxWallClock := l.maxWallClock
+	tokenBudget := l.tokenBudget
+	steps := l.stepTokens
+	l.tokenBudgetMu.Unlock()
+	if exceeded, reason := wallClockExceeded(elapsed, maxWallClock); exceeded {
+		return true, reason
+	}
+	used := l.tokensUsed.Load()
+	if tokenBudget > 0 && used+steps >= tokenBudget {
+		return true, fmt.Sprintf("token budget exceeded (%d >= %d)", used+steps, tokenBudget)
 	}
 	return false, ""
 }
@@ -148,19 +188,29 @@ func (l *budgetLedger) Snapshot(elapsed time.Duration) BudgetSnapshot {
 // concurrently admitted model steps from all observing the same remaining
 // budget and starting more work than the run can safely absorb.
 func (l *budgetLedger) reserve(amount int64) (tokenStepReservation, error) {
+	l.tokenBudgetMu.Lock()
+	defer l.tokenBudgetMu.Unlock()
+	return l.reserveStepLocked(amount)
+}
+
+// reserveStepLocked decides one step admission. The caller holds
+// tokenBudgetMu. Dispatch holds are launch-time estimates for work that has
+// not produced a step yet, so the decision counts usage and in-flight steps
+// only: counting a sibling's hold would make a fitting step wait or fail for
+// an estimate that sibling may never spend.
+func (l *budgetLedger) reserveStepLocked(amount int64) (tokenStepReservation, error) {
 	if amount <= 0 {
 		return tokenStepReservation{}, nil
 	}
-	l.tokenBudgetMu.Lock()
-	defer l.tokenBudgetMu.Unlock()
 	if l.tokenBudget <= 0 {
 		return tokenStepReservation{}, nil
 	}
 	used := l.tokensUsed.Load()
-	if used+l.tokenReservations+amount > l.tokenBudget {
-		return tokenStepReservation{}, fmt.Errorf("token budget admission refused (%d requested, %d used, %d reserved, limit %d)", amount, used, l.tokenReservations, l.tokenBudget)
+	limit := l.tokenBudget
+	if used+l.stepTokens+amount > limit {
+		return tokenStepReservation{}, fmt.Errorf("token budget admission refused (%d requested, %d used, %d reserved, limit %d)", amount, used, l.stepTokens+l.holdTokens, limit)
 	}
-	l.tokenReservations += amount
+	l.stepTokens += amount
 	return tokenStepReservation{amount: amount}, nil
 }
 
@@ -173,9 +223,10 @@ func (l *budgetLedger) commit(reservation *tokenStepReservation, total int64) bo
 		return false
 	}
 	if reservation.amount > 0 {
-		l.tokenReservations -= reservation.amount
-		if l.tokenReservations < 0 {
-			l.tokenReservations = 0
+		if reservation.hold {
+			l.holdTokens -= reservation.amount
+		} else {
+			l.stepTokens -= reservation.amount
 		}
 	}
 	reservation.amount = 0
@@ -184,4 +235,43 @@ func (l *budgetLedger) commit(reservation *tokenStepReservation, total int64) bo
 		l.tokensUsed.Add(total)
 	}
 	return true
+}
+
+// reserveDispatch admits one worker dispatch. Unlike a step reservation it
+// must also leave the run below Exceeded's threshold, so a dispatch that is
+// admitted can never make the run look exhausted to its own worker.
+func (l *budgetLedger) reserveDispatch(amount int64) (tokenStepReservation, error) {
+	if amount <= 0 {
+		return tokenStepReservation{}, nil
+	}
+	l.tokenBudgetMu.Lock()
+	defer l.tokenBudgetMu.Unlock()
+	if l.tokenBudget <= 0 {
+		return tokenStepReservation{}, nil
+	}
+	used := l.tokensUsed.Load()
+	if used+l.stepTokens+l.holdTokens+amount >= l.tokenBudget {
+		return tokenStepReservation{}, fmt.Errorf("dispatch token reservation refused (%d requested, %d used, %d reserved, limit %d)", amount, used, l.stepTokens+l.holdTokens, l.tokenBudget)
+	}
+	l.holdTokens += amount
+	return tokenStepReservation{amount: amount, hold: true}, nil
+}
+
+// reserveStepHandoff admits the first model step of a dispatched worker by
+// taking over its dispatch hold under the same lock, so the worker is neither
+// double-counted nor briefly unreserved. The step then keeps the ordinary
+// admission: it decides against usage and in-flight steps, never against a
+// sibling's provisional hold. A hold estimates work that has not started, and
+// waiting for one would happen while the caller holds the backend slot the
+// sibling needs to reach its own first step. Later steps arrive with the hold
+// already settled and take the same path.
+func (l *budgetLedger) reserveStepHandoff(hold *tokenStepReservation, amount int64) (tokenStepReservation, error) {
+	l.tokenBudgetMu.Lock()
+	defer l.tokenBudgetMu.Unlock()
+	if !hold.settled && hold.amount > 0 {
+		l.holdTokens -= hold.amount
+		hold.amount = 0
+		hold.settled = true
+	}
+	return l.reserveStepLocked(amount)
 }
