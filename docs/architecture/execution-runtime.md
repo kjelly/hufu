@@ -1614,11 +1614,13 @@ run token ledger. The reservation is the task text plus the worker's configured
 below the exhausted threshold. A refusal returns the team slot and leaves the
 ledger unchanged. While another worker is running, the refused task stays
 pending in input order and is retried when a running worker settles. A refused
-token admission is checked against the exact task result cache before the task
-starts: an exact hit settles the task from cache without invoking the provider,
-while a miss ends through the ordinary budget-admission error and releases any
-identical in-flight waiters with that error. Wall-clock exhaustion still stops
-before the cache is consulted.
+dispatch hold is deferred to the exact task result cache only while the
+ordinary start-time budget check still passes: an exact hit settles the task
+from cache without invoking the provider, while a miss ends through the
+ordinary budget-admission error and releases any identical in-flight waiters
+with that error. Token exhaustion that already fails the ordinary check, like
+wall-clock exhaustion, stops the task before capability probes and the cache
+lookup.
 
 Native action tasks take no model-output hold. They run a provider rather than
 a model worker, so they keep the existing start-time token-budget check, and

@@ -42,11 +42,6 @@ func isBudgetAdmissionError(err error) bool {
 	return ok
 }
 
-func isWallClockBudgetAdmissionError(err error) bool {
-	budget, ok := err.(budgetAdmissionError)
-	return ok && budget.wallClock
-}
-
 func budgetAdmissionErrorFor(c *Coordinator) error {
 	owner := c.tokenBudgetRoot()
 	if owner == nil {
@@ -925,15 +920,17 @@ func formatStrandedDependencies(deps []strandedDependency) (string, TaskFailureC
 }
 
 // deferrableDispatchRefusal separates a dispatch refusal that the exact result
-// cache may still serve from one that must stop the task before it starts.
-// Wall-clock exhaustion always stops the task.
+// cache may still serve from one that must stop the task before it starts. Only
+// a run whose ordinary start-time budget check passes may defer: token or
+// wall-clock exhaustion still stops the task before capability probes and the
+// cache lookup.
 func (s *dagScheduler) deferrableDispatchRefusal(ctx context.Context, cacheEligible bool) (deferred, blocked error) {
 	err := dispatchAdmissionErrorFor(ctx, s.coord)
 	if err == nil {
 		return nil, nil
 	}
 	admission := dispatchAdmissionFromContext(ctx)
-	if cacheEligible && admission != nil && admission.refusal != nil && !isWallClockBudgetAdmissionError(budgetAdmissionErrorFor(s.coord)) {
+	if cacheEligible && admission != nil && admission.refusal != nil && budgetAdmissionErrorFor(s.coord) == nil {
 		return err, nil
 	}
 	return nil, err
@@ -981,10 +978,10 @@ func (s *dagScheduler) runTask(ctx context.Context, td TaskDef, tid string, idx 
 	logicalToolsetDigest := envelope.LogicalToolsetDigest
 	cacheKey := taskRunCacheKey(agentKey, desc, td, logicalToolsetDigest, envelope.ResourceScopeDigest, tid)
 	requiresOwnEvidence := c.taskRequiresOwnEvidence(ctx, td)
-	// A dispatch hold is only needed to create model output. The exact result
-	// cache can still serve a task whose hold was refused, so consult it
-	// before failing the dispatch; a miss still reports the refusal below,
-	// before any model call.
+	// A dispatch hold is only needed to create model output. When the ordinary
+	// start-time budget check passes, the exact result cache can still serve a
+	// task whose hold was refused; otherwise the refusal stops the task before
+	// capability probes and the cache lookup.
 	cacheEligible := !requiresOwnEvidence && td.InvariantVerification == "" && td.Action == nil && !td.Sidecar && !td.Summarize && !taskUsesVerbatimTranscript(td)
 	deferredAdmissionErr, admissionBlocked := s.deferrableDispatchRefusal(ctx, cacheEligible)
 	if admissionBlocked != nil {

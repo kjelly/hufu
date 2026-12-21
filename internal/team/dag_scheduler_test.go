@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -520,14 +521,21 @@ func (a *budgetHoldingAgent) Stream(ctx context.Context, _ fantasy.AgentStreamCa
 
 func TestDAGSchedulerBudgetExhaustionWhileQueuedTaskWaitsForPermit(t *testing.T) {
 	t.Parallel()
+	ws := dagSchedulerTestWorkspace(t)
 	c := &Coordinator{
 		session: &TeamSession{
-			Workspace: dagSchedulerTestWorkspace(t),
-			Config:    agent.TeamConfig{Name: "budget-queue-expiry"},
+			Workspace: ws,
+			Config: agent.TeamConfig{
+				Name: "budget-queue-expiry",
+				Preflight: []agent.CapabilityRequirement{
+					{Name: "workspace-ready", Probe: "touch probe-ran", Timeout: 2},
+				},
+			},
 			Agents: map[string]*agent.AgentDef{
 				"worker": {Name: "worker", Role: "worker", Generation: agent.GenerationParams{Model: "test"}},
 			},
 		},
+		projectDir:    ws,
 		taskTracker:   NewTaskTracker(),
 		reportStatus:  func(StatusEvent) {},
 		maxConcurrent: 1,
@@ -540,13 +548,14 @@ func TestDAGSchedulerBudgetExhaustionWhileQueuedTaskWaitsForPermit(t *testing.T)
 	})
 	tasks := []TaskDef{
 		{Agent: "worker", Goal: "holds permit"},
-		{Agent: "worker", Goal: "waits for permit"},
+		{Agent: "worker", Goal: "waits for permit", Requires: []string{"workspace-ready"}},
 	}
 	var providerCalls int
 	var heldID string
 	holding := &budgetHoldingAgent{started: make(chan struct{}), release: make(chan struct{}), calls: &providerCalls, heldID: &heldID}
 	c.workerAgentOverride = holding
 	scheduler := mustNewDAGScheduler(t, c, tasks, items, nil)
+	seedPinnedCachedTask(t, c, scheduler.envelopes[1], "worker", "waits for permit", "cached result")
 	resultsCh := make(chan []agentTaskResult, 1)
 	finished := make(chan struct{})
 	ctx, cancel := context.WithCancel(t.Context())
@@ -586,6 +595,9 @@ func TestDAGSchedulerBudgetExhaustionWhileQueuedTaskWaitsForPermit(t *testing.T)
 		if providerCalls != 1 {
 			t.Fatalf("provider calls = %d, want only the permit holder", providerCalls)
 		}
+		if _, err := os.Stat(filepath.Join(ws, "probe-ran")); !os.IsNotExist(err) {
+			t.Fatalf("exhausted queued task ran its capability probe: %v", err)
+		}
 		queued := -1
 		for i, result := range results {
 			if isBudgetAdmissionError(result.err) {
@@ -597,6 +609,9 @@ func TestDAGSchedulerBudgetExhaustionWhileQueuedTaskWaitsForPermit(t *testing.T)
 		}
 		if queued == -1 {
 			t.Fatalf("no queued result received budget admission error: %#v", results)
+		}
+		if results[queued].output != "" {
+			t.Fatalf("exhausted queued task committed cached output %q", results[queued].output)
 		}
 		if items[queued].ID == heldID {
 			t.Fatal("permit holder was classified as the queued task")
