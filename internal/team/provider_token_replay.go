@@ -63,34 +63,6 @@ func (c *Coordinator) commitProviderStep(ctx context.Context, request agent.Prov
 	return nil
 }
 
-type providerTokenChargeRecord struct {
-	total, estimated, overrun int64
-}
-
-func tokenChargeRecord(total, estimate int64, estimated bool) providerTokenChargeRecord {
-	r := providerTokenChargeRecord{total: total, overrun: max(0, total-estimate)}
-	if estimated {
-		r.estimated = total
-	}
-	return r
-}
-
-// Apply only the difference from a previous projection, including when
-// durable usage supersedes an uncertain charge. Preserve non-provider usage.
-func (l *budgetLedger) applyProviderChargeLocked(id string, r providerTokenChargeRecord) {
-	var old providerTokenChargeRecord
-	if id != "" {
-		if l.providerCharges == nil {
-			l.providerCharges = make(map[string]providerTokenChargeRecord)
-		}
-		old = l.providerCharges[id]
-		l.providerCharges[id] = r
-	}
-	l.tokensUsed.Add(r.total - old.total)
-	l.estimatedTokens += r.estimated - old.estimated
-	l.overrunTokens += r.overrun - old.overrun
-}
-
 // Explicit resume assigns a new execution run ID. Follow the selected branch
 // back through consecutive resumes, stopping at the original run start.
 func (c *Coordinator) restoreProviderTokens(events []RunEvent) error {
