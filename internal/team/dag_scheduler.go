@@ -274,7 +274,7 @@ func (s *dagScheduler) settleDrainedResult(res agentTaskResult) {
 		// normally performed by handleEvent. Checkpoint control is a
 		// lifecycle transition rather than a task failure, so it remains
 		// untouched while scheduler/provider errors are terminalized.
-		if _, checkpointStopped := asCheckpointControlError(res.err); !checkpointStopped && s.coord != nil && !s.shouldDeferWallClockError(res.err) {
+		if _, checkpointStopped := asCheckpointControlError(res.err); !checkpointStopped && s.coord != nil && !s.shouldDeferBudgetError(res.err) {
 			s.coord.terminalizeTaskErrorIfUnresolved(res.todoID, res.err)
 		}
 	}
@@ -285,13 +285,12 @@ func (s *dagScheduler) draining() bool {
 	return s.coord.workflowDispatchDraining()
 }
 
-func (s *dagScheduler) shouldDeferWallClockError(err error) bool {
-	budget, ok := err.(budgetAdmissionError)
-	return s.budgetDrain && ok && budget.wallClock
+func (s *dagScheduler) shouldDeferBudgetError(err error) bool {
+	return s.budgetDrain && isBudgetAdmissionError(err)
 }
 
 func (s *dagScheduler) deferWorksetBudgetAdmission(result agentTaskResult) bool {
-	if !s.shouldDeferWallClockError(result.err) {
+	if !s.shouldDeferBudgetError(result.err) {
 		return false
 	}
 	// The budget check raced slot acquisition. The worker has no receipt or
@@ -358,7 +357,9 @@ func (s *dagScheduler) launchReady(ctx context.Context) {
 			continue
 		}
 		if s.budgetDrain {
-			if budget, exceeded := budgetAdmissionErrorFor(s.coord).(budgetAdmissionError); exceeded && budget.wallClock {
+			// A sibling's live reservation may be released. Let it settle
+			// before treating token exhaustion as a resumable cutoff.
+			if budget, exceeded := budgetAdmissionErrorFor(s.coord).(budgetAdmissionError); exceeded && (budget.wallClock || s.inProgress == 0) {
 				s.coord.startWorkflowBudgetDrain(budget.reason)
 				return
 			}
