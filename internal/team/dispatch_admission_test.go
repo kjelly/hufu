@@ -10,6 +10,8 @@ import (
 
 	"charm.land/fantasy"
 	"github.com/kjelly/hufu/internal/agent"
+	"github.com/kjelly/hufu/internal/config"
+	"github.com/kjelly/hufu/internal/execution"
 )
 
 func TestBudgetLedgerDispatchReservation(t *testing.T) {
@@ -95,9 +97,10 @@ func TestDispatchHoldHandsOffToFirstStepAndKeepsUsage(t *testing.T) {
 	held := c.Budget().Reserved()
 	ctx := withDispatchAdmission(context.Background(), admission)
 
-	// Without the hand-off the step would stack on the hold: 10+10+85 > 100.
-	if _, err := c.reserveTokenStep(85); err == nil {
-		t.Fatal("control: a stacked step reservation unexpectedly fit")
+	// Step admission counts usage, not the dispatch hold, and still refuses a
+	// step past the remaining budget: 10+95 > 100.
+	if _, err := c.reserveTokenStep(95); err == nil {
+		t.Fatal("control: a step past the remaining budget unexpectedly fit")
 	}
 	step, err := c.reserveTokenStepFor(ctx, 85)
 	if err != nil {
@@ -416,11 +419,10 @@ func seedPinnedCachedTask(t *testing.T, c *Coordinator, envelope TaskExecutionEn
 	}
 }
 
-// TestFirstModelStepHandoffWaitsForSiblingHold drives the real PrepareStep
-// admission boundary: only a sibling's provisional dispatch hold keeps the
-// first step out, so the worker gives back its own provisional share and waits
-// for the sibling to settle instead of failing the dispatch the run admitted.
-func TestFirstModelStepHandoffWaitsForSiblingHold(t *testing.T) {
+// TestFirstModelStepHandoffIgnoresSiblingHold drives the real PrepareStep
+// admission boundary: the first step is admitted against usage and other
+// in-flight steps, so a sibling's provisional dispatch hold never keeps it out.
+func TestFirstModelStepHandoffIgnoresSiblingHold(t *testing.T) {
 	t.Parallel()
 	c := &Coordinator{
 		session: &TeamSession{
@@ -443,7 +445,7 @@ func TestFirstModelStepHandoffWaitsForSiblingHold(t *testing.T) {
 		t.Fatalf("dispatch admissions = %+v / %+v, want both admitted", first, sibling)
 	}
 	// The step's own request is larger than the sibling's provisional hold, so
-	// it fits only once that hold is gone.
+	// counting that hold would keep it out.
 	stream := &attemptBudgetStreamAgent{
 		messages: []fantasy.Message{fantasy.NewUserMessage(strings.Repeat("x", 4100))},
 		usages:   make([]fantasy.Usage, 1),
@@ -456,25 +458,110 @@ func TestFirstModelStepHandoffWaitsForSiblingHold(t *testing.T) {
 		done <- err
 	}()
 
-	deadline := time.Now().Add(30 * time.Second)
-	for c.Budget().Reserved() != hold {
-		select {
-		case err := <-done:
-			t.Fatalf("run ended before the first step waited: %v", err)
-		default:
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("run agent with a sibling hold outstanding: %v", err)
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("Reserved() = %d, want only the sibling hold %d while the first step waits", c.Budget().Reserved(), hold)
-		}
-		time.Sleep(time.Millisecond)
+	case <-time.After(30 * time.Second):
+		t.Fatal("the first step waited for a sibling dispatch hold")
+	}
+	if stream.prepareCalls != 1 {
+		t.Fatalf("PrepareStep calls = %d, want the step prepared once", stream.prepareCalls)
+	}
+	if got := c.Budget().Reserved(); got != hold {
+		t.Fatalf("Reserved() = %d, want only the settled sibling hold %d", got, hold)
 	}
 	// The sibling settles without a model call, like an exact cache hit.
 	c.releaseDispatch(sibling)
-	if err := <-done; err != nil {
-		t.Fatalf("run agent after the sibling settled: %v", err)
+	if got := c.Budget().Reserved(); got != 0 {
+		t.Fatalf("Reserved() = %d after completion, want 0", got)
+	}
+}
+
+// TestFirstModelStepAdmissionDoesNotWaitWhileHoldingBackendSlot reproduces the
+// dispatch cycle through the real backend admission: a worker reserves its
+// first step while it holds the only backend slot, and the sibling cannot
+// reach its own step until that slot is released. The step must not wait for
+// the sibling's provisional hold, or both workers wait for each other.
+func TestFirstModelStepAdmissionDoesNotWaitWhileHoldingBackendSlot(t *testing.T) {
+	t.Parallel()
+	registry := NewExecutionRegistry()
+	if err := registry.Register(fakeLanguageModelBackend{fakeExecutionBackend{name: "local", kind: execution.BackendKindLLM, caps: execution.BackendCapabilities{DirectLanguageModel: true}}}); err != nil {
+		t.Fatal(err)
+	}
+	c := &Coordinator{
+		session: &TeamSession{
+			Workspace: t.TempDir(),
+			Config: agent.TeamConfig{
+				Name:       "dispatch-cycle",
+				Generation: agent.GenerationParams{MaxTokens: "4096"},
+				Providers:  map[string]config.ProviderConfig{"local": {MaxConcurrent: 1}},
+			},
+		},
+		taskTracker:  NewTaskTracker(),
+		reportStatus: func(StatusEvent) {},
+	}
+	c.SetExecutionRegistry(registry)
+	backendSlots, err := c.executionBackendSemaphore(execution.ExecutionTarget{Backend: "local", Model: "test"})
+	if err != nil {
+		t.Fatalf("executionBackendSemaphore: %v", err)
+	}
+	if cap(backendSlots) != 1 {
+		t.Fatalf("backend semaphore capacity = %d, want 1", cap(backendSlots))
+	}
+	td := TaskDef{Agent: "worker"}
+	desc := strings.Repeat("d", 4000)
+	hold := c.dispatchTokenEstimate(td, desc)
+	c.SetBudget(0, 2*hold+1)
+	first := c.admitDispatch(td, desc)
+	sibling := c.admitDispatch(td, desc)
+	if first == nil || first.refusal != nil || sibling == nil || sibling.refusal != nil {
+		t.Fatalf("dispatch admissions = %+v / %+v, want both admitted", first, sibling)
+	}
+	stream := &attemptBudgetStreamAgent{
+		messages: []fantasy.Message{fantasy.NewUserMessage(strings.Repeat("x", 4100))},
+		usages:   make([]fantasy.Usage, 1),
+	}
+	item := c.taskTracker.TodoList().AddBatch([]TodoSpec{{Agent: "worker", Desc: "prompt"}})[0]
+	ctx := context.WithValue(withDispatchAdmission(t.Context(), first), todoIDKey{}, item.ID)
+	held, err := acquireSem(ctx, backendSlots)
+	if err != nil {
+		t.Fatalf("acquire backend slot: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := c.runAgentWithStatusAndHistory(ctx, stream, "worker", "prompt", nil, &taskTiming{})
+		done <- err
+	}()
+	// The sibling needs the slot the first worker holds before it can release
+	// its own hold, so only admitting the step immediately lets both finish.
+	siblingReached := make(chan struct{})
+	go func() {
+		slot, err := acquireSem(ctx, backendSlots)
+		if err != nil {
+			return
+		}
+		close(siblingReached)
+		slot.release()
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("first step admission with the backend slot held: %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the first step waited for a sibling dispatch hold while holding the backend slot")
+	}
+	held.release()
+	c.releaseDispatch(sibling)
+	select {
+	case <-siblingReached:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the sibling never acquired the released backend slot")
 	}
 	if stream.prepareCalls != 1 {
-		t.Fatalf("PrepareStep calls = %d, want the waiting step prepared once", stream.prepareCalls)
+		t.Fatalf("PrepareStep calls = %d, want the step prepared once", stream.prepareCalls)
 	}
 	if got := c.Budget().Reserved(); got != 0 {
 		t.Fatalf("Reserved() = %d after completion, want 0", got)
@@ -617,6 +704,45 @@ func TestDAGSchedulerRefusedInFlightOwnerReleasesWaiters(t *testing.T) {
 	}
 	if got := c.Budget().Reserved(); got != 0 {
 		t.Fatalf("Reserved() = %d, want no partial charge", got)
+	}
+}
+
+// TestStepHandoffRefusalReadsLedgerCountersUnderLock settles steps from one
+// goroutine while another keeps asking for a step that cannot fit, so a
+// refusal must read the counters under the ledger lock.
+func TestStepHandoffRefusalReadsLedgerCountersUnderLock(t *testing.T) {
+	t.Parallel()
+	var l budgetLedger
+	l.setLimits(0, 1000)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for range 500 {
+			reserved, err := l.reserve(10)
+			if err != nil {
+				return
+			}
+			l.commit(&reserved, 1)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		hold, err := l.reserveDispatch(400)
+		if err != nil {
+			t.Errorf("dispatch hold: %v", err)
+			return
+		}
+		for range 500 {
+			if _, err := l.reserveStepHandoff(&hold, 2000); err == nil {
+				t.Error("a 2000-token step fit a 1000-token ledger")
+				return
+			}
+		}
+	}()
+	wg.Wait()
+	if got := l.Reserved(); got != 0 {
+		t.Fatalf("Reserved() = %d after every reservation settled, want 0", got)
 	}
 }
 

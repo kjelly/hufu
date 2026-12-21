@@ -1631,14 +1631,12 @@ even when the remaining budget is smaller than a worker's output estimate.
 
 An admitted dispatch is not re-refused when a sibling's step reservation later
 fills the ledger: its held share remains valid, and its own first step
-admission decides how much of the ledger it can use. When only a sibling's
-provisional dispatch hold keeps that step out, the worker returns its own
-provisional share and waits for the ledger to change instead of failing the
-dispatch the run already admitted; the sibling may settle without a model
-call, as an exact cache hit does. The wait also keeps two first-step waiters
-from blocking each other, and ends with the ordinary refusal when the step
-cannot fit even after every sibling reservation is released, or when the run
-context ends.
+admission decides how much of the ledger it can use. That step is admitted
+against observed usage and other in-flight steps only, never against a
+sibling's dispatch hold: the hold estimates work that has not started, and the
+worker reserves its step while it already holds its execution backend slot, so
+waiting for a sibling could deadlock when the sibling still needs that slot to
+reach its own step. A step that does not fit keeps the ordinary refusal.
 
 The hold is in memory only and is not persisted. The worker's first model step
 takes over the hold instead of stacking on it, and the scheduler releases

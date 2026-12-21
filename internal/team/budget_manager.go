@@ -1,7 +1,6 @@
 package team
 
 import (
-	"context"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -57,10 +56,11 @@ type budgetLedger struct {
 	tokensUsed        atomic.Int64
 	tokenBudgetMu     sync.Mutex
 	tokenReservations int64
-	// tokenWait is closed by the next ledger change that can free capacity.
-	// Waiters capture it under tokenBudgetMu, so a change cannot slip between
-	// their failed attempt and their sleep.
-	tokenWait chan struct{}
+	// tokenHolds is the part of tokenReservations held by admitted DAG
+	// dispatches as an estimate of their first model step. Step admission
+	// leaves holds out, so one worker's estimate never keeps another worker's
+	// step out of the ledger.
+	tokenHolds int64
 }
 
 // runBudgetElapsed is the single elapsed-duration view used by run admission,
@@ -89,17 +89,11 @@ func (c *Coordinator) Budget() BudgetManager {
 func (l *budgetLedger) setLimits(maxWallClockSeconds, maxTotalTokens int64) {
 	l.tokenBudgetMu.Lock()
 	defer l.tokenBudgetMu.Unlock()
-	changed := false
 	if maxWallClockSeconds > 0 {
 		l.maxWallClock = time.Duration(maxWallClockSeconds) * time.Second
-		changed = true
 	}
 	if maxTotalTokens > 0 {
 		l.tokenBudget = maxTotalTokens
-		changed = true
-	}
-	if changed {
-		l.notifyTokenWaitersLocked()
 	}
 }
 
@@ -155,43 +149,35 @@ func (l *budgetLedger) Snapshot(elapsed time.Duration) BudgetSnapshot {
 	return snapshot
 }
 
-// notifyTokenWaitersLocked wakes every waiter after the ledger changed. The
-// caller holds tokenBudgetMu.
-func (l *budgetLedger) notifyTokenWaitersLocked() {
-	if l.tokenWait == nil {
-		return
-	}
-	close(l.tokenWait)
-	l.tokenWait = nil
-}
-
-// tokenWaitLocked returns the channel closed by the next ledger change. The
-// caller holds tokenBudgetMu.
-func (l *budgetLedger) tokenWaitLocked() <-chan struct{} {
-	if l.tokenWait == nil {
-		l.tokenWait = make(chan struct{})
-	}
-	return l.tokenWait
-}
-
 // reserve admits a step against the remaining budget. Reservations keep
 // concurrently admitted model steps from all observing the same remaining
 // budget and starting more work than the run can safely absorb.
 func (l *budgetLedger) reserve(amount int64) (tokenStepReservation, error) {
+	l.tokenBudgetMu.Lock()
+	defer l.tokenBudgetMu.Unlock()
+	return l.reserveStepLocked(amount)
+}
+
+// reserveStepLocked decides one step admission. The caller holds
+// tokenBudgetMu. Dispatch holds are launch-time estimates for work that has
+// not produced a step yet, so the decision counts usage and in-flight steps
+// only: counting a sibling's hold would make a fitting step wait or fail for
+// an estimate that sibling may never spend.
+func (l *budgetLedger) reserveStepLocked(amount int64) (tokenStepReservation, error) {
 	if amount <= 0 {
 		return tokenStepReservation{}, nil
 	}
-	l.tokenBudgetMu.Lock()
-	defer l.tokenBudgetMu.Unlock()
 	if l.tokenBudget <= 0 {
 		return tokenStepReservation{}, nil
 	}
 	used := l.tokensUsed.Load()
-	if used+l.tokenReservations+amount > l.tokenBudget {
-		return tokenStepReservation{}, fmt.Errorf("token budget admission refused (%d requested, %d used, %d reserved, limit %d)", amount, used, l.tokenReservations, l.tokenBudget)
+	steps := l.tokenReservations - l.tokenHolds
+	reserved := l.tokenReservations
+	limit := l.tokenBudget
+	if used+steps+amount > limit {
+		return tokenStepReservation{}, fmt.Errorf("token budget admission refused (%d requested, %d used, %d reserved, limit %d)", amount, used, reserved, limit)
 	}
 	l.tokenReservations += amount
-	l.notifyTokenWaitersLocked()
 	return tokenStepReservation{amount: amount}, nil
 }
 
@@ -205,8 +191,12 @@ func (l *budgetLedger) commit(reservation *tokenStepReservation, total int64) bo
 	}
 	if reservation.amount > 0 {
 		l.tokenReservations -= reservation.amount
+		if reservation.hold {
+			l.tokenHolds -= reservation.amount
+		}
 		if l.tokenReservations < 0 {
 			l.tokenReservations = 0
+			l.tokenHolds = 0
 		}
 	}
 	reservation.amount = 0
@@ -214,7 +204,6 @@ func (l *budgetLedger) commit(reservation *tokenStepReservation, total int64) bo
 	if total > 0 {
 		l.tokensUsed.Add(total)
 	}
-	l.notifyTokenWaitersLocked()
 	return true
 }
 
@@ -235,67 +224,26 @@ func (l *budgetLedger) reserveDispatch(amount int64) (tokenStepReservation, erro
 		return tokenStepReservation{}, fmt.Errorf("dispatch token reservation refused (%d requested, %d used, %d reserved, limit %d)", amount, used, l.tokenReservations, l.tokenBudget)
 	}
 	l.tokenReservations += amount
-	l.notifyTokenWaitersLocked()
-	return tokenStepReservation{amount: amount}, nil
+	l.tokenHolds += amount
+	return tokenStepReservation{amount: amount, hold: true}, nil
 }
 
 // reserveStepHandoff admits the first model step of a dispatched worker by
 // taking over its dispatch hold under the same lock, so the worker is neither
-// double-counted nor briefly unreserved. A sibling dispatch's provisional hold
-// can block that step even though the run admitted both workers. When
-// releasing every sibling reservation would make the step fit, the worker
-// gives its own provisional share back and waits for the ledger to change
-// before retrying, because the sibling may settle without spending a model
-// call (an exact cache hit or a capability probe). Failing the step instead
-// would discard work the run already admitted and make the worker prepare the
-// same step again.
-//
-// The wait ends with the ordinary refusal when the step cannot fit even with
-// every sibling reservation released, or when ctx ends. Releasing the hold
-// while waiting also keeps two first-step waiters from blocking each other's
-// admission. Later steps keep the ordinary admission and never wait.
-func (l *budgetLedger) reserveStepHandoff(ctx context.Context, hold *tokenStepReservation, amount int64) (tokenStepReservation, error) {
-	waiting := false
-	for {
-		l.tokenBudgetMu.Lock()
-		if l.tokenBudget <= 0 {
-			l.tokenBudgetMu.Unlock()
-			return tokenStepReservation{}, nil
-		}
-		if hold.settled && !waiting {
-			l.tokenBudgetMu.Unlock()
-			return l.reserve(amount)
-		}
-		var held int64
-		if !hold.settled {
-			held = hold.amount
-		}
-		used := l.tokensUsed.Load()
-		if used+l.tokenReservations-held+amount <= l.tokenBudget {
-			l.tokenReservations += amount - held
-			hold.amount = 0
-			hold.settled = true
-			l.notifyTokenWaitersLocked()
-			l.tokenBudgetMu.Unlock()
-			return tokenStepReservation{amount: amount}, nil
-		}
-		if used+amount > l.tokenBudget {
-			l.tokenBudgetMu.Unlock()
-			return tokenStepReservation{}, fmt.Errorf("token budget admission refused (%d requested, %d used, %d reserved, limit %d)", amount, used, l.tokenReservations-held, l.tokenBudget)
-		}
-		if held > 0 {
-			l.tokenReservations -= held
-			hold.amount = 0
-			hold.settled = true
-			l.notifyTokenWaitersLocked()
-		}
-		wait := l.tokenWaitLocked()
-		waiting = true
-		l.tokenBudgetMu.Unlock()
-		select {
-		case <-wait:
-		case <-ctx.Done():
-			return tokenStepReservation{}, ctx.Err()
-		}
+// double-counted nor briefly unreserved. The step then keeps the ordinary
+// admission: it decides against usage and in-flight steps, never against a
+// sibling's provisional hold. A hold estimates work that has not started, and
+// waiting for one would happen while the caller holds the backend slot the
+// sibling needs to reach its own first step. Later steps arrive with the hold
+// already settled and take the same path.
+func (l *budgetLedger) reserveStepHandoff(hold *tokenStepReservation, amount int64) (tokenStepReservation, error) {
+	l.tokenBudgetMu.Lock()
+	defer l.tokenBudgetMu.Unlock()
+	if !hold.settled && hold.amount > 0 {
+		l.tokenReservations -= hold.amount
+		l.tokenHolds -= hold.amount
+		hold.amount = 0
+		hold.settled = true
 	}
+	return l.reserveStepLocked(amount)
 }
