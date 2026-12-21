@@ -14,6 +14,7 @@ import (
 // model steps from all observing the same remaining budget and starting more
 // work than the run can safely absorb.
 type tokenStepReservation struct {
+	eventID string
 	amount  int64
 	settled bool
 	// hold marks a DAG dispatch hold: a launch-time estimate of a worker's

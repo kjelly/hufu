@@ -180,6 +180,9 @@ func validateNonMediaEventPayload(event RunEvent) error {
 		return validateRunFinishedEventPayload(event)
 	case EventTeamActionProposed:
 		return validateTeamActionProposedPayload(event)
+	case EventProviderTokenReserved:
+		_, err := decodeProviderTokenReservation(event)
+		return err
 	case EventProviderInvocationSettled:
 		_, err := decodeProviderInvocationSettlement(event)
 		return err
