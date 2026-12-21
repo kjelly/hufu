@@ -185,9 +185,12 @@ func TestBudgetCountersHaveASingleOwner(t *testing.T) {
 	mutations := []string{
 		"tokensUsed.Add(",
 		"tokensUsed.Store(",
-		"tokenReservations +=",
-		"tokenReservations -=",
-		"tokenReservations =",
+		"stepTokens +=",
+		"stepTokens -=",
+		"stepTokens =",
+		"holdTokens +=",
+		"holdTokens -=",
+		"holdTokens =",
 	}
 	entries, err := os.ReadDir(".")
 	if err != nil {

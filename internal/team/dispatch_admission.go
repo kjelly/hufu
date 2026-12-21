@@ -125,7 +125,8 @@ func (c *Coordinator) reserveTokenStepFor(ctx context.Context, amount int64) (to
 // reservation filling the ledger after this task's own dispatch was admitted;
 // this task's held share is still valid, and its first step admission decides
 // how much of the ledger it can use. A task that creates no model output has
-// no dispatch hold, so it keeps the ordinary token-budget check.
+// no dispatch hold, so it keeps the ordinary start-time check, which counts
+// usage and in-flight steps rather than sibling holds.
 func dispatchAdmissionErrorFor(ctx context.Context, c *Coordinator) error {
 	admission := dispatchAdmissionFromContext(ctx)
 	if admission != nil && admission.refusal != nil {

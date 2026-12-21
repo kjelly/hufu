@@ -168,8 +168,13 @@ func TestAdmittedDispatchIsNotRefusedBySiblingTokenReservation(t *testing.T) {
 	if err := dispatchAdmissionErrorFor(ctx, c); err != nil {
 		t.Fatalf("admitted dispatch refused by a sibling's step reservation: %v", err)
 	}
-	if err := dispatchAdmissionErrorFor(context.Background(), c); err == nil {
-		t.Fatal("control: a task without a dispatch admission must observe token exhaustion")
+	// The start-time check counts admitted steps, not the provisional holds, so
+	// a task that needs no model step of its own is not refused by them.
+	if err := dispatchAdmissionErrorFor(context.Background(), c); err != nil {
+		t.Fatalf("start-time check refused a task that needs no model step: %v", err)
+	}
+	if _, err := c.reserveTokenStep(21); err == nil {
+		t.Fatal("control: a model step was admitted past the step share's limit")
 	}
 	c.budgetLedger.setLimits(1, 0)
 	err := dispatchAdmissionErrorFor(ctx, c)
@@ -568,6 +573,114 @@ func TestFirstModelStepAdmissionDoesNotWaitWhileHoldingBackendSlot(t *testing.T)
 	}
 }
 
+// A start-time check must not count provisional dispatch holds. A deterministic
+// task takes no hold, so a sibling's estimate may not refuse it; only usage and
+// admitted steps decide. Stop policy still counts holds, because the run has
+// already started that work.
+func TestBudgetAdmissionIgnoresProvisionalDispatchHolds(t *testing.T) {
+	t.Parallel()
+	c := &Coordinator{
+		session: &TeamSession{
+			Config: agent.TeamConfig{Name: "admission-holds"},
+			Agents: map[string]*agent.AgentDef{
+				"worker": {Name: "worker", Role: "worker", Generation: agent.GenerationParams{Model: "test", MaxTokens: "4096"}},
+			},
+		},
+		sessionTime: time.Now(),
+	}
+	c.SetBudget(0, 8300)
+	admission := c.admitDispatch(TaskDef{Agent: "worker", Goal: "held sibling"}, "held sibling")
+	if admission == nil || admission.refusal != nil {
+		t.Fatalf("dispatch admission = %#v, want an accepted hold", admission)
+	}
+	defer c.releaseDispatch(admission)
+	hold := admission.hold.amount
+	if hold < 4000 {
+		t.Fatalf("hold = %d, want the worker's 4096-token output cap plus its prompt", hold)
+	}
+	step, err := c.reserveTokenStep(4500)
+	if err != nil {
+		t.Fatalf("step reservation: %v", err)
+	}
+	defer c.releaseTokenStep(&step)
+	if hold+4500 < 8300 {
+		t.Fatalf("hold %d plus step 4500 does not reach the 8300-token limit", hold)
+	}
+
+	if err := budgetAdmissionErrorFor(c); err != nil {
+		t.Fatalf("start check refused a task while only a provisional hold filled the ledger: %v", err)
+	}
+	if exceeded, _ := c.Budget().Exceeded(0); !exceeded {
+		t.Fatal("stop policy stopped counting provisional holds")
+	}
+
+	// Genuine exhaustion: usage and admitted steps alone reach the limit.
+	second, err := c.reserveTokenStep(8300 - 4500)
+	if err != nil {
+		t.Fatalf("second step reservation: %v", err)
+	}
+	defer c.releaseTokenStep(&second)
+	if err := budgetAdmissionErrorFor(c); err == nil || !isBudgetAdmissionError(err) {
+		t.Fatalf("start check error = %v, want a budget admission refusal", err)
+	}
+}
+
+// A native action needs no model call of its own, so a sibling's dispatch hold
+// filling the ledger must not refuse it at start. Stop policy keeps counting
+// that hold while the action runs.
+func TestDAGSchedulerRunsNativeActionWhileSiblingHoldFillsLedger(t *testing.T) {
+	t.Parallel()
+	provider := &recordingActionProvider{result: ActionResult{Outputs: map[string]any{"applied": true}}}
+	c, session := newActionProviderCoordinator(t, provider, "run-native-action-admission")
+	c.reportStatus = func(StatusEvent) {}
+	c.sessionData = NewSession()
+	c.taskCache = newDefaultTaskCache(taskCacheDependencies{})
+	c.maxConcurrent = 1
+	c.sessionTime = time.Now()
+	c.SetBudget(0, 8300)
+	session.Agents["verifier"].Generation.MaxTokens = "4096"
+	admission := c.admitDispatch(TaskDef{Agent: "verifier", Goal: "held sibling"}, "held sibling")
+	if admission == nil || admission.refusal != nil {
+		t.Fatalf("dispatch admission = %#v, want an accepted hold", admission)
+	}
+	defer c.releaseDispatch(admission)
+	step, err := c.reserveTokenStep(4500)
+	if err != nil {
+		t.Fatalf("step reservation: %v", err)
+	}
+	defer c.releaseTokenStep(&step)
+	if admission.hold.amount+4500 < 8300 {
+		t.Fatalf("hold %d plus step 4500 does not reach the 8300-token limit", admission.hold.amount)
+	}
+
+	action := &Action{Capability: "structured-actions", Type: "apply"}
+	task := TaskDef{Agent: "executor", Goal: "apply", Phase: PhaseExecute, Action: action}
+	items := c.taskTracker.TodoList().AddBatch([]TodoSpec{
+		{PlanTaskID: "execute", Agent: task.Agent, Desc: task.Goal, Phase: task.Phase, ContractID: "execute", Action: action},
+	})
+	s := mustNewDAGScheduler(t, c, []TaskDef{task}, items, nil)
+	if exceeded, _ := c.Budget().Exceeded(0); !exceeded {
+		t.Fatal("stop policy stopped counting the provisional hold")
+	}
+
+	results, err := s.run(t.Context())
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if len(results) != 1 {
+		t.Fatalf("results = %d, want 1", len(results))
+	}
+	if results[0].err != nil {
+		t.Fatalf("native action error = %v, want the action to run under a sibling hold", results[0].err)
+	}
+	if provider.executed != 1 {
+		t.Fatalf("provider calls = %d, want the action executed once", provider.executed)
+	}
+	if items[0].Status != TaskDone {
+		t.Fatalf("item status = %s, want done", items[0].Status)
+	}
+}
+
 func TestDAGSchedulerCachedTaskRunsWhenDispatchHoldRefused(t *testing.T) {
 	t.Parallel()
 	c, scheduler, items, worker := newDispatchAdmissionScheduler(t, 50)
@@ -704,6 +817,43 @@ func TestDAGSchedulerRefusedInFlightOwnerReleasesWaiters(t *testing.T) {
 	}
 	if got := c.Budget().Reserved(); got != 0 {
 		t.Fatalf("Reserved() = %d, want no partial charge", got)
+	}
+}
+
+// A deferred refusal that misses the exact cache must hand its refusal to an
+// identical in-flight waiter and retire the entry, so the waiter neither
+// probes the cache again nor runs.
+func TestSchedulerDeferredAdmissionReleasesInFlightWaiter(t *testing.T) {
+	t.Parallel()
+	ownerResults := make(chan agentTaskResult, 1)
+	scheduler := &dagScheduler{inflight: map[string]chan agentTaskResult{"k": ownerResults}, eventCh: make(chan agentTaskResult, 4)}
+	waiter := make(chan agentTaskResult, 1)
+	go func() { waiter <- <-ownerResults }()
+
+	owner := agentTaskResult{agentName: "worker", todoID: "owner", err: budgetAdmissionError{reason: "token budget admission refused"}}
+	scheduler.finishDeferredAdmission("k", true, owner)
+
+	select {
+	case got := <-waiter:
+		if !isBudgetAdmissionError(got.err) {
+			t.Fatalf("waiter error = %v, want the owner's budget admission refusal", got.err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the in-flight waiter was never released")
+	}
+	select {
+	case got := <-scheduler.eventCh:
+		if got.todoID != "owner" {
+			t.Fatalf("reported todoID = %q, want the owner's result", got.todoID)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the owner's refusal never reached the scheduler")
+	}
+	scheduler.inflightMu.Lock()
+	inflight := len(scheduler.inflight)
+	scheduler.inflightMu.Unlock()
+	if inflight != 0 {
+		t.Fatalf("in-flight entries left behind: %d", inflight)
 	}
 }
 

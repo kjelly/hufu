@@ -42,13 +42,17 @@ func isBudgetAdmissionError(err error) bool {
 	return ok
 }
 
+// budgetAdmissionErrorFor reports the run budget's refusal at a task start.
+// The check counts usage and in-flight model steps; a dispatch hold estimates
+// work that has not started, so it never refuses a task that makes no model
+// call of its own. Wall-clock exhaustion is the same refusal everywhere.
 func budgetAdmissionErrorFor(c *Coordinator) error {
 	owner := c.tokenBudgetRoot()
 	if owner == nil {
 		return nil
 	}
 	elapsed := owner.runBudgetElapsed()
-	if exceeded, reason := owner.Exceeded(elapsed); exceeded {
+	if exceeded, reason := owner.admissionExceeded(elapsed); exceeded {
 		limit := owner.Limits().MaxWallClock
 		return budgetAdmissionError{reason: reason, wallClock: limit > 0 && elapsed > limit}
 	}
@@ -921,9 +925,9 @@ func formatStrandedDependencies(deps []strandedDependency) (string, TaskFailureC
 
 // deferrableDispatchRefusal separates a dispatch refusal that the exact result
 // cache may still serve from one that must stop the task before it starts. Only
-// a run whose ordinary start-time budget check passes may defer: token or
-// wall-clock exhaustion still stops the task before capability probes and the
-// cache lookup.
+// a run whose ordinary start-time budget check passes may defer: exhaustion of
+// wall-clock time or of admitted tokens stops the task before capability probes
+// and the cache lookup, while a refused dispatch hold on its own does not.
 func (s *dagScheduler) deferrableDispatchRefusal(ctx context.Context, cacheEligible bool) (deferred, blocked error) {
 	err := dispatchAdmissionErrorFor(ctx, s.coord)
 	if err == nil {
