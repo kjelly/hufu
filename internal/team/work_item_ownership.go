@@ -493,9 +493,19 @@ func (r *workItemOwnershipRegistry) ValidateLease(lease WorkItemLease) error {
 	return r.validateLeaseLocked(r.slots[lease.WorkItemID], lease)
 }
 
-// ValidateTaskOccurrence verifies that identity matches the active exclusive
-// lease for workItemID when one exists, or has not been superseded by a newer
-// fence token.
+// ValidateTaskOccurrence verifies that identity still belongs to the owner of
+// the active exclusive lease for workItemID when one exists, or has not been
+// superseded by a newer fence token.
+//
+// The lease records the occurrence revision observed at dispatch, but that
+// revision legitimately advances while the same dispatch keeps running: every
+// lifecycle transition (including an in-place retry) bumps OccurrenceRevision,
+// and the runtime attempt counter restarts at 1 on a DAG re-dispatch even
+// though the durable retry counter carries the re-dispatch number. Comparing
+// the lease snapshot for equality would therefore reject the legitimate owner
+// after any retry. The fence only rejects a different task or agent and an
+// identity from an earlier, already revoked occurrence revision; stale
+// submissions of the same task are fenced by the occurrence controller.
 func (r *workItemOwnershipRegistry) ValidateTaskOccurrence(workItemID string, identity submitResultRuntimeIdentity) error {
 	if r == nil || strings.TrimSpace(workItemID) == "" {
 		return nil
@@ -509,8 +519,7 @@ func (r *workItemOwnershipRegistry) ValidateTaskOccurrence(workItemID string, id
 	if slot.active != nil {
 		active := *slot.active
 		if active.TaskID != identity.TaskID ||
-			active.Attempt != identity.Attempt ||
-			active.OccurrenceRevision != identity.OccurrenceRevision ||
+			identity.OccurrenceRevision < active.OccurrenceRevision ||
 			!strings.EqualFold(active.OwnerAgent, identity.Agent) {
 			return fmt.Errorf("%w: %s active owner is task=%s attempt=%d revision=%d fence=%d",
 				ErrWorkItemLeaseStale, workItemID, active.TaskID, active.Attempt, active.OccurrenceRevision, active.FenceToken)
@@ -521,8 +530,7 @@ func (r *workItemOwnershipRegistry) ValidateTaskOccurrence(workItemID string, id
 		for _, prev := range slot.completed {
 			if prev.FenceToken == slot.latestFence &&
 				(prev.TaskID != identity.TaskID ||
-					prev.Attempt != identity.Attempt ||
-					prev.OccurrenceRevision != identity.OccurrenceRevision) {
+					identity.OccurrenceRevision < prev.OccurrenceRevision) {
 				return fmt.Errorf("%w: %s superseded by fence=%d", ErrWorkItemLeaseStale, workItemID, slot.latestFence)
 			}
 		}

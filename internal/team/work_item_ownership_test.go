@@ -641,3 +641,83 @@ func TestWorkItemOwnershipLegacyReplayAndDigestCompatibility(t *testing.T) {
 		t.Fatalf("replayed WorkItem %+v != original %+v", got, binding)
 	}
 }
+
+// TestWorkItemOwnershipWriterSubmitAcceptedAfterInPlaceRetry verifies that the
+// owner of a writer lease can still submit after an in-place retry bumps the
+// occurrence revision, and that the retried dispatch writes exactly once.
+func TestWorkItemOwnershipWriterSubmitAcceptedAfterInPlaceRetry(t *testing.T) {
+	var calls atomic.Int32
+	fx := newIsolatedTeamFixture(t, func(c *Coordinator) fantasy.Agent {
+		return scriptWorker(scriptedTurn{
+			stream: func(ctx context.Context, _ fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
+				if calls.Add(1) == 1 {
+					return nil, errors.New("transient provider failure")
+				}
+				todoID, _ := ctx.Value(todoIDKey{}).(string)
+				resp, err := (&submitResultTool{coordinator: c, todoID: todoID}).Run(ctx, fantasy.ToolCall{
+					Name:  submitResultToolName,
+					Input: `{"status":"success","summary":"written after retry"}`,
+				})
+				if err != nil {
+					return nil, err
+				}
+				if resp.IsError {
+					return nil, errors.New(resp.Content)
+				}
+				return textAgentResult("written after retry"), nil
+			},
+		})
+	})
+
+	_, err := fx.c.ExecuteTasks(context.Background(), []TaskDef{{
+		Agent:      "worker",
+		Goal:       "write alpha",
+		SideEffect: SideEffectWorkspaceWrite,
+		MaxRetries: 1,
+		WorkItem:   &WorkItemBinding{WorkItemID: "alpha", OwnershipMode: WorkItemOwnershipWriter},
+	}})
+	if err != nil {
+		t.Fatalf("writer submission after in-place retry: %v", err)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("worker invocations = %d, want 2 (one failed attempt, one accepted submission)", got)
+	}
+}
+
+// TestWorkItemOwnershipFenceAllowsRuntimeAttemptRestart pins the fencing
+// contract: a lease claimed for a re-dispatched occurrence accepts the same
+// task's runtime identity even though its in-dispatch attempt counter restarts
+// at 1, while identities from a revoked occurrence revision or another task
+// stay fenced.
+func TestWorkItemOwnershipFenceAllowsRuntimeAttemptRestart(t *testing.T) {
+	c := newTestCoordinator(t)
+	binding, err := c.admittedWorkItemBinding(TaskDef{
+		Agent:      "worker",
+		SideEffect: SideEffectWorkspaceWrite,
+		WorkItem:   &WorkItemBinding{WorkItemID: "item-retried", OwnershipMode: WorkItemOwnershipWriter},
+	})
+	if err != nil {
+		t.Fatalf("admittedWorkItemBinding: %v", err)
+	}
+	reg := c.workItemOwnershipRegistry()
+	if _, err := reg.Claim(WorkItemClaimRequest{
+		RunID: "run-test", BranchID: c.activeBranchID(), Binding: binding,
+		OwnerAgent: "worker", TaskID: "task-a", Attempt: 2, OccurrenceRevision: 2, DispatchID: "dispatch-b",
+	}); err != nil {
+		t.Fatalf("Claim re-dispatched occurrence: %v", err)
+	}
+
+	identity := submitResultRuntimeIdentity{RunID: "run-test", TaskID: "task-a", Attempt: 1, Agent: "worker", OccurrenceRevision: 2}
+	if err := reg.ValidateTaskOccurrence(binding.WorkItemID, identity); err != nil {
+		t.Fatalf("runtime attempt restart rejected: %v", err)
+	}
+	identity.OccurrenceRevision = 1
+	if err := reg.ValidateTaskOccurrence(binding.WorkItemID, identity); !errors.Is(err, ErrWorkItemLeaseStale) {
+		t.Fatalf("revoked occurrence revision err = %v, want ErrWorkItemLeaseStale", err)
+	}
+	identity.OccurrenceRevision = 2
+	identity.TaskID = "task-b"
+	if err := reg.ValidateTaskOccurrence(binding.WorkItemID, identity); !errors.Is(err, ErrWorkItemLeaseStale) {
+		t.Fatalf("foreign task err = %v, want ErrWorkItemLeaseStale", err)
+	}
+}
