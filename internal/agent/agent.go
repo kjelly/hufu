@@ -28,6 +28,7 @@ import (
 	"github.com/kjelly/hufu/internal/providerintrospection"
 	"github.com/kjelly/hufu/internal/providerproxy"
 	"github.com/kjelly/hufu/internal/semantic"
+	"github.com/kjelly/hufu/internal/sshpolicy"
 	"github.com/kjelly/hufu/internal/tools"
 )
 
@@ -148,6 +149,7 @@ type AgentDef struct {
 	RestrictedPath string
 	NoNet          bool
 	ForceMCP       bool
+	RestrictedSSH  *sshpolicy.RolePolicy `yaml:"restricted-ssh,omitempty" json:"restricted_ssh,omitempty"`
 	Shell          string
 	MCPTools       map[string]MCPToolConfig
 	// Requirements declares machine-readable prerequisites that must remain
@@ -354,6 +356,7 @@ type TeamConfig struct {
 	RestrictedPath  string
 	NoNet           bool
 	ForceMCP        bool
+	RestrictedSSH   *sshpolicy.TeamPolicy `yaml:"restricted-ssh,omitempty" json:"restricted_ssh,omitempty"`
 	ProjectContext  bool
 	Shell           string
 	Vars            map[string]interface{}

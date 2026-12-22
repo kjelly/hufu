@@ -19,6 +19,7 @@ import (
 	"github.com/kjelly/hufu/internal/media"
 	"github.com/kjelly/hufu/internal/notify"
 	"github.com/kjelly/hufu/internal/semantic"
+	"github.com/kjelly/hufu/internal/sshpolicy"
 	"github.com/kjelly/hufu/internal/yamlutil"
 )
 
@@ -179,6 +180,7 @@ type Config struct {
 	RestrictedPath        string                    `yaml:"restricted-path"`
 	NoNet                 bool                      `yaml:"no-net"`
 	ForceMCP              bool                      `yaml:"force-mcp"`
+	RestrictedSSH         *sshpolicy.OperatorPolicy `yaml:"restricted-ssh,omitempty"`
 	ProjectContext        bool                      `yaml:"project-context"`
 	Presentation          PresentationConfig        `yaml:"presentation"`
 	Cost                  CostConfig                `yaml:"cost"`
@@ -404,6 +406,40 @@ func (c *Config) mergeScalarFields(fileCfg *Config) {
 	c.NoNet = c.NoNet || fileCfg.NoNet
 	c.ForceMCP = c.ForceMCP || fileCfg.ForceMCP
 	c.ProjectContext = c.ProjectContext || fileCfg.ProjectContext
+	if fileCfg.RestrictedSSH != nil {
+		if c.RestrictedSSH == nil {
+			cp := *fileCfg.RestrictedSSH
+			c.RestrictedSSH = &cp
+		} else {
+			c.RestrictedSSH.Enabled = c.RestrictedSSH.Enabled || fileCfg.RestrictedSSH.Enabled
+			if fileCfg.RestrictedSSH.InventoryPath != "" {
+				c.RestrictedSSH.InventoryPath = fileCfg.RestrictedSSH.InventoryPath
+			}
+			if len(fileCfg.RestrictedSSH.Credentials) > 0 {
+				if c.RestrictedSSH.Credentials == nil {
+					c.RestrictedSSH.Credentials = make(map[string]string, len(fileCfg.RestrictedSSH.Credentials))
+				}
+				for k, v := range fileCfg.RestrictedSSH.Credentials {
+					c.RestrictedSSH.Credentials[k] = v
+				}
+			}
+			if len(fileCfg.RestrictedSSH.AllowedTargets) > 0 {
+				c.RestrictedSSH.AllowedTargets = fileCfg.RestrictedSSH.AllowedTargets
+			}
+			if len(fileCfg.RestrictedSSH.AllowedEnvironments) > 0 {
+				c.RestrictedSSH.AllowedEnvironments = fileCfg.RestrictedSSH.AllowedEnvironments
+			}
+			if len(fileCfg.RestrictedSSH.AllowedOperations) > 0 {
+				c.RestrictedSSH.AllowedOperations = fileCfg.RestrictedSSH.AllowedOperations
+			}
+			if fileCfg.RestrictedSSH.MaxTargets > 0 {
+				c.RestrictedSSH.MaxTargets = fileCfg.RestrictedSSH.MaxTargets
+			}
+			if len(fileCfg.RestrictedSSH.DeniedTools) > 0 {
+				c.RestrictedSSH.DeniedTools = fileCfg.RestrictedSSH.DeniedTools
+			}
+		}
+	}
 }
 
 // recordSources remembers path as the origin of every model-related key the

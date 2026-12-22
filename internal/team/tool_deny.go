@@ -327,6 +327,9 @@ func (c *Coordinator) filterTeamDeniedWorkerTools(candidate []fantasy.AgentTool,
 		if denied[name] {
 			continue
 		}
+		if c.restrictedSSH != nil && isRestrictedSSHConflictingTool(name, c.restrictedSSH.OperatorPolicy.DeniedTools) {
+			continue
+		}
 		if phaseGate && c.phaseWorkflow != nil && c.phaseWorkflow.Enabled() && c.phaseWorkflow.State() != PhaseExecute {
 			if executionCapabilityTools[name] && !grants[name] {
 				continue
@@ -355,6 +358,9 @@ func (c *Coordinator) filterDeniedToolNamesWithGrants(candidate []string, grants
 			continue
 		}
 		if denied[name] {
+			continue
+		}
+		if c.restrictedSSH != nil && isRestrictedSSHConflictingTool(name, c.restrictedSSH.OperatorPolicy.DeniedTools) {
 			continue
 		}
 		if c.phaseWorkflow != nil && c.phaseWorkflow.Enabled() && c.phaseWorkflow.State() != PhaseExecute {
@@ -392,6 +398,9 @@ func (c *Coordinator) filterDeniedCoordinatorTools(candidate []fantasy.AgentTool
 			continue // Historical source access is worker-scoped.
 		}
 		if denied[name] {
+			continue
+		}
+		if c.restrictedSSH != nil && isRestrictedSSHConflictingTool(name, c.restrictedSSH.OperatorPolicy.DeniedTools) {
 			continue
 		}
 		if c.phaseWorkflow != nil && c.phaseWorkflow.Enabled() && c.phaseWorkflow.State() != PhaseExecute {

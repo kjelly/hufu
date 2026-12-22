@@ -33,6 +33,7 @@ import (
 	"github.com/kjelly/hufu/internal/ollamaweb"
 	"github.com/kjelly/hufu/internal/sidecar"
 	"github.com/kjelly/hufu/internal/skill"
+	"github.com/kjelly/hufu/internal/sshpolicy"
 	"github.com/kjelly/hufu/internal/tools"
 	"github.com/kjelly/hufu/internal/utils"
 	"go.yaml.in/yaml/v3"
@@ -585,6 +586,10 @@ type Coordinator struct {
 	auditLoggerCloseOnce         sync.Once
 	auditLoggerCloseErr          error
 	sshSessionMgr                *tools.SSHSessionManager
+	restrictedSSH                *sshpolicy.Runtime
+	sshApprovedScope             sshpolicy.ApprovedScope
+	sshSnapshotMu                sync.Mutex
+	sshTaskSnapshots             map[string]*sshpolicy.PolicySnapshot
 	terminalSessionMgr           *TerminalSessionManager
 	terminalBroker               *TerminalBroker
 	terminalControlMu            sync.Mutex
@@ -1459,6 +1464,9 @@ type coordinatorParams struct {
 	// RunInputModelAssignments carries the operator's explicit run inputs
 	// so model-route selections are frozen with the execution policy.
 	RunInputModelAssignments []RunInputAssignment
+	OperatorSSHPolicy        *sshpolicy.OperatorPolicy
+	SSHApprovals             *sshpolicy.ApprovalStore
+	SSHApprovedScope         sshpolicy.ApprovedScope
 }
 
 // CoordinatorOption injects trusted construction dependencies. Options cannot
@@ -1601,12 +1609,43 @@ func newScopedCoordinator(params coordinatorParams, services RuntimeServices) (*
 		}
 	}
 	var coordinator *Coordinator
-	coreTools := agent.BuildAllAgentTools(projectDir, tools.WithAllowedPaths(allowedPaths), tools.WithPathConsent(pathConsent), tools.WithArtifactOpener(func(ctx context.Context, ref string) (io.ReadCloser, error) {
+	restrictedSSH, sshInitErr := initRestrictedSSHRuntime(params, func(rec sshpolicy.DecisionRecord) {
 		if coordinator == nil {
-			return nil, fmt.Errorf("artifact resolver is not initialized")
+			return
 		}
-		return coordinator.openArtifactRef(ctx, ref)
-	}), tools.WithWorkspaceName(filepath.Base(session.Workspace)), tools.WithHooks(hookRegistry), tools.WithRestrictedBash(rbashMode), tools.WithRestrictedPath(restrictedPath), tools.WithNetworkBlock(noNet), tools.WithForceMCP(forceMCP), tools.WithDirenv(direnv), tools.WithOllamaWebClient(ollamaweb.NewHTTPClient(ollamaWebKey, params.OllamaWebTransport)))
+		msg := fmt.Sprintf("ssh %s target=%s op=%s policy=%s outcome=%s", rec.Decision, rec.TargetID, rec.OperationID, rec.PolicyVersion, rec.Outcome)
+		if rec.DenialCategory != "" {
+			msg += fmt.Sprintf(" category=%s", rec.DenialCategory)
+		}
+		coordinator.report(coordinator.newEvent("policy_decision").withTodoID(rec.TaskID).withMessage(msg))
+	})
+	if sshInitErr != nil {
+		return nil, sshInitErr
+	}
+	var sshOpts []tools.ToolOption
+	if restrictedSSH != nil {
+		sshOpts = append(sshOpts, tools.WithRestrictedSSH(restrictedSSH))
+	}
+	toolOpts := []tools.ToolOption{
+		tools.WithAllowedPaths(allowedPaths),
+		tools.WithPathConsent(pathConsent),
+		tools.WithArtifactOpener(func(ctx context.Context, ref string) (io.ReadCloser, error) {
+			if coordinator == nil {
+				return nil, fmt.Errorf("artifact resolver is not initialized")
+			}
+			return coordinator.openArtifactRef(ctx, ref)
+		}),
+		tools.WithWorkspaceName(filepath.Base(session.Workspace)),
+		tools.WithHooks(hookRegistry),
+		tools.WithRestrictedBash(rbashMode),
+		tools.WithRestrictedPath(restrictedPath),
+		tools.WithNetworkBlock(noNet),
+		tools.WithForceMCP(forceMCP),
+		tools.WithDirenv(direnv),
+		tools.WithOllamaWebClient(ollamaweb.NewHTTPClient(ollamaWebKey, params.OllamaWebTransport)),
+	}
+	toolOpts = append(toolOpts, sshOpts...)
+	coreTools := agent.BuildAllAgentTools(projectDir, toolOpts...)
 	var pm *agent.ProviderManager
 	var err error
 	if params.ProviderBoundaryFactory == nil {
@@ -1680,6 +1719,9 @@ func newScopedCoordinator(params coordinatorParams, services RuntimeServices) (*
 		}(),
 		forcePlanFirst:         planMode,
 		autoSkillsEnabled:      autoSkillsMode,
+		restrictedSSH:          restrictedSSH,
+		sshApprovedScope:       params.SSHApprovedScope,
+		sshTaskSnapshots:       make(map[string]*sshpolicy.PolicySnapshot),
 		sessionToolPermissions: make(map[string]bool),
 		skillDetector:          skill.NewSkillPatternDetector(5, 3, 10), // minFrequency=5, windowMin=3, windowMax=10
 		skillGenerator:         skill.NewAutoSkillGenerator(filepath.Join(session.Dir, "skills")),

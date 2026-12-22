@@ -3,7 +3,10 @@
 
 package tools
 
-import "charm.land/fantasy"
+import (
+	"charm.land/fantasy"
+	"github.com/kjelly/hufu/internal/sshpolicy"
+)
 
 // Stub implementations for non-Linux/Darwin platforms.
 // Type definitions are in types_common.go shared across all platforms.
@@ -58,6 +61,9 @@ func WithRestrictedPath(p string) ToolOption { return func(c *ToolConfig) { c.Re
 func WithNetworkBlock(b bool) ToolOption     { return func(c *ToolConfig) { c.NetworkBlock = b } }
 func WithDirenv(b bool) ToolOption           { return func(c *ToolConfig) { c.Direnv = b } }
 func WithForceMCP(b bool) ToolOption         { return func(c *ToolConfig) { c.ForceMCP = b } }
+func WithRestrictedSSH(rt *sshpolicy.Runtime) ToolOption {
+	return func(c *ToolConfig) { c.RestrictedSSH = rt }
+}
 
 func ApplyOptions(opts []ToolOption) ToolConfig {
 	var cfg ToolConfig

@@ -377,6 +377,38 @@ func (t *policyGatedTool) Run(ctx context.Context, call fantasy.ToolCall) (respo
 		}
 	}
 	agentName, _ := ctx.Value(tools.AgentNameKey).(string)
+	if denial := t.coordinator.restrictedSSHConflictingToolDenial(t.Info().Name); denial != "" {
+		tools.ReportToolExecutionDisposition(ctx, tools.ToolExecutionDisposition{
+			Kind:       "policy_denied",
+			ReasonCode: "tool_conflict",
+			ToolName:   t.Info().Name,
+			ToolCallID: call.ID,
+			Executed:   false,
+		})
+		t.coordinator.setToolPolicyVerdict(call.ID, "denied")
+		return fantasy.NewTextErrorResponse(denial), nil
+	}
+	if t.coordinator != nil && t.coordinator.restrictedSSH != nil && t.Info().Name == "ssh" {
+		var agentDef *agent.AgentDef
+		if t.coordinator.session != nil {
+			agentDef = t.coordinator.session.Agents[agentName]
+		}
+		todoID, _ := ctx.Value(todoIDKey{}).(string)
+		attempt, _ := ctx.Value(executionAttemptKey{}).(int)
+		var bindErr error
+		ctx, bindErr = t.coordinator.bindRestrictedSSHContext(ctx, agentDef, todoID, attempt)
+		if bindErr != nil {
+			tools.ReportToolExecutionDisposition(ctx, tools.ToolExecutionDisposition{
+				Kind:       "policy_denied",
+				ReasonCode: "policy_drift",
+				ToolName:   t.Info().Name,
+				ToolCallID: call.ID,
+				Executed:   false,
+			})
+			t.coordinator.setToolPolicyVerdict(call.ID, "denied")
+			return fantasy.NewTextErrorResponse(fmt.Sprintf("[SSH Denied: policy_drift] %v", bindErr)), nil
+		}
+	}
 	denial, fatal := t.coordinator.authorizeToolInvocation(ctx, agentName, t.Info().Name)
 	if fatal != nil {
 		return fantasy.ToolResponse{}, fatal

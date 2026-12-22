@@ -518,3 +518,149 @@ Example log entry:
 1. Verify remote directory exists
 2. Check write permissions
 3. Use absolute paths
+
+## Restricted SSH Mode (Hardened)
+
+Restricted SSH mode enforces operator-managed target inventories, pinned host
+keys, strict structured operations, task-bound mutation authorization, and
+centralized denial of conflicting tools (`bash`, `sudo`, `scp`,
+`ssh_disconnect`, `golang`, `wait_for`, terminal tools, and network fetch
+tools). It reuses the built-in `ssh` tool without introducing a separate SSH
+action provider.
+
+Legacy teams that do **not** enable `restricted-ssh` keep the existing
+`host`/`command`/`accept-new` behavior. Once enabled at either the operator
+(`hufu.yaml`) or team (`team.yaml`) level, the tool refuses to fall back to
+legacy SSH, interactive password prompts, or free-form commands.
+
+### Differences from Legacy Mode
+
+| Behavior | Legacy mode | Restricted mode |
+|----------|-------------|-----------------|
+| Target selection | Free-form `host`, `user`, `port`, `identity_file` | Logical `target_id` from external inventory |
+| Remote execution | Arbitrary `command` string | Fixed `operation_id` mapped to `remote_entrypoint` with JSON Schema-validated `params` over stdin |
+| Host key verification | `StrictHostKeyChecking=accept-new` | `StrictHostKeyChecking=yes` with isolated `known_hosts` containing only pinned keys |
+| SSH config / agent / reuse | Reads `~/.ssh/config`, allows `ControlMaster` & agent | `-F /dev/null`, isolated `HOME`, stripped `SSH_AUTH_SOCK`, forwarding/PTY/reuse/ProxyJump disabled |
+| Password auth | `interactive` / `password` via `sshpass` | Disabled (`BatchMode=yes`, `PreferredAuthentications=publickey`) |
+| Target scope | Unbounded | Intersection of operator, team, role, and task scope (default `max_targets: 1`) |
+| Mutations | Allowed with arbitrary command | Requires runtime-verifiable approval bound to task, target, operation, and params hash |
+| Retry on unknown outcome | Re-runnable | Latched (`mutation_outcome_unknown`); automatic retry blocked until reconciled |
+
+### Configuration Examples
+
+Operator policy (`hufu.yaml`):
+
+```yaml
+restricted-ssh:
+  enabled: true
+  inventory_path: /etc/hufu/ssh-inventory.yaml
+  credentials:
+    ops-staging-key: /etc/hufu/keys/staging_ed25519
+  allowed_environments:
+    - staging
+  max_targets: 1
+```
+
+External inventory (`/etc/hufu/ssh-inventory.yaml`):
+
+```yaml
+version: "2026-12-22.1"
+targets:
+  - target_id: app-staging-1
+    environment: staging
+    endpoint: 192.0.2.10
+    port: 22
+    user: hufu-ops
+    credential_ref: ops-staging-key
+    host_keys:
+      - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA..."
+    allowed_operations:
+      - read_status
+operations:
+  - operation_id: read_status
+    mode: read_only
+    remote_entrypoint: /usr/local/bin/hufu-ssh-entry
+    timeout_seconds: 30
+    params_schema:
+      type: object
+      additionalProperties: false
+      properties:
+        service:
+          type: string
+```
+
+Team policy (`team.yaml`):
+
+```yaml
+restricted-ssh:
+  enabled: true
+  allowed_targets:
+    - app-staging-1
+  allowed_operations:
+    - read_status
+  max_targets: 1
+  allow_mutations: false
+```
+
+Agent frontmatter (explicit `tools:` is required; empty or `all` is rejected):
+
+```yaml
+tools: ssh
+restricted-ssh:
+  allowed_targets:
+    - app-staging-1
+  allowed_operations:
+    - read_status
+  max_targets: 1
+```
+
+### Denial Categories
+
+| Category | Meaning |
+|----------|---------|
+| `invalid_arguments` | Malformed JSON, missing required fields, or duplicate JSON keys |
+| `unknown_field` | Argument outside `target_id`, `operation_id`, `params` |
+| `option_like_input` | Identifier starts with `-` or contains whitespace or `@` |
+| `no_downgrade` | Attempted legacy override (`host`, `user`, `port`, `command`, `identity_file`, `proxy_jump`, `connection_reuse`, `control_path`, `interactive`, `password`, `ssh_config`) |
+| `target_not_allowed` | Target is not in the frozen policy snapshot intersection |
+| `operation_not_allowed` | Operation is not permitted on the target in the snapshot |
+| `params_schema_violation` | `params` failed the operation's JSON Schema validation |
+| `mutation_unapproved` | Mutating operation lacks a matching runtime-verifiable approval |
+| `approval_expired` | Mutation approval has passed its expiry time |
+| `approval_replayed` | Approval belongs to another task or was already consumed |
+| `policy_revoked` | Target, operation, or approval is revoked in current inventory |
+| `policy_drift` | Inventory version, target definition, or operation definition drifted from task snapshot |
+| `credential_invalid` | `credential_ref` is missing or does not map to a regular file |
+| `host_key_mismatch` | Remote host key was unknown or changed; remote operation did not run |
+| `tool_conflict` | Agent or call attempted to use a conflicting tool (e.g. `bash`, `scp`, `sudo`) |
+| `mutation_outcome_unknown` | Prior mutating call timed out, cancelled, or disconnected; retry forbidden until reconciled |
+| `force_mcp_blocked` | `--force-mcp` blocked the built-in `ssh` tool |
+
+### Remote Deployment Requirements
+
+Client-side hardening alone **cannot** guarantee that a remote account does not
+open lateral connections or run unauthorized commands if compromised. Operators
+deploying restricted SSH must also enforce server-side controls:
+
+1. **Dedicated low-privilege remote account** with no interactive shell and no
+   unrestricted `sudo`.
+2. **Forced command and key options** in `authorized_keys` (for example
+   `command="/usr/local/bin/hufu-ssh-entry",no-port-forwarding,no-X11-forwarding,no-agent-forwarding,no-pty,restrict`).
+   The entrypoint must parse the JSON payload from stdin without shell
+   interpolation and validate operations and parameters again server-side.
+3. **Network egress isolation** on the target host / bastion so the remote
+   account cannot reach unauthorized internal endpoints.
+
+See [OpenSSH `ssh_config`](https://man.openbsd.org/ssh_config) and
+[OpenSSH `sshd` `AUTHORIZED_KEYS` format](https://man.openbsd.org/sshd#AUTHORIZED_KEYS_FILE_FORMAT).
+
+### Migration from Legacy Mode
+
+1. Create an external inventory YAML with unique `target_id` entries, pinned
+   `host_keys`, `credential_ref` names, and strict `params_schema` definitions.
+2. Deploy the forced remote entrypoint script on target hosts and restrict
+   `authorized_keys`.
+3. Change agents from `tools: all` or `bash`/`scp`/`ssh` to explicit `tools: ssh`
+   (plus read-only workspace tools if needed).
+4. Enable `restricted-ssh.enabled: true` in `hufu.yaml` and/or `team.yaml`.
+5. Update prompts to call `ssh` with `target_id`, `operation_id`, and `params`.

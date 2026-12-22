@@ -19,6 +19,7 @@ import (
 	"github.com/kjelly/hufu/internal/media"
 	"github.com/kjelly/hufu/internal/notify"
 	"github.com/kjelly/hufu/internal/semantic"
+	"github.com/kjelly/hufu/internal/sshpolicy"
 	"github.com/kjelly/hufu/internal/yamlutil"
 )
 
@@ -177,6 +178,7 @@ type teamManifestSpecFields struct {
 	RestrictedPath       string                            `yaml:"restricted-path,omitempty"`
 	NoNet                bool                              `yaml:"no-net,omitempty"`
 	ForceMCP             bool                              `yaml:"force-mcp,omitempty"`
+	RestrictedSSH        *sshpolicy.TeamPolicy             `yaml:"restricted-ssh,omitempty"`
 	ProjectContext       bool                              `yaml:"project-context,omitempty"`
 	Shell                string                            `yaml:"shell,omitempty"`
 	Vars                 map[string]interface{}            `yaml:"vars,omitempty"`

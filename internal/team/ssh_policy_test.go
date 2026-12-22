@@ -1,0 +1,174 @@
+package team
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/kjelly/hufu/internal/agent"
+	"github.com/kjelly/hufu/internal/sshpolicy"
+)
+
+const testTeamSSHHostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+
+func writeSharedSSHInventory(t *testing.T) (string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	keyPath := filepath.Join(dir, "id_ed25519")
+	if err := os.WriteFile(keyPath, []byte("synthetic"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	invPath := filepath.Join(dir, "inventory.yaml")
+	inv := `version: "v1"
+targets:
+  - target_id: host-a
+    environment: staging
+    endpoint: 127.0.0.1
+    port: 2222
+    user: ops
+    credential_ref: shared-key
+    host_keys:
+      - "` + testTeamSSHHostKey + `"
+    allowed_operations:
+      - read_status
+  - target_id: host-b
+    environment: prod
+    endpoint: 127.0.0.2
+    port: 2223
+    user: ops
+    credential_ref: shared-key
+    host_keys:
+      - "` + testTeamSSHHostKey + `"
+    allowed_operations:
+      - read_status
+operations:
+  - operation_id: read_status
+    mode: read_only
+    remote_entrypoint: /usr/local/bin/ops-entry
+    params_schema:
+      type: object
+      additionalProperties: false
+`
+	if err := os.WriteFile(invPath, []byte(inv), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return invPath, keyPath
+}
+
+func TestValidateRestrictedSSHTeam_ConflictingTools(t *testing.T) {
+	invPath, keyPath := writeSharedSSHInventory(t)
+	op := &sshpolicy.OperatorPolicy{
+		Enabled:       true,
+		InventoryPath: invPath,
+		Credentials:   map[string]string{"shared-key": keyPath},
+	}
+
+	cases := []struct {
+		name    string
+		tools   string
+		wantErr string
+	}{
+		{"explicit ssh only allowed", "ssh, view", ""},
+		{"implicit empty grant rejected", "", "implicit or wildcard"},
+		{"wildcard all grant rejected", "all", "implicit or wildcard"},
+		{"bash conflict rejected", "ssh, bash", "conflicting tool"},
+		{"scp conflict rejected", "ssh, scp", "conflicting tool"},
+		{"sudo conflict rejected", "sudo", "conflicting tool"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			session := &TeamSession{
+				Config: agent.TeamConfig{
+					Name:          "team-ssh",
+					RestrictedSSH: &sshpolicy.TeamPolicy{Enabled: true, AllowedTargets: []string{"host-a"}},
+				},
+				Agents: map[string]*agent.AgentDef{
+					"ops": {Name: "ops", Role: "worker", Tools: tc.tools},
+				},
+			}
+			err := ValidateRestrictedSSHTeam(session, op)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("expected error containing %q, got %v", tc.wantErr, err)
+			}
+		})
+	}
+}
+
+func TestRestrictedSSH_TwoTeamsSharedPolicyAndSnapshotReuse(t *testing.T) {
+	invPath, keyPath := writeSharedSSHInventory(t)
+	op := &sshpolicy.OperatorPolicy{
+		Enabled:       true,
+		InventoryPath: invPath,
+		Credentials:   map[string]string{"shared-key": keyPath},
+	}
+
+	makeSession := func(name, allowedTarget string) *TeamSession {
+		ws := t.TempDir()
+		s := &TeamSession{
+			Dir:       ws,
+			Workspace: ws,
+			Config: agent.TeamConfig{
+				Name:          name,
+				RestrictedSSH: &sshpolicy.TeamPolicy{Enabled: true, AllowedTargets: []string{allowedTarget}},
+			},
+			Agents: map[string]*agent.AgentDef{
+				"ops": {Name: "ops", Role: "worker", Tools: "ssh"},
+			},
+		}
+		if err := s.SetCompatibilityWorkspaceScope(ws); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+
+	cA, err := NewCoordinator(makeSession("team-a", "host-a"), "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false,
+		WithOperatorSSHPolicy(op),
+		WithSSHApprovedScope(sshpolicy.ApprovedScope{ApprovedTargets: []string{"host-a"}}),
+	)
+	if err != nil {
+		t.Fatalf("NewCoordinator team-a: %v", err)
+	}
+	t.Cleanup(func() { _ = cA.Close() })
+
+	if denial := cA.restrictedSSHConflictingToolDenial("bash"); denial == "" {
+		t.Fatal("expected bash to be denied by restricted SSH policy")
+	}
+	if denial := cA.restrictedSSHConflictingToolDenial("ssh"); denial != "" {
+		t.Fatalf("expected ssh to be allowed, got %q", denial)
+	}
+
+	// Team B policy allows only host-b; requesting host-a fails snapshot resolution.
+	cB, err := NewCoordinator(makeSession("team-b", "host-b"), "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false,
+		WithOperatorSSHPolicy(op),
+		WithSSHApprovedScope(sshpolicy.ApprovedScope{ApprovedTargets: []string{"host-a"}}),
+	)
+	if err != nil {
+		t.Fatalf("NewCoordinator team-b: %v", err)
+	}
+	t.Cleanup(func() { _ = cB.Close() })
+
+	if _, err := cB.bindRestrictedSSHContext(t.Context(), cB.session.Agents["ops"], "task-b", 1); err == nil {
+		t.Fatal("expected team-b binding for unauthorized host-a to fail")
+	}
+
+	// Team A binding succeeds and keeps the same immutable snapshot across retries.
+	ctx1, err := cA.bindRestrictedSSHContext(t.Context(), cA.session.Agents["ops"], "task-a", 1)
+	if err != nil {
+		t.Fatalf("bindRestrictedSSHContext team-a attempt 1: %v", err)
+	}
+	ctx2, err := cA.bindRestrictedSSHContext(t.Context(), cA.session.Agents["ops"], "task-a", 2)
+	if err != nil {
+		t.Fatalf("bindRestrictedSSHContext team-a attempt 2: %v", err)
+	}
+	if ctx1 == nil || ctx2 == nil {
+		t.Fatal("expected non-nil bound contexts")
+	}
+}

@@ -347,7 +347,8 @@ func loadTeamCommon(ctx context.Context, teamName string, session *team.TeamSess
 	if err != nil {
 		return nil, err
 	}
-	coordinator, err := team.NewCoordinator(session, resolvedProviderURL, resolvedProviderAPIKey, mcpManager, resolvedModelList, roleModels, resolvedMaxConcurrent, opts.verbose, opts.think, opts.direnv, allowedPaths, teamPathConsent, hookRegistry, opts.rbashMode, resolvedRestrictedPath, resolvedNoNet, resolvedForceMCP, forcedSkills, planMode, autoSkillsMode, team.WithDeferredSemanticRetrieval(), team.WithRunInputModelAssignments(modelRouteInputs))
+	coordOpts := operatorSSHCoordinatorOptions(cfg, team.WithDeferredSemanticRetrieval(), team.WithRunInputModelAssignments(modelRouteInputs))
+	coordinator, err := team.NewCoordinator(session, resolvedProviderURL, resolvedProviderAPIKey, mcpManager, resolvedModelList, roleModels, resolvedMaxConcurrent, opts.verbose, opts.think, opts.direnv, allowedPaths, teamPathConsent, hookRegistry, opts.rbashMode, resolvedRestrictedPath, resolvedNoNet, resolvedForceMCP, forcedSkills, planMode, autoSkillsMode, coordOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create coordinator: %w", err)
 	}
@@ -780,4 +781,11 @@ func sortedAgents(agents map[string]*agent.AgentDef) []*agent.AgentDef {
 		return result[i].Name < result[j].Name
 	})
 	return result
+}
+
+func operatorSSHCoordinatorOptions(cfg *config.Config, base ...team.CoordinatorOption) []team.CoordinatorOption {
+	if cfg != nil && cfg.RestrictedSSH != nil {
+		return append(base, team.WithOperatorSSHPolicy(cfg.RestrictedSSH))
+	}
+	return base
 }

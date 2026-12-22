@@ -6652,6 +6652,14 @@ func (c *Coordinator) createTaskAgentWithResultTool(ctx context.Context, def *ag
 
 	agentDef = c.injectWorkerContext(ctx, agentDef)
 	ctx = tools.SetSSHSessionManager(ctx, c.sshSessionMgr)
+	if c.restrictedSSH != nil {
+		attempt, _ := ctx.Value(executionAttemptKey{}).(int)
+		if boundCtx, bindErr := c.bindRestrictedSSHContext(ctx, agentDef, todoID, attempt); bindErr != nil {
+			return nil, nil, bindErr
+		} else {
+			ctx = boundCtx
+		}
+	}
 
 	resolvedTools, err := c.ToolResolver().ResolveTaskTools(ctx, agentDef, WorkerToolResolutionRequest{
 		Task: resolvedTask, TodoID: todoID, Mode: workerToolResolutionModeForTask(resolvedTask),

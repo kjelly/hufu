@@ -10,6 +10,7 @@ import (
 
 	"github.com/kjelly/hufu/internal/hooks"
 	"github.com/kjelly/hufu/internal/ollamaweb"
+	"github.com/kjelly/hufu/internal/sshpolicy"
 )
 
 // ArtifactViewToolName is the explicit grant for opaque artifact reads.
@@ -161,6 +162,7 @@ type ToolConfig struct {
 	TaskPathScope      *AgentTaskPathScope
 	TaskPathScopeError error
 	OllamaWebClient    ollamaweb.Client
+	RestrictedSSH      *sshpolicy.Runtime
 	// ExecutionRoot and DeniedWriteRoots come from AgentExecutionRootKey;
 	// see applyExecutionRoot.
 	ExecutionRoot    string

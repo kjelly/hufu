@@ -62,6 +62,13 @@ func (r *coordinatorDeclaredToolRunner) RunStructuredStep(ctx context.Context, r
 	stepCtx = context.WithValue(stepCtx, executionAttemptKey{}, request.Attempt)
 	stepCtx = context.WithValue(stepCtx, tools.AgentNameKey, strings.ToLower(agentDef.Name))
 	stepCtx = tools.SetSSHSessionManager(stepCtx, r.c.sshSessionMgr)
+	if r.c.restrictedSSH != nil {
+		if boundCtx, bindErr := r.c.bindRestrictedSSHContext(stepCtx, agentDef, request.TaskID, request.Attempt); bindErr != nil {
+			return ExecutionStepResult{}, fmt.Errorf("restricted SSH policy binding failed: %w", bindErr)
+		} else {
+			stepCtx = boundCtx
+		}
+	}
 	stepCtx = r.c.withEffectiveToolsAllowed(stepCtx, agentDef, exposed)
 	artifactScope, scopeErr := r.c.buildArtifactAccessScope(stepCtx, request.TaskID, request.Attempt, taskDefFromTodoItem(item).Goal)
 	if scopeErr != nil {
