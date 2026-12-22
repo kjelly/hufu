@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -302,16 +303,17 @@ func (c *Coordinator) admitRestrictedSSHSnapshot(inv *sshpolicy.Inventory, diges
 	if cache == nil {
 		return nil, fmt.Errorf("restricted SSH task binding cache is not initialized")
 	}
+	owner := c.restrictedSSHBindingOwner()
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
 	if !cache.loaded {
-		if err := c.loadRestrictedSSHBindingsLocked(cache); err != nil {
+		if err := owner.loadRestrictedSSHBindingsLocked(cache); err != nil {
 			return nil, err
 		}
 	}
 	if binding, ok := cache.byKey[snapshotKey]; ok {
-		if binding.TaskID != taskID || binding.Agent != agentID {
-			return nil, fmt.Errorf("restricted SSH task %q binding does not match the requested agent", taskID)
+		if !sameApprovedScope(binding.Scope, scope) {
+			return nil, fmt.Errorf("restricted SSH task %q approval scope changed since it was bound; a new task is required", taskID)
 		}
 		snap, err := sshpolicy.ResolveSnapshot(inv, digest, invPath, c.restrictedSSH.OperatorPolicy, c.restrictedSSH.TeamPolicy, rolePolicy, binding.Scope)
 		if err != nil {
@@ -327,7 +329,7 @@ func (c *Coordinator) admitRestrictedSSHSnapshot(inv *sshpolicy.Inventory, diges
 		return nil, fmt.Errorf("resolve restricted SSH snapshot for task %q: %w", taskID, err)
 	}
 	binding := restrictedSSHBinding{TaskID: taskID, Agent: agentID, PolicyVersion: snap.PolicyVersion, Scope: scope}
-	if err := c.persistRestrictedSSHBindingLocked(binding, snapshotKey); err != nil {
+	if err := owner.persistRestrictedSSHBindingLocked(binding, snapshotKey); err != nil {
 		return nil, err
 	}
 	if cache.byKey == nil {
@@ -335,6 +337,38 @@ func (c *Coordinator) admitRestrictedSSHSnapshot(inv *sshpolicy.Inventory, diges
 	}
 	cache.byKey[snapshotKey] = binding
 	return snap, nil
+}
+
+// restrictedSSHBindingOwner returns the coordinator that owns the durable
+// event journal and session tree. An isolated model leaf runs with a
+// disposable workspace but the same task, so its parent owns the binding.
+func (c *Coordinator) restrictedSSHBindingOwner() *Coordinator {
+	if c != nil && c.modelFanout != nil && c.modelFanout.parent != nil {
+		return c.modelFanout.parent
+	}
+	return c
+}
+
+// sameApprovedScope compares the authorization that produced a binding with
+// the caller's current approval. RunID is excluded because a restart supplies
+// a new run identity for the same task.
+func sameApprovedScope(bound, current sshpolicy.ApprovedScope) bool {
+	if bound.TaskID != current.TaskID || bound.MaxTargets != current.MaxTargets {
+		return false
+	}
+	return sameStringSet(bound.ApprovedTargets, current.ApprovedTargets) &&
+		sameStringSet(bound.AllowedOperations, current.AllowedOperations)
+}
+
+func sameStringSet(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	sortedA := slices.Clone(a)
+	sortedB := slices.Clone(b)
+	slices.Sort(sortedA)
+	slices.Sort(sortedB)
+	return slices.Equal(sortedA, sortedB)
 }
 
 func (c *Coordinator) loadRestrictedSSHBindingsLocked(cache *restrictedSSHBindingCache) error {

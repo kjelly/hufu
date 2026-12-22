@@ -316,9 +316,11 @@ func TestRestrictedSSH_TaskBindingSurvivesRestartAndRejectsDrift(t *testing.T) {
 		}
 		return session
 	}
-	open := func() *Coordinator {
+	defaultScope := sshpolicy.ApprovedScope{TaskID: "task-restart", ApprovedTargets: []string{"host-a"}, MaxTargets: 1}
+	open := func(scope sshpolicy.ApprovedScope) *Coordinator {
 		c, err := NewCoordinator(makeSession(), "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false,
 			WithOperatorSSHPolicy(op),
+			WithSSHApprovedScope(scope),
 		)
 		if err != nil {
 			t.Fatalf("NewCoordinator: %v", err)
@@ -341,7 +343,7 @@ func TestRestrictedSSH_TaskBindingSurvivesRestartAndRejectsDrift(t *testing.T) {
 		return bound.Snapshot, nil
 	}
 
-	first := open()
+	first := open(defaultScope)
 	firstSnapshot, err := bind(first)
 	if err != nil {
 		t.Fatalf("bind before restart: %v", err)
@@ -352,7 +354,7 @@ func TestRestrictedSSH_TaskBindingSurvivesRestartAndRejectsDrift(t *testing.T) {
 
 	// A fresh coordinator over the same workspace must reuse the durable task
 	// binding instead of resolving a new snapshot against the live inventory.
-	second := open()
+	second := open(defaultScope)
 	t.Cleanup(func() { _ = second.Close() })
 	secondSnapshot, err := bind(second)
 	if err != nil {
@@ -363,6 +365,15 @@ func TestRestrictedSSH_TaskBindingSurvivesRestartAndRejectsDrift(t *testing.T) {
 	}
 	if err := second.Close(); err != nil {
 		t.Fatalf("close second coordinator: %v", err)
+	}
+
+	// A withdrawn or changed task approval must not reuse the stored scope.
+	withdrawn := open(sshpolicy.ApprovedScope{TaskID: "task-restart", MaxTargets: 1})
+	if _, err := bind(withdrawn); err == nil || !strings.Contains(err.Error(), "approval scope changed") {
+		t.Fatalf("expected approval scope rejection, got %v", err)
+	}
+	if err := withdrawn.Close(); err != nil {
+		t.Fatalf("close withdrawn-approval coordinator: %v", err)
 	}
 
 	// Mutate the inventory without bumping its declared version. Reopening must
@@ -378,9 +389,87 @@ func TestRestrictedSSH_TaskBindingSurvivesRestartAndRejectsDrift(t *testing.T) {
 	if err := os.WriteFile(invPath, []byte(drifted), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	third := open()
+	third := open(defaultScope)
 	t.Cleanup(func() { _ = third.Close() })
 	if _, err := bind(third); err == nil || !strings.Contains(err.Error(), "drift") {
 		t.Fatalf("expected policy drift rejection after inventory change, got %v", err)
+	}
+}
+
+func TestRestrictedSSH_LeafBindsThroughParentJournal(t *testing.T) {
+	invPath, keyPath := writeSharedSSHInventory(t)
+	op := &sshpolicy.OperatorPolicy{
+		Enabled:       true,
+		InventoryPath: invPath,
+		Credentials:   map[string]string{"shared-key": keyPath},
+	}
+	ws := t.TempDir()
+	session := &TeamSession{
+		Dir:       ws,
+		Workspace: ws,
+		Config: agent.TeamConfig{
+			Name:          "team-ssh",
+			RestrictedSSH: &sshpolicy.TeamPolicy{Enabled: true, AllowedTargets: []string{"host-a"}},
+		},
+		Agents: map[string]*agent.AgentDef{
+			"ops": {Name: "ops", Role: "worker", Tools: "ssh"},
+		},
+	}
+	if err := session.SetCompatibilityWorkspaceScope(ws); err != nil {
+		t.Fatal(err)
+	}
+	parent, err := NewCoordinator(session, "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false,
+		WithOperatorSSHPolicy(op),
+		WithSSHApprovedScope(sshpolicy.ApprovedScope{TaskID: "task-leaf", ApprovedTargets: []string{"host-a"}, MaxTargets: 1}),
+	)
+	if err != nil {
+		t.Fatalf("NewCoordinator: %v", err)
+	}
+	parent.initEventStore()
+	if parent.eventStore == nil {
+		t.Fatal("event store was not initialized")
+	}
+	t.Cleanup(func() { _ = parent.Close() })
+
+	// An isolated model leaf runs with a disposable workspace but the same
+	// task; its first admission must be anchored in the parent journal.
+	leaf := cloneCoordinator(parent, cloneSession(session, t.TempDir()))
+	leaf.modelFanout = &modelFanoutBinding{parent: parent, taskID: "task-leaf"}
+	if owner := leaf.restrictedSSHBindingOwner(); owner != parent {
+		t.Fatal("leaf must anchor restricted SSH admissions in the parent journal")
+	}
+	leafCtx, err := leaf.bindRestrictedSSHContext(t.Context(), session.Agents["ops"], "task-leaf", 1)
+	if err != nil {
+		t.Fatalf("bind leaf: %v", err)
+	}
+	leafBound, ok := tools.GetRestrictedSSHContext(leafCtx)
+	if !ok || leafBound.Snapshot == nil {
+		t.Fatal("expected a bound restricted SSH snapshot for the leaf")
+	}
+	parentCtx, err := parent.bindRestrictedSSHContext(t.Context(), session.Agents["ops"], "task-leaf", 1)
+	if err != nil {
+		t.Fatalf("parent bind after leaf admission: %v", err)
+	}
+	parentBound, ok := tools.GetRestrictedSSHContext(parentCtx)
+	if !ok || parentBound.Snapshot == nil {
+		t.Fatal("expected a bound restricted SSH snapshot for the parent")
+	}
+	if parentBound.Snapshot.PolicyVersion != leafBound.Snapshot.PolicyVersion {
+		t.Fatalf("leaf admission was not anchored in the parent journal: %s != %s", parentBound.Snapshot.PolicyVersion, leafBound.Snapshot.PolicyVersion)
+	}
+	events, err := parent.eventStore.ReadEvents()
+	if err != nil {
+		t.Fatalf("read parent journal: %v", err)
+	}
+	anchored := false
+	for _, event := range events {
+		payload := string(event.Payload)
+		if event.Type == string(EventPolicyDecision) && strings.Contains(payload, restrictedSSHBindingKind) && strings.Contains(payload, `"task_id":"task-leaf"`) {
+			anchored = true
+			break
+		}
+	}
+	if !anchored {
+		t.Fatal("parent journal does not contain the leaf's restricted SSH task binding")
 	}
 }
