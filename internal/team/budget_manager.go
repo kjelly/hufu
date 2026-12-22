@@ -265,11 +265,12 @@ func (l *budgetLedger) reserveStepForPriorityLocked(amount int64, priority dispa
 		if wrapUp {
 			reason = fmt.Sprintf("token budget entered wrap-up reserve (%d requested, %d used, %d reserved, work limit %d, total limit %d)", amount, used, l.stepTokens+l.holdTokens, limit, l.tokenBudget)
 		}
+		hardBoundary := used+l.stepTokens >= limit
 		return tokenStepReservation{}, budgetAdmissionError{
 			reason:           reason,
-			wrapUpReserve:    wrapUp,
-			pauseLowPriority: priority == dispatchPriorityLow && (wrapUp || used+l.stepTokens >= l.tokenBudget),
-			hardBoundary:     used+l.stepTokens >= limit,
+			reviewReserve:    l.wrapUpReserve > 0 && used+l.stepTokens < l.tokenBudget,
+			pauseLowPriority: priority == dispatchPriorityLow && (wrapUp || hardBoundary),
+			hardBoundary:     hardBoundary,
 		}
 	}
 	l.stepTokens += amount
@@ -366,11 +367,12 @@ func (l *budgetLedger) reserveDispatchForPriority(amount int64, priority dispatc
 		if wrapUp {
 			reason = fmt.Sprintf("dispatch token reservation entered wrap-up reserve (%d requested, %d used, %d reserved, work limit %d, total limit %d)", amount, used, l.stepTokens+l.holdTokens, limit, l.tokenBudget)
 		}
+		hardBoundary := used+l.stepTokens >= limit
 		return tokenStepReservation{}, budgetAdmissionError{
 			reason:           reason,
-			wrapUpReserve:    wrapUp,
-			pauseLowPriority: priority == dispatchPriorityLow && (wrapUp || used+l.stepTokens >= l.tokenBudget),
-			hardBoundary:     used+l.stepTokens >= limit,
+			reviewReserve:    l.wrapUpReserve > 0 && used+l.stepTokens+l.holdTokens < l.tokenBudget,
+			pauseLowPriority: priority == dispatchPriorityLow && (wrapUp || hardBoundary),
+			hardBoundary:     hardBoundary,
 		}
 	}
 	l.holdTokens += amount

@@ -135,8 +135,82 @@ func TestBudgetDegradationResendKeepsDispatchPriority(t *testing.T) {
 		t.Fatalf("resend admission error = %v, want budgetAdmissionError", err)
 	}
 	budgetErr, ok := err.(budgetAdmissionError)
-	if !ok || !budgetErr.wrapUpReserve {
-		t.Fatalf("resend admission = %+v, want wrap-up reserve refusal", budgetErr)
+	if !ok || !budgetErr.reviewReserve {
+		t.Fatalf("resend admission = %+v, want normal-priority refusal with the review reserve intact", budgetErr)
+	}
+}
+
+func TestBudgetDegradationLargeNonReviewDispatchStillRunsRequiredReview(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		blocked   TaskDef
+		wantState TaskStatus
+		wantDrain bool
+	}{
+		{
+			name:      "normal",
+			blocked:   TaskDef{Agent: "worker", Goal: "large normal work"},
+			wantState: TaskPending,
+			wantDrain: true,
+		},
+		{
+			name:      "low priority",
+			blocked:   TaskDef{Agent: "worker", Goal: "large optional work", Optional: true},
+			wantState: TaskPaused,
+			wantDrain: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newTestCoordinator(t, withMaxRetries(0))
+			c.session.Agents["worker"].Generation.MaxTokens = "3000"
+			reviewer := *c.session.Agents["worker"]
+			reviewer.Name = "reviewer"
+			reviewer.Generation.MaxTokens = "1000"
+			c.session.Agents["reviewer"] = &reviewer
+			c.maxConcurrent = 1
+			c.SetBudget(0, 10000)
+			c.SetWrapUpTokenReserve(2000) // normal work ceiling = 8000; review ceiling = 10000
+			c.addTokens(8000)
+
+			var ran []string
+			c.workerAgentOverride = scriptWorker(scriptedTurn{stream: func(ctx context.Context, _ fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
+				id, _ := ctx.Value(todoIDKey{}).(string)
+				ran = append(ran, id)
+				return textAgentResult("ok"), nil
+			}})
+
+			tasks := []TaskDef{
+				tc.blocked,
+				{Agent: "reviewer", Goal: "required review", Phase: PhaseVerify},
+			}
+			items := c.taskTracker.TodoList().AddBatch([]TodoSpec{
+				{Agent: "worker", Desc: tc.blocked.Goal, Optional: tc.blocked.Optional},
+				{Agent: "reviewer", Desc: "required review", Phase: PhaseVerify},
+			})
+			s := mustNewDAGScheduler(t, c, tasks, items, nil)
+			t.Cleanup(s.drainInProgress)
+			s.budgetDrain = true
+			if _, err := s.run(t.Context()); err != nil {
+				t.Fatalf("scheduler run failed: %v", err)
+			}
+
+			// The non-review hold exceeds the remaining total and the work
+			// ceiling, so it is refused. Its refusal must not drain before the
+			// ready required review consumes the reserve: the review has its
+			// own smaller dispatch estimate.
+			if s.states[0] != tc.wantState {
+				t.Errorf("blocked task state = %s, want %s", s.states[0], tc.wantState)
+			}
+			if s.states[1] != TaskDone {
+				t.Errorf("required review state = %s, want done (err=%v)", s.states[1], s.results[1].err)
+			}
+			if !slices.Equal(ran, []string{items[1].ID}) {
+				t.Errorf("executed task IDs = %v, want only required review %v", ran, items[1].ID)
+			}
+			if got := c.workflowDispatchDraining(); got != tc.wantDrain {
+				t.Errorf("workflow dispatch draining = %t, want %t", got, tc.wantDrain)
+			}
+		})
 	}
 }
 
@@ -321,7 +395,7 @@ func TestBudgetDegradationInProgressRefusalStillRunsRequiredReview(t *testing.T)
 		agentName: tasks[0].Agent,
 		todoID:    items[0].ID,
 		task:      tasks[0].Goal,
-		err:       budgetAdmissionError{reason: "step admission hit the wrap-up boundary", wrapUpReserve: true},
+		err:       budgetAdmissionError{reason: "step admission hit the wrap-up boundary", reviewReserve: true},
 		idx:       0,
 	})
 
@@ -382,7 +456,7 @@ func TestBudgetDegradationInProgressLowPriorityRefusalStillRunsRequiredReview(t 
 		task:      tasks[0].Goal,
 		err: budgetAdmissionError{
 			reason:           "low-priority step admission hit the wrap-up boundary",
-			wrapUpReserve:    true,
+			reviewReserve:    true,
 			pauseLowPriority: true,
 			hardBoundary:     true,
 		},

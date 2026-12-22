@@ -28,7 +28,7 @@ type semSlot struct {
 type budgetAdmissionError struct {
 	reason           string
 	wallClock        bool
-	wrapUpReserve    bool
+	reviewReserve    bool
 	pauseLowPriority bool
 	hardBoundary     bool
 }
@@ -125,7 +125,7 @@ type dagScheduler struct {
 	duplicates  map[int]bool // batch indices flagged as duplicate delegations
 	budgetDrain bool
 	// wrapUpOnly restricts dispatch to required review after an in-progress
-	// normal step hit the DAG wrap-up boundary. The refused task and other
+	// non-review step hit the DAG wrap-up boundary. The refused task and other
 	// non-review work stay pending for resume until required review settles.
 	wrapUpOnly   bool
 	wrapUpReason string
@@ -308,14 +308,15 @@ func (s *dagScheduler) deferWorksetBudgetAdmission(ctx context.Context, result a
 	s.releaseInProgress(result)
 	s.restoreState(result.idx, TaskPending)
 	budget := result.err.(budgetAdmissionError)
-	// A step that refused at the work ceiling still has the wrap-up reserve
-	// available to required review/verification. Restrict further dispatch to
-	// review before the run reports a resumable token cutoff, including when
-	// the refused task was low priority and already in progress: it is restored
-	// to pending for resume instead of being paused after possible side
-	// effects. Re-dispatching the refused task itself would repeat the same
-	// step refusal because its dispatch hold still fits.
-	if budget.wrapUpReserve {
+	// A non-review step that refused at the work ceiling still has the review
+	// reserve available to required review/verification. Restrict further
+	// dispatch to review before the run reports a resumable token cutoff,
+	// including when the refused task was low priority and already in progress:
+	// it is restored to pending for resume instead of being paused after
+	// possible side effects. A review step is not retried here: wrapUpOnly
+	// cannot skip that same ready task, so re-dispatching it would repeat the
+	// refusal. The run reports a resumable cutoff instead.
+	if budget.reviewReserve && dispatchPriorityForTask(s.tasks[result.idx]) != dispatchPriorityReview {
 		s.wrapUpOnly = true
 		s.wrapUpReason = budget.reason
 		s.launchReady(ctx)
@@ -399,8 +400,8 @@ const (
 )
 
 // handleDispatchRefusal resolves a refused dispatch admission: pausing
-// low-priority tasks when budget degrades, deferring normal tasks around the
-// wrap-up reserve so required review can still run, or stopping the loop.
+// low-priority tasks when budget degrades, deferring non-review tasks while the
+// review reserve remains so required review can still run, or stopping the loop.
 func (s *dagScheduler) handleDispatchRefusal(ctx context.Context, idx int, teamSlot semSlot, refusal error, deferredWrapUp **budgetAdmissionError) dispatchRefusalAction {
 	if refusal == nil {
 		return dispatchRefusalProceed
@@ -415,7 +416,7 @@ func (s *dagScheduler) handleDispatchRefusal(ctx context.Context, idx int, teamS
 	}
 	if s.inProgress > 0 {
 		teamSlot.release()
-		if isBudget && budgetErr.wrapUpReserve {
+		if isBudget && budgetErr.reviewReserve {
 			return dispatchRefusalContinue
 		}
 		return dispatchRefusalReturn
@@ -424,7 +425,7 @@ func (s *dagScheduler) handleDispatchRefusal(ctx context.Context, idx int, teamS
 		return dispatchRefusalProceed
 	}
 	teamSlot.release()
-	if isBudget && budgetErr.wrapUpReserve {
+	if isBudget && budgetErr.reviewReserve {
 		if *deferredWrapUp == nil {
 			copied := budgetErr
 			*deferredWrapUp = &copied
