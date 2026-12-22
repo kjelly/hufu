@@ -626,10 +626,12 @@ restricted-ssh:
   max_targets: 1
 ```
 
-The `restricted-ssh` section is decoded strictly: an unknown or duplicate
-field, a value of the wrong type, or a non-mapping section fails team loading
-instead of dropping the role's narrowing and leaving the wider team scope in
-force.
+The `restricted-ssh` section is decoded strictly at every layer — operator
+`hufu.yaml`, team `team.yaml`, and agent frontmatter: an unknown or duplicate
+field, a value of the wrong type, or a non-mapping section is a configuration
+error, not an ignorable extension. An invalid operator section rejects that
+`hufu.yaml` layer before merging, so a typo cannot silently drop the operator's
+narrowing and leave the wider team scope in force.
 
 The first time a task binds a target, the runtime records the effective
 `PolicyVersion` and approved scope as a `policy_decision` event. A restarted
