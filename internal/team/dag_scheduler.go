@@ -444,7 +444,7 @@ func (s *dagScheduler) pauseLowPriorityDispatch(ctx context.Context, idx int, re
 		}
 	}
 	s.states[idx] = TaskPaused
-	s.results[idx] = agentTaskResult{agentName: s.tasks[idx].Agent, todoID: item.ID, task: s.taskDesc(idx), err: refusal, idx: idx}
+	s.results[idx] = agentTaskResult{agentName: s.tasks[idx].Agent, todoID: item.ID, task: s.taskDesc(idx), err: refusal, paused: true, idx: idx}
 	s.advancePendingFrom(idx)
 	if s.coord != nil {
 		s.coord.report(s.coord.newEvent("todos_updated").withTodos(s.coord.taskTracker.TodoList().Items()))

@@ -3,11 +3,13 @@ package team
 import (
 	"context"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 
 	"charm.land/fantasy"
 	"github.com/kjelly/hufu/internal/agent"
+	"github.com/kjelly/hufu/internal/execution"
 )
 
 func TestBudgetDegradationPausesLowPriorityAndProtectsRequiredReview(t *testing.T) {
@@ -209,6 +211,77 @@ func TestBudgetDegradationLargeNonReviewDispatchStillRunsRequiredReview(t *testi
 			}
 			if got := c.workflowDispatchDraining(); got != tc.wantDrain {
 				t.Errorf("workflow dispatch draining = %t, want %t", got, tc.wantDrain)
+			}
+		})
+	}
+}
+
+// A paused low-priority occurrence is resumable budget degradation, not a
+// failed task. ExecuteTasks must keep that outcome in the batch summary and
+// must not turn a pause-only batch into errAllWorkerTasksFailed.
+func TestBudgetDegradationPausedOutcomeSurvivesBatchReporting(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		includeReview bool
+		wantCompleted int
+	}{
+		{name: "paused only", wantCompleted: 0},
+		{name: "paused beside completed review", includeReview: true, wantCompleted: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newTestCoordinator(t, withMaxRetries(0))
+			c.delegatedTasks = make(map[string]int)
+			c.session.Config.AllowFreeTextResults = true
+			c.session.Agents["worker"].SideEffect = string(SideEffectNone)
+			c.session.Agents["worker"].Generation.MaxTokens = "3000"
+			registry := NewExecutionRegistry()
+			if err := registry.Register(fakeLanguageModelBackend{fakeExecutionBackend{name: "ollama", kind: execution.BackendKindLLM}}); err != nil {
+				t.Fatal(err)
+			}
+			c.SetExecutionRegistry(registry)
+			reviewer := *c.session.Agents["worker"]
+			reviewer.Name = "reviewer"
+			reviewer.Generation.MaxTokens = "1000"
+			c.session.Agents["reviewer"] = &reviewer
+			c.maxConcurrent = 1
+			c.SetBudget(0, 10000)
+			c.SetWrapUpTokenReserve(2000) // work ceiling 8000; review ceiling 10000
+			c.addTokens(8000)             // the critic's hold exceeds the work ceiling
+			var ran atomic.Int32
+			c.workerAgentOverride = scriptWorker(scriptedTurn{stream: func(context.Context, fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
+				ran.Add(1)
+				return textAgentResult("reviewed"), nil
+			}})
+
+			tasks := []TaskDef{{Agent: "worker", Goal: "optional critic", Phase: PhaseVerify, Optional: true}}
+			if tc.includeReview {
+				tasks = append(tasks, TaskDef{Agent: "reviewer", Goal: "required review", Phase: PhaseVerify})
+			}
+			message, err := c.ExecuteTasks(t.Context(), tasks)
+			if err != nil {
+				t.Fatalf("ExecuteTasks = %q, %v; want the pause reported without a batch failure", message, err)
+			}
+			if got := int(ran.Load()); got != tc.wantCompleted {
+				t.Fatalf("provider calls = %d, want %d", got, tc.wantCompleted)
+			}
+			if strings.Contains(message, "failed") || strings.Contains(message, "ERROR") {
+				t.Fatalf("paused work reported as a failure: %q", message)
+			}
+			if !strings.Contains(message, "PAUSED (resumable)") || !strings.Contains(message, "1 paused for resume") {
+				t.Fatalf("batch summary lost the paused outcome: %q", message)
+			}
+			items := c.taskTracker.TodoList().Items()
+			paused, done := 0, 0
+			for _, item := range items {
+				switch item.Status {
+				case TaskPaused:
+					paused++
+				case TaskDone:
+					done++
+				}
+			}
+			if paused != 1 || done != tc.wantCompleted {
+				t.Fatalf("durable statuses paused=%d done=%d, want paused=1 done=%d", paused, done, tc.wantCompleted)
 			}
 		})
 	}

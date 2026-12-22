@@ -31,6 +31,7 @@ type agentTaskResult struct {
 	task           string
 	output         string
 	err            error
+	paused         bool
 	planText       string
 	failedCriteria []string
 	idx            int
@@ -953,12 +954,25 @@ func formatTaskResults(results []agentTaskResult, totalTasks int, duplicateWarni
 	var b strings.Builder
 	successCount := 0
 	errorCount := 0
+	pausedCount := 0
 	planCount := 0
 	for i, r := range results {
 		if i > 0 {
 			b.WriteString("\n\n---\n\n")
 		}
-		if r.err != nil {
+		if r.paused {
+			// A pause is a resumable budget outcome, not a failed task: report
+			// it as paused so the coordinator keeps the occurrence available
+			// for a later run instead of treating it as terminal.
+			pausedCount++
+			fmt.Fprintf(&b, "## Agent: %s\n**Status**: PAUSED (resumable)", r.agentName)
+			if r.todoID != "" {
+				fmt.Fprintf(&b, "\n**Todo ID**: %s", r.todoID)
+			}
+			if r.err != nil {
+				fmt.Fprintf(&b, "\n**Reason**: %s", r.err)
+			}
+		} else if r.err != nil {
 			errorCount++
 			fmt.Fprintf(&b, "## Agent: %s\n**Status**: ERROR", r.agentName)
 			if r.todoID != "" {
@@ -981,6 +995,9 @@ func formatTaskResults(results []agentTaskResult, totalTasks int, duplicateWarni
 	summary := fmt.Sprintf("\n\n---\nSummary: %d/%d tasks completed successfully", successCount, totalTasks)
 	if errorCount > 0 {
 		summary += fmt.Sprintf(", %d failed", errorCount)
+	}
+	if pausedCount > 0 {
+		summary += fmt.Sprintf(", %d paused for resume", pausedCount)
 	}
 	b.WriteString(summary)
 	if len(duplicateWarnings) > 0 {
