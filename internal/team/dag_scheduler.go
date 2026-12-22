@@ -440,16 +440,23 @@ func (s *dagScheduler) handleDispatchRefusal(ctx context.Context, idx int, teamS
 	return dispatchRefusalReturn
 }
 
+// dispatchHalted reports whether the scheduler must stop launching tasks
+// because the workflow stopped or started draining, or the run is shutting
+// down.
+func (s *dagScheduler) dispatchHalted(ctx context.Context) bool {
+	return s.dispatchStopped || s.draining() || (s.running && ctx.Err() != nil)
+}
+
 // launchReady starts pending tasks whose dependencies are all done, in input
 // order, up to the configured team concurrency limit. Tasks beyond that limit
 // remain pending in both scheduler and durable projections until a slot opens.
 func (s *dagScheduler) launchReady(ctx context.Context) {
-	if s.dispatchStopped || s.draining() || (s.running && ctx.Err() != nil) {
+	if s.dispatchHalted(ctx) {
 		return
 	}
 	var deferredWrapUpRefusal *budgetAdmissionError
 	for i := s.pendingFrom; i < len(s.tasks); i++ {
-		if s.dispatchStopped || s.draining() || (s.running && ctx.Err() != nil) {
+		if s.dispatchHalted(ctx) {
 			return
 		}
 		if s.states[i] != TaskPending {
@@ -483,7 +490,7 @@ func (s *dagScheduler) launchReady(ctx context.Context) {
 		if !acquired {
 			return
 		}
-		if s.dispatchStopped || s.draining() || (s.running && ctx.Err() != nil) {
+		if s.dispatchHalted(ctx) {
 			teamSlot.release()
 			return
 		}
