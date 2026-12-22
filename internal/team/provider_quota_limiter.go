@@ -153,6 +153,10 @@ func (l *providerQuotaLimiter) SetTPM(providerKey string, tpm int64) {
 func (l *providerQuotaLimiter) currentClock() quotaClock {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	return l.currentClockLocked()
+}
+
+func (l *providerQuotaLimiter) currentClockLocked() quotaClock {
 	if l.clock == nil {
 		l.clock = realQuotaClock{}
 	}
@@ -180,32 +184,9 @@ func (l *providerQuotaLimiter) Wait(ctx context.Context, providerKey string, est
 		b := l.bucketLocked(providerKey)
 		used := l.pruneWindowLocked(b, now)
 
-		var waitDuration time.Duration
-		if b.cooldownUntil.After(now) {
-			waitDuration = b.cooldownUntil.Sub(now)
-		}
-		if b.tpmLimit > 0 && used > 0 && used+estimate > b.tpmLimit {
-			var tpmWait time.Duration
-			if estimate > b.tpmLimit {
-				// This request can never fit alongside another window entry.
-				// Wait for the window to drain, then admit it alone instead of
-				// overshooting the limit or waiting for headroom that cannot
-				// appear while the request itself exceeds the limit.
-				last := b.window[len(b.window)-1]
-				tpmWait = last.at.Add(providerTPMWindow).Sub(now)
-			} else {
-				remaining := used
-				for _, entry := range b.window {
-					remaining -= entry.tokens
-					if remaining+estimate <= b.tpmLimit {
-						tpmWait = entry.at.Add(providerTPMWindow).Sub(now)
-						break
-					}
-				}
-			}
-			if tpmWait > waitDuration {
-				waitDuration = tpmWait
-			}
+		waitDuration := l.cooldownWaitLocked(b, now)
+		if tpmWait := l.headroomWaitLocked(b, used, estimate, now); tpmWait > waitDuration {
+			waitDuration = tpmWait
 		}
 		if waitDuration > 0 {
 			l.mu.Unlock()
@@ -236,19 +217,91 @@ func (l *providerQuotaLimiter) Wait(ctx context.Context, providerKey string, est
 				if accepted {
 					return
 				}
-				if entryID == 0 {
-					return
-				}
-				for i, entry := range b.window {
-					if entry.id == entryID {
-						b.window = append(b.window[:i], b.window[i+1:]...)
-						break
-					}
-				}
+				l.removeEntryLocked(b, entryID)
 			})
 		}
 		return finish, entryID, nil
 	}
+}
+
+func (l *providerQuotaLimiter) cooldownWaitLocked(b *providerQuotaBucket, now time.Time) time.Duration {
+	if b.cooldownUntil.After(now) {
+		return b.cooldownUntil.Sub(now)
+	}
+	return 0
+}
+
+// headroomWaitLocked reports how long providerKey must wait before estimate
+// tokens fit in the sliding window alongside used tokens. It returns zero when
+// the request may be admitted now, including an oversized request that finds
+// the window empty so one caller cannot wait on headroom that cannot appear.
+func (l *providerQuotaLimiter) headroomWaitLocked(b *providerQuotaBucket, used, estimate int64, now time.Time) time.Duration {
+	if b.tpmLimit <= 0 || used <= 0 || used+estimate <= b.tpmLimit {
+		return 0
+	}
+	if estimate > b.tpmLimit {
+		// This request can never fit alongside another window entry. Wait for
+		// the window to drain, then admit it alone instead of overshooting the
+		// limit or waiting for headroom that cannot appear while the request
+		// itself exceeds the limit.
+		last := b.window[len(b.window)-1]
+		return last.at.Add(providerTPMWindow).Sub(now)
+	}
+	remaining := used
+	for _, entry := range b.window {
+		remaining -= entry.tokens
+		if remaining+estimate <= b.tpmLimit {
+			return entry.at.Add(providerTPMWindow).Sub(now)
+		}
+	}
+	return 0
+}
+
+// removeEntryLocked drops entryID from the bucket window and reports the tokens
+// it held, or zero when it is no longer present.
+func (l *providerQuotaLimiter) removeEntryLocked(b *providerQuotaBucket, entryID uint64) int64 {
+	if entryID == 0 {
+		return 0
+	}
+	for i, entry := range b.window {
+		if entry.id == entryID {
+			b.window = append(b.window[:i], b.window[i+1:]...)
+			return entry.tokens
+		}
+	}
+	return 0
+}
+
+// Reanchor moves an admitted request's TPM reservation to the moment it
+// acquires its provider slot. Queue wait must not age the reservation out of
+// the sliding window before transport, or a sibling would see headroom that the
+// queued send is about to consume. It reports false without reserving when the
+// slot cannot carry the request yet (shared cooldown or settled usage removed
+// the headroom), and the caller releases the slot and waits again.
+func (l *providerQuotaLimiter) Reanchor(providerKey string, entryID uint64, estimate int64) bool {
+	if l == nil || entryID == 0 {
+		return true
+	}
+	if estimate < 0 {
+		estimate = 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.currentClockLocked().Now()
+	b := l.bucketLocked(providerKey)
+	used := l.pruneWindowLocked(b, now)
+	used -= l.removeEntryLocked(b, entryID)
+	if l.cooldownWaitLocked(b, now) > 0 {
+		return false
+	}
+	if b.tpmLimit <= 0 {
+		return true
+	}
+	if l.headroomWaitLocked(b, used, estimate, now) > 0 {
+		return false
+	}
+	b.window = append(b.window, tpmUsageEntry{id: entryID, at: now, tokens: estimate})
+	return true
 }
 
 // SettleTPM replaces an admitted request's estimated TPM tokens with actual

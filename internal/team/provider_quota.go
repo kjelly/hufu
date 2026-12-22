@@ -85,8 +85,13 @@ func (a providerRequestAdmission) WaitProviderRequest(ctx context.Context, reque
 	}, nil
 }
 
-// RevalidateProviderRequest rejects a queued invocation when a sibling recorded
-// a shared provider cooldown after this request passed WaitProviderRequest.
+// RevalidateProviderRequest rechecks the shared provider policy after the
+// caller acquires its provider slot and before transport. It rejects an
+// invocation when a sibling recorded a cooldown after this request passed
+// WaitProviderRequest, and it re-anchors this request's TPM reservation at the
+// slot so queue wait cannot age those tokens out of the sliding window and hand
+// a sibling headroom the queued send is about to use. A refusal releases the
+// slot; the caller waits and reserves again.
 func (a providerRequestAdmission) RevalidateProviderRequest(ctx context.Context, request agent.ProviderRequest) (bool, error) {
 	if a.c == nil {
 		return true, nil
@@ -94,11 +99,22 @@ func (a providerRequestAdmission) RevalidateProviderRequest(ctx context.Context,
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	limiter := a.c.providerQuota()
-	if limiter == nil {
-		return true, nil
+	step, _ := ctx.Value(tokenStepKey{}).(*tokenStepAdmission)
+	providerKey, entryID := "", uint64(0)
+	if step != nil {
+		providerKey, entryID = step.tpmEntry()
 	}
-	return !limiter.CooldownActive(a.c.providerQuotaKey(request)), nil
+	limiter := a.c.providerQuota()
+	if limiter == nil || entryID == 0 {
+		if limiter == nil {
+			return true, nil
+		}
+		return !limiter.CooldownActive(a.c.providerQuotaKey(request)), nil
+	}
+	if providerKey == "" {
+		providerKey = a.c.providerQuotaKey(request)
+	}
+	return limiter.Reanchor(providerKey, entryID, providerQuotaEstimate(ctx, request)), nil
 }
 
 func providerQuotaEstimate(ctx context.Context, request agent.ProviderRequest) int64 {

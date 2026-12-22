@@ -27,7 +27,9 @@ type ProviderRequestRecovery interface {
 // provider invocation slot is acquired. It runs before compilation and
 // transport, so a worker that passed WaitProviderRequest before a sibling
 // recorded a shared 429 cooldown cannot send as soon as the slot becomes
-// available.
+// available. The admission may also anchor its own shared quota accounting at
+// the slot, so queue wait does not move its reservation out of the accounting
+// window before transport.
 type ProviderRequestRevalidator interface {
 	RevalidateProviderRequest(context.Context, ProviderRequest) (bool, error)
 }

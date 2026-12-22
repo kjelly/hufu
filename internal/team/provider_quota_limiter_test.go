@@ -399,6 +399,72 @@ func TestProviderAdmissionRevalidationRejectsQueuedWorkerAfterShared429(t *testi
 	}
 }
 
+func TestProviderAdmissionReanchorsQueuedTPMAtSlotAcquisition(t *testing.T) {
+	clock := newFakeQuotaClock(time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC))
+	c := newTestCoordinator(t)
+	c.initEventStore()
+	c.providerQuotaLimiter = newProviderQuotaLimiter(clock)
+	c.providerManager = nil
+	c.SetProviderTPM("shared-fixture", 1000)
+	const model = "shared-fixture/model"
+	request := agent.ProviderRequest{ModelID: model, AdmissionContext: newQuotaTestContext(t, model)}
+	admission := providerRequestAdmission{c}
+	limiter := c.providerQuota()
+
+	// A holds 400 tokens and B queues 600 behind it for the single slot.
+	finishA, _, err := limiter.Wait(t.Context(), "shared-fixture", 400)
+	if err != nil {
+		t.Fatal(err)
+	}
+	finishB, entryB, err := limiter.Wait(t.Context(), "shared-fixture", 600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entryB == 0 {
+		t.Fatal("queued worker did not reserve TPM")
+	}
+
+	// B acquires the slot 40s later. Its 600 tokens belong to the window from
+	// the send, not from the queue position it reserved at.
+	clock.Advance(40 * time.Second)
+	step := &tokenStepAdmission{estimate: 600}
+	step.setTPMEntry("shared-fixture", entryB)
+	ctx := context.WithValue(t.Context(), tokenStepKey{}, step)
+	ok, err := admission.RevalidateProviderRequest(ctx, request)
+	if err != nil || !ok {
+		t.Fatalf("slot revalidation = %v, %v; want re-anchored reservation", ok, err)
+	}
+	finishA(true)
+	finishB(true)
+
+	// At t=61 only A's queue-time reservation has expired. B's tokens were
+	// sent inside the window, so a third 600-token request must keep waiting
+	// until t=100 instead of seeing free headroom.
+	clock.Advance(21 * time.Second)
+	done := make(chan error, 1)
+	finishC := make(chan func(bool), 1)
+	go func() {
+		finish, _, waitErr := limiter.Wait(t.Context(), "shared-fixture", 600)
+		finishC <- finish
+		done <- waitErr
+	}()
+	clock.waitForWaitersOrDone(t, 1, done)
+	// B's tokens were sent at t=40, so they leave the window at t=100.
+	clock.Advance(providerTPMWindow - 21*time.Second - time.Second)
+	select {
+	case waitErr := <-done:
+		t.Fatalf("third worker admitted before the sent tokens left the window: err=%v", waitErr)
+	default:
+	}
+	clock.Advance(time.Second)
+	if err := <-done; err != nil {
+		t.Fatalf("TPM wait after window drain err = %v", err)
+	}
+	if finish := <-finishC; finish != nil {
+		finish(true)
+	}
+}
+
 func TestProviderQuotaLimiterPersistent429BoundedAndClamped(t *testing.T) {
 	clock := newFakeQuotaClock(time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC))
 	c := newTestCoordinator(t)

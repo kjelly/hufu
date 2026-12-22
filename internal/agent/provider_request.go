@@ -319,7 +319,8 @@ var errProviderQuotaStale = errors.New("provider quota rejected after invocation
 
 // revalidateInvocation checks recovery policy again after the provider slot is
 // acquired. Workers that passed WaitProviderRequest before a sibling recorded
-// a shared 429 cooldown must not send once they reach the front of the slot.
+// a shared 429 cooldown must not send once they reach the front of the slot,
+// and the admission re-anchors its shared quota accounting at the slot.
 func (m *admittedLanguageModel) revalidateInvocation(ctx context.Context, request ProviderRequest) error {
 	if m.revalidator == nil {
 		return nil

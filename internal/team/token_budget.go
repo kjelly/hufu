@@ -49,6 +49,15 @@ func (s *tokenStepAdmission) setTPMEntry(providerKey string, entryID uint64) {
 	s.tpmEntryID = entryID
 }
 
+// tpmEntry reports the step's current shared TPM reservation without consuming
+// it, so a queued invocation can re-anchor that reservation at its provider
+// slot before transport.
+func (s *tokenStepAdmission) tpmEntry() (string, uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.tpmProviderKey, s.tpmEntryID
+}
+
 func (s *tokenStepAdmission) takeTPMEntry() (string, uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
