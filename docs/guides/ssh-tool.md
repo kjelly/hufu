@@ -542,7 +542,7 @@ legacy SSH, interactive password prompts, or free-form commands.
 | Host key verification | `StrictHostKeyChecking=accept-new` | `StrictHostKeyChecking=yes` with isolated `known_hosts` containing only pinned keys |
 | SSH config / agent / reuse | Reads `~/.ssh/config`, allows `ControlMaster` & agent | `-F /dev/null`, isolated `HOME`, stripped `SSH_AUTH_SOCK`, forwarding/PTY/reuse/ProxyJump disabled |
 | Password auth | `interactive` / `password` via `sshpass` | Disabled (`BatchMode=yes`, `PreferredAuthentications=publickey`) |
-| Target scope | Unbounded | Intersection of operator, team, role, and task scope (default `max_targets: 1`) |
+| Target scope | Unbounded | Intersection of operator, team, role, and task scope (default `max_targets: 1`; a higher cap requires explicit per-target task approval) |
 | Mutations | Allowed with arbitrary command | Requires runtime-verifiable approval bound to task, target, operation, and params hash |
 | Retry on unknown outcome | Re-runnable | Latched (`mutation_outcome_unknown`); automatic retry blocked until reconciled |
 
@@ -618,6 +618,18 @@ restricted-ssh:
     - read_status
   max_targets: 1
 ```
+
+The first time a task binds a target, the runtime records the effective
+`PolicyVersion` and approved scope as a `policy_decision` event. A restarted
+or resumed session recomputes the snapshot from that binding; if the
+inventory version, a target or operation definition, or any policy layer
+changed, the task fails closed with a policy-drift error instead of silently
+rebinding to the new inventory. Start a new session to authorize the change.
+
+Raising `max_targets` above 1 only takes effect together with explicit
+per-target task approval (`approved_targets`). A higher cap alone is rejected
+whenever more than one inventory target would be admitted, so adding a target
+to the inventory cannot silently widen an existing task's scope.
 
 ### Denial Categories
 

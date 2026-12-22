@@ -2,8 +2,11 @@ package team
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/kjelly/hufu/internal/agent"
 	"github.com/kjelly/hufu/internal/sshpolicy"
@@ -163,19 +166,41 @@ func (c *Coordinator) restrictedSSHConflictingToolDenial(toolName string) string
 	return ""
 }
 
-// restrictedSSHSnapshotKey scopes a frozen task snapshot to the agent whose role
-// policy produced it. A task can be re-dispatched to a different agent, and
+func restrictedSSHAgentID(def *agent.AgentDef) string {
+	if def == nil {
+		return ""
+	}
+	if id := strings.ToLower(strings.TrimSpace(def.Name)); id != "" {
+		return id
+	}
+	return strings.ToLower(strings.TrimSpace(def.FileAlias))
+}
+
+// restrictedSSHSnapshotKeyFor scopes a frozen task snapshot to the agent whose
+// role policy produced it. A task can be re-dispatched to a different agent, and
 // reusing the first agent's snapshot would silently skip the second agent's
 // role restrictions.
-func restrictedSSHSnapshotKey(taskID string, def *agent.AgentDef) string {
-	agentID := ""
-	if def != nil {
-		agentID = strings.ToLower(strings.TrimSpace(def.Name))
-		if agentID == "" {
-			agentID = strings.ToLower(strings.TrimSpace(def.FileAlias))
-		}
-	}
+func restrictedSSHSnapshotKeyFor(taskID, agentID string) string {
 	return taskID + "\x00" + agentID
+}
+
+const restrictedSSHBindingKind = "restricted_ssh_binding"
+
+// restrictedSSHBinding is the durable authorization anchor for a task's first
+// policy snapshot. The snapshot itself is recomputed on demand; this record
+// keeps a restarted or resumed session from silently re-resolving the task
+// against an inventory or policy that drifted after authorization.
+type restrictedSSHBinding struct {
+	TaskID        string                  `json:"task_id"`
+	Agent         string                  `json:"agent,omitempty"`
+	PolicyVersion string                  `json:"policy_version"`
+	Scope         sshpolicy.ApprovedScope `json:"scope"`
+}
+
+type restrictedSSHBindingCache struct {
+	mu     sync.Mutex
+	loaded bool
+	byKey  map[string]restrictedSSHBinding
 }
 
 // sshTaskSnapshotsSnapshot copies the frozen snapshot references so an
@@ -212,7 +237,8 @@ func (c *Coordinator) bindRestrictedSSHContext(ctx context.Context, def *agent.A
 	if def != nil && def.RestrictedSSH != nil {
 		rolePolicy = *def.RestrictedSSH
 	}
-	snapshotKey := restrictedSSHSnapshotKey(taskID, def)
+	agentID := restrictedSSHAgentID(def)
+	snapshotKey := restrictedSSHSnapshotKeyFor(taskID, agentID)
 
 	c.sshSnapshotMu.Lock()
 	if c.sshTaskSnapshots == nil {
@@ -239,9 +265,9 @@ func (c *Coordinator) bindRestrictedSSHContext(ctx context.Context, def *agent.A
 		if scope.RunID == "" {
 			scope.RunID = c.executionRunID
 		}
-		snap, err = sshpolicy.ResolveSnapshot(inv, digest, invPath, c.restrictedSSH.OperatorPolicy, c.restrictedSSH.TeamPolicy, rolePolicy, scope)
+		snap, err = c.admitRestrictedSSHSnapshot(inv, digest, invPath, rolePolicy, scope, taskID, agentID, snapshotKey)
 		if err != nil {
-			return ctx, fmt.Errorf("resolve restricted SSH snapshot for task %q: %w", taskID, err)
+			return ctx, err
 		}
 		c.sshSnapshotMu.Lock()
 		if existing, ok := c.sshTaskSnapshots[snapshotKey]; ok {
@@ -259,4 +285,136 @@ func (c *Coordinator) bindRestrictedSSHContext(ctx context.Context, def *agent.A
 		TaskID:     taskID,
 		Attempt:    attempt,
 	}), nil
+}
+
+// admitRestrictedSSHSnapshot reuses a durable task binding across process
+// restarts. The first admission records the effective policy version and the
+// approved scope; later admissions recompute the snapshot from that same
+// scope and fail closed when the version no longer matches.
+func (c *Coordinator) admitRestrictedSSHSnapshot(inv *sshpolicy.Inventory, digest, invPath string, rolePolicy sshpolicy.RolePolicy, scope sshpolicy.ApprovedScope, taskID, agentID, snapshotKey string) (*sshpolicy.PolicySnapshot, error) {
+	if taskID == "" {
+		// A task-less call has no durable authorization to anchor; it keeps the
+		// in-memory snapshot semantics instead of writing a binding that a later
+		// task could not be matched against.
+		return sshpolicy.ResolveSnapshot(inv, digest, invPath, c.restrictedSSH.OperatorPolicy, c.restrictedSSH.TeamPolicy, rolePolicy, scope)
+	}
+	cache := c.sshBindings
+	if cache == nil {
+		return nil, fmt.Errorf("restricted SSH task binding cache is not initialized")
+	}
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if !cache.loaded {
+		if err := c.loadRestrictedSSHBindingsLocked(cache); err != nil {
+			return nil, err
+		}
+	}
+	if binding, ok := cache.byKey[snapshotKey]; ok {
+		if binding.TaskID != taskID || binding.Agent != agentID {
+			return nil, fmt.Errorf("restricted SSH task %q binding does not match the requested agent", taskID)
+		}
+		snap, err := sshpolicy.ResolveSnapshot(inv, digest, invPath, c.restrictedSSH.OperatorPolicy, c.restrictedSSH.TeamPolicy, rolePolicy, binding.Scope)
+		if err != nil {
+			return nil, fmt.Errorf("restricted SSH task %q policy binding cannot be re-resolved: %w", taskID, err)
+		}
+		if snap.PolicyVersion != binding.PolicyVersion {
+			return nil, fmt.Errorf("restricted SSH task %q policy binding drifted from %s to %s; re-authorization required", taskID, binding.PolicyVersion, snap.PolicyVersion)
+		}
+		return snap, nil
+	}
+	snap, err := sshpolicy.ResolveSnapshot(inv, digest, invPath, c.restrictedSSH.OperatorPolicy, c.restrictedSSH.TeamPolicy, rolePolicy, scope)
+	if err != nil {
+		return nil, fmt.Errorf("resolve restricted SSH snapshot for task %q: %w", taskID, err)
+	}
+	binding := restrictedSSHBinding{TaskID: taskID, Agent: agentID, PolicyVersion: snap.PolicyVersion, Scope: scope}
+	if err := c.persistRestrictedSSHBindingLocked(binding, snapshotKey); err != nil {
+		return nil, err
+	}
+	if cache.byKey == nil {
+		cache.byKey = make(map[string]restrictedSSHBinding)
+	}
+	cache.byKey[snapshotKey] = binding
+	return snap, nil
+}
+
+func (c *Coordinator) loadRestrictedSSHBindingsLocked(cache *restrictedSSHBindingCache) error {
+	if c.eventStore == nil {
+		return fmt.Errorf("restricted SSH task binding requires an initialized event journal")
+	}
+	events, err := c.eventStore.ReadEvents()
+	if err != nil {
+		return fmt.Errorf("read restricted SSH task bindings: %w", err)
+	}
+	tree, err := c.loadJournalSessionTree(context.Background(), c.session.Workspace)
+	if err != nil {
+		return fmt.Errorf("load restricted SSH task binding session tree: %w", err)
+	}
+	lineage, err := ProjectValidatedEventsForBranch(events, tree, c.activeBranchID())
+	if err != nil {
+		return fmt.Errorf("project restricted SSH task bindings: %w", err)
+	}
+	bindings := make(map[string]restrictedSSHBinding)
+	for _, event := range lineage {
+		if event.Type != string(EventPolicyDecision) {
+			continue
+		}
+		var payload struct {
+			Kind          string                  `json:"kind"`
+			TaskID        string                  `json:"task_id"`
+			Agent         string                  `json:"agent"`
+			PolicyVersion string                  `json:"policy_version"`
+			Scope         sshpolicy.ApprovedScope `json:"scope"`
+		}
+		if err := json.Unmarshal(event.Payload, &payload); err != nil || payload.Kind != restrictedSSHBindingKind {
+			continue
+		}
+		if strings.TrimSpace(payload.TaskID) == "" || strings.TrimSpace(payload.PolicyVersion) == "" || payload.Scope.TaskID != payload.TaskID {
+			return fmt.Errorf("restricted SSH task binding event %s is incomplete", event.ID)
+		}
+		key := restrictedSSHSnapshotKeyFor(payload.TaskID, payload.Agent)
+		if existing, ok := bindings[key]; ok && existing.PolicyVersion != payload.PolicyVersion {
+			return fmt.Errorf("conflicting restricted SSH task bindings for task %q", payload.TaskID)
+		}
+		bindings[key] = restrictedSSHBinding{
+			TaskID:        payload.TaskID,
+			Agent:         payload.Agent,
+			PolicyVersion: payload.PolicyVersion,
+			Scope:         payload.Scope,
+		}
+	}
+	cache.byKey = bindings
+	cache.loaded = true
+	return nil
+}
+
+func (c *Coordinator) persistRestrictedSSHBindingLocked(binding restrictedSSHBinding, snapshotKey string) error {
+	payload, err := json.Marshal(struct {
+		Kind          string                  `json:"kind"`
+		TaskID        string                  `json:"task_id"`
+		Agent         string                  `json:"agent,omitempty"`
+		PolicyVersion string                  `json:"policy_version"`
+		Scope         sshpolicy.ApprovedScope `json:"scope"`
+	}{
+		Kind:          restrictedSSHBindingKind,
+		TaskID:        binding.TaskID,
+		Agent:         binding.Agent,
+		PolicyVersion: binding.PolicyVersion,
+		Scope:         binding.Scope,
+	})
+	if err != nil {
+		return fmt.Errorf("marshal restricted SSH task binding: %w", err)
+	}
+	emitted, err := c.emitEventOnce(fmt.Sprintf("restricted-ssh-binding:%x", sha256.Sum256([]byte(snapshotKey))), RunEvent{
+		Type:    string(EventPolicyDecision),
+		Actor:   "coordinator",
+		TaskID:  binding.TaskID,
+		Payload: payload,
+	})
+	if err != nil {
+		return fmt.Errorf("persist restricted SSH task %q binding: %w", binding.TaskID, err)
+	}
+	if !emitted {
+		return fmt.Errorf("restricted SSH task %q binding was already recorded with a different policy", binding.TaskID)
+	}
+	return nil
 }

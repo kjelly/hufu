@@ -185,6 +185,33 @@ func TestResolveSnapshot_IntersectionAndCap(t *testing.T) {
 		}
 	})
 
+	t.Run("multi-target admission requires explicit approved_targets", func(t *testing.T) {
+		_, err := ResolveSnapshot(inv, digest, "/inv.yaml",
+			OperatorPolicy{MaxTargets: 2},
+			TeamPolicy{MaxTargets: 2, AllowMutations: true},
+			RolePolicy{MaxTargets: 2},
+			ApprovedScope{TaskID: "t4", MaxTargets: 2},
+		)
+		if err == nil || !strings.Contains(err.Error(), "approved_targets") {
+			t.Fatalf("expected explicit approved_targets rejection, got %v", err)
+		}
+	})
+
+	t.Run("role narrowing keeps the task approval valid for the remaining targets", func(t *testing.T) {
+		snap, err := ResolveSnapshot(inv, digest, "/inv.yaml",
+			OperatorPolicy{MaxTargets: 2},
+			TeamPolicy{MaxTargets: 2, AllowMutations: true},
+			RolePolicy{AllowedTargets: []string{"host-b"}},
+			ApprovedScope{TaskID: "t5", ApprovedTargets: []string{"host-a", "host-b"}, MaxTargets: 2},
+		)
+		if err != nil {
+			t.Fatalf("ResolveSnapshot: %v", err)
+		}
+		if len(snap.Targets) != 1 || snap.Targets["host-b"].TargetID != "host-b" {
+			t.Fatalf("expected role policy to narrow the approval to host-b, got %v", snap.Targets)
+		}
+	})
+
 	t.Run("role allow_mutations=false overrides team allow_mutations=true", func(t *testing.T) {
 		deny := false
 		snap, err := ResolveSnapshot(inv, digest, "/inv.yaml",

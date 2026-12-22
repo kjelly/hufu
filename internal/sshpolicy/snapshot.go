@@ -57,6 +57,11 @@ func ResolveSnapshot(inv *Inventory, invDigest, invPath string, op OperatorPolic
 	roleOps := optionalSet(role.AllowedOperations)
 	scopeOps := optionalSet(scope.AllowedOperations)
 
+	inventoryTargets := make(map[string]TargetSpec, len(inv.Targets))
+	for _, t := range inv.Targets {
+		inventoryTargets[t.TargetID] = t
+	}
+
 	// Validate explicit scope.ApprovedTargets requests against the intersection and cap.
 	if len(scope.ApprovedTargets) > 0 {
 		uniqueScopeTargets := toSet(scope.ApprovedTargets)
@@ -106,15 +111,47 @@ func ResolveSnapshot(inv *Inventory, invDigest, invPath string, op OperatorPolic
 		admittedTargetOps[t.TargetID] = allowedForTarget
 	}
 
-	// If explicit approved targets were requested, verify every single one was admitted.
+	// An explicitly approved target must remain usable under operator and team
+	// policy; otherwise the approval is a misconfiguration the operator should
+	// see. A narrower role may legitimately use only part of the task's
+	// approval, so role restrictions alone do not invalidate it.
 	for _, reqID := range scope.ApprovedTargets {
-		if _, ok := admittedTargets[reqID]; !ok {
-			return nil, fmt.Errorf("approved target %q is not permitted by policy intersection or has no allowed operations", reqID)
+		if _, ok := admittedTargets[reqID]; ok {
+			continue
+		}
+		target, ok := inventoryTargets[reqID]
+		if !ok || revokedTargets[reqID] ||
+			!inOptionalSet(opTargets, reqID) || !inOptionalSet(teamTargets, reqID) ||
+			!inOptionalSet(opEnvs, target.Environment) || !inOptionalSet(teamEnvs, target.Environment) {
+			return nil, fmt.Errorf("approved target %q is not permitted by operator or team policy", reqID)
+		}
+		usable := false
+		for _, opID := range target.AllowedOperations {
+			spec, ok := opsByID[opID]
+			if !ok || revokedOps[opID] ||
+				!inOptionalSet(opOps, opID) || !inOptionalSet(teamOps, opID) || !inOptionalSet(scopeOps, opID) {
+				continue
+			}
+			if spec.Mode == OperationModeMutating && !team.AllowMutations {
+				continue
+			}
+			usable = true
+			break
+		}
+		if !usable {
+			return nil, fmt.Errorf("approved target %q has no operation permitted by operator or team policy", reqID)
 		}
 	}
-
 	if len(admittedTargets) > effectiveCap {
 		return nil, fmt.Errorf("effective admitted targets (%d) exceed max_targets (%d); specify approved_targets to bind task scope or raise max_targets explicitly", len(admittedTargets), effectiveCap)
+	}
+
+	// Raising the cap must not widen a task's authorization to inventory
+	// targets that were never explicitly approved. Any admission of more than
+	// one target therefore needs an explicit approved_targets list; a later
+	// inventory edit cannot add a second target to an unbounded scope.
+	if len(admittedTargets) > 1 && len(scopeTargets) == 0 {
+		return nil, fmt.Errorf("effective admitted targets (%d) require explicit approved_targets; max_targets alone must not widen task scope", len(admittedTargets))
 	}
 
 	snap := &PolicySnapshot{

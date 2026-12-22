@@ -169,6 +169,11 @@ func TestRestrictedSSH_TwoTeamsSharedPolicyAndSnapshotReuse(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = cA.Close() })
 
+	cA.initEventStore()
+	if cA.eventStore == nil {
+		t.Fatal("team-a event store was not initialized")
+	}
+
 	if denial := cA.restrictedSSHConflictingToolDenial("bash"); denial == "" {
 		t.Fatal("expected bash to be denied by restricted SSH policy")
 	}
@@ -185,6 +190,11 @@ func TestRestrictedSSH_TwoTeamsSharedPolicyAndSnapshotReuse(t *testing.T) {
 		t.Fatalf("NewCoordinator team-b: %v", err)
 	}
 	t.Cleanup(func() { _ = cB.Close() })
+
+	cB.initEventStore()
+	if cB.eventStore == nil {
+		t.Fatal("team-b event store was not initialized")
+	}
 
 	if _, err := cB.bindRestrictedSSHContext(t.Context(), cB.session.Agents["ops"], "task-b", 1); err == nil {
 		t.Fatal("expected team-b binding for unauthorized host-a to fail")
@@ -239,11 +249,17 @@ func TestRestrictedSSH_SnapshotIsScopedToAgentRole(t *testing.T) {
 	}
 	c, err := NewCoordinator(session, "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false,
 		WithOperatorSSHPolicy(op),
+		WithSSHApprovedScope(sshpolicy.ApprovedScope{ApprovedTargets: []string{"host-a", "host-b"}, MaxTargets: 2}),
 	)
 	if err != nil {
 		t.Fatalf("NewCoordinator: %v", err)
 	}
 	t.Cleanup(func() { _ = c.Close() })
+
+	c.initEventStore()
+	if c.eventStore == nil {
+		t.Fatal("event store was not initialized")
+	}
 
 	broadCtx, err := c.bindRestrictedSSHContext(t.Context(), c.session.Agents["broad"], "task-shared", 1)
 	if err != nil {
@@ -272,5 +288,99 @@ func TestRestrictedSSH_SnapshotIsScopedToAgentRole(t *testing.T) {
 	}
 	if _, ok := narrow.Snapshot.Targets["host-b"]; !ok {
 		t.Fatalf("narrow agent snapshot must admit host-b, got %v", narrow.Snapshot.Targets)
+	}
+}
+
+func TestRestrictedSSH_TaskBindingSurvivesRestartAndRejectsDrift(t *testing.T) {
+	invPath, keyPath := writeSharedSSHInventory(t)
+	op := &sshpolicy.OperatorPolicy{
+		Enabled:       true,
+		InventoryPath: invPath,
+		Credentials:   map[string]string{"shared-key": keyPath},
+	}
+	ws := t.TempDir()
+	makeSession := func() *TeamSession {
+		session := &TeamSession{
+			Dir:       ws,
+			Workspace: ws,
+			Config: agent.TeamConfig{
+				Name:          "team-ssh",
+				RestrictedSSH: &sshpolicy.TeamPolicy{Enabled: true, AllowedTargets: []string{"host-a"}},
+			},
+			Agents: map[string]*agent.AgentDef{
+				"ops": {Name: "ops", Role: "worker", Tools: "ssh"},
+			},
+		}
+		if err := session.SetCompatibilityWorkspaceScope(ws); err != nil {
+			t.Fatal(err)
+		}
+		return session
+	}
+	open := func() *Coordinator {
+		c, err := NewCoordinator(makeSession(), "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false,
+			WithOperatorSSHPolicy(op),
+		)
+		if err != nil {
+			t.Fatalf("NewCoordinator: %v", err)
+		}
+		c.initEventStore()
+		if c.eventStore == nil {
+			t.Fatal("event store was not initialized")
+		}
+		return c
+	}
+	bind := func(c *Coordinator) (*sshpolicy.PolicySnapshot, error) {
+		ctx, err := c.bindRestrictedSSHContext(t.Context(), c.session.Agents["ops"], "task-restart", 1)
+		if err != nil {
+			return nil, err
+		}
+		bound, ok := tools.GetRestrictedSSHContext(ctx)
+		if !ok || bound.Snapshot == nil {
+			t.Fatal("expected a bound restricted SSH snapshot")
+		}
+		return bound.Snapshot, nil
+	}
+
+	first := open()
+	firstSnapshot, err := bind(first)
+	if err != nil {
+		t.Fatalf("bind before restart: %v", err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatalf("close first coordinator: %v", err)
+	}
+
+	// A fresh coordinator over the same workspace must reuse the durable task
+	// binding instead of resolving a new snapshot against the live inventory.
+	second := open()
+	t.Cleanup(func() { _ = second.Close() })
+	secondSnapshot, err := bind(second)
+	if err != nil {
+		t.Fatalf("bind after restart with unchanged inventory: %v", err)
+	}
+	if secondSnapshot.PolicyVersion != firstSnapshot.PolicyVersion {
+		t.Fatalf("task binding version changed across restart: %s != %s", secondSnapshot.PolicyVersion, firstSnapshot.PolicyVersion)
+	}
+	if err := second.Close(); err != nil {
+		t.Fatalf("close second coordinator: %v", err)
+	}
+
+	// Mutate the inventory without bumping its declared version. Reopening must
+	// not silently rebind the task to a different policy snapshot.
+	raw, err := os.ReadFile(invPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	drifted := strings.Replace(string(raw), "port: 2222", "port: 4222", 1)
+	if drifted == string(raw) {
+		t.Fatal("inventory fixture did not contain the expected port")
+	}
+	if err := os.WriteFile(invPath, []byte(drifted), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	third := open()
+	t.Cleanup(func() { _ = third.Close() })
+	if _, err := bind(third); err == nil || !strings.Contains(err.Error(), "drift") {
+		t.Fatalf("expected policy drift rejection after inventory change, got %v", err)
 	}
 }

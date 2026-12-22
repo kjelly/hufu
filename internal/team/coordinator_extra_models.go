@@ -868,6 +868,7 @@ func cloneCoordinator(orig *Coordinator, newSession *TeamSession) *Coordinator {
 		restrictedSSH:                      orig.restrictedSSH,
 		sshApprovedScope:                   orig.sshApprovedScope,
 		sshTaskSnapshots:                   orig.sshTaskSnapshotsSnapshot(),
+		sshBindings:                        orig.sshBindings,
 		skillUsage:                         skillUsageClone,
 		delegatedTasks:                     delegatedTasksClone,
 		capabilityCache:                    capabilityCacheClone,

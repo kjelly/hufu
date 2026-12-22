@@ -590,6 +590,7 @@ type Coordinator struct {
 	sshApprovedScope             sshpolicy.ApprovedScope
 	sshSnapshotMu                sync.Mutex
 	sshTaskSnapshots             map[string]*sshpolicy.PolicySnapshot
+	sshBindings                  *restrictedSSHBindingCache
 	terminalSessionMgr           *TerminalSessionManager
 	terminalBroker               *TerminalBroker
 	terminalControlMu            sync.Mutex
@@ -1722,6 +1723,7 @@ func newScopedCoordinator(params coordinatorParams, services RuntimeServices) (*
 		restrictedSSH:          restrictedSSH,
 		sshApprovedScope:       params.SSHApprovedScope,
 		sshTaskSnapshots:       make(map[string]*sshpolicy.PolicySnapshot),
+		sshBindings:            &restrictedSSHBindingCache{byKey: make(map[string]restrictedSSHBinding)},
 		sessionToolPermissions: make(map[string]bool),
 		skillDetector:          skill.NewSkillPatternDetector(5, 3, 10), // minFrequency=5, windowMin=3, windowMax=10
 		skillGenerator:         skill.NewAutoSkillGenerator(filepath.Join(session.Dir, "skills")),
