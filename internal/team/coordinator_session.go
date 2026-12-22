@@ -1593,6 +1593,7 @@ func taskDefFromTodoItem(it *TodoItem) TaskDef {
 		ResultContract:       it.ResultContract.clone(),
 		DependencyResultView: it.DependencyResultView.clone(),
 		WorkerWorkspace:      it.WorkerWorkspace.clone(),
+		WorkItem:             it.WorkItem.clone(),
 		ExecutionRoute:       it.ExecutionRoute.clone(),
 		CatalogAction:        it.CatalogAction.clone(),
 	}

@@ -448,6 +448,7 @@ func (c *Coordinator) ExecuteTasks(ctx context.Context, tasks []TaskDef) (_ stri
 			ResultContract:                t.ResultContract.clone(),
 			DependencyResultView:          t.DependencyResultView.clone(),
 			WorkerWorkspace:               t.WorkerWorkspace.clone(),
+			WorkItem:                      t.WorkItem.clone(),
 			ExecutionRoute:                t.ExecutionRoute.clone(),
 			CatalogAction:                 t.CatalogAction.clone(),
 			Sidecar:                       t.Sidecar,

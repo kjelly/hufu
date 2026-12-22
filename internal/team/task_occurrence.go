@@ -330,6 +330,12 @@ func (c *Coordinator) beginTaskResultSubmission(identity submitResultRuntimeIden
 		controller.mu.Unlock()
 		return nil, errTaskResultStale
 	}
+	if item := c.todoItemByID(identity.TaskID); item != nil && item.WorkItem != nil && item.WorkItem.OwnershipMode.isExclusive() {
+		if err := c.workItemOwnershipRegistry().ValidateTaskOccurrence(item.WorkItem.WorkItemID, identity); err != nil {
+			controller.mu.Unlock()
+			return nil, errTaskResultStale
+		}
+	}
 	if controller.reserved || controller.result != nil {
 		controller.mu.Unlock()
 		return nil, errTaskResultDuplicate

@@ -87,6 +87,13 @@ func (c *Coordinator) canonicalizeTaskOccurrence(task TaskDef, def *agent.AgentD
 		return task, err
 	}
 	task.WorkerWorkspace = workspacePolicy
+	if task.WorkItem != nil {
+		workItem, err := c.admittedWorkItemBinding(task)
+		if err != nil {
+			return task, err
+		}
+		task.WorkItem = workItem
+	}
 	if task.ResultContract != nil {
 		compiled, err := c.compiledResultContract(task.ResultContract)
 		if err != nil {

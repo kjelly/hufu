@@ -713,3 +713,59 @@ func TestIsolatedWorkerEntryPoints(t *testing.T) {
 		}
 	})
 }
+
+// TestIsolatedTwoWritersLocalPassCombinedFailRepro establishes the offline
+// baseline repro at main SHA d95c901d: two isolated writers editing disjoint
+// files each pass their own local verifier and apply to the canonical subject
+// root, while a combined contract check on the subject root fails.
+func TestIsolatedTwoWritersLocalPassCombinedFailRepro(t *testing.T) {
+	fx := newIsolatedTeamFixture(t, func(c *Coordinator) fantasy.Agent {
+		return &isolatedEditAgent{
+			c: c,
+			edit: func(root, goal string, _ int) error {
+				switch {
+				case strings.Contains(goal, "api contract"):
+					return os.WriteFile(filepath.Join(root, "api.txt"), []byte("v2\n"), 0o644)
+				case strings.Contains(goal, "caller contract"):
+					return os.WriteFile(filepath.Join(root, "caller.txt"), []byte("expects=v1\n"), 0o644)
+				default:
+					return fmt.Errorf("unexpected goal: %s", goal)
+				}
+			},
+		}
+	})
+	fx.write(t, "api.txt", "v1\n")
+	fx.write(t, "caller.txt", "expects=v1\n")
+
+	tasks := []TaskDef{
+		{
+			Agent:      "worker",
+			Goal:       "update api contract",
+			SideEffect: SideEffectWorkspaceWrite,
+			Verify:     "grep -qx 'v2' api.txt",
+		},
+		{
+			Agent:      "worker",
+			Goal:       "update caller contract",
+			SideEffect: SideEffectWorkspaceWrite,
+			Verify:     "grep -qx 'expects=v1' caller.txt",
+		},
+	}
+
+	if _, err := fx.c.ExecuteTasks(context.Background(), tasks); err != nil {
+		t.Fatalf("ExecuteTasks: %v", err)
+	}
+	if got := fx.read(t, "api.txt"); got != "v2\n" {
+		t.Fatalf("api.txt = %q, want %q", got, "v2\n")
+	}
+	if got := fx.read(t, "caller.txt"); got != "expects=v1\n" {
+		t.Fatalf("caller.txt = %q, want %q", got, "expects=v1\n")
+	}
+
+	// Both local verifiers passed and applied; combined compatibility check fails.
+	apiVal := strings.TrimSpace(fx.read(t, "api.txt"))
+	callerExpect := strings.TrimPrefix(strings.TrimSpace(fx.read(t, "caller.txt")), "expects=")
+	if apiVal == callerExpect {
+		t.Fatalf("expected combined compatibility mismatch, got api=%q caller_expects=%q", apiVal, callerExpect)
+	}
+}

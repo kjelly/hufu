@@ -97,6 +97,7 @@ type TaskOccurrenceProjection struct {
 	HistoricalResultBinding  *HistoricalResultTaskBinding `json:"HistoricalResultBinding,omitempty"`
 	DependencyResultView     *DependencyResultViewSpec    `json:"DependencyResultView,omitempty"`
 	WorkerWorkspace          *WorkerWorkspacePolicy
+	WorkItem                 *WorkItemBinding `json:"WorkItem,omitempty"`
 	ExecutionRoute           *ExecutionRouteBinding
 	CatalogAction            *CatalogActionBinding
 	RuntimeOccurrence        *RuntimeOccurrenceMetaV1
@@ -117,6 +118,9 @@ func newTaskOccurrenceProjection(item *TodoItem) (TaskOccurrenceProjection, erro
 		return TaskOccurrenceProjection{}, err
 	}
 	if err := validateTaskResourceScopeSnapshot(item.ResourceScopeSnapshot, item.SideEffect); err != nil {
+		return TaskOccurrenceProjection{}, err
+	}
+	if err := validateWorkItemBinding(item.WorkItem); err != nil {
 		return TaskOccurrenceProjection{}, err
 	}
 	if item.WorksetBinding != nil {
@@ -157,6 +161,7 @@ func newTaskOccurrenceProjection(item *TodoItem) (TaskOccurrenceProjection, erro
 		HistoricalResultBinding:  item.HistoricalResultBinding.clone(),
 		DependencyResultView:     item.DependencyResultView.clone(),
 		WorkerWorkspace:          item.WorkerWorkspace.clone(),
+		WorkItem:                 item.WorkItem.clone(),
 		ExecutionRoute:           item.ExecutionRoute.clone(),
 		CatalogAction:            item.CatalogAction.clone(),
 		RuntimeOccurrence:        cloneRuntimeOccurrenceMeta(item.RuntimeOccurrence),
@@ -223,6 +228,7 @@ func taskOccurrenceProjectionFromTaskDef(task TaskDef, runtimeID string) (TaskOc
 		ResultContract:       task.ResultContract.clone(),
 		DependencyResultView: task.DependencyResultView.clone(),
 		WorkerWorkspace:      task.WorkerWorkspace.clone(),
+		WorkItem:             task.WorkItem.clone(),
 		ExecutionRoute:       task.ExecutionRoute.clone(),
 		CatalogAction:        task.CatalogAction.clone(),
 	}, runtimeID)

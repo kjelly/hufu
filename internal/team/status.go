@@ -404,6 +404,7 @@ type TodoItem struct {
 	HistoricalResultBinding  *HistoricalResultTaskBinding      `json:"historical_result_binding,omitempty"`
 	DependencyResultView     *DependencyResultViewSpec         `json:"dependency_result_view,omitempty"`
 	WorkerWorkspace          *WorkerWorkspacePolicy            `json:"worker_workspace,omitempty"`
+	WorkItem                 *WorkItemBinding                  `json:"work_item,omitempty"`
 	ExecutionRoute           *ExecutionRouteBinding            `json:"execution_route,omitempty"`
 	CatalogAction            *CatalogActionBinding             `json:"catalog_action,omitempty"`
 	// RuntimeOccurrence and PrimaryAdmission are runtime-owned. Model-facing
@@ -547,6 +548,7 @@ type TodoSpec struct {
 	HistoricalResultBinding  *HistoricalResultTaskBinding `json:"-"`
 	DependencyResultView     *DependencyResultViewSpec    `json:"dependency_result_view,omitempty"`
 	WorkerWorkspace          *WorkerWorkspacePolicy
+	WorkItem                 *WorkItemBinding
 	ExecutionRoute           *ExecutionRouteBinding
 	CatalogAction            *CatalogActionBinding
 }
@@ -634,6 +636,7 @@ func todoItemFromSpec(item TodoSpec, id string) *TodoItem {
 		HistoricalResultBinding:       item.HistoricalResultBinding.clone(),
 		DependencyResultView:          item.DependencyResultView.clone(),
 		WorkerWorkspace:               item.WorkerWorkspace.clone(),
+		WorkItem:                      item.WorkItem.clone(),
 		ExecutionRoute:                item.ExecutionRoute.clone(),
 		CatalogAction:                 item.CatalogAction.clone(),
 		MaxRetries:                    item.MaxRetries,
@@ -1436,6 +1439,7 @@ func cloneTodoItem(item *TodoItem) *TodoItem {
 		HistoricalResultBinding:       item.HistoricalResultBinding.clone(),
 		DependencyResultView:          item.DependencyResultView.clone(),
 		WorkerWorkspace:               item.WorkerWorkspace.clone(),
+		WorkItem:                      item.WorkItem.clone(),
 		ExecutionRoute:                item.ExecutionRoute.clone(),
 		CatalogAction:                 item.CatalogAction.clone(),
 		VerifyResult:                  verifyResult,
@@ -1623,6 +1627,7 @@ func restoreTodoOccurrenceContract(dst, src *TodoItem) {
 	dst.HistoricalResultBinding = src.HistoricalResultBinding.clone()
 	dst.DependencyResultView = src.DependencyResultView.clone()
 	dst.WorkerWorkspace = src.WorkerWorkspace.clone()
+	dst.WorkItem = src.WorkItem.clone()
 	dst.ExecutionRoute = src.ExecutionRoute.clone()
 	dst.CatalogAction = src.CatalogAction.clone()
 	dst.MaxRetries = src.MaxRetries

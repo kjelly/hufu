@@ -151,6 +151,9 @@ type TaskDef struct {
 	// WorkerWorkspace is the worker-workspace policy frozen at admission.
 	// It is runtime-owned and never coordinator JSON.
 	WorkerWorkspace *WorkerWorkspacePolicy `json:"-" yaml:"-"`
+	// WorkItem is the optional logical work-item ownership binding frozen at
+	// admission. Nil preserves legacy behavior, replay, and policy hashes.
+	WorkItem *WorkItemBinding `json:"-" yaml:"-"`
 	// executionModelOverride is set only by the bounded non-durable
 	// extra-model leaf path. It is intentionally not serialized or accepted
 	// from coordinator/task input; the leaf receives an explicit single-model
@@ -818,6 +821,9 @@ type Coordinator struct {
 	// newly allocated IDs so operators can inspect every attempted invocation.
 	executionRunHistoryMu       sync.RWMutex
 	executionRunHistory         []string
+	workItemOwnershipMu sync.Mutex
+	workItemOwnership   *workItemOwnershipRegistry
+
 	wrapUpMu                    sync.Mutex
 	workflowBudgetDrainReason   string
 	parkedWorksetCollections    []submitResultRuntimeIdentity

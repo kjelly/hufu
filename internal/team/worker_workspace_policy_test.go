@@ -105,6 +105,40 @@ func TestValidateTeamWorkerWorkspacesRejectsUnsupportedAgents(t *testing.T) {
 	}
 }
 
+// TestIsolatedWorkspacePhasePreflightRejectionRepro establishes the offline
+// baseline repro at main SHA d95c901d: isolated worker workspaces cannot be
+// combined with a phase workflow during team preflight validation.
+func TestIsolatedWorkspacePhasePreflightRejectionRepro(t *testing.T) {
+	session := &TeamSession{
+		Config: agent.TeamConfig{
+			Name:            "isolated-phase-repro",
+			WorkerWorkspace: isolatedSpec(),
+			Workflow: agent.WorkflowConfig{
+				Phases: []string{"implement"},
+			},
+		},
+		Agents: map[string]*agent.AgentDef{
+			"worker": {
+				Name:       "worker",
+				Role:       "worker",
+				Tools:      "view,write,edit",
+				SideEffect: string(SideEffectWorkspaceWrite),
+				Generation: agent.GenerationParams{Model: "primary"},
+			},
+		},
+	}
+	err := validateTeamWorkerWorkspaces(session)
+	if err == nil {
+		t.Fatal("expected validateTeamWorkerWorkspaces to reject isolated + phase workflow")
+	}
+	if !strings.Contains(err.Error(), workspaceIsolationUnsupportedCode) {
+		t.Fatalf("error %q missing %q", err.Error(), workspaceIsolationUnsupportedCode)
+	}
+	if !strings.Contains(err.Error(), "phase workflow") {
+		t.Fatalf("error %q does not explain phase workflow rejection", err.Error())
+	}
+}
+
 func TestLoadTeamBindsIsolatedWorkerWorkspaces(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

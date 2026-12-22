@@ -512,6 +512,7 @@ func cloneTaskDef(td TaskDef) TaskDef {
 	clone.OnFailureClasses = slices.Clone(td.OnFailureClasses)
 	clone.ResultContract = td.ResultContract.clone()
 	clone.WorkerWorkspace = td.WorkerWorkspace.clone()
+	clone.WorkItem = td.WorkItem.clone()
 	clone.ExecutionRoute = td.ExecutionRoute.clone()
 	clone.MediaBinding = td.MediaBinding.Clone()
 	clone.DependencyResultView = td.DependencyResultView.clone()
