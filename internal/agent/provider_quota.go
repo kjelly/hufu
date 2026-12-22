@@ -24,9 +24,10 @@ type ProviderRequestRecovery interface {
 }
 
 // ProviderRequestRevalidator optionally rechecks recovery policy after the
-// provider invocation slot is acquired. It runs immediately before transport,
-// so a worker that passed WaitProviderRequest before a sibling recorded a
-// shared 429 cooldown cannot send as soon as the slot becomes available.
+// provider invocation slot is acquired. It runs before compilation and
+// transport, so a worker that passed WaitProviderRequest before a sibling
+// recorded a shared 429 cooldown cannot send as soon as the slot becomes
+// available.
 type ProviderRequestRevalidator interface {
 	RevalidateProviderRequest(context.Context, ProviderRequest) (bool, error)
 }
