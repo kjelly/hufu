@@ -44,35 +44,34 @@ func (a providerRequestAdmission) WaitProviderRequest(ctx context.Context, reque
 		return nil, nil
 	}
 	waitCtx, cancel := a.quotaWaitContext(ctx)
-	var ollamaFinish func(bool) error
-	if a.c.providerManager != nil {
-		var err error
-		ollamaFinish, err = a.c.providerManager.WaitProviderQuota(waitCtx, ctx, request.ModelID, providerQuotaJournal(a))
-		if err != nil && ollamaFinish == nil {
-			wallExpired := !a.c.hasProviderRecoveryBudget() && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded)
-			cancel()
-			if wallExpired && a.c.ownsWorksetQuotaDrain(ctx, request.ModelID) {
-				if !request.Resending {
-					ready, proofErr := a.c.providerManager.ProviderQuotaReady(ctx, request.ModelID)
-					if ready || proofErr != nil {
-						return nil, proofErr
-					}
-				}
-				return nil, errProviderRecoveryWallClock
-			}
-			return nil, err
-		}
-	}
 	providerKey := a.c.providerQuotaKey(request)
 	estimate := providerQuotaEstimate(ctx, request)
-	quotaFinish, entryID, err := a.c.providerQuota().Wait(waitCtx, providerKey, estimate)
+	var ollamaFinish func(bool) error
+	var quotaFinish func(bool)
+	var entryID uint64
+	// The wait context also inherits task and model deadlines. Only the
+	// invocation's own exhausted budget grants workset drain privileges.
+	atRunCutoff := func(err error) bool {
+		return errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil &&
+			!a.c.hasProviderRecoveryBudget() && a.c.ownsWorksetQuotaDrain(ctx, request.ModelID)
+	}
+	err := waitCtx.Err()
+	if atRunCutoff(err) {
+		quotaFinish, entryID, err = a.tryDrainQuota(ctx, request, providerKey, estimate)
+	} else if err == nil {
+		if a.c.providerManager != nil {
+			ollamaFinish, err = a.c.providerManager.WaitProviderQuota(waitCtx, ctx, request.ModelID, providerQuotaJournal(a))
+		}
+		if err == nil {
+			quotaFinish, entryID, err = a.c.providerQuota().Wait(waitCtx, providerKey, estimate)
+		}
+	}
 	if err != nil {
 		if ollamaFinish != nil {
 			_ = ollamaFinish(false)
 		}
-		wallExpired := !a.c.hasProviderRecoveryBudget() && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded)
 		cancel()
-		if wallExpired && a.c.ownsWorksetQuotaDrain(ctx, request.ModelID) {
+		if atRunCutoff(err) {
 			return nil, errProviderRecoveryWallClock
 		}
 		return nil, err
@@ -98,6 +97,22 @@ func (a providerRequestAdmission) WaitProviderRequest(ctx context.Context, reque
 		}
 		return nil
 	}, nil
+}
+
+// The run deadline forbids waiting or resending. A current workset task can
+// still finish immediately, subject to both account and shared quota.
+func (a providerRequestAdmission) tryDrainQuota(ctx context.Context, request agent.ProviderRequest, key string, estimate int64) (func(bool), uint64, error) {
+	if request.Resending {
+		return nil, 0, errProviderRecoveryWallClock
+	}
+	if err := a.c.readyAccountQuota(ctx, request.ModelID); err != nil {
+		return nil, 0, err
+	}
+	finish, entryID, delay := a.c.providerQuota().tryReserve(key, estimate)
+	if delay > 0 {
+		return nil, 0, errProviderRecoveryWallClock
+	}
+	return finish, entryID, nil
 }
 
 // RevalidateProviderRequest rechecks the shared provider policy after the
@@ -291,7 +306,14 @@ func (c *Coordinator) hasProviderRecoveryBudget() bool {
 }
 
 func (c *Coordinator) checkCollectorQuotaDuringDrain(ctx context.Context, model string) error {
-	if c.providerManager == nil || c.hasProviderRecoveryBudget() || !c.ownsWorksetQuotaDrain(ctx, model) || !c.providerManager.SupportsProviderQuota(model) {
+	if c.hasProviderRecoveryBudget() || !c.ownsWorksetQuotaDrain(ctx, model) {
+		return nil
+	}
+	return c.readyAccountQuota(ctx, model)
+}
+
+func (c *Coordinator) readyAccountQuota(ctx context.Context, model string) error {
+	if c.providerManager == nil || !c.providerManager.SupportsProviderQuota(model) {
 		return nil
 	}
 	ready, err := c.providerManager.ProviderQuotaReady(ctx, model)

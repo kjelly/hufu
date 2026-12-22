@@ -171,57 +171,51 @@ func (l *providerQuotaLimiter) Wait(ctx context.Context, providerKey string, est
 	if l == nil {
 		return nil, 0, nil
 	}
-	if estimate < 0 {
-		estimate = 0
-	}
 	clock := l.currentClock()
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, 0, err
 		}
-		l.mu.Lock()
-		now := clock.Now()
-		b := l.bucketLocked(providerKey)
-		used := l.pruneWindowLocked(b, now)
+		finish, entryID, delay := l.tryReserve(providerKey, estimate)
+		if delay == 0 {
+			return finish, entryID, nil
+		}
+		if err := clock.Sleep(ctx, delay); err != nil {
+			return nil, 0, err
+		}
+	}
+}
 
-		waitDuration := l.cooldownWaitLocked(b, now)
-		if tpmWait := l.headroomWaitLocked(b, used, estimate, now); tpmWait > waitDuration {
-			waitDuration = tpmWait
-		}
-		if waitDuration > 0 {
-			l.mu.Unlock()
-			if err := clock.Sleep(ctx, waitDuration); err != nil {
-				return nil, 0, err
-			}
-			continue
-		}
-
-		needFinish := b.tpmLimit > 0
-		var entryID uint64
-		if b.tpmLimit > 0 {
-			b.nextEntryID++
-			entryID = b.nextEntryID
-			b.window = append(b.window, tpmUsageEntry{id: entryID, at: now, tokens: estimate})
-		}
-		l.mu.Unlock()
-		if !needFinish {
-			return nil, 0, nil
-		}
-
-		var once sync.Once
-		finish := func(accepted bool) {
-			once.Do(func() {
+// tryReserve checks cooldown and reserves available TPM in one critical
+// section. A positive delay means no reservation was made.
+func (l *providerQuotaLimiter) tryReserve(providerKey string, estimate int64) (func(bool), uint64, time.Duration) {
+	if l == nil {
+		return nil, 0, 0
+	}
+	estimate = max(estimate, 0)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.currentClockLocked().Now()
+	b := l.bucketLocked(providerKey)
+	used := l.pruneWindowLocked(b, now)
+	delay := max(l.cooldownWaitLocked(b, now), l.headroomWaitLocked(b, used, estimate, now))
+	if delay > 0 || b.tpmLimit <= 0 {
+		return nil, 0, delay
+	}
+	b.nextEntryID++
+	entryID := b.nextEntryID
+	b.window = append(b.window, tpmUsageEntry{id: entryID, at: now, tokens: estimate})
+	var once sync.Once
+	finish := func(accepted bool) {
+		once.Do(func() {
+			if !accepted {
 				l.mu.Lock()
 				defer l.mu.Unlock()
-				b := l.bucketLocked(providerKey)
-				if accepted {
-					return
-				}
 				l.removeEntryLocked(b, entryID)
-			})
-		}
-		return finish, entryID, nil
+			}
+		})
 	}
+	return finish, entryID, 0
 }
 
 func (l *providerQuotaLimiter) cooldownWaitLocked(b *providerQuotaBucket, now time.Time) time.Duration {

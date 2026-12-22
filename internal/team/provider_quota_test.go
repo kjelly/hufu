@@ -43,6 +43,14 @@ func TestProviderQuotaWaitHonorsTotalDurationWithoutConsumingModelTimeout(t *tes
 }
 
 func TestWorksetQuotaDrainRequiresCurrentReadyOccurrence(t *testing.T) {
+	for _, model := range []string{"ollama/glm", "ollama/glm:cloud"} {
+		t.Run(model, func(t *testing.T) {
+			testWorksetQuotaDrain(t, model)
+		})
+	}
+}
+
+func testWorksetQuotaDrain(t *testing.T, model string) {
 	t.Setenv("OLLAMA_API_KEY", "")
 	c := newTestCoordinator(t)
 	manager, err := agent.NewProviderManager("http://localhost:11434/v1", "", nil)
@@ -58,7 +66,7 @@ func TestWorksetQuotaDrainRequiresCurrentReadyOccurrence(t *testing.T) {
 	if err := c.activateTaskDispatch(identity); err != nil {
 		t.Fatal(err)
 	}
-	request := agent.ProviderRequest{ModelID: "ollama/glm:cloud"}
+	request := agent.ProviderRequest{ModelID: model}
 	admission := providerRequestAdmission{c}
 	c.SetBudget(1, 0)
 	synctest.Test(t, func(t *testing.T) {
@@ -68,7 +76,15 @@ func TestWorksetQuotaDrainRequiresCurrentReadyOccurrence(t *testing.T) {
 		if finish, err := admission.WaitProviderRequest(admitted, request); err != nil || finish != nil {
 			t.Fatalf("healthy initial request: %v", err)
 		}
-		time.Sleep(2 * time.Second)
+		// A shorter task deadline cannot use the run's drain allowance.
+		early := c.bindWorksetQuotaDrain(admitted, identity, request.ModelID)
+		expired, cancelTask := context.WithTimeout(early, 100*time.Millisecond)
+		defer cancelTask()
+		<-expired.Done()
+		if finish, err := admission.WaitProviderRequest(expired, request); finish != nil || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("task deadline lost: finish=%t err=%v", finish != nil, err)
+		}
+		time.Sleep(2*time.Second - time.Since(c.sessionTime))
 		// Frozen-source validation can finish after a scheduler admission.
 		worker := c.bindWorksetQuotaDrain(admitted, identity, request.ModelID)
 		if finish, err := admission.WaitProviderRequest(worker, request); err != nil || finish != nil {
@@ -87,11 +103,32 @@ func TestWorksetQuotaDrainRequiresCurrentReadyOccurrence(t *testing.T) {
 		if _, err := admission.WaitProviderRequest(cancelled, request); !errors.Is(err, context.Canceled) {
 			t.Fatalf("parent cancellation lost: %v", err)
 		}
+		// Both local and account-backed requests must still reserve shared TPM.
+		key := c.providerQuotaKey(request)
+		c.SetProviderTPM(key, providerQuotaEstimate(worker, request))
+		attempt := agent.WithProviderAdmissionAttempt(worker)
+		finish, err := admission.WaitProviderRequest(attempt, request)
+		if err != nil || finish == nil {
+			t.Fatalf("immediate TPM reservation: finish=%t err=%v", finish != nil, err)
+		}
+		if ok, err := admission.RevalidateProviderRequest(attempt, request); !ok || err != nil {
+			t.Fatalf("slot admission: ok=%t err=%v", ok, err)
+		}
+		if err := finish(true); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := admission.WaitProviderRequest(worker, request); !errors.Is(err, errProviderRecoveryWallClock) {
+			t.Fatalf("TPM wait crossed the cutoff: %v", err)
+		}
+		c.SetProviderTPM(key, 0)
 		if retry, err := admission.RecoverProviderRequest(worker, request, &fantasy.ProviderError{StatusCode: 429}); retry || !errors.Is(err, errProviderRecoveryWallClock) {
 			t.Fatalf("post-cutoff rejection recovery: retry=%t error=%v", retry, err)
 		}
 		if _, err := admission.WaitProviderRequest(worker, request); !errors.Is(err, errProviderRecoveryWallClock) {
 			t.Fatalf("cooldown escaped the cutoff: %v", err)
+		}
+		if elapsed := time.Since(c.sessionTime); elapsed != 2*time.Second {
+			t.Fatalf("quota admission waited during drain: elapsed=%s", elapsed)
 		}
 		identity.DispatchID = "newer-dispatch"
 		if err := c.activateTaskDispatch(identity); err != nil {
