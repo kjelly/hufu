@@ -440,10 +440,13 @@ func (c *Coordinator) executeTask(parentCtx context.Context, task TaskDef, todoI
 	// when it returns an error. The normal retry loop already persists its
 	// classified decision; this postcondition covers deterministic pre-model
 	// failures such as tool, context, and artifact preflight errors. A model
-	// step refused by the run budget is not such a failure: no provider call
-	// was made and the scheduler returns the occurrence to pending for resume.
+	// step refused by the run budget is not such a failure when a scheduler
+	// owns the dispatch: no provider call was made and the scheduler returns
+	// the occurrence to pending for resume. Callers without a scheduler
+	// dispatch (direct-agent invocations, standalone resumes) still fail the
+	// occurrence because nothing else would restore it.
 	defer func() {
-		if returnErr != nil && !isStepBudgetRefusal(returnErr) {
+		if returnErr != nil && !schedulerOwnsStepRefusal(parentCtx, returnErr) {
 			if activeOccurrenceOK {
 				c.terminalizeTaskErrorIfUnresolved(todoID, returnErr, activeOccurrence)
 			} else {

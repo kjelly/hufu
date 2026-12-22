@@ -51,12 +51,21 @@ func isBudgetAdmissionError(err error) bool {
 }
 
 // isStepBudgetRefusal reports a model-step refusal raised after the worker
-// opened its attempt. The scheduler hands such an occurrence back to pending
+// opened its attempt. A DAG scheduler hands such an occurrence back to pending
 // for resume, so the worker's terminal postcondition must leave it for that
 // policy instead of failing the attempt first.
 func isStepBudgetRefusal(err error) bool {
 	refusal, ok := err.(budgetAdmissionError)
 	return ok && refusal.fromStep
+}
+
+// schedulerOwnsStepRefusal reports whether a model-step refusal belongs to a
+// dispatch that has a scheduler to restore its occurrence. Only DAG-dispatched
+// work carries a dispatch admission; a direct-agent invocation or a standalone
+// executeTask caller has no scheduler, so its refusal keeps the ordinary
+// terminal failure instead of stranding the occurrence in progress.
+func schedulerOwnsStepRefusal(ctx context.Context, err error) bool {
+	return isStepBudgetRefusal(err) && dispatchAdmissionFromContext(ctx) != nil
 }
 
 // budgetAdmissionErrorFor reports the run budget's refusal at a task start.

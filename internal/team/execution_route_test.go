@@ -570,3 +570,38 @@ func TestDirectAgentFallsBackOnItsRoute(t *testing.T) {
 		}
 	}
 }
+
+// A direct-agent invocation has no DAG scheduler to return a refused
+// occurrence to pending. The worker's terminal postcondition must settle it,
+// as the pre-resume path did, instead of leaving it in progress forever.
+func TestDirectAgentStepRefusalSettlesTheOccurrence(t *testing.T) {
+	routes := map[string]config.ExecutionRouteConfig{
+		"coding": testRoutes["coding"],
+		"review": {Candidates: []string{"ollama/review-primary", "ollama/review-fallback"}, FallbackOn: []string{"rate_limited"}},
+	}
+	c := loadRouteTeam(t, t.TempDir(), routes)
+	c.contextRepo = nil
+	c.SetBudget(0, 1000)
+	c.workerAgentOverride = scriptWorker(scriptedTurn{stream: func(ctx context.Context, call fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
+		if _, _, err := call.PrepareStep(ctx, fantasy.PrepareStepFunctionOptions{Messages: call.Messages}); err != nil {
+			return nil, err
+		}
+		return textAgentResult("unexpected provider call"), nil
+	}})
+	if _, err := c.RunDirectAgent(context.Background(), "reviewer", "review with fallback"); !isStepBudgetRefusal(err) {
+		t.Fatalf("RunDirectAgent error = %v, want a model-step budget refusal", err)
+	}
+	found := false
+	for _, item := range c.taskTracker.TodoList().Items() {
+		if item.Agent != "reviewer" {
+			continue
+		}
+		found = true
+		if item.Status != TaskError || item.Retries != 0 || item.FailureEvent == nil {
+			t.Fatalf("refused direct occurrence = %s retries=%d failure=%+v, want a settled error", item.Status, item.Retries, item.FailureEvent)
+		}
+	}
+	if !found {
+		t.Fatal("direct reviewer occurrence not found")
+	}
+}
