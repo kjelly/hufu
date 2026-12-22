@@ -115,32 +115,24 @@ func ResolveSnapshot(inv *Inventory, invDigest, invPath string, op OperatorPolic
 	// policy; otherwise the approval is a misconfiguration the operator should
 	// see. A narrower role may legitimately use only part of the task's
 	// approval, so role restrictions alone do not invalidate it.
-	for _, reqID := range scope.ApprovedTargets {
-		if _, ok := admittedTargets[reqID]; ok {
-			continue
-		}
-		target, ok := inventoryTargets[reqID]
-		if !ok || revokedTargets[reqID] ||
-			!inOptionalSet(opTargets, reqID) || !inOptionalSet(teamTargets, reqID) ||
-			!inOptionalSet(opEnvs, target.Environment) || !inOptionalSet(teamEnvs, target.Environment) {
-			return nil, fmt.Errorf("approved target %q is not permitted by operator or team policy", reqID)
-		}
-		usable := false
-		for _, opID := range target.AllowedOperations {
-			spec, ok := opsByID[opID]
-			if !ok || revokedOps[opID] ||
-				!inOptionalSet(opOps, opID) || !inOptionalSet(teamOps, opID) || !inOptionalSet(scopeOps, opID) {
-				continue
-			}
-			if spec.Mode == OperationModeMutating && !team.AllowMutations {
-				continue
-			}
-			usable = true
-			break
-		}
-		if !usable {
-			return nil, fmt.Errorf("approved target %q has no operation permitted by operator or team policy", reqID)
-		}
+	approval := targetApproval{
+		approved:       scope.ApprovedTargets,
+		admitted:       admittedTargets,
+		inventory:      inventoryTargets,
+		ops:            opsByID,
+		opTargets:      opTargets,
+		teamTargets:    teamTargets,
+		opEnvs:         opEnvs,
+		teamEnvs:       teamEnvs,
+		opOps:          opOps,
+		teamOps:        teamOps,
+		scopeOps:       scopeOps,
+		revokedTargets: revokedTargets,
+		revokedOps:     revokedOps,
+		teamMutations:  team.AllowMutations,
+	}
+	if err := approval.validate(); err != nil {
+		return nil, err
 	}
 	if len(admittedTargets) > effectiveCap {
 		return nil, fmt.Errorf("effective admitted targets (%d) exceed max_targets (%d); specify approved_targets to bind task scope or raise max_targets explicitly", len(admittedTargets), effectiveCap)
@@ -168,6 +160,58 @@ func ResolveSnapshot(inv *Inventory, invDigest, invPath string, op OperatorPolic
 	}
 	snap.PolicyVersion = computePolicyVersion(snap)
 	return snap, nil
+}
+
+// targetApproval validates explicit task approvals against the operator and
+// team layers.
+type targetApproval struct {
+	approved       []string
+	admitted       map[string]TargetSpec
+	inventory      map[string]TargetSpec
+	ops            map[string]OperationSpec
+	opTargets      map[string]bool
+	teamTargets    map[string]bool
+	opEnvs         map[string]bool
+	teamEnvs       map[string]bool
+	opOps          map[string]bool
+	teamOps        map[string]bool
+	scopeOps       map[string]bool
+	revokedTargets map[string]bool
+	revokedOps     map[string]bool
+	teamMutations  bool
+}
+
+func (a targetApproval) validate() error {
+	for _, reqID := range a.approved {
+		if _, ok := a.admitted[reqID]; ok {
+			continue
+		}
+		target, ok := a.inventory[reqID]
+		if !ok || a.revokedTargets[reqID] ||
+			!inOptionalSet(a.opTargets, reqID) || !inOptionalSet(a.teamTargets, reqID) ||
+			!inOptionalSet(a.opEnvs, target.Environment) || !inOptionalSet(a.teamEnvs, target.Environment) {
+			return fmt.Errorf("approved target %q is not permitted by operator or team policy", reqID)
+		}
+		if !a.usableOperation(target) {
+			return fmt.Errorf("approved target %q has no operation permitted by operator or team policy", reqID)
+		}
+	}
+	return nil
+}
+
+func (a targetApproval) usableOperation(target TargetSpec) bool {
+	for _, opID := range target.AllowedOperations {
+		spec, ok := a.ops[opID]
+		if !ok || a.revokedOps[opID] ||
+			!inOptionalSet(a.opOps, opID) || !inOptionalSet(a.teamOps, opID) || !inOptionalSet(a.scopeOps, opID) {
+			continue
+		}
+		if spec.Mode == OperationModeMutating && !a.teamMutations {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 // CheckRevocationAndDrift compares a frozen PolicySnapshot against the freshly
