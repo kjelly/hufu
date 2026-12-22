@@ -151,8 +151,8 @@ func (c *Coordinator) runResumedWorksetScheduler(ctx context.Context, scheduler 
 	}
 	count := 0
 	var firstErr error
-	for i, result := range results {
-		if scheduler.states[i] == TaskPending {
+	for _, result := range results {
+		if result.resumeStatus != "" {
 			continue
 		}
 		count++

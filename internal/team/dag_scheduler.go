@@ -286,6 +286,7 @@ func (s *dagScheduler) run(ctx context.Context) ([]agentTaskResult, error) {
 		}
 	}
 	s.markStranded()
+	s.recordResumableOutcomes()
 	return s.results, nil
 }
 
@@ -444,7 +445,7 @@ func (s *dagScheduler) pauseLowPriorityDispatch(ctx context.Context, idx int, re
 		}
 	}
 	s.states[idx] = TaskPaused
-	s.results[idx] = agentTaskResult{agentName: s.tasks[idx].Agent, todoID: item.ID, task: s.taskDesc(idx), err: refusal, paused: true, idx: idx}
+	s.results[idx] = agentTaskResult{agentName: s.tasks[idx].Agent, todoID: item.ID, task: s.taskDesc(idx), err: refusal, idx: idx}
 	s.advancePendingFrom(idx)
 	if s.coord != nil {
 		s.coord.report(s.coord.newEvent("todos_updated").withTodos(s.coord.taskTracker.TodoList().Items()))
@@ -1039,6 +1040,21 @@ func (s *dagScheduler) resetTaskWithRemediation(ctx context.Context, i int, deta
 	}
 	s.restoreState(i, TaskPending)
 	return nil
+}
+
+// recordResumableOutcomes records what the run left open. The scheduler states
+// are the authority for that outcome: a pending occurrence was never admitted
+// (a step refusal handed back by deferStepBudgetRefusal, or work the drain
+// never dispatched) and a paused one was withheld from dispatch. Both keep
+// their durable admission for a later run, so batch reporting and resumed-run
+// accounting must not treat them as failed or as re-driven work.
+func (s *dagScheduler) recordResumableOutcomes() {
+	for i := range s.results {
+		switch s.states[i] {
+		case TaskPending, TaskPaused:
+			s.results[i].resumeStatus = s.states[i]
+		}
+	}
 }
 
 // markStranded handles tasks whose dependencies failed and therefore never

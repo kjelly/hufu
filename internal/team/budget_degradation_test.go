@@ -2,6 +2,7 @@ package team
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -284,6 +285,114 @@ func TestBudgetDegradationPausedOutcomeSurvivesBatchReporting(t *testing.T) {
 				t.Fatalf("durable statuses paused=%d done=%d, want paused=1 done=%d", paused, done, tc.wantCompleted)
 			}
 		})
+	}
+}
+
+// A model step refused after dispatch without a phase workflow returns its
+// occurrence to pending: the worker made no provider call and the ledger
+// rejects the same estimate on every retry, so the batch must report resumable
+// pending work instead of turning it into errAllWorkerTasksFailed.
+func TestBudgetDegradationPendingStepRefusalSurvivesBatchReporting(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		includeReview bool
+		wantCompleted int
+	}{
+		{name: "pending only", wantCompleted: 0},
+		{name: "pending beside completed review", includeReview: true, wantCompleted: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newTestCoordinator(t, withMaxRetries(0))
+			c.delegatedTasks = make(map[string]int)
+			c.session.Config.AllowFreeTextResults = true
+			c.session.Agents["worker"].SideEffect = string(SideEffectNone)
+			c.session.Agents["worker"].Generation.MaxTokens = "3000"
+			c.session.Config.Reliability.MaxTokensPerAttempt = 1000
+			c.session.Config.Reliability.MaxTokensPerAttemptSet = true
+			registry := NewExecutionRegistry()
+			if err := registry.Register(fakeLanguageModelBackend{fakeExecutionBackend{name: "ollama", kind: execution.BackendKindLLM}}); err != nil {
+				t.Fatal(err)
+			}
+			c.SetExecutionRegistry(registry)
+			reviewer := *c.session.Agents["worker"]
+			reviewer.Name = "reviewer"
+			reviewer.Generation.MaxTokens = "1000"
+			c.session.Agents["reviewer"] = &reviewer
+			c.maxConcurrent = 1
+			c.SetBudget(0, 10000)
+			c.SetWrapUpTokenReserve(2000) // work ceiling 8000; review ceiling 10000
+			c.addTokens(6950)             // the critic's hold fits; its step does not
+			var calls atomic.Int32
+			c.workerAgentOverride = scriptWorker(scriptedTurn{stream: func(ctx context.Context, call fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
+				if calls.Add(1) == 1 {
+					if _, _, err := call.PrepareStep(ctx, fantasy.PrepareStepFunctionOptions{Messages: call.Messages}); err != nil {
+						return nil, err
+					}
+					return nil, errors.New("critic step was admitted; the fixture needs a step refusal")
+				}
+				return textAgentResult("reviewed"), nil
+			}})
+
+			tasks := []TaskDef{{Agent: "worker", Goal: "optional critic", Phase: PhaseVerify, Optional: true}}
+			if tc.includeReview {
+				tasks = append(tasks, TaskDef{Agent: "reviewer", Goal: "required review", Phase: PhaseVerify})
+			}
+			message, err := c.ExecuteTasks(t.Context(), tasks)
+			if err != nil {
+				t.Fatalf("ExecuteTasks = %q, %v; want the pending step refusal reported without a batch failure", message, err)
+			}
+			if got := int(calls.Load()); got != tc.wantCompleted+1 {
+				t.Fatalf("provider calls = %d, want %d", got, tc.wantCompleted+1)
+			}
+			if strings.Contains(message, "failed") || strings.Contains(message, "ERROR") {
+				t.Fatalf("pending work reported as a failure: %q", message)
+			}
+			if !strings.Contains(message, "PENDING (resumable)") || !strings.Contains(message, "1 pending for resume") {
+				t.Fatalf("batch summary lost the pending outcome: %q", message)
+			}
+			pending, done := 0, 0
+			for _, item := range c.taskTracker.TodoList().Items() {
+				switch item.Status {
+				case TaskPending:
+					pending++
+				case TaskDone:
+					done++
+				}
+			}
+			if pending != 1 || done != tc.wantCompleted {
+				t.Fatalf("durable statuses pending=%d done=%d, want pending=1 done=%d", pending, done, tc.wantCompleted)
+			}
+		})
+	}
+}
+
+// A leaf paused at dispatch during resume made no provider call: it is not a
+// re-driven occurrence and its refusal must not become the resume error.
+func TestBudgetDegradationResumedPausedLeafIsNotReportedAsDriven(t *testing.T) {
+	c := newTestCoordinator(t, withMaxRetries(0))
+	c.session.Agents["worker"].Generation.MaxTokens = "1000"
+	c.SetBudget(0, 1000)
+	c.SetWrapUpTokenReserve(400) // work ceiling 600
+	c.addTokens(600)             // the leaf's dispatch hold cannot fit
+	var calls atomic.Int32
+	c.workerAgentOverride = scriptWorker(scriptedTurn{stream: func(context.Context, fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
+		calls.Add(1)
+		return textAgentResult("ok"), nil
+	}})
+	tasks := []TaskDef{{Agent: "worker", Goal: "optional leaf", Phase: PhaseVerify, Optional: true}}
+	items := c.taskTracker.TodoList().AddBatch([]TodoSpec{{Agent: "worker", Desc: "optional leaf", Phase: PhaseVerify, Optional: true}})
+	s := mustNewDAGScheduler(t, c, tasks, items, nil)
+	t.Cleanup(s.drainInProgress)
+
+	count, err := c.runResumedWorksetScheduler(t.Context(), s)
+	if err != nil || count != 0 || calls.Load() != 0 {
+		t.Fatalf("resumed paused leaf count=%d err=%v calls=%d; want it neither driven nor failed", count, err, calls.Load())
+	}
+	if s.states[0] != TaskPaused || s.results[0].resumeStatus != TaskPaused {
+		t.Fatalf("paused leaf state=%s recorded=%q, want paused", s.states[0], s.results[0].resumeStatus)
+	}
+	if got := todoByID(t, c, items[0].ID).Status; got != TaskPaused {
+		t.Fatalf("durable leaf status = %s, want paused", got)
 	}
 }
 
