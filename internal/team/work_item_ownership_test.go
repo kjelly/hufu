@@ -395,6 +395,60 @@ func TestWorkItemOwnershipReadOnlyJudgeAndRevisionAllowed(t *testing.T) {
 	}
 }
 
+// TestWorkItemBoundRevisionBypassesExecutionCache verifies that a revision
+// occurrence in the same DAG runs even when its writer produced an identical
+// cache-eligible result: the binding, not the task prose, makes the output
+// occurrence evidence.
+func TestWorkItemBoundRevisionBypassesExecutionCache(t *testing.T) {
+	var calls atomic.Int32
+	fx := newIsolatedTeamFixture(t, func(c *Coordinator) fantasy.Agent {
+		return scriptWorker(scriptedTurn{
+			stream: func(ctx context.Context, _ fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
+				calls.Add(1)
+				todoID, _ := ctx.Value(todoIDKey{}).(string)
+				resp, err := (&submitResultTool{coordinator: c, todoID: todoID}).Run(ctx, fantasy.ToolCall{
+					Name:  submitResultToolName,
+					Input: `{"status":"success","summary":"completed"}`,
+				})
+				if err != nil {
+					return nil, err
+				}
+				if resp.IsError {
+					return nil, errors.New(resp.Content)
+				}
+				return textAgentResult("completed"), nil
+			},
+		})
+	})
+	const goal = "write item alpha"
+	tasks := []TaskDef{
+		{
+			Agent:      "worker",
+			Goal:       goal,
+			SideEffect: SideEffectWorkspaceWrite,
+			WorkItem:   &WorkItemBinding{WorkItemID: "alpha", OwnershipMode: WorkItemOwnershipWriter},
+		},
+		{
+			Agent:      "worker",
+			Goal:       goal,
+			SideEffect: SideEffectWorkspaceWrite,
+			DependsOn:  []int{0},
+			WorkItem: &WorkItemBinding{
+				WorkItemID:    "alpha",
+				OwnershipMode: WorkItemOwnershipRevision,
+				Revision:      1,
+				RevisionOf:    "v0",
+			},
+		},
+	}
+	if _, err := fx.c.ExecuteTasks(context.Background(), tasks); err != nil {
+		t.Fatalf("ExecuteTasks: %v", err)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("worker calls = %d, want 2 (writer plus its revision)", got)
+	}
+}
+
 // TestWorkItemOwnershipDuplicateDispatchNoSecondSideEffect verifies that
 // duplicate writer dispatch in the same batch or a subsequent round executes
 // the worker side effect at most once.

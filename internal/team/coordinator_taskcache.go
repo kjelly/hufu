@@ -791,10 +791,14 @@ func (c *Coordinator) findExistingTodoDuplicate(ctx context.Context, agentKey, d
 	return &duplicateTodoMatch{Item: item, Reason: reason}
 }
 
+// taskRequiresOwnEvidence reports whether a task must execute its own
+// occurrence. A bound work item is occurrence evidence: neither the execution
+// cache nor in-flight sharing may satisfy a revision with its writer's output,
+// because the binding, not the task prose, distinguishes the two occurrences.
 func (c *Coordinator) taskRequiresOwnEvidence(ctx context.Context, task TaskDef) bool {
 	ownedPlanTask := c.planDispatchPolicy() != nil &&
 		(task.ID == parsedPlanParserTask || strings.HasPrefix(task.ID, parsedPlanParserTask+"/"))
-	return ownedPlanTask || task.WorksetBinding != nil || task.EvidenceInventoryBinding != nil ||
+	return ownedPlanTask || task.WorkItem != nil || task.WorksetBinding != nil || task.EvidenceInventoryBinding != nil ||
 		c.runInputWorkerRequiresEvidence(task.Agent) || c.taskNeedsOwnMediaExecution(ctx, task)
 }
 
@@ -841,7 +845,7 @@ func (c *Coordinator) checkDuplicateTasks(ctx context.Context, tasks []TaskDef) 
 	// First pass: build local counts for this batch to handle duplicates within the batch
 	localCounts := make(map[string]int)
 	for _, t := range tasks {
-		if t.WorkItem != nil || c.taskRequiresOwnEvidence(ctx, t) || t.InvariantVerification != "" || t.CatalogAction != nil {
+		if c.taskRequiresOwnEvidence(ctx, t) || t.InvariantVerification != "" || t.CatalogAction != nil {
 			continue
 		}
 		desc := t.Goal
@@ -860,7 +864,7 @@ func (c *Coordinator) checkDuplicateTasks(ctx context.Context, tasks []TaskDef) 
 	// Track how many we've seen in this batch so far (for in-batch dedup: first instance proceeds, rest are duplicates)
 	batchSeen := make(map[string]int)
 	for i, t := range tasks {
-		if t.WorkItem != nil || c.taskRequiresOwnEvidence(ctx, t) || t.InvariantVerification != "" || t.CatalogAction != nil {
+		if c.taskRequiresOwnEvidence(ctx, t) || t.InvariantVerification != "" || t.CatalogAction != nil {
 			continue
 		}
 		desc := t.Goal
@@ -887,7 +891,7 @@ func (c *Coordinator) checkDuplicateTasks(ctx context.Context, tasks []TaskDef) 
 
 	// Increment global counts for all non-duplicate tasks
 	for i, t := range tasks {
-		if duplicates[i] || t.WorkItem != nil || c.taskRequiresOwnEvidence(ctx, t) || t.InvariantVerification != "" || t.CatalogAction != nil {
+		if duplicates[i] || c.taskRequiresOwnEvidence(ctx, t) || t.InvariantVerification != "" || t.CatalogAction != nil {
 			continue
 		}
 		desc := t.Goal
@@ -901,7 +905,7 @@ func (c *Coordinator) checkDuplicateTasks(ctx context.Context, tasks []TaskDef) 
 
 	// Third pass: current todo-list duplicate check (active work and recent failures).
 	for i, t := range tasks {
-		if duplicates[i] || t.WorkItem != nil || c.taskRequiresOwnEvidence(ctx, t) || t.InvariantVerification != "" || t.CatalogAction != nil {
+		if duplicates[i] || c.taskRequiresOwnEvidence(ctx, t) || t.InvariantVerification != "" || t.CatalogAction != nil {
 			continue
 		}
 		desc := t.Goal
@@ -922,7 +926,7 @@ func (c *Coordinator) checkDuplicateTasks(ctx context.Context, tasks []TaskDef) 
 	// duplicate of last run's work.
 	if !c.ExecutionProfile().DisableSemanticDedup {
 		for i, t := range tasks {
-			if duplicates[i] || t.WorkItem != nil || c.taskRequiresOwnEvidence(ctx, t) || t.InvariantVerification != "" || t.CatalogAction != nil {
+			if duplicates[i] || c.taskRequiresOwnEvidence(ctx, t) || t.InvariantVerification != "" || t.CatalogAction != nil {
 				continue
 			}
 			desc := t.Goal
