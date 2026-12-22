@@ -372,8 +372,13 @@ func classifyRestrictedSSHResult(ctx context.Context, res restrictedSSHOutcome) 
 	}
 	rec.ExitCode = exitCode
 
-	// Classify host-key verification failure before remote execution.
-	if exitCode != 0 && hostKeyMismatchPattern.MatchString(redactedStderr) {
+	// Classify host-key verification failure before remote execution. Only
+	// read-only operations may claim "not executed": remote entrypoints can
+	// print these same patterns after a partial mutation, and an executed
+	// mutation misreported as not executed would leave its approval unspent
+	// and re-runnable. Mutating failures therefore fall through to the
+	// unknown-outcome latch or the consumed-approval path below.
+	if exitCode != 0 && res.op.Mode != sshpolicy.OperationModeMutating && hostKeyMismatchPattern.MatchString(redactedStderr) {
 		rec.Decision = "deny"
 		rec.DenialCategory = sshpolicy.DenialHostKeyMismatch
 		rec.Outcome = sshpolicy.OutcomeNotExecuted
@@ -578,8 +583,9 @@ func executeRestrictedSSH(ctx context.Context, call fantasy.ToolCall, command ss
 	go func() { defer wg.Done(); _, _ = io.Copy(&stdout, stdoutPipe) }()
 	go func() { defer wg.Done(); _, _ = io.Copy(&stderr, stderrPipe) }()
 
-	waitErr := cmd.Wait()
-	wg.Wait()
+	// waitAndDrain avoids the truncation race documented in bash_exec.go:
+	// cmd.Wait closes the read ends before the copiers necessarily reached EOF.
+	waitErr := waitAndDrain(cmd, &wg)
 
 	rec.Decision = "allow"
 	rec.DurationMs = time.Since(start).Milliseconds()

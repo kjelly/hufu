@@ -8,6 +8,7 @@ import (
 
 	"github.com/kjelly/hufu/internal/agent"
 	"github.com/kjelly/hufu/internal/sshpolicy"
+	"github.com/kjelly/hufu/internal/tools"
 )
 
 const testTeamSSHHostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
@@ -102,6 +103,36 @@ func TestValidateRestrictedSSHTeam_ConflictingTools(t *testing.T) {
 	}
 }
 
+func TestCloneCoordinatorPreservesRestrictedSSHState(t *testing.T) {
+	rt := &sshpolicy.Runtime{OperatorPolicy: sshpolicy.OperatorPolicy{Enabled: true}}
+	snap := &sshpolicy.PolicySnapshot{}
+	orig := &Coordinator{
+		restrictedSSH:    rt,
+		sshApprovedScope: sshpolicy.ApprovedScope{ApprovedTargets: []string{"host-a"}},
+		sshTaskSnapshots: map[string]*sshpolicy.PolicySnapshot{"task-1\x00ops": snap},
+	}
+
+	leaf := cloneCoordinator(orig, &TeamSession{Workspace: t.TempDir()})
+
+	if leaf.restrictedSSH != rt {
+		t.Fatal("clone dropped the restricted SSH runtime")
+	}
+	if len(leaf.sshApprovedScope.ApprovedTargets) != 1 || leaf.sshApprovedScope.ApprovedTargets[0] != "host-a" {
+		t.Fatalf("clone dropped the approved scope: %+v", leaf.sshApprovedScope)
+	}
+	if leaf.sshTaskSnapshots["task-1\x00ops"] != snap {
+		t.Fatal("clone dropped the frozen task snapshot")
+	}
+	if denial := leaf.restrictedSSHConflictingToolDenial("bash"); denial == "" {
+		t.Fatal("clone must keep the restricted SSH conflicting-tool denial")
+	}
+
+	leaf.sshTaskSnapshots["task-2\x00ops"] = snap
+	if _, ok := orig.sshTaskSnapshots["task-2\x00ops"]; ok {
+		t.Fatal("clone must not write into the parent snapshot map")
+	}
+}
+
 func TestRestrictedSSH_TwoTeamsSharedPolicyAndSnapshotReuse(t *testing.T) {
 	invPath, keyPath := writeSharedSSHInventory(t)
 	op := &sshpolicy.OperatorPolicy{
@@ -170,5 +201,76 @@ func TestRestrictedSSH_TwoTeamsSharedPolicyAndSnapshotReuse(t *testing.T) {
 	}
 	if ctx1 == nil || ctx2 == nil {
 		t.Fatal("expected non-nil bound contexts")
+	}
+}
+
+func TestRestrictedSSH_SnapshotIsScopedToAgentRole(t *testing.T) {
+	invPath, keyPath := writeSharedSSHInventory(t)
+	op := &sshpolicy.OperatorPolicy{
+		Enabled:       true,
+		InventoryPath: invPath,
+		Credentials:   map[string]string{"shared-key": keyPath},
+		MaxTargets:    2,
+	}
+	ws := t.TempDir()
+	session := &TeamSession{
+		Dir:       ws,
+		Workspace: ws,
+		Config: agent.TeamConfig{
+			Name: "team-ssh",
+			RestrictedSSH: &sshpolicy.TeamPolicy{
+				Enabled:        true,
+				AllowedTargets: []string{"host-a", "host-b"},
+				MaxTargets:     2,
+			},
+		},
+		Agents: map[string]*agent.AgentDef{
+			"broad": {Name: "broad", Role: "worker", Tools: "ssh"},
+			"narrow": {
+				Name:          "narrow",
+				Role:          "worker",
+				Tools:         "ssh",
+				RestrictedSSH: &sshpolicy.RolePolicy{AllowedTargets: []string{"host-b"}},
+			},
+		},
+	}
+	if err := session.SetCompatibilityWorkspaceScope(ws); err != nil {
+		t.Fatal(err)
+	}
+	c, err := NewCoordinator(session, "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false,
+		WithOperatorSSHPolicy(op),
+	)
+	if err != nil {
+		t.Fatalf("NewCoordinator: %v", err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+
+	broadCtx, err := c.bindRestrictedSSHContext(t.Context(), c.session.Agents["broad"], "task-shared", 1)
+	if err != nil {
+		t.Fatalf("bind broad agent: %v", err)
+	}
+	broad, ok := tools.GetRestrictedSSHContext(broadCtx)
+	if !ok || broad.Snapshot == nil {
+		t.Fatal("expected a bound restricted SSH snapshot for the broad agent")
+	}
+	if _, ok := broad.Snapshot.Targets["host-a"]; !ok {
+		t.Fatalf("broad agent snapshot must admit host-a, got %v", broad.Snapshot.Targets)
+	}
+
+	// The same task re-dispatched to a role-restricted agent must not reuse the
+	// broad agent's frozen snapshot and thereby bypass its role policy.
+	narrowCtx, err := c.bindRestrictedSSHContext(t.Context(), c.session.Agents["narrow"], "task-shared", 1)
+	if err != nil {
+		t.Fatalf("bind narrow agent: %v", err)
+	}
+	narrow, ok := tools.GetRestrictedSSHContext(narrowCtx)
+	if !ok || narrow.Snapshot == nil {
+		t.Fatal("expected a bound restricted SSH snapshot for the narrow agent")
+	}
+	if _, ok := narrow.Snapshot.Targets["host-a"]; ok {
+		t.Fatalf("narrow agent snapshot leaked host-a from the broad agent: %v", narrow.Snapshot.Targets)
+	}
+	if _, ok := narrow.Snapshot.Targets["host-b"]; !ok {
+		t.Fatalf("narrow agent snapshot must admit host-b, got %v", narrow.Snapshot.Targets)
 	}
 }

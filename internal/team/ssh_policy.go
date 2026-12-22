@@ -163,6 +163,37 @@ func (c *Coordinator) restrictedSSHConflictingToolDenial(toolName string) string
 	return ""
 }
 
+// restrictedSSHSnapshotKey scopes a frozen task snapshot to the agent whose role
+// policy produced it. A task can be re-dispatched to a different agent, and
+// reusing the first agent's snapshot would silently skip the second agent's
+// role restrictions.
+func restrictedSSHSnapshotKey(taskID string, def *agent.AgentDef) string {
+	agentID := ""
+	if def != nil {
+		agentID = strings.ToLower(strings.TrimSpace(def.Name))
+		if agentID == "" {
+			agentID = strings.ToLower(strings.TrimSpace(def.FileAlias))
+		}
+	}
+	return taskID + "\x00" + agentID
+}
+
+// sshTaskSnapshotsSnapshot copies the frozen snapshot references so an
+// isolated leaf coordinator resolves the same inventory version as its parent
+// without sharing the parent's mutex-guarded map.
+func (c *Coordinator) sshTaskSnapshotsSnapshot() map[string]*sshpolicy.PolicySnapshot {
+	if c == nil {
+		return nil
+	}
+	c.sshSnapshotMu.Lock()
+	defer c.sshSnapshotMu.Unlock()
+	snapshots := make(map[string]*sshpolicy.PolicySnapshot, len(c.sshTaskSnapshots))
+	for key, snap := range c.sshTaskSnapshots {
+		snapshots[key] = snap
+	}
+	return snapshots
+}
+
 func (c *Coordinator) bindRestrictedSSHContext(ctx context.Context, def *agent.AgentDef, taskID string, attempt int) (context.Context, error) {
 	if c == nil || c.restrictedSSH == nil {
 		return ctx, nil
@@ -181,12 +212,13 @@ func (c *Coordinator) bindRestrictedSSHContext(ctx context.Context, def *agent.A
 	if def != nil && def.RestrictedSSH != nil {
 		rolePolicy = *def.RestrictedSSH
 	}
+	snapshotKey := restrictedSSHSnapshotKey(taskID, def)
 
 	c.sshSnapshotMu.Lock()
 	if c.sshTaskSnapshots == nil {
 		c.sshTaskSnapshots = make(map[string]*sshpolicy.PolicySnapshot)
 	}
-	snap, exists := c.sshTaskSnapshots[taskID]
+	snap, exists := c.sshTaskSnapshots[snapshotKey]
 	c.sshSnapshotMu.Unlock()
 
 	if !exists {
@@ -212,10 +244,10 @@ func (c *Coordinator) bindRestrictedSSHContext(ctx context.Context, def *agent.A
 			return ctx, fmt.Errorf("resolve restricted SSH snapshot for task %q: %w", taskID, err)
 		}
 		c.sshSnapshotMu.Lock()
-		if existing, ok := c.sshTaskSnapshots[taskID]; ok {
+		if existing, ok := c.sshTaskSnapshots[snapshotKey]; ok {
 			snap = existing
 		} else {
-			c.sshTaskSnapshots[taskID] = snap
+			c.sshTaskSnapshots[snapshotKey] = snap
 		}
 		c.sshSnapshotMu.Unlock()
 	}

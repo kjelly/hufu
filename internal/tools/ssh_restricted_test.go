@@ -404,6 +404,73 @@ func TestRestrictedSSH_MutationApprovalRevocationUnknownOutcomeAndRedaction(t *t
 	}
 }
 
+func TestRestrictedSSH_MutatingHostKeyPatternIsNotReportedAsNotExecuted(t *testing.T) {
+	f := newRestrictedSSHFixture(t, "")
+	paramsHash, err := sshpolicy.CanonicalParamsHash(map[string]any{"revision": "rev-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant := func(id string) {
+		t.Helper()
+		if err := f.rt.Approvals.Grant(sshpolicy.MutationApproval{
+			ApprovalID:  id,
+			TaskID:      "task-1",
+			TargetID:    "target-a",
+			OperationID: "apply_change",
+			ParamsHash:  paramsHash,
+			ExpiresAt:   time.Now().Add(time.Hour),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	call := fantasy.ToolCall{ID: "hk1", Input: `{"target_id":"target-a","operation_id":"apply_change","params":{"revision":"rev-1"}}`}
+
+	// A remote entrypoint that failed after partially mutating can print an
+	// ssh-looking host-key error. It must not be classified as "not executed",
+	// which would leave the approval spendable for a second execution.
+	grant("ap-partial")
+	partial := f.tool(`cat >/dev/null; echo 'Host key verification failed.' >&2; exit 128`)
+	resp, err := partial.Run(f.ctx("task-1", 1), call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(resp.Content, string(sshpolicy.DenialHostKeyMismatch)) || strings.Contains(resp.Content, "Outcome Unknown") {
+		t.Fatalf("executed mutation misclassified: %q", resp.Content)
+	}
+	if !resp.IsError {
+		t.Fatalf("expected the remote failure to surface as an error, got %+v", resp)
+	}
+
+	beforeRetry := len(*f.calls)
+	if beforeRetry != 1 {
+		t.Fatalf("expected exactly one execution, got %d", beforeRetry)
+	}
+	resp, err = partial.Run(f.ctx("task-1", 2), call)
+	if err != nil || !resp.IsError || !strings.Contains(resp.Content, string(sshpolicy.DenialApprovalReplayed)) {
+		t.Fatalf("expected the spent approval to block retry, got %+v %v", resp, err)
+	}
+	if len(*f.calls) != beforeRetry {
+		t.Fatalf("expected no second execution, got %d calls", len(*f.calls))
+	}
+
+	// A transport-level failure with the same pattern is ambiguous, so it must
+	// latch the unknown outcome instead of claiming the mutation never ran.
+	grant("ap-transport")
+	transport := f.tool(`cat >/dev/null; echo 'Host key verification failed.' >&2; exit 255`)
+	resp, err = transport.Run(f.ctx("task-1", 1), call)
+	if err != nil || !resp.IsError || !strings.Contains(resp.Content, "Outcome Unknown") {
+		t.Fatalf("expected unknown outcome for transport failure, got %+v %v", resp, err)
+	}
+	beforeRetry = len(*f.calls)
+	resp, err = transport.Run(f.ctx("task-1", 2), call)
+	if err != nil || !resp.IsError || !strings.Contains(resp.Content, string(sshpolicy.DenialMutationOutcomeUnk)) {
+		t.Fatalf("expected the unknown-outcome latch to block retry, got %+v %v", resp, err)
+	}
+	if len(*f.calls) != beforeRetry {
+		t.Fatalf("expected no retry execution after unknown outcome, got %d calls", len(*f.calls))
+	}
+}
+
 func TestRestrictedSSH_NoLegacyFallbackWhenContextSet(t *testing.T) {
 	f := newRestrictedSSHFixture(t, "")
 	// Even a legacy-constructed tool must NOT fall back to legacy SSH when

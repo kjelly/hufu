@@ -546,6 +546,11 @@ legacy SSH, interactive password prompts, or free-form commands.
 | Mutations | Allowed with arbitrary command | Requires runtime-verifiable approval bound to task, target, operation, and params hash |
 | Retry on unknown outcome | Re-runnable | Latched (`mutation_outcome_unknown`); automatic retry blocked until reconciled |
 
+Mutation approvals are task-bound and held in memory by the runtime that
+constructs the coordinator. The `hufu` CLI does not yet expose a command to
+grant them, so mutating operations are denied in CLI-driven runs. Keep
+`allow_mutations: false` until an approval source is integrated.
+
 ### Configuration Examples
 
 Operator policy (`hufu.yaml`):
@@ -631,7 +636,7 @@ restricted-ssh:
 | `policy_revoked` | Target, operation, or approval is revoked in current inventory |
 | `policy_drift` | Inventory version, target definition, or operation definition drifted from task snapshot |
 | `credential_invalid` | `credential_ref` is missing or does not map to a regular file |
-| `host_key_mismatch` | Remote host key was unknown or changed; remote operation did not run |
+| `host_key_mismatch` | Remote host key was unknown or changed; a read-only operation did not run (mutating operations are reported as `mutation_outcome_unknown` instead) |
 | `tool_conflict` | Agent or call attempted to use a conflicting tool (e.g. `bash`, `scp`, `sudo`) |
 | `mutation_outcome_unknown` | Prior mutating call timed out, cancelled, or disconnected; retry forbidden until reconciled |
 | `force_mcp_blocked` | `--force-mcp` blocked the built-in `ssh` tool |
