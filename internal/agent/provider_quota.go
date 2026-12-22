@@ -23,6 +23,14 @@ type ProviderRequestRecovery interface {
 	RecoverProviderRequest(context.Context, ProviderRequest, error) (bool, error)
 }
 
+// ProviderRequestRevalidator optionally rechecks recovery policy after the
+// provider invocation slot is acquired. It runs immediately before transport,
+// so a worker that passed WaitProviderRequest before a sibling recorded a
+// shared 429 cooldown cannot send as soon as the slot becomes available.
+type ProviderRequestRevalidator interface {
+	RevalidateProviderRequest(context.Context, ProviderRequest) (bool, error)
+}
+
 func (pm *ProviderManager) SupportsProviderQuota(modelID string) bool {
 	_, _, ok := pm.quotaTarget(modelID)
 	return ok

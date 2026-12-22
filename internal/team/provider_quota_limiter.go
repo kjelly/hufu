@@ -117,6 +117,23 @@ func (l *providerQuotaLimiter) pruneWindowLocked(b *providerQuotaBucket, now tim
 	return used
 }
 
+// CooldownActive reports whether the provider key is inside a recorded 429
+// cooldown. It never creates or mutates a bucket.
+func (l *providerQuotaLimiter) CooldownActive(providerKey string) bool {
+	if l == nil {
+		return false
+	}
+	key := strings.TrimSpace(providerKey)
+	if key == "" {
+		key = "default"
+	}
+	clock := l.currentClock()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	b := l.buckets[key]
+	return b != nil && b.cooldownUntil.After(clock.Now())
+}
+
 // SetTPM sets the sliding 1-minute token limit for providerKey (<= 0 disables).
 func (l *providerQuotaLimiter) SetTPM(providerKey string, tpm int64) {
 	if l == nil {

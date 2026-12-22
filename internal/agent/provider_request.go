@@ -206,6 +206,7 @@ type admittedLanguageModel struct {
 	admissionContext    ProviderAdmissionContext
 	invocationCommitter ProviderInvocationCommitter
 	invocationSettler   ProviderInvocationSettler
+	revalidator         ProviderRequestRevalidator
 }
 
 // RequestAdmission is the shared pre-provider admission contract.
@@ -299,10 +300,11 @@ func NewAdmittedLanguageModelWithContext(modelID string, inner fantasy.LanguageM
 	limiter, _ := admission.(InvocationLimiter)
 	committer, _ := admission.(ProviderInvocationCommitter)
 	settler, _ := admission.(ProviderInvocationSettler)
+	revalidator, _ := admission.(ProviderRequestRevalidator)
 	return &admittedLanguageModel{
 		modelID: modelID, inner: inner, admission: admission, protocolErr: protocolErr,
 		invocationLimiter: limiter, admissionContext: context,
-		invocationCommitter: committer, invocationSettler: settler,
+		invocationCommitter: committer, invocationSettler: settler, revalidator: revalidator,
 	}
 }
 
@@ -311,6 +313,25 @@ func (m *admittedLanguageModel) acquireInvocation(ctx context.Context) (func(), 
 		return nil, nil
 	}
 	return m.invocationLimiter.AcquireProviderInvocation(ctx, m.modelID)
+}
+
+var errProviderQuotaStale = errors.New("provider quota rejected after invocation slot acquisition")
+
+// revalidateInvocation checks recovery policy again after the provider slot is
+// acquired. Workers that passed WaitProviderRequest before a sibling recorded
+// a shared 429 cooldown must not send once they reach the front of the slot.
+func (m *admittedLanguageModel) revalidateInvocation(ctx context.Context, request ProviderRequest) error {
+	if m.revalidator == nil {
+		return nil
+	}
+	ok, err := m.revalidator.RevalidateProviderRequest(ctx, request)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errProviderQuotaStale
+	}
+	return nil
 }
 
 type providerStreamState struct {
@@ -484,6 +505,9 @@ func (m *admittedLanguageModel) generateOnce(ctx context.Context, call fantasy.C
 			release()
 		}
 	}()
+	if err := m.revalidateInvocation(ctx, request); err != nil {
+		return nil, err
+	}
 	wire, compilation, err := m.compileInvocation(ctx, request)
 	if err != nil {
 		return nil, err
@@ -517,6 +541,9 @@ func (m *admittedLanguageModel) streamOnce(ctx context.Context, call fantasy.Cal
 			release()
 		}
 	}()
+	if err := m.revalidateInvocation(ctx, request); err != nil {
+		return nil, err
+	}
 	wire, compilation, err := m.compileInvocation(ctx, request)
 	if err != nil {
 		return nil, err
@@ -570,6 +597,9 @@ func (m *admittedLanguageModel) generateObjectOnce(ctx context.Context, call fan
 			release()
 		}
 	}()
+	if err := m.revalidateInvocation(ctx, request); err != nil {
+		return nil, err
+	}
 	wire, compilation, err := m.compileInvocation(ctx, request)
 	if err != nil {
 		return nil, err
@@ -603,6 +633,9 @@ func (m *admittedLanguageModel) streamObjectOnce(ctx context.Context, call fanta
 			release()
 		}
 	}()
+	if err := m.revalidateInvocation(ctx, request); err != nil {
+		return nil, err
+	}
 	wire, compilation, err := m.compileInvocation(ctx, request)
 	if err != nil {
 		return nil, err
@@ -688,7 +721,7 @@ func (m *admittedLanguageModel) recover[T any](ctx context.Context, request Prov
 				}
 			}()
 			response, observed, err = once()
-			completed = true
+			completed = !errors.Is(err, errProviderQuotaStale)
 		}()
 		if finishErr != nil {
 			return zero, finishErr
@@ -696,6 +729,12 @@ func (m *admittedLanguageModel) recover[T any](ctx context.Context, request Prov
 
 		if err == nil || observed {
 			return response, err
+		}
+		if errors.Is(err, errProviderQuotaStale) {
+			if err := ctx.Err(); err != nil {
+				return zero, err
+			}
+			continue
 		}
 		if recovery == nil {
 			if rejection, ok := errors.AsType[*providerRejection](err); ok {

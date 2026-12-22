@@ -13,7 +13,10 @@ import (
 	"github.com/kjelly/hufu/internal/cost"
 )
 
-var _ agent.ProviderRequestRecovery = providerRequestAdmission{}
+var (
+	_ agent.ProviderRequestRecovery    = providerRequestAdmission{}
+	_ agent.ProviderRequestRevalidator = providerRequestAdmission{}
+)
 
 // ProviderQuotaWaiting reports a known quota wait for this coordinator and its
 // workers, sidecars, and extra models sharing the provider manager.
@@ -80,6 +83,22 @@ func (a providerRequestAdmission) WaitProviderRequest(ctx context.Context, reque
 		}
 		return nil
 	}, nil
+}
+
+// RevalidateProviderRequest rejects a queued invocation when a sibling recorded
+// a shared provider cooldown after this request passed WaitProviderRequest.
+func (a providerRequestAdmission) RevalidateProviderRequest(ctx context.Context, request agent.ProviderRequest) (bool, error) {
+	if a.c == nil {
+		return true, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	limiter := a.c.providerQuota()
+	if limiter == nil {
+		return true, nil
+	}
+	return !limiter.CooldownActive(a.c.providerQuotaKey(request)), nil
 }
 
 func providerQuotaEstimate(ctx context.Context, request agent.ProviderRequest) int64 {

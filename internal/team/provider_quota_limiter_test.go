@@ -367,6 +367,38 @@ func TestProviderQuotaLimiterShared429ThenSuccessNoToolReplay(t *testing.T) {
 	}
 }
 
+func TestProviderAdmissionRevalidationRejectsQueuedWorkerAfterShared429(t *testing.T) {
+	clock := newFakeQuotaClock(time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC))
+	c := newTestCoordinator(t)
+	c.initEventStore()
+	c.providerQuotaLimiter = newProviderQuotaLimiter(clock)
+	c.providerManager = nil
+	const model = "shared-fixture/model"
+	request := agent.ProviderRequest{ModelID: model, AdmissionContext: newQuotaTestContext(t, model)}
+	admission := providerRequestAdmission{c}
+
+	ok, err := admission.RevalidateProviderRequest(t.Context(), request)
+	if err != nil || !ok {
+		t.Fatalf("revalidation before cooldown = %v, %v", ok, err)
+	}
+	limiter := c.providerQuota()
+	if retry, _ := limiter.RecordRateLimit("shared-fixture", 0, "2"); !retry {
+		t.Fatal("429 should remain retryable")
+	}
+	ok, err = admission.RevalidateProviderRequest(t.Context(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok {
+		t.Fatal("queued worker revalidated after sibling recorded a shared cooldown")
+	}
+	clock.Advance(2 * time.Second)
+	ok, err = admission.RevalidateProviderRequest(t.Context(), request)
+	if err != nil || !ok {
+		t.Fatalf("revalidation after cooldown = %v, %v", ok, err)
+	}
+}
+
 func TestProviderQuotaLimiterPersistent429BoundedAndClamped(t *testing.T) {
 	clock := newFakeQuotaClock(time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC))
 	c := newTestCoordinator(t)
