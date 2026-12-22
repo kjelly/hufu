@@ -626,6 +626,11 @@ restricted-ssh:
   max_targets: 1
 ```
 
+The `restricted-ssh` section is decoded strictly: an unknown or duplicate
+field, a value of the wrong type, or a non-mapping section fails team loading
+instead of dropping the role's narrowing and leaving the wider team scope in
+force.
+
 The first time a task binds a target, the runtime records the effective
 `PolicyVersion` and approved scope as a `policy_decision` event. A restarted
 or resumed session recomputes the snapshot from that binding; if the

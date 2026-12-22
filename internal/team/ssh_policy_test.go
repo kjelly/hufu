@@ -558,3 +558,38 @@ func TestRestrictedSSH_LeafBindsThroughParentJournal(t *testing.T) {
 		t.Fatal("parent journal does not contain the leaf's restricted SSH task binding")
 	}
 }
+
+func TestParseAgentContentRejectsMalformedRestrictedSSH(t *testing.T) {
+	frontmatter := func(policy string) []byte {
+		return []byte("---\nname: ops\ntools: ssh\nrestricted-ssh:\n" + policy + "---\nbody\n")
+	}
+	tests := []struct {
+		name    string
+		policy  string
+		wantErr string
+	}{
+		{name: "scalar allowed targets", policy: "  allowed_targets: host-b\n", wantErr: "restricted-ssh"},
+		{name: "duplicate allowed targets", policy: "  allowed_targets: [host-b]\n  allowed_targets: [host-a]\n", wantErr: `duplicate field "allowed_targets"`},
+		{name: "unknown allowed-targets", policy: "  allowed-targets: [host-b]\n", wantErr: `unknown field "allowed-targets"`},
+		{name: "sequence instead of mapping", policy: "  - host-b\n", wantErr: "must be a mapping"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			def, err := parseAgentContent(frontmatter(tc.policy), "ops.md", nil)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("expected error containing %q, got %v", tc.wantErr, err)
+			}
+			if def != nil {
+				t.Fatalf("expected no agent definition, got %+v", def)
+			}
+		})
+	}
+
+	def, err := parseAgentContent(frontmatter("  allowed_targets: [host-b]\n"), "ops.md", nil)
+	if err != nil {
+		t.Fatalf("valid role policy rejected: %v", err)
+	}
+	if def.RestrictedSSH == nil || len(def.RestrictedSSH.AllowedTargets) != 1 || def.RestrictedSSH.AllowedTargets[0] != "host-b" {
+		t.Fatalf("role policy was not preserved: %+v", def.RestrictedSSH)
+	}
+}

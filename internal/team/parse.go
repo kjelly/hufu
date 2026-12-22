@@ -576,8 +576,9 @@ func inferAgentNameFromFilename(path string) (string, error) {
 }
 
 // strictAgentFrontmatterKey detects settings the simple YAML parser cannot
-// safely preserve after a parse error.
-var strictAgentFrontmatterKey = regexp.MustCompile(`(?m)^[ \t]*["']?(result-contract|worker-workspace|execution-route|result-transport|reasoning-effort-by-model)["']?[ \t]*:`)
+// safely preserve after a parse error. A dropped restricted-ssh section would
+// widen the agent to the team scope, so it must never fall back.
+var strictAgentFrontmatterKey = regexp.MustCompile(`(?m)^[ \t]*["']?(result-contract|worker-workspace|execution-route|result-transport|reasoning-effort-by-model|restricted-ssh)["']?[ \t]*:`)
 
 func parseAgentContent(raw []byte, path string, vars map[string]string) (*agent.AgentDef, error) {
 	text := string(raw)
