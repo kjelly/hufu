@@ -55,11 +55,10 @@ type tpmUsageEntry struct {
 }
 
 type providerQuotaBucket struct {
-	tpmLimit       int64
-	window         []tpmUsageEntry
-	cooldownUntil  time.Time
-	consecutive429 int
-	nextEntryID    uint64
+	tpmLimit      int64
+	window        []tpmUsageEntry
+	cooldownUntil time.Time
+	nextEntryID   uint64
 }
 
 // providerQuotaLimiter coordinates shared in-memory TPM pacing and bounded
@@ -169,13 +168,22 @@ func (l *providerQuotaLimiter) Wait(ctx context.Context, providerKey string, est
 			waitDuration = b.cooldownUntil.Sub(now)
 		}
 		if b.tpmLimit > 0 && used > 0 && used+estimate > b.tpmLimit {
-			remaining := used
 			var tpmWait time.Duration
-			for _, entry := range b.window {
-				remaining -= entry.tokens
-				if remaining+estimate <= b.tpmLimit {
-					tpmWait = entry.at.Add(providerTPMWindow).Sub(now)
-					break
+			if estimate > b.tpmLimit {
+				// This request can never fit alongside another window entry.
+				// Wait for the window to drain, then admit it alone instead of
+				// overshooting the limit or waiting for headroom that cannot
+				// appear while the request itself exceeds the limit.
+				last := b.window[len(b.window)-1]
+				tpmWait = last.at.Add(providerTPMWindow).Sub(now)
+			} else {
+				remaining := used
+				for _, entry := range b.window {
+					remaining -= entry.tokens
+					if remaining+estimate <= b.tpmLimit {
+						tpmWait = entry.at.Add(providerTPMWindow).Sub(now)
+						break
+					}
 				}
 			}
 			if tpmWait > waitDuration {
@@ -190,7 +198,7 @@ func (l *providerQuotaLimiter) Wait(ctx context.Context, providerKey string, est
 			continue
 		}
 
-		needFinish := b.tpmLimit > 0 || b.consecutive429 > 0
+		needFinish := b.tpmLimit > 0
 		var entryID uint64
 		if b.tpmLimit > 0 {
 			b.nextEntryID++
@@ -209,7 +217,6 @@ func (l *providerQuotaLimiter) Wait(ctx context.Context, providerKey string, est
 				defer l.mu.Unlock()
 				b := l.bucketLocked(providerKey)
 				if accepted {
-					b.consecutive429 = 0
 					return
 				}
 				if entryID == 0 {
@@ -258,10 +265,7 @@ func (l *providerQuotaLimiter) RecordRateLimit(providerKey string, retries int, 
 	}
 	now := l.clock.Now()
 	b := l.bucketLocked(providerKey)
-	shift := max(retries, b.consecutive429)
-	if shift < 0 {
-		shift = 0
-	}
+	shift := max(retries, 0)
 	delay := l.maxBackoff
 	if shift < 10 {
 		candidate := l.baseBackoff << shift
@@ -276,7 +280,6 @@ func (l *providerQuotaLimiter) RecordRateLimit(providerKey string, retries int, 
 	if until.After(b.cooldownUntil) {
 		b.cooldownUntil = until
 	}
-	b.consecutive429++
 	return retries < l.maxRetries, delay
 }
 

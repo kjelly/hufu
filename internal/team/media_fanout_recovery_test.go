@@ -234,7 +234,10 @@ func testNativeMediaFanoutRecovery(t *testing.T, recovery, outputMode string) {
 		t.Fatal(err)
 	}
 	if recovery == "worker_retry" {
-		assertNativeMediaCost(t, events, 4)
+		// Each leaf sends four rejected provider requests at attempt 1
+		// (the initial 429 plus three bounded resends) before the worker
+		// retries the media attempt; every send is a separate invocation.
+		assertNativeMediaCost(t, events, 10)
 	} else {
 		assertNativeMediaCost(t, events, 4, cost.PurposeRepair, cost.PurposeRepair)
 	}

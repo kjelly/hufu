@@ -124,6 +124,11 @@ type dagScheduler struct {
 	envelopes   []TaskExecutionEnvelope
 	duplicates  map[int]bool // batch indices flagged as duplicate delegations
 	budgetDrain bool
+	// wrapUpOnly restricts dispatch to required review after an in-progress
+	// normal step hit the DAG wrap-up boundary. The refused task and other
+	// non-review work stay pending for resume until required review settles.
+	wrapUpOnly   bool
+	wrapUpReason string
 
 	states      []TaskStatus
 	pendingFrom int // scheduler-local lower bound; no pending task precedes it
@@ -294,7 +299,7 @@ func (s *dagScheduler) shouldDeferBudgetError(err error) bool {
 	return s.budgetDrain && isBudgetAdmissionError(err)
 }
 
-func (s *dagScheduler) deferWorksetBudgetAdmission(result agentTaskResult) bool {
+func (s *dagScheduler) deferWorksetBudgetAdmission(ctx context.Context, result agentTaskResult) bool {
 	if !s.shouldDeferBudgetError(result.err) {
 		return false
 	}
@@ -303,6 +308,16 @@ func (s *dagScheduler) deferWorksetBudgetAdmission(result agentTaskResult) bool 
 	s.releaseInProgress(result)
 	s.restoreState(result.idx, TaskPending)
 	budget := result.err.(budgetAdmissionError)
+	// Only the normal DAG wrap-up boundary leaves room for required
+	// review, so restrict further dispatch to review before the run reports
+	// a resumable token cutoff. Re-dispatching the refused task itself would
+	// repeat the same step refusal because its dispatch hold still fits.
+	if budget.wrapUpReserve && dispatchPriorityForTask(s.tasks[result.idx]) != dispatchPriorityLow {
+		s.wrapUpOnly = true
+		s.wrapUpReason = budget.reason
+		s.launchReady(ctx)
+		return true
+	}
 	s.coord.startWorkflowBudgetDrain(budget.reason)
 	return true
 }
@@ -437,6 +452,9 @@ func (s *dagScheduler) launchReady(ctx context.Context) {
 			s.advancePendingFrom(i)
 			continue
 		}
+		if s.wrapUpOnly && dispatchPriorityForTask(s.tasks[i]) != dispatchPriorityReview {
+			continue
+		}
 		if !s.readyToLaunch(i) {
 			continue
 		}
@@ -537,6 +555,10 @@ func (s *dagScheduler) launchReady(ctx context.Context) {
 		}
 		go s.runTask(taskCtx, t, s.todoItems[i].ID, i, s.duplicates[i])
 	}
+	if s.wrapUpOnly && s.inProgress == 0 {
+		s.coord.startWorkflowBudgetDrain(s.wrapUpReason)
+		return
+	}
 	if deferredWrapUpRefusal != nil && s.inProgress == 0 && s.budgetDrain {
 		s.coord.startWorkflowBudgetDrain(deferredWrapUpRefusal.reason)
 	}
@@ -551,7 +573,7 @@ func (s *dagScheduler) handleEvent(ctx context.Context, res agentTaskResult) {
 		s.inProgress--
 		return
 	}
-	if s.deferWorksetBudgetAdmission(res) {
+	if s.deferWorksetBudgetAdmission(ctx, res) {
 		return
 	}
 	if s.draining() {

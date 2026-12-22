@@ -459,3 +459,34 @@ func TestProviderQuotaLimiterCancellationDuringBackoffAndTPM(t *testing.T) {
 		}
 	})
 }
+
+func TestProviderQuotaLimiterOversizedRequestWaitsForWindowDrain(t *testing.T) {
+	clock := newFakeQuotaClock(time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC))
+	limiter := newProviderQuotaLimiter(clock)
+	limiter.SetTPM("shared-fixture", 200)
+	ctx := t.Context()
+
+	finish, _, err := limiter.Wait(ctx, "shared-fixture", 150)
+	if err != nil {
+		t.Fatal(err)
+	}
+	finish(true)
+
+	done := make(chan error, 1)
+	go func() {
+		_, _, waitErr := limiter.Wait(ctx, "shared-fixture", 250)
+		done <- waitErr
+	}()
+	clock.waitForWaitersOrDone(t, 1, done)
+
+	clock.Advance(providerTPMWindow - time.Second)
+	select {
+	case err := <-done:
+		t.Fatalf("oversized request admitted before the window drained: err=%v", err)
+	default:
+	}
+	clock.Advance(time.Second)
+	if err := <-done; err != nil {
+		t.Fatalf("oversized TPM wait err = %v", err)
+	}
+}

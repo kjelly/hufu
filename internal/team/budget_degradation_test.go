@@ -247,3 +247,61 @@ func TestBudgetDegradationPendingFromResumeAndRetrySettlement(t *testing.T) {
 		t.Fatalf("replay changed TokensUsed: %d -> %d", usedAfterFirst, c.TokensUsed())
 	}
 }
+
+func TestBudgetDegradationInProgressRefusalStillRunsRequiredReview(t *testing.T) {
+	c := newTestCoordinator(t, withMaxRetries(0))
+	c.session.Agents["worker"].Generation.MaxTokens = "100"
+	c.maxConcurrent = 1
+	c.SetBudget(0, 1000)
+	c.SetWrapUpTokenReserve(400) // normal work ceiling = 600; review ceiling = 1000
+	c.addTokens(600)
+
+	var ran []string
+	c.workerAgentOverride = scriptWorker(scriptedTurn{stream: func(ctx context.Context, _ fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
+		id, _ := ctx.Value(todoIDKey{}).(string)
+		ran = append(ran, id)
+		return textAgentResult("ok"), nil
+	}})
+
+	tasks := []TaskDef{
+		{Agent: "worker", Goal: "normal work"},
+		{Agent: "worker", Goal: "required review", Phase: PhaseVerify},
+	}
+	items := c.taskTracker.TodoList().AddBatch([]TodoSpec{
+		{Agent: "worker", Desc: "normal work"},
+		{Agent: "worker", Desc: "required review", Phase: PhaseVerify},
+	})
+	s := mustNewDAGScheduler(t, c, tasks, items, nil)
+	t.Cleanup(s.drainInProgress)
+	s.budgetDrain = true
+
+	// The normal task was admitted before the run reached the wrap-up
+	// boundary; its next step is refused. The pending required review must
+	// still consume the reserve instead of being stranded behind the drain.
+	s.states[0] = TaskInProgress
+	s.inProgress = 1
+	s.handleEvent(t.Context(), agentTaskResult{
+		agentName: tasks[0].Agent,
+		todoID:    items[0].ID,
+		task:      tasks[0].Goal,
+		err:       budgetAdmissionError{reason: "step admission hit the wrap-up boundary", wrapUpReserve: true},
+		idx:       0,
+	})
+
+	if s.states[0] != TaskPending {
+		t.Fatalf("normal task state = %s, want pending", s.states[0])
+	}
+	if s.states[1] != TaskInProgress {
+		t.Fatalf("required review state = %s, want in_progress (err=%v)", s.states[1], s.results[1].err)
+	}
+	s.handleEvent(t.Context(), scanCompletion(t, s, 1))
+	if s.states[1] != TaskDone {
+		t.Fatalf("required review state = %s, want done (err=%v)", s.states[1], s.results[1].err)
+	}
+	if !slices.Equal(ran, []string{items[1].ID}) {
+		t.Fatalf("executed task IDs = %v, want only required review %v", ran, items[1].ID)
+	}
+	if !c.workflowDispatchDraining() {
+		t.Fatal("expected dispatch drain after the required review finished")
+	}
+}
