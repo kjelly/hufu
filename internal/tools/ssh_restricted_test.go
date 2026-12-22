@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -468,6 +470,66 @@ func TestRestrictedSSH_MutatingHostKeyPatternIsNotReportedAsNotExecuted(t *testi
 	}
 	if len(*f.calls) != beforeRetry {
 		t.Fatalf("expected no retry execution after unknown outcome, got %d calls", len(*f.calls))
+	}
+}
+
+func TestRestrictedSSH_ConcurrentCallsShareOneMutationApproval(t *testing.T) {
+	f := newRestrictedSSHFixture(t, "")
+	f.rt.Observer = nil
+	paramsHash, err := sshpolicy.CanonicalParamsHash(map[string]any{"revision": "rev-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.rt.Approvals.Grant(sshpolicy.MutationApproval{
+		ApprovalID:  "ap-once",
+		TaskID:      "task-1",
+		TargetID:    "target-a",
+		OperationID: "apply_change",
+		ParamsHash:  paramsHash,
+		ExpiresAt:   time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var starts atomic.Int32
+	tool := newSshTool(func(ctx context.Context, name string, args ...string) *exec.Cmd {
+		starts.Add(1)
+		return exec.CommandContext(ctx, "sh", "-c", `cat >/dev/null; sleep 0.3; printf '{"ok":true}'`)
+	}, WithRestrictedSSH(f.rt))
+	ctx := SetToolsAllowed(context.Background(), []string{"ssh"})
+	ctx = context.WithValue(ctx, AgentNameKey, "worker")
+	ctx = SetRestrictedSSHContext(ctx, RestrictedSSHContext{
+		Runtime:  f.rt,
+		Snapshot: f.snapA,
+		TaskID:   "task-1",
+		Attempt:  1,
+	})
+	call := fantasy.ToolCall{ID: "shared", Input: `{"target_id":"target-a","operation_id":"apply_change","params":{"revision":"rev-1"}}`}
+
+	var wg sync.WaitGroup
+	var executed, denied atomic.Int32
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			resp, err := tool.Run(ctx, call)
+			if err != nil {
+				t.Errorf("concurrent restricted ssh run: %v", err)
+				return
+			}
+			switch {
+			case !resp.IsError:
+				executed.Add(1)
+			case strings.Contains(resp.Content, string(sshpolicy.DenialApprovalReplayed)):
+				denied.Add(1)
+			default:
+				t.Errorf("unexpected concurrent result: %s", resp.Content)
+			}
+		}()
+	}
+	wg.Wait()
+	if executed.Load() != 1 || denied.Load() != 1 || starts.Load() != 1 {
+		t.Fatalf("executed=%d denied=%d starts=%d, want exactly one execution", executed.Load(), denied.Load(), starts.Load())
 	}
 }
 

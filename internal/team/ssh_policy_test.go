@@ -1,11 +1,13 @@
 package team
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"charm.land/fantasy"
 	"github.com/kjelly/hufu/internal/agent"
 	"github.com/kjelly/hufu/internal/sshpolicy"
 	"github.com/kjelly/hufu/internal/tools"
@@ -393,6 +395,89 @@ func TestRestrictedSSH_TaskBindingSurvivesRestartAndRejectsDrift(t *testing.T) {
 	t.Cleanup(func() { _ = third.Close() })
 	if _, err := bind(third); err == nil || !strings.Contains(err.Error(), "drift") {
 		t.Fatalf("expected policy drift rejection after inventory change, got %v", err)
+	}
+}
+
+func TestRestrictedSSH_DowngradeAfterRestartIsRefused(t *testing.T) {
+	invPath, keyPath := writeSharedSSHInventory(t)
+	op := &sshpolicy.OperatorPolicy{
+		Enabled:       true,
+		InventoryPath: invPath,
+		Credentials:   map[string]string{"shared-key": keyPath},
+	}
+	ws := t.TempDir()
+	newSession := func() *TeamSession {
+		session := &TeamSession{
+			Dir:       ws,
+			Workspace: ws,
+			Config:    agent.TeamConfig{Name: "team-ssh"},
+			Agents: map[string]*agent.AgentDef{
+				"ops": {Name: "ops", Role: "worker", Tools: "ssh"},
+			},
+		}
+		if err := session.SetCompatibilityWorkspaceScope(ws); err != nil {
+			t.Fatal(err)
+		}
+		return session
+	}
+	scope := sshpolicy.ApprovedScope{TaskID: "task-restart", ApprovedTargets: []string{"host-a"}, MaxTargets: 1}
+	open := func(withOperatorPolicy bool) *Coordinator {
+		t.Helper()
+		var opts []CoordinatorOption
+		if withOperatorPolicy {
+			opts = append(opts, WithOperatorSSHPolicy(op))
+		}
+		opts = append(opts, WithSSHApprovedScope(scope))
+		c, err := NewCoordinator(newSession(), "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false, opts...)
+		if err != nil {
+			t.Fatalf("NewCoordinator: %v", err)
+		}
+		c.initEventStore()
+		if c.eventStore == nil {
+			t.Fatal("event store was not initialized")
+		}
+		return c
+	}
+
+	first := open(true)
+	if first.restrictedSSH == nil {
+		t.Fatal("expected a restricted SSH runtime with the operator policy enabled")
+	}
+	if _, err := first.bindRestrictedSSHContext(t.Context(), first.session.Agents["ops"], "task-restart", 1); err != nil {
+		t.Fatalf("bind before restart: %v", err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatalf("close first coordinator: %v", err)
+	}
+
+	// The operator policy is gone after restart, but the durable admission must
+	// keep the task on the restricted path instead of exposing legacy SSH.
+	second := open(false)
+	t.Cleanup(func() { _ = second.Close() })
+	if second.restrictedSSH != nil {
+		t.Fatal("expected no restricted SSH runtime once the operator policy is removed")
+	}
+	if refusal := second.restrictedSSHDowngradeDenial("task-restart"); !strings.Contains(refusal, string(sshpolicy.DenialNoDowngrade)) {
+		t.Fatalf("expected no_downgrade for the bound task, got %q", refusal)
+	}
+	if refusal := second.restrictedSSHDowngradeDenial("task-other"); refusal != "" {
+		t.Fatalf("an unbound task must keep legacy SSH, got %q", refusal)
+	}
+
+	legacy := &recordingTool{name: "ssh"}
+	gated := second.gatePolicyTools([]fantasy.AgentTool{legacy})[0]
+	ctx := context.WithValue(context.Background(), todoIDKey{}, "task-restart")
+	ctx = tools.SetToolsAllowed(ctx, []string{"ssh"})
+	ctx = context.WithValue(ctx, tools.AgentNameKey, "ops")
+	resp, err := gated.Run(ctx, fantasy.ToolCall{ID: "legacy-ssh", Name: "ssh", Input: `{"host":"127.0.0.1","command":"id"}`})
+	if err != nil {
+		t.Fatalf("gate refusal must not abort the stream: %v", err)
+	}
+	if !resp.IsError || !strings.Contains(resp.Content, string(sshpolicy.DenialNoDowngrade)) {
+		t.Fatalf("expected the gate to refuse legacy SSH, got %+v", resp)
+	}
+	if legacy.ran {
+		t.Fatal("legacy ssh handler ran for a task admitted under restricted SSH")
 	}
 }
 

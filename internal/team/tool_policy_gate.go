@@ -11,6 +11,7 @@ import (
 	"charm.land/fantasy"
 
 	"github.com/kjelly/hufu/internal/agent"
+	"github.com/kjelly/hufu/internal/sshpolicy"
 	"github.com/kjelly/hufu/internal/tools"
 )
 
@@ -407,6 +408,19 @@ func (t *policyGatedTool) Run(ctx context.Context, call fantasy.ToolCall) (respo
 			})
 			t.coordinator.setToolPolicyVerdict(call.ID, "denied")
 			return fantasy.NewTextErrorResponse(fmt.Sprintf("[SSH Denied: policy_drift] %v", bindErr)), nil
+		}
+	} else if t.coordinator != nil && t.Info().Name == "ssh" {
+		todoID, _ := ctx.Value(todoIDKey{}).(string)
+		if refusal := t.coordinator.restrictedSSHDowngradeDenial(todoID); refusal != "" {
+			tools.ReportToolExecutionDisposition(ctx, tools.ToolExecutionDisposition{
+				Kind:       "policy_denied",
+				ReasonCode: string(sshpolicy.DenialNoDowngrade),
+				ToolName:   t.Info().Name,
+				ToolCallID: call.ID,
+				Executed:   false,
+			})
+			t.coordinator.setToolPolicyVerdict(call.ID, "denied")
+			return fantasy.NewTextErrorResponse(refusal), nil
 		}
 	}
 	denial, fatal := t.coordinator.authorizeToolInvocation(ctx, agentName, t.Info().Name)

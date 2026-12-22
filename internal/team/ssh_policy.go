@@ -167,6 +167,38 @@ func (c *Coordinator) restrictedSSHConflictingToolDenial(toolName string) string
 	return ""
 }
 
+// restrictedSSHDowngradeDenial refuses legacy SSH for a task whose durable
+// admission was recorded under restricted mode. The recorded binding, not the
+// current configuration, decides whether the hardened path stays in force: a
+// restart with the policy disabled must not silently widen a task that was
+// already bound to the restricted runtime.
+func (c *Coordinator) restrictedSSHDowngradeDenial(taskID string) string {
+	if c == nil || c.restrictedSSH != nil || strings.TrimSpace(taskID) == "" {
+		return ""
+	}
+	owner := c.restrictedSSHBindingOwner()
+	if owner == nil || owner.eventStore == nil {
+		return ""
+	}
+	cache := owner.sshBindings
+	if cache == nil {
+		return ""
+	}
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if !cache.loaded {
+		if err := owner.loadRestrictedSSHBindingsLocked(cache); err != nil {
+			return fmt.Sprintf("[SSH Denied: %s] the task's recorded restricted SSH admission cannot be verified: %v", sshpolicy.DenialPolicyDrift, err)
+		}
+	}
+	for _, binding := range cache.byKey {
+		if binding.TaskID == taskID {
+			return fmt.Sprintf("[SSH Denied: %s] task %q was admitted under restricted SSH, but the current configuration disables it; re-enable restricted-ssh instead of falling back to legacy SSH", sshpolicy.DenialNoDowngrade, taskID)
+		}
+	}
+	return ""
+}
+
 func restrictedSSHAgentID(def *agent.AgentDef) string {
 	if def == nil {
 		return ""

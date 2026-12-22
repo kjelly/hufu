@@ -98,6 +98,16 @@ func TestParseInventory_Validation(t *testing.T) {
 			wantErr: "must not contain '@'",
 		},
 		{
+			name:    "hostname endpoint rejected",
+			yaml:    strings.Replace(validTestInventoryYAML(), "endpoint: 127.0.0.1", "endpoint: app.example.com", 1),
+			wantErr: "literal IP address",
+		},
+		{
+			name:    "IPv6 zone endpoint rejected",
+			yaml:    strings.Replace(validTestInventoryYAML(), "endpoint: 127.0.0.1", "endpoint: fe80::1%eth0", 1),
+			wantErr: "IPv6 zone",
+		},
+		{
 			name:    "invalid host key rejected",
 			yaml:    strings.Replace(validTestInventoryYAML(), testHostKeyEd25519, "* invalid-key", 1),
 			wantErr: "host_keys",
@@ -287,26 +297,35 @@ func TestApprovalStoreLifecycle(t *testing.T) {
 	}
 
 	// Cross-task replay denied
-	if _, cat, err := store.Verify("task-2", "host-a", "apply_config", hash, now, nil); err == nil || cat != DenialApprovalReplayed {
+	if _, _, cat, err := store.Reserve("task-2", "host-a", "apply_config", hash, now, nil); err == nil || cat != DenialApprovalReplayed {
 		t.Fatalf("expected approval_replayed on cross-task, got %q %v", cat, err)
 	}
 	// Wrong params hash denied
-	if _, cat, err := store.Verify("task-1", "host-a", "apply_config", "other", now, nil); err == nil || cat != DenialMutationUnapproved {
+	if _, _, cat, err := store.Reserve("task-1", "host-a", "apply_config", "other", now, nil); err == nil || cat != DenialMutationUnapproved {
 		t.Fatalf("expected mutation_unapproved on wrong params, got %q %v", cat, err)
 	}
 	// Expired denied
-	if _, cat, err := store.Verify("task-1", "host-a", "apply_config", hash, now.Add(10*time.Minute), nil); err == nil || cat != DenialApprovalExpired {
+	if _, _, cat, err := store.Reserve("task-1", "host-a", "apply_config", hash, now.Add(10*time.Minute), nil); err == nil || cat != DenialApprovalExpired {
 		t.Fatalf("expected approval_expired, got %q %v", cat, err)
 	}
-	// Valid succeeds
-	ap, cat, err := store.Verify("task-1", "host-a", "apply_config", hash, now, nil)
-	if err != nil || cat != "" || ap.ApprovalID != "ap-1" {
-		t.Fatalf("expected valid approval, got %+v %q %v", ap, cat, err)
+	// A valid approval is reserved atomically
+	ap, token, cat, err := store.Reserve("task-1", "host-a", "apply_config", hash, now, nil)
+	if err != nil || cat != "" || ap.ApprovalID != "ap-1" || token == "" {
+		t.Fatalf("expected valid reservation, got %+v %q %q %v", ap, token, cat, err)
 	}
-	// Consumed cannot replay
-	store.Consume(ap.ApprovalID)
-	if _, cat, err := store.Verify("task-1", "host-a", "apply_config", hash, now, nil); err == nil || cat != DenialApprovalReplayed {
-		t.Fatalf("expected approval_replayed after consume, got %q %v", cat, err)
+	// The reservation cannot be spent twice.
+	if _, _, cat, err := store.Reserve("task-1", "host-a", "apply_config", hash, now, nil); err == nil || cat != DenialApprovalReplayed {
+		t.Fatalf("expected approval_replayed for a concurrent reservation, got %q %v", cat, err)
+	}
+	// A stale release must not free the live reservation.
+	store.Release(ap.ApprovalID, "stale-token")
+	if _, _, cat, err := store.Reserve("task-1", "host-a", "apply_config", hash, now, nil); err == nil || cat != DenialApprovalReplayed {
+		t.Fatalf("expected stale release to leave the reservation intact, got %q %v", cat, err)
+	}
+	// The reservation owner can hand the approval back when the launch failed.
+	store.Release(ap.ApprovalID, token)
+	if _, _, cat, err := store.Reserve("task-1", "host-a", "apply_config", hash, now, nil); err != nil || cat != "" {
+		t.Fatalf("expected released approval to be reusable, got %q %v", cat, err)
 	}
 }
 

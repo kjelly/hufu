@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"regexp"
 	"strings"
@@ -229,6 +230,17 @@ func validateEndpoint(endpoint string) error {
 		if r < 0x21 || r > 0x7e {
 			return fmt.Errorf("endpoint contains non-printable or non-ASCII character")
 		}
+	}
+	// A hostname would be resolved by the local resolver immediately before
+	// OpenSSH connects, so DNS could redirect the connection to a different
+	// address than the approved inventory entry. Only literal addresses are
+	// accepted; the pinned host key then authenticates that exact endpoint.
+	addr, err := netip.ParseAddr(endpoint)
+	if err != nil {
+		return fmt.Errorf("endpoint must be a literal IP address: %w", err)
+	}
+	if addr.Zone() != "" {
+		return fmt.Errorf("endpoint must not carry an IPv6 zone")
 	}
 	return nil
 }

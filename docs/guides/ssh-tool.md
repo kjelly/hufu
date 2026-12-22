@@ -533,17 +533,24 @@ Legacy teams that do **not** enable `restricted-ssh` keep the existing
 (`hufu.yaml`) or team (`team.yaml`) level, the tool refuses to fall back to
 legacy SSH, interactive password prompts, or free-form commands.
 
+A task's first restricted-mode admission is recorded as a durable policy
+binding. If an operator later disables `restricted-ssh`, that recorded
+admission still governs the task: the `ssh` tool refuses legacy mode for it
+(`no_downgrade`) instead of widening a task that was authorized under the
+hardened runtime.
+
 ### Differences from Legacy Mode
 
 | Behavior | Legacy mode | Restricted mode |
 |----------|-------------|-----------------|
 | Target selection | Free-form `host`, `user`, `port`, `identity_file` | Logical `target_id` from external inventory |
+| Endpoint identity | Hostname resolved by the local resolver at connect time | Literal IP address from the inventory; hostnames and IPv6 zones are rejected when the inventory loads |
 | Remote execution | Arbitrary `command` string | Fixed `operation_id` mapped to `remote_entrypoint` with JSON Schema-validated `params` over stdin |
 | Host key verification | `StrictHostKeyChecking=accept-new` | `StrictHostKeyChecking=yes` with isolated `known_hosts` containing only pinned keys |
 | SSH config / agent / reuse | Reads `~/.ssh/config`, allows `ControlMaster` & agent | `-F /dev/null`, isolated `HOME`, stripped `SSH_AUTH_SOCK`, forwarding/PTY/reuse/ProxyJump disabled |
 | Password auth | `interactive` / `password` via `sshpass` | Disabled (`BatchMode=yes`, `PreferredAuthentications=publickey`) |
 | Target scope | Unbounded | Intersection of operator, team, role, and task scope (default `max_targets: 1`; a higher cap requires explicit per-target task approval) |
-| Mutations | Allowed with arbitrary command | Requires runtime-verifiable approval bound to task, target, operation, and params hash |
+| Mutations | Allowed with arbitrary command | Requires runtime-verifiable approval bound to task, target, operation, and params hash; the approval is reserved atomically immediately before the remote process starts, so concurrent duplicate calls cannot both execute |
 | Retry on unknown outcome | Re-runnable | Latched (`mutation_outcome_unknown`); automatic retry blocked until reconciled |
 
 Mutation approvals are task-bound and held in memory by the runtime that
@@ -638,13 +645,13 @@ to the inventory cannot silently widen an existing task's scope.
 | `invalid_arguments` | Malformed JSON, missing required fields, or duplicate JSON keys |
 | `unknown_field` | Argument outside `target_id`, `operation_id`, `params` |
 | `option_like_input` | Identifier starts with `-` or contains whitespace or `@` |
-| `no_downgrade` | Attempted legacy override (`host`, `user`, `port`, `command`, `identity_file`, `proxy_jump`, `connection_reuse`, `control_path`, `interactive`, `password`, `ssh_config`) |
+| `no_downgrade` | Attempted legacy override (`host`, `user`, `port`, `command`, `identity_file`, `proxy_jump`, `connection_reuse`, `control_path`, `interactive`, `password`, `ssh_config`), or the task was admitted under restricted SSH and the policy is now disabled |
 | `target_not_allowed` | Target is not in the frozen policy snapshot intersection |
 | `operation_not_allowed` | Operation is not permitted on the target in the snapshot |
 | `params_schema_violation` | `params` failed the operation's JSON Schema validation |
 | `mutation_unapproved` | Mutating operation lacks a matching runtime-verifiable approval |
 | `approval_expired` | Mutation approval has passed its expiry time |
-| `approval_replayed` | Approval belongs to another task or was already consumed |
+| `approval_replayed` | Approval belongs to another task, was already used, or is reserved by a concurrent call |
 | `policy_revoked` | Target, operation, or approval is revoked in current inventory |
 | `policy_drift` | Inventory version, target definition, or operation definition drifted from task snapshot |
 | `credential_invalid` | `credential_ref` is missing or does not map to a regular file |

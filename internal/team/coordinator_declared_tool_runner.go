@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -67,6 +68,10 @@ func (r *coordinatorDeclaredToolRunner) RunStructuredStep(ctx context.Context, r
 			return ExecutionStepResult{}, fmt.Errorf("restricted SSH policy binding failed: %w", bindErr)
 		} else {
 			stepCtx = boundCtx
+		}
+	} else if selected.Info().Name == "ssh" {
+		if refusal := r.c.restrictedSSHDowngradeDenial(request.TaskID); refusal != "" {
+			return ExecutionStepResult{}, errors.New(refusal)
 		}
 	}
 	stepCtx = r.c.withEffectiveToolsAllowed(stepCtx, agentDef, exposed)

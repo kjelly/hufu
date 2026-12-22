@@ -347,7 +347,6 @@ type restrictedSSHOutcome struct {
 	target     sshpolicy.TargetSpec
 	op         sshpolicy.OperationSpec
 	paramsHash string
-	approval   sshpolicy.MutationApproval
 	rec        sshpolicy.DecisionRecord
 	env        []string
 	stdout     string
@@ -377,7 +376,7 @@ func classifyRestrictedSSHResult(ctx context.Context, res restrictedSSHOutcome) 
 	// print these same patterns after a partial mutation, and an executed
 	// mutation misreported as not executed would leave its approval unspent
 	// and re-runnable. Mutating failures therefore fall through to the
-	// unknown-outcome latch or the consumed-approval path below.
+	// unknown-outcome latch or the reserved-approval path below.
 	if exitCode != 0 && res.op.Mode != sshpolicy.OperationModeMutating && hostKeyMismatchPattern.MatchString(redactedStderr) {
 		rec.Decision = "deny"
 		rec.DenialCategory = sshpolicy.DenialHostKeyMismatch
@@ -418,10 +417,6 @@ func classifyRestrictedSSHResult(ctx context.Context, res restrictedSSHOutcome) 
 		})
 		emitRestrictedSSHDecision(ctx, res.rt, rec)
 		return fantasy.NewTextErrorResponse(fmt.Sprintf("[SSH Outcome Unknown] %s", rec.Error)), nil
-	}
-
-	if res.op.Mode == sshpolicy.OperationModeMutating {
-		res.rt.Approvals.Consume(res.approval.ApprovalID)
 	}
 
 	if res.waitErr != nil {
@@ -507,16 +502,30 @@ func executeRestrictedSSH(ctx context.Context, call fantasy.ToolCall, command ss
 		return denyRestrictedSSH(ctx, rt, call, start, rec, sshpolicy.DenialParamsSchemaViolation, err.Error())
 	}
 
-	var approval sshpolicy.MutationApproval
+	if op.Mode == sshpolicy.OperationModeMutating && rt.IsMutationOutcomeUnknown(taskID, target.TargetID, op.OperationID, paramsHash) {
+		return denyRestrictedSSH(ctx, rt, call, start, rec, sshpolicy.DenialMutationOutcomeUnk, "previous mutating execution ended with unknown outcome; automatic retry is forbidden until reconciled")
+	}
+
+	// Reserve the approval atomically before preparing or launching anything. A
+	// model may issue the same approved call twice from concurrent workers; only
+	// the reservation winner may proceed toward the remote process. Failures
+	// before launch hand the reservation back because no remote side effect can
+	// have happened; once the process starts the reservation is spent.
+	var reserved sshpolicy.MutationApproval
+	var reservationToken string
+	var holdReservation bool
 	if op.Mode == sshpolicy.OperationModeMutating {
-		if rt.IsMutationOutcomeUnknown(taskID, target.TargetID, op.OperationID, paramsHash) {
-			return denyRestrictedSSH(ctx, rt, call, start, rec, sshpolicy.DenialMutationOutcomeUnk, "previous mutating execution ended with unknown outcome; automatic retry is forbidden until reconciled")
-		}
 		var apCat sshpolicy.DenialCategory
-		approval, apCat, err = rt.Approvals.Verify(taskID, target.TargetID, op.OperationID, paramsHash, rt.EffectiveNow(), sshpolicy.RevokedApprovalIDs(currentInv))
+		reserved, reservationToken, apCat, err = rt.Approvals.Reserve(taskID, target.TargetID, op.OperationID, paramsHash, rt.EffectiveNow(), sshpolicy.RevokedApprovalIDs(currentInv))
 		if err != nil {
 			return denyRestrictedSSH(ctx, rt, call, start, rec, apCat, err.Error())
 		}
+		holdReservation = true
+		defer func() {
+			if holdReservation {
+				rt.Approvals.Release(reserved.ApprovalID, reservationToken)
+			}
+		}()
 	}
 
 	credPath, err := sshpolicy.ResolveCredentialPath(target.CredentialRef, rt.OperatorPolicy.Credentials)
@@ -576,6 +585,7 @@ func executeRestrictedSSH(ctx context.Context, call fantasy.ToolCall, command ss
 		emitRestrictedSSHDecision(ctx, rt, rec)
 		return fantasy.NewTextErrorResponse(rec.Error), nil
 	}
+	holdReservation = false
 
 	var wg sync.WaitGroup
 	var stdout, stderr bytes.Buffer
@@ -597,7 +607,6 @@ func executeRestrictedSSH(ctx context.Context, call fantasy.ToolCall, command ss
 		target:     target,
 		op:         op,
 		paramsHash: paramsHash,
-		approval:   approval,
 		rec:        rec,
 		env:        cmd.Env,
 		stdout:     stdout.String(),

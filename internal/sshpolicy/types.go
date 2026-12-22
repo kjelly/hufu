@@ -1,6 +1,8 @@
 package sshpolicy
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"sync"
 	"time"
@@ -149,7 +151,10 @@ type MutationApproval struct {
 	ParamsHash  string    `json:"params_hash"`
 	ExpiresAt   time.Time `json:"expires_at"`
 	Revoked     bool      `json:"revoked,omitempty"`
-	Consumed    bool      `json:"consumed,omitempty"`
+	Reserved    bool      `json:"reserved,omitempty"`
+	// Reservation fences a Release to the Reserve call that created it; it never
+	// leaves the process.
+	Reservation string `json:"-"`
 }
 
 // ApprovalStore is a thread-safe in-memory store for task-bound mutation approvals.
@@ -202,11 +207,13 @@ func (s *ApprovalStore) Revoke(approvalID string) bool {
 	return true
 }
 
-// Verify checks whether a valid, unrevoked, unexpired, unconsumed approval exists
-// for the exact (taskID, targetID, operationID, paramsHash) tuple.
-func (s *ApprovalStore) Verify(taskID, targetID, operationID, paramsHash string, now time.Time, revokedApprovalIDs map[string]bool) (MutationApproval, DenialCategory, error) {
+// Reserve atomically validates and reserves the approval for the exact
+// (taskID, targetID, operationID, paramsHash) tuple. Two concurrent calls can
+// never both succeed: the first reservation spends the approval before any
+// remote process starts, so the loser is denied instead of executing twice.
+func (s *ApprovalStore) Reserve(taskID, targetID, operationID, paramsHash string, now time.Time, revokedApprovalIDs map[string]bool) (MutationApproval, string, DenialCategory, error) {
 	if s == nil {
-		return MutationApproval{}, DenialMutationUnapproved, fmt.Errorf("mutating operation requires runtime-verifiable approval, but no approval store is configured")
+		return MutationApproval{}, "", DenialMutationUnapproved, fmt.Errorf("mutating operation requires runtime-verifiable approval, but no approval store is configured")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -214,7 +221,7 @@ func (s *ApprovalStore) Verify(taskID, targetID, operationID, paramsHash string,
 	var matchedTaskMismatch bool
 	var matchedRevoked bool
 	var matchedExpired bool
-	var matchedConsumed bool
+	var matchedReserved bool
 
 	for _, a := range s.approvals {
 		targetMatch := a.TargetID == targetID && a.OperationID == operationID && a.ParamsHash == paramsHash
@@ -233,37 +240,54 @@ func (s *ApprovalStore) Verify(taskID, targetID, operationID, paramsHash string,
 			matchedExpired = true
 			continue
 		}
-		if a.Consumed {
-			matchedConsumed = true
+		if a.Reserved {
+			matchedReserved = true
 			continue
 		}
-		return *a, "", nil
+		token, err := newReservationToken()
+		if err != nil {
+			return MutationApproval{}, "", DenialMutationUnapproved, err
+		}
+		a.Reserved = true
+		a.Reservation = token
+		return *a, token, "", nil
 	}
 
 	switch {
 	case matchedRevoked:
-		return MutationApproval{}, DenialPolicyRevoked, fmt.Errorf("mutation approval for target %q operation %q has been revoked", targetID, operationID)
+		return MutationApproval{}, "", DenialPolicyRevoked, fmt.Errorf("mutation approval for target %q operation %q has been revoked", targetID, operationID)
 	case matchedExpired:
-		return MutationApproval{}, DenialApprovalExpired, fmt.Errorf("mutation approval for target %q operation %q has expired", targetID, operationID)
-	case matchedConsumed:
-		return MutationApproval{}, DenialApprovalReplayed, fmt.Errorf("mutation approval for target %q operation %q has already been consumed", targetID, operationID)
+		return MutationApproval{}, "", DenialApprovalExpired, fmt.Errorf("mutation approval for target %q operation %q has expired", targetID, operationID)
+	case matchedReserved:
+		return MutationApproval{}, "", DenialApprovalReplayed, fmt.Errorf("mutation approval for target %q operation %q is already reserved by an in-flight execution", targetID, operationID)
 	case matchedTaskMismatch:
-		return MutationApproval{}, DenialApprovalReplayed, fmt.Errorf("mutation approval for target %q operation %q belongs to a different task and cannot be replayed", targetID, operationID)
+		return MutationApproval{}, "", DenialApprovalReplayed, fmt.Errorf("mutation approval for target %q operation %q belongs to a different task and cannot be replayed", targetID, operationID)
 	default:
-		return MutationApproval{}, DenialMutationUnapproved, fmt.Errorf("mutating operation %q on target %q requires valid task-bound approval for these exact parameters", operationID, targetID)
+		return MutationApproval{}, "", DenialMutationUnapproved, fmt.Errorf("mutating operation %q on target %q requires valid task-bound approval for these exact parameters", operationID, targetID)
 	}
 }
 
-// Consume marks the given approval ID as consumed after an executed mutating operation.
-func (s *ApprovalStore) Consume(approvalID string) {
-	if s == nil || approvalID == "" {
+// Release gives back a reservation when the remote process never started. The
+// token fences a stale release so it cannot clear a later reservation of the
+// same approval.
+func (s *ApprovalStore) Release(approvalID, token string) {
+	if s == nil || approvalID == "" || token == "" {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if a, ok := s.approvals[approvalID]; ok {
-		a.Consumed = true
+	if a, ok := s.approvals[approvalID]; ok && a.Reserved && a.Reservation == token {
+		a.Reserved = false
+		a.Reservation = ""
 	}
+}
+
+func newReservationToken() (string, error) {
+	var buf [16]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", fmt.Errorf("generate mutation approval reservation token: %w", err)
+	}
+	return hex.EncodeToString(buf[:]), nil
 }
 
 // DecisionRecord captures structured authorization and execution telemetry for restricted SSH.
