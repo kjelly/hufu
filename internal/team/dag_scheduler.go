@@ -308,11 +308,14 @@ func (s *dagScheduler) deferWorksetBudgetAdmission(ctx context.Context, result a
 	s.releaseInProgress(result)
 	s.restoreState(result.idx, TaskPending)
 	budget := result.err.(budgetAdmissionError)
-	// Only the normal DAG wrap-up boundary leaves room for required
-	// review, so restrict further dispatch to review before the run reports
-	// a resumable token cutoff. Re-dispatching the refused task itself would
-	// repeat the same step refusal because its dispatch hold still fits.
-	if budget.wrapUpReserve && dispatchPriorityForTask(s.tasks[result.idx]) != dispatchPriorityLow {
+	// A step that refused at the work ceiling still has the wrap-up reserve
+	// available to required review/verification. Restrict further dispatch to
+	// review before the run reports a resumable token cutoff, including when
+	// the refused task was low priority and already in progress: it is restored
+	// to pending for resume instead of being paused after possible side
+	// effects. Re-dispatching the refused task itself would repeat the same
+	// step refusal because its dispatch hold still fits.
+	if budget.wrapUpReserve {
 		s.wrapUpOnly = true
 		s.wrapUpReason = budget.reason
 		s.launchReady(ctx)
