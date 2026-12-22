@@ -1043,7 +1043,7 @@ func TestStepHandoffRefusalReadsLedgerCountersUnderLock(t *testing.T) {
 			return
 		}
 		for range 500 {
-			if _, err := l.reserveStepHandoff(&hold, 2000); err == nil {
+			if _, err := l.reserveStepHandoff(&hold, 2000, dispatchPriorityNormal); err == nil {
 				t.Error("a 2000-token step fit a 1000-token ledger")
 				return
 			}

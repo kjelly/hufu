@@ -13,7 +13,21 @@ import (
 	"github.com/kjelly/hufu/internal/cost"
 )
 
-var _ agent.ProviderRequestRecovery = providerRequestAdmission{}
+var (
+	_ agent.ProviderRequestRecovery    = providerRequestAdmission{}
+	_ agent.ProviderRequestRevalidator = providerRequestAdmission{}
+)
+
+// providerTPMReservation is one send attempt's shared TPM window entry. The
+// attempt carried by agent.ProviderAdmissionAttempt records it so slot-time
+// revalidation and terminal settlement address the entry directly instead of
+// inferring it from a token step, which auxiliary and sidecar requests never
+// install.
+type providerTPMReservation struct {
+	providerKey string
+	entryID     uint64
+	estimate    int64
+}
 
 // ProviderQuotaWaiting reports a known quota wait for this coordinator and its
 // workers, sidecars, and extra models sharing the provider manager.
@@ -26,26 +40,129 @@ func (a providerRequestAdmission) CanRecoverProviderRequest(request agent.Provid
 }
 
 func (a providerRequestAdmission) WaitProviderRequest(ctx context.Context, request agent.ProviderRequest) (func(bool) error, error) {
-	if a.c == nil || a.c.providerManager == nil {
+	if a.c == nil {
 		return nil, nil
 	}
 	waitCtx, cancel := a.quotaWaitContext(ctx)
-	finish, err := a.c.providerManager.WaitProviderQuota(waitCtx, ctx, request.ModelID, providerQuotaJournal(a))
-	if finish == nil {
-		wallExpired := !a.c.hasProviderRecoveryBudget() && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded)
+	providerKey := a.c.providerQuotaKey(request)
+	estimate := providerQuotaEstimate(ctx, request)
+	var ollamaFinish func(bool) error
+	var quotaFinish func(bool)
+	var entryID uint64
+	// The wait context also inherits task and model deadlines. Only the
+	// invocation's own exhausted budget grants workset drain privileges.
+	atRunCutoff := func(err error) bool {
+		return errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil &&
+			!a.c.hasProviderRecoveryBudget() && a.c.ownsWorksetQuotaDrain(ctx, request.ModelID)
+	}
+	err := waitCtx.Err()
+	if atRunCutoff(err) {
+		quotaFinish, entryID, err = a.tryDrainQuota(ctx, request, providerKey, estimate)
+	} else if err == nil {
+		if a.c.providerManager != nil {
+			ollamaFinish, err = a.c.providerManager.WaitProviderQuota(waitCtx, ctx, request.ModelID, providerQuotaJournal(a))
+		}
+		if err == nil {
+			quotaFinish, entryID, err = a.c.providerQuota().Wait(waitCtx, providerKey, estimate)
+		}
+	}
+	if err != nil {
+		if ollamaFinish != nil {
+			_ = ollamaFinish(false)
+		}
 		cancel()
-		if wallExpired && a.c.ownsWorksetQuotaDrain(ctx, request.ModelID) {
-			if !request.Resending {
-				ready, proofErr := a.c.providerManager.ProviderQuotaReady(ctx, request.ModelID)
-				if ready || proofErr != nil {
-					return nil, proofErr
-				}
-			}
+		if atRunCutoff(err) {
 			return nil, errProviderRecoveryWallClock
 		}
 		return nil, err
 	}
-	return func(accepted bool) error { defer cancel(); return finish(accepted) }, err
+	if entryID != 0 {
+		agent.ProviderAdmissionAttemptFromContext(ctx).SetReservation(providerTPMReservation{
+			providerKey: providerKey,
+			entryID:     entryID,
+			estimate:    estimate,
+		})
+	}
+	if ollamaFinish == nil && quotaFinish == nil {
+		cancel()
+		return nil, nil
+	}
+	return func(accepted bool) error {
+		defer cancel()
+		if quotaFinish != nil {
+			quotaFinish(accepted)
+		}
+		if ollamaFinish != nil {
+			return ollamaFinish(accepted)
+		}
+		return nil
+	}, nil
+}
+
+// The run deadline forbids waiting or resending. A current workset task can
+// still finish immediately, subject to both account and shared quota.
+func (a providerRequestAdmission) tryDrainQuota(ctx context.Context, request agent.ProviderRequest, key string, estimate int64) (func(bool), uint64, error) {
+	if request.Resending {
+		return nil, 0, errProviderRecoveryWallClock
+	}
+	if err := a.c.readyAccountQuota(ctx, request.ModelID); err != nil {
+		return nil, 0, err
+	}
+	finish, entryID, delay := a.c.providerQuota().tryReserve(key, estimate)
+	if delay > 0 {
+		return nil, 0, errProviderRecoveryWallClock
+	}
+	return finish, entryID, nil
+}
+
+// RevalidateProviderRequest rechecks the shared provider policy after the
+// caller acquires its provider slot and before transport. It rejects an
+// invocation when a sibling recorded a cooldown after this request passed
+// WaitProviderRequest, and it re-anchors this request's TPM reservation at the
+// slot so queue wait cannot age those tokens out of the sliding window and hand
+// a sibling headroom the queued send is about to use. A refusal releases the
+// slot; the caller waits and reserves again.
+func (a providerRequestAdmission) RevalidateProviderRequest(ctx context.Context, request agent.ProviderRequest) (bool, error) {
+	if a.c == nil {
+		return true, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	// A resend that queued before the run deadline must not reach transport
+	// after it. A first send already admitted and in flight may still finish,
+	// subject to the shared quota checks below.
+	if request.Resending && !a.c.hasProviderRecoveryBudget() {
+		return false, nil
+	}
+	limiter := a.c.providerQuota()
+	if limiter == nil {
+		return true, nil
+	}
+	reservation, _ := agent.ProviderAdmissionAttemptFromContext(ctx).Reservation().(providerTPMReservation)
+	if reservation.entryID == 0 {
+		return !limiter.CooldownActive(a.c.providerQuotaKey(request)), nil
+	}
+	return limiter.Reanchor(reservation.providerKey, reservation.entryID, providerQuotaEstimate(ctx, request)), nil
+}
+
+func providerQuotaEstimate(ctx context.Context, request agent.ProviderRequest) int64 {
+	if step, _ := ctx.Value(tokenStepKey{}).(*tokenStepAdmission); step != nil {
+		if est := step.currentEstimate(); est > 0 {
+			return est
+		}
+	}
+	var estimate int64
+	if reqTokens, err := defaultCounter.CountProviderRequest(ctx, request.ModelID, request); err == nil && reqTokens > 0 {
+		estimate += int64(reqTokens)
+	}
+	if outTokens := providerRequestOutputReservation(request); outTokens > 0 {
+		estimate += int64(outTokens)
+	}
+	if estimate <= 0 {
+		return 1
+	}
+	return estimate
 }
 
 func (a providerRequestAdmission) RecoverProviderRequest(ctx context.Context, request agent.ProviderRequest, cause error) (bool, error) {
@@ -60,40 +177,68 @@ func (a providerRequestAdmission) RecoverProviderRequest(ctx context.Context, re
 		}
 		delay := time.Second << request.TransientRetries
 		a.c.report(a.c.newEvent("step").withMessage(fmt.Sprintf("transient provider failure; retrying model %s (%d/%d) in %s", request.ModelID, request.TransientRetries+1, agent.ProviderTransientRetryLimit, delay)))
-		timer := time.NewTimer(delay)
-		defer timer.Stop()
-		select {
-		case <-waitCtx.Done():
+		if err := a.c.providerQuota().currentClock().Sleep(waitCtx, delay); err != nil {
 			if ctx.Err() == nil && !a.c.hasProviderRecoveryBudget() && a.c.ownsWorksetQuotaDrain(ctx, request.ModelID) {
 				return false, errProviderRecoveryWallClock
 			}
-			return false, waitCtx.Err()
-		case <-timer.C:
+			return false, err
+		}
+		return true, nil
+	}
+	if a.c.providerManager != nil && a.c.providerManager.SupportsProviderQuota(request.ModelID) {
+		journal := providerQuotaJournal(a)
+		if a.c.hasProviderRecoveryBudget() {
+			retry, err := a.c.providerManager.RecoverProviderQuota(waitCtx, request.ModelID, cause, journal)
+			if ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) || a.c.hasProviderRecoveryBudget() {
+				return retry, err
+			}
+		}
+		// A rejection is real even if its response arrives during drain. Record
+		// a conservative cooldown once, without a quota query or another send.
+		settleCtx, settle := context.WithTimeout(ctx, 5*time.Second)
+		defer settle()
+		settled, err := a.c.providerManager.SettleProviderQuota(settleCtx, request.ModelID, cause, journal)
+		if settled && err == nil && a.c.ownsWorksetQuotaDrain(ctx, request.ModelID) {
+			return false, errProviderRecoveryWallClock
+		}
+		return false, err
+	}
+	if retryAfter, rejected := providerRateLimitError(cause); rejected {
+		if routeOwnsRateLimit(ctx) {
+			return false, nil
+		}
+		providerKey := a.c.providerQuotaKey(request)
+		retry, delay := a.c.providerQuota().RecordRateLimit(providerKey, request.RateLimitRetries, retryAfter)
+		if !a.c.hasProviderRecoveryBudget() {
+			if a.c.ownsWorksetQuotaDrain(ctx, request.ModelID) {
+				return false, errProviderRecoveryWallClock
+			}
+			return false, nil
+		}
+		if retry {
+			a.c.report(a.c.newEvent("provider_quota").withMessage(fmt.Sprintf("provider %s rate limited (429); retrying (%d/%d) after %s", providerKey, request.RateLimitRetries+1, a.c.providerQuota().maxRetries, delay)))
 			return true, nil
 		}
-	}
-	if a.c.providerManager == nil {
 		return false, nil
 	}
-	journal := providerQuotaJournal(a)
-	if a.c.hasProviderRecoveryBudget() {
-		retry, err := a.c.providerManager.RecoverProviderQuota(waitCtx, request.ModelID, cause, journal)
-		if ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) || a.c.hasProviderRecoveryBudget() {
-			return retry, err
-		}
-	}
-	// A rejection is real even if its response arrives during drain. Record
-	// a conservative cooldown once, without a quota query or another send.
-	settleCtx, settle := context.WithTimeout(ctx, 5*time.Second)
-	defer settle()
-	settled, err := a.c.providerManager.SettleProviderQuota(settleCtx, request.ModelID, cause, journal)
-	if settled && err == nil && a.c.ownsWorksetQuotaDrain(ctx, request.ModelID) {
-		return false, errProviderRecoveryWallClock
-	}
-	return false, err
+	return false, nil
 }
 
 var errProviderRecoveryWallClock = errors.New("provider quota wait or resend stopped at the invocation wall-clock limit")
+
+type routeOwnedRateLimitKey struct{}
+
+func withRouteOwnedRateLimit(ctx context.Context) context.Context {
+	return context.WithValue(ctx, routeOwnedRateLimitKey{}, true)
+}
+
+func routeOwnsRateLimit(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	owned, _ := ctx.Value(routeOwnedRateLimitKey{}).(bool)
+	return owned
+}
 
 type worksetBudgetTaskKey struct{}
 type worksetQuotaDrainKey struct{}
@@ -167,7 +312,14 @@ func (c *Coordinator) hasProviderRecoveryBudget() bool {
 }
 
 func (c *Coordinator) checkCollectorQuotaDuringDrain(ctx context.Context, model string) error {
-	if c.providerManager == nil || c.hasProviderRecoveryBudget() || !c.ownsWorksetQuotaDrain(ctx, model) || !c.providerManager.SupportsProviderQuota(model) {
+	if c.hasProviderRecoveryBudget() || !c.ownsWorksetQuotaDrain(ctx, model) {
+		return nil
+	}
+	return c.readyAccountQuota(ctx, model)
+}
+
+func (c *Coordinator) readyAccountQuota(ctx context.Context, model string) error {
+	if c.providerManager == nil || !c.providerManager.SupportsProviderQuota(model) {
 		return nil
 	}
 	ready, err := c.providerManager.ProviderQuotaReady(ctx, model)

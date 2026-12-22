@@ -34,6 +34,12 @@ type tokenStepAdmission struct {
 	requestTokens int64
 }
 
+func (s *tokenStepAdmission) currentEstimate() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.estimate
+}
+
 func (c *Coordinator) reserveTokenStep(amount int64) (tokenStepReservation, error) {
 	owner := c.tokenBudgetRoot()
 	if owner == nil || amount <= 0 {
@@ -68,7 +74,7 @@ func (c *Coordinator) releaseTokenStep(reservation *tokenStepReservation) {
 // A prepared step can be retried inside the provider wrapper. Each subsequent
 // transport needs fresh admission, even though Fantasy hasn't prepared another
 // step. A rejected commit is released by stream reconciliation.
-func (s *tokenStepAdmission) beginInvocation(c *Coordinator, id string) error {
+func (s *tokenStepAdmission) beginInvocation(ctx context.Context, c *Coordinator, id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.invocationID != "" {
@@ -78,7 +84,9 @@ func (s *tokenStepAdmission) beginInvocation(c *Coordinator, id string) error {
 		if err := s.outputFailure.failure(); err != nil {
 			return err
 		}
-		reservation, err := c.reserveTokenStep(s.estimate)
+		// A resend is still the same dispatched work item. Reuse the step
+		// context so its priority cannot borrow the required-review reserve.
+		reservation, err := c.reserveTokenStepFor(ctx, s.estimate)
 		if err != nil {
 			return err
 		}

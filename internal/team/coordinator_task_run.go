@@ -439,9 +439,14 @@ func (c *Coordinator) executeTask(parentCtx context.Context, task TaskDef, todoI
 	// Every path after admission must leave canonical lifecycle state terminal
 	// when it returns an error. The normal retry loop already persists its
 	// classified decision; this postcondition covers deterministic pre-model
-	// failures such as tool, context, and artifact preflight errors.
+	// failures such as tool, context, and artifact preflight errors. A model
+	// step refused by the run budget is not such a failure when a scheduler
+	// owns the dispatch: no provider call was made and the scheduler returns
+	// the occurrence to pending for resume. Callers without a scheduler
+	// dispatch (direct-agent invocations, standalone resumes) still fail the
+	// occurrence because nothing else would restore it.
 	defer func() {
-		if returnErr != nil {
+		if returnErr != nil && !schedulerOwnsStepRefusal(parentCtx, returnErr) {
 			if activeOccurrenceOK {
 				c.terminalizeTaskErrorIfUnresolved(todoID, returnErr, activeOccurrence)
 			} else {
@@ -701,6 +706,9 @@ func (c *Coordinator) executeTask(parentCtx context.Context, task TaskDef, todoI
 	// route. A fallback attempt runs on the next candidate and does not use
 	// the retry budget, so the loop bound grows with every fallback taken.
 	fallback := newExecutionFallbackState(task.ExecutionRoute)
+	if task.ExecutionRoute != nil && slices.Contains(task.ExecutionRoute.FallbackOn, ProviderRateLimited) {
+		parentCtx = withRouteOwnedRateLimit(parentCtx)
+	}
 	// One service per call: a retry carries earlier tool messages, so its
 	// references must stay readable across attempts.
 	contextArtifacts := c.newContextArtifactService(todoID, task)
@@ -2560,6 +2568,18 @@ retryLoop:
 			retainIsolatedNormalization(isolated, true)
 			closeTranscript()
 			return "", errors.Join(rejectLocalResult(RepairFailureCommit, err), c.checkpointNormalizedContinuation(parentCtx, todoID, output))
+		}
+
+		// A run-budget step refusal is not a task failure: no provider call was
+		// made, and the same ledger rejects the same estimate on every retry
+		// while the wrap-up reserve stands. Return the refusal before retry
+		// accounting and terminal failure persistence so the scheduler's budget
+		// policy owns the outcome: the occurrence returns to pending for resume
+		// and the run reports a resumable token cutoff.
+		if refusal, ok := err.(budgetAdmissionError); ok {
+			refusal.fromStep = true
+			closeTranscript()
+			return "", refusal
 		}
 
 		// A model stream may exit cleanly even though its required handoff,

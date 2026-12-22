@@ -28,6 +28,9 @@ type ProviderRequest struct {
 	// TransientRetries counts resends of this model step, not worker attempts.
 	// It is recovery metadata and is never serialized into the provider body.
 	TransientRetries int
+	// RateLimitRetries counts HTTP 429 resends of this model step, not worker
+	// attempts. Like TransientRetries, it is never serialized into the request.
+	RateLimitRetries int
 	// Resending also covers quota resends, which have a separate counter.
 	Resending  bool
 	Call       *fantasy.Call
@@ -203,6 +206,7 @@ type admittedLanguageModel struct {
 	admissionContext    ProviderAdmissionContext
 	invocationCommitter ProviderInvocationCommitter
 	invocationSettler   ProviderInvocationSettler
+	revalidator         ProviderRequestRevalidator
 }
 
 // RequestAdmission is the shared pre-provider admission contract.
@@ -296,10 +300,11 @@ func NewAdmittedLanguageModelWithContext(modelID string, inner fantasy.LanguageM
 	limiter, _ := admission.(InvocationLimiter)
 	committer, _ := admission.(ProviderInvocationCommitter)
 	settler, _ := admission.(ProviderInvocationSettler)
+	revalidator, _ := admission.(ProviderRequestRevalidator)
 	return &admittedLanguageModel{
 		modelID: modelID, inner: inner, admission: admission, protocolErr: protocolErr,
 		invocationLimiter: limiter, admissionContext: context,
-		invocationCommitter: committer, invocationSettler: settler,
+		invocationCommitter: committer, invocationSettler: settler, revalidator: revalidator,
 	}
 }
 
@@ -308,6 +313,26 @@ func (m *admittedLanguageModel) acquireInvocation(ctx context.Context) (func(), 
 		return nil, nil
 	}
 	return m.invocationLimiter.AcquireProviderInvocation(ctx, m.modelID)
+}
+
+var errProviderQuotaStale = errors.New("provider quota rejected after invocation slot acquisition")
+
+// revalidateInvocation checks recovery policy again after the provider slot is
+// acquired. Workers that passed WaitProviderRequest before a sibling recorded
+// a shared 429 cooldown must not send once they reach the front of the slot,
+// and the admission re-anchors its shared quota accounting at the slot.
+func (m *admittedLanguageModel) revalidateInvocation(ctx context.Context, request ProviderRequest) error {
+	if m.revalidator == nil {
+		return nil
+	}
+	ok, err := m.revalidator.RevalidateProviderRequest(ctx, request)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errProviderQuotaStale
+	}
+	return nil
 }
 
 type providerStreamState struct {
@@ -470,8 +495,8 @@ func reportedProviderInvocationUsage(usage fantasy.Usage) *ProviderInvocationUsa
 	return providerInvocationUsage(usage)
 }
 
-func (m *admittedLanguageModel) generateOnce(ctx context.Context, call fantasy.Call) (*fantasy.Response, error) {
-	request := m.request(ProviderRequest{Call: &call})
+func (m *admittedLanguageModel) generateOnce(ctx context.Context, request ProviderRequest) (*fantasy.Response, error) {
+	request = m.request(request)
 	release, err := m.acquireInvocation(ctx)
 	if err != nil {
 		return nil, err
@@ -481,6 +506,9 @@ func (m *admittedLanguageModel) generateOnce(ctx context.Context, call fantasy.C
 			release()
 		}
 	}()
+	if err := m.revalidateInvocation(ctx, request); err != nil {
+		return nil, err
+	}
 	wire, compilation, err := m.compileInvocation(ctx, request)
 	if err != nil {
 		return nil, err
@@ -502,8 +530,8 @@ func (m *admittedLanguageModel) generateOnce(ctx context.Context, call fantasy.C
 	return response, wrapProviderRejection(providerErr, response != nil || responsesWireObserved(ctx))
 }
 
-func (m *admittedLanguageModel) streamOnce(ctx context.Context, call fantasy.Call) (fantasy.StreamResponse, error) {
-	request := m.request(ProviderRequest{Call: &call})
+func (m *admittedLanguageModel) streamOnce(ctx context.Context, request ProviderRequest) (fantasy.StreamResponse, error) {
+	request = m.request(request)
 	release, err := m.acquireInvocation(ctx)
 	if err != nil {
 		return nil, err
@@ -514,6 +542,9 @@ func (m *admittedLanguageModel) streamOnce(ctx context.Context, call fantasy.Cal
 			release()
 		}
 	}()
+	if err := m.revalidateInvocation(ctx, request); err != nil {
+		return nil, err
+	}
 	wire, compilation, err := m.compileInvocation(ctx, request)
 	if err != nil {
 		return nil, err
@@ -556,8 +587,8 @@ func (m *admittedLanguageModel) streamOnce(ctx context.Context, call fantasy.Cal
 	return admittedStream(ctx, stream, state, cancel, stopCancellation, finalize, observation.observeSDKPart), nil
 }
 
-func (m *admittedLanguageModel) generateObjectOnce(ctx context.Context, call fantasy.ObjectCall) (*fantasy.ObjectResponse, error) {
-	request := m.request(ProviderRequest{ObjectCall: &call})
+func (m *admittedLanguageModel) generateObjectOnce(ctx context.Context, request ProviderRequest) (*fantasy.ObjectResponse, error) {
+	request = m.request(request)
 	release, err := m.acquireInvocation(ctx)
 	if err != nil {
 		return nil, err
@@ -567,6 +598,9 @@ func (m *admittedLanguageModel) generateObjectOnce(ctx context.Context, call fan
 			release()
 		}
 	}()
+	if err := m.revalidateInvocation(ctx, request); err != nil {
+		return nil, err
+	}
 	wire, compilation, err := m.compileInvocation(ctx, request)
 	if err != nil {
 		return nil, err
@@ -588,8 +622,8 @@ func (m *admittedLanguageModel) generateObjectOnce(ctx context.Context, call fan
 	return response, wrapProviderRejection(providerErr, response != nil || responsesWireObserved(ctx))
 }
 
-func (m *admittedLanguageModel) streamObjectOnce(ctx context.Context, call fantasy.ObjectCall) (fantasy.ObjectStreamResponse, error) {
-	request := m.request(ProviderRequest{ObjectCall: &call})
+func (m *admittedLanguageModel) streamObjectOnce(ctx context.Context, request ProviderRequest) (fantasy.ObjectStreamResponse, error) {
+	request = m.request(request)
 	release, err := m.acquireInvocation(ctx)
 	if err != nil {
 		return nil, err
@@ -600,6 +634,9 @@ func (m *admittedLanguageModel) streamObjectOnce(ctx context.Context, call fanta
 			release()
 		}
 	}()
+	if err := m.revalidateInvocation(ctx, request); err != nil {
+		return nil, err
+	}
 	wire, compilation, err := m.compileInvocation(ctx, request)
 	if err != nil {
 		return nil, err
@@ -643,7 +680,7 @@ func (m *admittedLanguageModel) Model() string { return m.inner.Model() }
 
 // recover retries only a rejected provider request. The single-call methods
 // settle and release every invocation before this policy can wait or resend.
-func (m *admittedLanguageModel) recover[T any](ctx context.Context, request ProviderRequest, state *providerRetryState, once func() (T, bool, error)) (T, error) {
+func (m *admittedLanguageModel) recover[T any](ctx context.Context, request ProviderRequest, state *providerRetryState, once func(context.Context, ProviderRequest) (T, bool, error)) (T, error) {
 	if m.protocolErr != nil {
 		var zero T
 		return zero, m.protocolErr
@@ -657,6 +694,7 @@ func (m *admittedLanguageModel) recover[T any](ctx context.Context, request Prov
 	recovery, _ := m.admission.(ProviderRequestRecovery)
 	for {
 		request.TransientRetries = state.transientRetries
+		request.RateLimitRetries = state.rateLimitRetries
 		request.Resending = state.resending
 		var zero T
 		if err := ctx.Err(); err != nil {
@@ -665,10 +703,14 @@ func (m *admittedLanguageModel) recover[T any](ctx context.Context, request Prov
 		if err := m.admission.AdmitProviderRequest(ctx, request); err != nil {
 			return zero, err
 		}
+		// Each send attempt carries its own admission handoff so a queued
+		// reservation stays addressable at the slot and at settlement, even
+		// for requests that never install a token step.
+		attemptCtx := WithProviderAdmissionAttempt(ctx)
 		var finish func(bool) error
 		if recovery != nil {
 			var err error
-			finish, err = recovery.WaitProviderRequest(ctx, request)
+			finish, err = recovery.WaitProviderRequest(attemptCtx, request)
 			if err != nil {
 				return zero, err
 			}
@@ -683,8 +725,8 @@ func (m *admittedLanguageModel) recover[T any](ctx context.Context, request Prov
 					finishErr = finish(completed && (err == nil || observed))
 				}
 			}()
-			response, observed, err = once()
-			completed = true
+			response, observed, err = once(attemptCtx, request)
+			completed = !errors.Is(err, errProviderQuotaStale)
 		}()
 		if finishErr != nil {
 			return zero, finishErr
@@ -692,6 +734,12 @@ func (m *admittedLanguageModel) recover[T any](ctx context.Context, request Prov
 
 		if err == nil || observed {
 			return response, err
+		}
+		if errors.Is(err, errProviderQuotaStale) {
+			if err := ctx.Err(); err != nil {
+				return zero, err
+			}
+			continue
 		}
 		if recovery == nil {
 			if rejection, ok := errors.AsType[*providerRejection](err); ok {
@@ -719,8 +767,8 @@ func (m *admittedLanguageModel) Generate(ctx context.Context, call fantasy.Call)
 		return nil, err
 	}
 	call.Prompt = sanitizeToolCallHistory(prompt)
-	return m.recover(ctx, m.request(ProviderRequest{Call: &call}), &providerRetryState{}, func() (*fantasy.Response, bool, error) {
-		response, err := m.generateOnce(ctx, call)
+	return m.recover(ctx, m.request(ProviderRequest{Call: &call}), &providerRetryState{}, func(attemptCtx context.Context, request ProviderRequest) (*fantasy.Response, bool, error) {
+		response, err := m.generateOnce(attemptCtx, request)
 		return response, response != nil, err
 	})
 }
@@ -732,15 +780,15 @@ func (m *admittedLanguageModel) Stream(ctx context.Context, call fantasy.Call) (
 	call.Prompt = sanitizeToolCallHistory(prompt)
 	request := m.request(ProviderRequest{Call: &call})
 	state := &providerRetryState{}
-	open := func() (fantasy.StreamResponse, error) {
-		stream, err := m.streamOnce(ctx, call)
+	open := func(attemptCtx context.Context, request ProviderRequest) (fantasy.StreamResponse, error) {
+		stream, err := m.streamOnce(attemptCtx, request)
 		if err == nil && ctx.Value(structuredResponseStreamKey{}) == true {
 			stream = bufferStructuredResponseStream(call, stream, structuredResponseBufferLimit)
 		}
 		return stream, err
 	}
-	stream, err := m.recover(ctx, request, state, func() (fantasy.StreamResponse, bool, error) {
-		response, err := open()
+	stream, err := m.recover(ctx, request, state, func(attemptCtx context.Context, request ProviderRequest) (fantasy.StreamResponse, bool, error) {
+		response, err := open(attemptCtx, request)
 		return response, response != nil, err
 	})
 	if err != nil {
@@ -758,8 +806,8 @@ func (m *admittedLanguageModel) GenerateObject(ctx context.Context, call fantasy
 		return nil, err
 	}
 	call.Prompt = sanitizeToolCallHistory(prompt)
-	return m.recover(ctx, m.request(ProviderRequest{ObjectCall: &call}), &providerRetryState{}, func() (*fantasy.ObjectResponse, bool, error) {
-		response, err := m.generateObjectOnce(ctx, call)
+	return m.recover(ctx, m.request(ProviderRequest{ObjectCall: &call}), &providerRetryState{}, func(attemptCtx context.Context, request ProviderRequest) (*fantasy.ObjectResponse, bool, error) {
+		response, err := m.generateObjectOnce(attemptCtx, request)
 		return response, response != nil, err
 	})
 }
@@ -771,9 +819,11 @@ func (m *admittedLanguageModel) StreamObject(ctx context.Context, call fantasy.O
 	call.Prompt = sanitizeToolCallHistory(prompt)
 	request := m.request(ProviderRequest{ObjectCall: &call})
 	state := &providerRetryState{}
-	open := func() (fantasy.ObjectStreamResponse, error) { return m.streamObjectOnce(ctx, call) }
-	stream, err := m.recover(ctx, request, state, func() (fantasy.ObjectStreamResponse, bool, error) {
-		response, err := m.streamObjectOnce(ctx, call)
+	open := func(attemptCtx context.Context, request ProviderRequest) (fantasy.ObjectStreamResponse, error) {
+		return m.streamObjectOnce(attemptCtx, request)
+	}
+	stream, err := m.recover(ctx, request, state, func(attemptCtx context.Context, request ProviderRequest) (fantasy.ObjectStreamResponse, bool, error) {
+		response, err := m.streamObjectOnce(attemptCtx, request)
 		return response, response != nil, err
 	})
 	if err != nil {

@@ -69,13 +69,28 @@ type recoveryAdmission struct {
 	*settlingAdmission
 	recoveries     int
 	waits          int
+	revalidations  int
+	revalidated    []ProviderRequest
 	waitErr        error
+	revalidateFn   func() (bool, error)
 	limiter        *capacityLimiter
 	t              *testing.T
 	allowTransient bool
 }
 
 func (*recoveryAdmission) CanRecoverProviderRequest(ProviderRequest) bool { return true }
+
+func (a *recoveryAdmission) RevalidateProviderRequest(_ context.Context, request ProviderRequest) (bool, error) {
+	a.revalidations++
+	a.revalidated = append(a.revalidated, request)
+	if a.limiter != nil && a.limiter.active.Load() == 0 {
+		a.t.Fatal("revalidation ran before provider slot acquisition")
+	}
+	if a.revalidateFn != nil {
+		return a.revalidateFn()
+	}
+	return true, nil
+}
 
 func (a *recoveryAdmission) WaitProviderRequest(context.Context, ProviderRequest) (func(bool) error, error) {
 	a.waits++
@@ -186,6 +201,70 @@ func recoveryMethods() map[string]func(context.Context, fantasy.LanguageModel) e
 			}
 			return err
 		},
+	}
+}
+
+func TestProviderRecoveryRevalidatesAfterSlotAcquisition(t *testing.T) {
+	for name, invoke := range recoveryMethods() {
+		t.Run(name, func(t *testing.T) {
+			limiter := newCapacityLimiter(1)
+			base := &recordingAdmission{limiter: limiter}
+			admission := &recoveryAdmission{settlingAdmission: &settlingAdmission{recordingAdmission: base}, limiter: limiter, t: t}
+			inner := &rejectedModel{failure: &fantasy.ProviderError{StatusCode: http.StatusTooManyRequests}}
+			if err := invoke(t.Context(), NewAdmittedLanguageModel("test", inner, admission)); err != nil {
+				t.Fatal(err)
+			}
+			if admission.revalidations != 2 {
+				t.Fatalf("revalidations = %d, want one per provider invocation", admission.revalidations)
+			}
+			if limiter.active.Load() != 0 {
+				t.Fatal("provider slot leaked")
+			}
+		})
+	}
+}
+
+// The slot revalidation must see the retry state that chose the resend: the
+// team admission uses it to distinguish a first send from a queued resend.
+func TestProviderRecoveryCarriesRetryStateIntoSlotRevalidation(t *testing.T) {
+	for name, invoke := range recoveryMethods() {
+		t.Run(name, func(t *testing.T) {
+			limiter := newCapacityLimiter(1)
+			base := &recordingAdmission{limiter: limiter}
+			admission := &recoveryAdmission{settlingAdmission: &settlingAdmission{recordingAdmission: base}, limiter: limiter, t: t}
+			inner := &rejectedModel{failure: &fantasy.ProviderError{StatusCode: http.StatusTooManyRequests}}
+			if err := invoke(t.Context(), NewAdmittedLanguageModel("test", inner, admission)); err != nil {
+				t.Fatal(err)
+			}
+			if len(admission.revalidated) != 2 {
+				t.Fatalf("revalidations = %d, want one per provider invocation", len(admission.revalidated))
+			}
+			if first := admission.revalidated[0]; first.Resending || first.RateLimitRetries != 0 {
+				t.Fatalf("first slot saw resend state: resending=%t rateLimitRetries=%d", first.Resending, first.RateLimitRetries)
+			}
+			if resend := admission.revalidated[1]; !resend.Resending || resend.RateLimitRetries != 1 {
+				t.Fatalf("resend slot state: resending=%t rateLimitRetries=%d, want true/1", resend.Resending, resend.RateLimitRetries)
+			}
+		})
+	}
+}
+
+func TestProviderRecoveryWaitsAgainWhenQueuedInvocationBecomesStale(t *testing.T) {
+	limiter := newCapacityLimiter(1)
+	base := &recordingAdmission{limiter: limiter}
+	admission := &recoveryAdmission{settlingAdmission: &settlingAdmission{recordingAdmission: base}, limiter: limiter, t: t}
+	admission.revalidateFn = func() (bool, error) {
+		return admission.revalidations > 1, nil
+	}
+	inner := &rejectedModel{}
+	if err := recoveryMethods()["generate"](t.Context(), NewAdmittedLanguageModel("test", inner, admission)); err != nil {
+		t.Fatal(err)
+	}
+	if inner.calls != 1 || admission.waits != 2 || admission.revalidations != 2 {
+		t.Fatalf("calls=%d waits=%d revalidations=%d", inner.calls, admission.waits, admission.revalidations)
+	}
+	if limiter.active.Load() != 0 {
+		t.Fatal("provider slot leaked")
 	}
 }
 

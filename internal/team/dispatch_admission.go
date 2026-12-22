@@ -24,12 +24,33 @@ import "context"
 // worker holds the backend slot the sibling needs to reach its own first step.
 type dispatchAdmissionKey struct{}
 
+type dispatchPriority int
+
+const (
+	dispatchPriorityNormal dispatchPriority = iota
+	dispatchPriorityLow
+	dispatchPriorityReview
+)
+
+// dispatchPriorityForTask classifies a task for wrap-up reserve enforcement
+// and low-priority pausing during budget degradation.
+func dispatchPriorityForTask(td TaskDef) dispatchPriority {
+	if !td.Optional && (td.Phase == PhaseVerify || td.InvariantVerification == InvariantVerificationGate) {
+		return dispatchPriorityReview
+	}
+	if td.Optional || td.Kind == TaskKindDiagnostic || td.Sidecar {
+		return dispatchPriorityLow
+	}
+	return dispatchPriorityNormal
+}
+
 // dispatchAdmission is one worker dispatch's reservation. hold is guarded by
 // the run ledger's mutex; refusal is set before the task goroutine starts and
 // never changes afterwards.
 type dispatchAdmission struct {
-	hold    tokenStepReservation
-	refusal error
+	hold     tokenStepReservation
+	refusal  error
+	priority dispatchPriority
 }
 
 func withDispatchAdmission(ctx context.Context, admission *dispatchAdmission) context.Context {
@@ -84,14 +105,19 @@ func (c *Coordinator) admitDispatch(td TaskDef, desc string) *dispatchAdmission 
 	if !c.dispatchUsesModelOutput(td) {
 		return nil
 	}
-	admission := &dispatchAdmission{}
+	priority := dispatchPriorityForTask(td)
+	admission := &dispatchAdmission{priority: priority}
 	owner := c.tokenBudgetRoot()
 	if owner == nil {
 		return admission
 	}
-	reservation, err := owner.reserveDispatch(c.dispatchTokenEstimate(td, desc))
+	reservation, err := owner.reserveDispatchForPriority(c.dispatchTokenEstimate(td, desc), priority)
 	if err != nil {
-		admission.refusal = budgetAdmissionError{reason: err.Error()}
+		if budgetErr, ok := err.(budgetAdmissionError); ok {
+			admission.refusal = budgetErr
+		} else {
+			admission.refusal = budgetAdmissionError{reason: err.Error()}
+		}
 		return admission
 	}
 	admission.hold = reservation
@@ -116,7 +142,7 @@ func (c *Coordinator) reserveTokenStepFor(ctx context.Context, amount int64) (to
 	if admission == nil || owner == nil || amount <= 0 {
 		return c.reserveTokenStep(amount)
 	}
-	return owner.reserveStepHandoff(&admission.hold, amount)
+	return owner.reserveStepHandoff(&admission.hold, amount, admission.priority)
 }
 
 // dispatchAdmissionErrorFor reports why a task that already owns its team slot

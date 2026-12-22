@@ -739,10 +739,12 @@ type Coordinator struct {
 	// providerSemState holds a lazily-created concurrency-limiting channel per
 	// canonical effective provider key, sized from ProviderManager's execution
 	// policy. It is shared with isolated extra-model clones.
-	providerSemStateMu sync.Mutex
-	providerSemState   *providerSemaphoreState
-	backendSemStateMu  sync.Mutex
-	backendSemState    *backendSemaphoreState
+	providerSemStateMu   sync.Mutex
+	providerSemState     *providerSemaphoreState
+	providerQuotaMu      sync.Mutex
+	providerQuotaLimiter *providerQuotaLimiter
+	backendSemStateMu    sync.Mutex
+	backendSemState      *backendSemaphoreState
 	sessionTime        time.Time
 	stmWriteMu         sync.Mutex // serializes Read-Modify-Write STM operations to prevent lost-updates
 	ltmWriteMu         sync.Mutex // Protect LTM file reads and writes

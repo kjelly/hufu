@@ -187,7 +187,7 @@ func (a providerRequestAdmission) CommitProviderInvocation(ctx context.Context, 
 		return err
 	}
 	if step, _ := ctx.Value(tokenStepKey{}).(*tokenStepAdmission); step != nil {
-		if err := step.beginInvocation(a.c, request.InvocationID); err != nil {
+		if err := step.beginInvocation(ctx, a.c, request.InvocationID); err != nil {
 			return err
 		}
 	}
@@ -225,6 +225,11 @@ func (a providerRequestAdmission) CommitProviderInvocation(ctx context.Context, 
 func (a providerRequestAdmission) SettleProviderInvocation(ctx context.Context, request agent.ProviderRequest, result agent.ProviderInvocationResult) {
 	if a.c == nil || request.InvocationID == "" {
 		return
+	}
+	if reservation, _ := agent.ProviderAdmissionAttemptFromContext(ctx).TakeReservation().(providerTPMReservation); reservation.entryID != 0 {
+		if total, _, estimated := providerTokenCharge(result, reservation.estimate); !estimated {
+			a.c.providerQuota().SettleTPM(reservation.providerKey, reservation.entryID, total)
+		}
 	}
 	if step, _ := ctx.Value(tokenStepKey{}).(*tokenStepAdmission); step != nil {
 		a.c.recordProviderInvocationSettlement(ctx, request, result)

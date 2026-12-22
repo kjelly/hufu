@@ -26,11 +26,16 @@ import (
 var errAllWorkerTasksFailed = errors.New("all worker tasks failed")
 
 type agentTaskResult struct {
-	agentName      string
-	todoID         string
-	task           string
-	output         string
-	err            error
+	agentName string
+	todoID    string
+	task      string
+	output    string
+	err       error
+	// resumeStatus marks a result the run left resumable: pending work that
+	// never left its admission, or paused work withheld from dispatch. The
+	// scheduler records the state it ended with so reporting never has to
+	// re-infer a resumable outcome from the refusal type.
+	resumeStatus   TaskStatus
 	planText       string
 	failedCriteria []string
 	idx            int
@@ -953,12 +958,33 @@ func formatTaskResults(results []agentTaskResult, totalTasks int, duplicateWarni
 	var b strings.Builder
 	successCount := 0
 	errorCount := 0
+	pausedCount := 0
+	pendingCount := 0
 	planCount := 0
 	for i, r := range results {
 		if i > 0 {
 			b.WriteString("\n\n---\n\n")
 		}
-		if r.err != nil {
+		if r.resumeStatus == TaskPaused || r.resumeStatus == TaskPending {
+			// A pause or a deferred occurrence is a resumable budget outcome,
+			// not a failed task: report the state the scheduler ended with so
+			// the coordinator keeps the occurrence available for a later run
+			// instead of treating it as terminal.
+			status := "PENDING"
+			if r.resumeStatus == TaskPaused {
+				status = "PAUSED"
+				pausedCount++
+			} else {
+				pendingCount++
+			}
+			fmt.Fprintf(&b, "## Agent: %s\n**Status**: %s (resumable)", r.agentName, status)
+			if r.todoID != "" {
+				fmt.Fprintf(&b, "\n**Todo ID**: %s", r.todoID)
+			}
+			if r.err != nil {
+				fmt.Fprintf(&b, "\n**Reason**: %s", r.err)
+			}
+		} else if r.err != nil {
 			errorCount++
 			fmt.Fprintf(&b, "## Agent: %s\n**Status**: ERROR", r.agentName)
 			if r.todoID != "" {
@@ -981,6 +1007,12 @@ func formatTaskResults(results []agentTaskResult, totalTasks int, duplicateWarni
 	summary := fmt.Sprintf("\n\n---\nSummary: %d/%d tasks completed successfully", successCount, totalTasks)
 	if errorCount > 0 {
 		summary += fmt.Sprintf(", %d failed", errorCount)
+	}
+	if pausedCount > 0 {
+		summary += fmt.Sprintf(", %d paused for resume", pausedCount)
+	}
+	if pendingCount > 0 {
+		summary += fmt.Sprintf(", %d pending for resume", pendingCount)
 	}
 	b.WriteString(summary)
 	if len(duplicateWarnings) > 0 {

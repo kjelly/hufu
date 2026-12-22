@@ -26,8 +26,16 @@ type semSlot struct {
 // permit and the run budget expired before that permit became available. It is
 // distinct from a provider or local tool failure: the task was never invoked.
 type budgetAdmissionError struct {
-	reason    string
-	wallClock bool
+	reason           string
+	wallClock        bool
+	reviewReserve    bool
+	pauseLowPriority bool
+	hardBoundary     bool
+	// fromStep marks a refusal raised by a model step admission, after the
+	// worker opened its attempt. Dispatch and start-time refusals leave the
+	// occurrence unentered; only a step refusal has to be handed back for
+	// resume instead of failing the occurrence that never called a provider.
+	fromStep bool
 }
 
 func (e budgetAdmissionError) Error() string {
@@ -40,6 +48,24 @@ func (e budgetAdmissionError) Error() string {
 func isBudgetAdmissionError(err error) bool {
 	_, ok := err.(budgetAdmissionError)
 	return ok
+}
+
+// isStepBudgetRefusal reports a model-step refusal raised after the worker
+// opened its attempt. A DAG scheduler hands such an occurrence back to pending
+// for resume, so the worker's terminal postcondition must leave it for that
+// policy instead of failing the attempt first.
+func isStepBudgetRefusal(err error) bool {
+	refusal, ok := err.(budgetAdmissionError)
+	return ok && refusal.fromStep
+}
+
+// schedulerOwnsStepRefusal reports whether a model-step refusal belongs to a
+// dispatch that has a scheduler to restore its occurrence. Only DAG-dispatched
+// work carries a dispatch admission; a direct-agent invocation or a standalone
+// executeTask caller has no scheduler, so its refusal keeps the ordinary
+// terminal failure instead of stranding the occurrence in progress.
+func schedulerOwnsStepRefusal(ctx context.Context, err error) bool {
+	return isStepBudgetRefusal(err) && dispatchAdmissionFromContext(ctx) != nil
 }
 
 // budgetAdmissionErrorFor reports the run budget's refusal at a task start.
@@ -121,6 +147,11 @@ type dagScheduler struct {
 	envelopes   []TaskExecutionEnvelope
 	duplicates  map[int]bool // batch indices flagged as duplicate delegations
 	budgetDrain bool
+	// wrapUpOnly restricts dispatch to required review after an in-progress
+	// non-review step hit the DAG wrap-up boundary. The refused task and other
+	// non-review work stay pending for resume until required review settles.
+	wrapUpOnly   bool
+	wrapUpReason string
 
 	states      []TaskStatus
 	pendingFrom int // scheduler-local lower bound; no pending task precedes it
@@ -255,6 +286,7 @@ func (s *dagScheduler) run(ctx context.Context) ([]agentTaskResult, error) {
 		}
 	}
 	s.markStranded()
+	s.recordResumableOutcomes()
 	return s.results, nil
 }
 
@@ -291,16 +323,68 @@ func (s *dagScheduler) shouldDeferBudgetError(err error) bool {
 	return s.budgetDrain && isBudgetAdmissionError(err)
 }
 
-func (s *dagScheduler) deferWorksetBudgetAdmission(result agentTaskResult) bool {
+// deferStepBudgetRefusal hands a model-step refusal back to a run whose
+// scheduler was not constructed in drain mode. The worker made no provider
+// call and the ledger rejects the same estimate on every retry, so failing the
+// occurrence would consume retries and overwrite a resumable attempt. The
+// occurrence returns to pending and the run stops with a resumable token
+// cutoff; dispatch and start-time refusals keep their terminal budget failure.
+func (s *dagScheduler) deferStepBudgetRefusal(ctx context.Context, result agentTaskResult) bool {
+	budget, ok := result.err.(budgetAdmissionError)
+	if !ok || !budget.fromStep || s.coord == nil || result.todoID == "" {
+		return false
+	}
+	if s.states[result.idx] != TaskInProgress {
+		return false
+	}
+	if err := s.coord.prepareInterruptedTaskForResume(ctx, result.todoID, budget.reason); err != nil {
+		log.Printf("dagScheduler: restore task %s for resume: %v", result.todoID, err)
+		return false
+	}
+	s.releaseInProgress(result)
+	s.restoreState(result.idx, TaskPending)
+	s.applyRefusalStopPolicy(ctx, result, budget)
+	return true
+}
+
+// applyRefusalStopPolicy stops dispatching after a refused task returned to
+// pending. A non-review refusal that still leaves the review reserve available
+// first lets any ready required review run; otherwise the run reports a
+// resumable token cutoff.
+func (s *dagScheduler) applyRefusalStopPolicy(ctx context.Context, result agentTaskResult, budget budgetAdmissionError) {
+	if budget.reviewReserve && dispatchPriorityForTask(s.tasks[result.idx]) != dispatchPriorityReview {
+		s.wrapUpOnly = true
+		s.wrapUpReason = budget.reason
+		s.launchReady(ctx)
+		return
+	}
+	s.coord.startWorkflowBudgetDrain(budget.reason)
+}
+
+func (s *dagScheduler) deferWorksetBudgetAdmission(ctx context.Context, result agentTaskResult) bool {
 	if !s.shouldDeferBudgetError(result.err) {
 		return false
 	}
-	// The budget check raced slot acquisition. The worker has no receipt or
-	// provider call, so the original occurrence can still be scheduled.
+	budget := result.err.(budgetAdmissionError)
+	// A dispatch refusal never starts the worker; a step refusal arrives from a
+	// worker that already opened its attempt but made no provider call. Return
+	// that occurrence to pending before releasing its slot so the run can
+	// resume it without consuming a retry or overwriting the attempt receipt.
+	if s.states[result.idx] == TaskInProgress && result.todoID != "" {
+		if err := s.coord.prepareInterruptedTaskForResume(ctx, result.todoID, budget.reason); err != nil {
+			log.Printf("dagScheduler: restore task %s for resume: %v", result.todoID, err)
+			return false
+		}
+	}
 	s.releaseInProgress(result)
 	s.restoreState(result.idx, TaskPending)
-	budget := result.err.(budgetAdmissionError)
-	s.coord.startWorkflowBudgetDrain(budget.reason)
+	// A non-review step that refused at the work ceiling still has the review
+	// reserve available to required review/verification, including when that
+	// task was low priority and already in progress: it is restored to pending
+	// for resume instead of being paused after possible side effects. A review
+	// step is not retried here: wrapUpOnly cannot skip that same ready task, so
+	// re-dispatching it would repeat the refusal.
+	s.applyRefusalStopPolicy(ctx, result, budget)
 	return true
 }
 
@@ -346,19 +430,102 @@ func (s *dagScheduler) restoreState(i int, status TaskStatus) {
 	}
 }
 
+// pauseLowPriorityDispatch transitions an unstarted low-priority task from
+// pending to paused via the canonical task transition API so ready required
+// review work is not starved by budget degradation.
+func (s *dagScheduler) pauseLowPriorityDispatch(ctx context.Context, idx int, refusal budgetAdmissionError) bool {
+	item := s.todoItems[idx]
+	if item == nil {
+		return false
+	}
+	if s.coord != nil {
+		if err := s.coord.CommitTaskTransition(ctx, item.ID, TaskPending, TaskPaused, refusal.reason, "", nil); err != nil {
+			log.Printf("dagScheduler: pause low-priority task %s failed: %v", item.ID, err)
+			return false
+		}
+	}
+	s.states[idx] = TaskPaused
+	s.results[idx] = agentTaskResult{agentName: s.tasks[idx].Agent, todoID: item.ID, task: s.taskDesc(idx), err: refusal, idx: idx}
+	s.advancePendingFrom(idx)
+	if s.coord != nil {
+		s.coord.report(s.coord.newEvent("todos_updated").withTodos(s.coord.taskTracker.TodoList().Items()))
+	}
+	return true
+}
+
+type dispatchRefusalAction int
+
+const (
+	dispatchRefusalProceed dispatchRefusalAction = iota
+	dispatchRefusalContinue
+	dispatchRefusalReturn
+)
+
+// handleDispatchRefusal resolves a refused dispatch admission: pausing
+// low-priority tasks when budget degrades, deferring non-review tasks while the
+// review reserve remains so required review can still run, or stopping the loop.
+func (s *dagScheduler) handleDispatchRefusal(ctx context.Context, idx int, teamSlot semSlot, refusal error, deferredWrapUp **budgetAdmissionError) dispatchRefusalAction {
+	if refusal == nil {
+		return dispatchRefusalProceed
+	}
+	budgetErr, isBudget := refusal.(budgetAdmissionError)
+	if isBudget && budgetErr.pauseLowPriority && (budgetErr.hardBoundary || s.inProgress == 0) {
+		teamSlot.release()
+		if s.pauseLowPriorityDispatch(ctx, idx, budgetErr) {
+			return dispatchRefusalContinue
+		}
+		return dispatchRefusalReturn
+	}
+	if s.inProgress > 0 {
+		teamSlot.release()
+		if isBudget && budgetErr.reviewReserve {
+			return dispatchRefusalContinue
+		}
+		return dispatchRefusalReturn
+	}
+	if !s.budgetDrain {
+		return dispatchRefusalProceed
+	}
+	teamSlot.release()
+	if isBudget && budgetErr.reviewReserve {
+		if *deferredWrapUp == nil {
+			copied := budgetErr
+			*deferredWrapUp = &copied
+		}
+		return dispatchRefusalContinue
+	}
+	reason := refusal.Error()
+	if isBudget {
+		reason = budgetErr.reason
+	}
+	s.coord.startWorkflowBudgetDrain(reason)
+	return dispatchRefusalReturn
+}
+
+// dispatchHalted reports whether the scheduler must stop launching tasks
+// because the workflow stopped or started draining, or the run is shutting
+// down.
+func (s *dagScheduler) dispatchHalted(ctx context.Context) bool {
+	return s.dispatchStopped || s.draining() || (s.running && ctx.Err() != nil)
+}
+
 // launchReady starts pending tasks whose dependencies are all done, in input
 // order, up to the configured team concurrency limit. Tasks beyond that limit
 // remain pending in both scheduler and durable projections until a slot opens.
 func (s *dagScheduler) launchReady(ctx context.Context) {
-	if s.dispatchStopped || s.draining() || (s.running && ctx.Err() != nil) {
+	if s.dispatchHalted(ctx) {
 		return
 	}
+	var deferredWrapUpRefusal *budgetAdmissionError
 	for i := s.pendingFrom; i < len(s.tasks); i++ {
-		if s.dispatchStopped || s.draining() || (s.running && ctx.Err() != nil) {
+		if s.dispatchHalted(ctx) {
 			return
 		}
 		if s.states[i] != TaskPending {
 			s.advancePendingFrom(i)
+			continue
+		}
+		if s.wrapUpOnly && dispatchPriorityForTask(s.tasks[i]) != dispatchPriorityReview {
 			continue
 		}
 		if !s.readyToLaunch(i) {
@@ -385,7 +552,7 @@ func (s *dagScheduler) launchReady(ctx context.Context) {
 		if !acquired {
 			return
 		}
-		if s.dispatchStopped || s.draining() || (s.running && ctx.Err() != nil) {
+		if s.dispatchHalted(ctx) {
 			teamSlot.release()
 			return
 		}
@@ -397,9 +564,13 @@ func (s *dagScheduler) launchReady(ctx context.Context) {
 		// wait for, so the task is started only to report the refusal through
 		// the ordinary budget path.
 		admission := s.coord.admitDispatch(t, s.taskDesc(i))
-		if admission != nil && admission.refusal != nil && s.inProgress > 0 {
-			teamSlot.release()
-			return
+		if admission != nil {
+			switch s.handleDispatchRefusal(ctx, i, teamSlot, admission.refusal, &deferredWrapUpRefusal) {
+			case dispatchRefusalContinue:
+				continue
+			case dispatchRefusalReturn:
+				return
+			}
 		}
 		if admission != nil {
 			if s.dispatchHolds == nil {
@@ -457,6 +628,13 @@ func (s *dagScheduler) launchReady(ctx context.Context) {
 		}
 		go s.runTask(taskCtx, t, s.todoItems[i].ID, i, s.duplicates[i])
 	}
+	if s.wrapUpOnly && s.inProgress == 0 {
+		s.coord.startWorkflowBudgetDrain(s.wrapUpReason)
+		return
+	}
+	if deferredWrapUpRefusal != nil && s.inProgress == 0 && s.budgetDrain {
+		s.coord.startWorkflowBudgetDrain(deferredWrapUpRefusal.reason)
+	}
 }
 
 // handleEvent applies one task completion to the scheduler state and launches
@@ -468,7 +646,10 @@ func (s *dagScheduler) handleEvent(ctx context.Context, res agentTaskResult) {
 		s.inProgress--
 		return
 	}
-	if s.deferWorksetBudgetAdmission(res) {
+	if s.deferWorksetBudgetAdmission(ctx, res) {
+		return
+	}
+	if s.deferStepBudgetRefusal(ctx, res) {
 		return
 	}
 	if s.draining() {
@@ -861,6 +1042,21 @@ func (s *dagScheduler) resetTaskWithRemediation(ctx context.Context, i int, deta
 	return nil
 }
 
+// recordResumableOutcomes records what the run left open. The scheduler states
+// are the authority for that outcome: a pending occurrence was never admitted
+// (a step refusal handed back by deferStepBudgetRefusal, or work the drain
+// never dispatched) and a paused one was withheld from dispatch. Both keep
+// their durable admission for a later run, so batch reporting and resumed-run
+// accounting must not treat them as failed or as re-driven work.
+func (s *dagScheduler) recordResumableOutcomes() {
+	for i := range s.results {
+		switch s.states[i] {
+		case TaskPending, TaskPaused:
+			s.results[i].resumeStatus = s.states[i]
+		}
+	}
+}
+
 // markStranded handles tasks whose dependencies failed and therefore never
 // became ready. A dependent is blocked, not skipped: it remains unresolved and
 // carries the direct producer IDs and verifier evidence that explain why no
@@ -883,6 +1079,14 @@ func (s *dagScheduler) markStranded() {
 			s.results[i] = agentTaskResult{agentName: s.tasks[i].Agent, todoID: item.ID, task: s.taskDesc(i), err: err, idx: i}
 			continue
 		}
+		if s.pausedWaitOnly(i, make(map[int]bool)) {
+			// The occurrence never ran and is only waiting for work the
+			// budget paused to resume. Keep it pending so the batch reports
+			// it as resumable and a resumed run dispatches it after its
+			// predecessor instead of leaving it terminal.
+			s.results[i] = agentTaskResult{agentName: s.tasks[i].Agent, todoID: item.ID, task: s.taskDesc(i), idx: i}
+			continue
+		}
 		stranded = true
 		detail, class := s.strandedDependencyDetail(i)
 		s.states[i] = TaskBlocked
@@ -898,6 +1102,55 @@ func (s *dagScheduler) markStranded() {
 	if stranded {
 		c.report(c.newEvent("todos_updated").withTodos(c.taskTracker.TodoList().Items()))
 	}
+}
+
+// pausedWaitOnly reports whether a pending task waits only on budget-paused
+// work, directly or through other pending tasks. Such a successor stays
+// resumable instead of being persisted as a stranded dependency, while a
+// terminal failed dependency anywhere in its wait chain still strands it.
+func (s *dagScheduler) pausedWaitOnly(idx int, memo map[int]bool) bool {
+	if idx < 0 || idx >= len(s.tasks) || s.states[idx] != TaskPending {
+		return false
+	}
+	if waiting, ok := memo[idx]; ok {
+		return waiting
+	}
+	memo[idx] = false
+	waiting := false
+	for _, dep := range s.tasks[idx].DependsOn {
+		if dep < 0 || dep >= len(s.tasks) || dep == idx || s.states[dep] == TaskDone {
+			continue
+		}
+		if s.states[dep] == TaskPending {
+			if s.cannotStart(dep, make(map[int]bool)) || !s.pausedWaitOnly(dep, memo) {
+				return false
+			}
+			waiting = true
+			continue
+		}
+		if s.states[dep] != TaskPaused {
+			return false
+		}
+		waiting = true
+	}
+	for _, pred := range s.tasks[idx].OrderAfter {
+		if pred < 0 || pred >= len(s.tasks) || pred == idx || s.states[pred] == TaskDone {
+			continue
+		}
+		if s.states[pred] == TaskPending {
+			if s.cannotStart(pred, make(map[int]bool)) || !s.pausedWaitOnly(pred, memo) {
+				return false
+			}
+			waiting = true
+			continue
+		}
+		if s.states[pred] != TaskPaused {
+			return false
+		}
+		waiting = true
+	}
+	memo[idx] = waiting
+	return waiting
 }
 
 type strandedDependency struct {
