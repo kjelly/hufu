@@ -103,6 +103,43 @@ func TestBudgetDegradationNormalStepCannotEnterWrapUpReserve(t *testing.T) {
 	c.releaseTokenStep(&step)
 }
 
+func TestBudgetDegradationResendKeepsDispatchPriority(t *testing.T) {
+	c := newTestCoordinator(t)
+	c.SetBudget(0, 10000)
+	c.SetWrapUpTokenReserve(2000) // normal work ceiling = 8000; review ceiling = 10000
+	c.addTokens(6000)
+
+	hold, err := c.tokenBudgetRoot().reserveDispatchForPriority(1500, dispatchPriorityNormal)
+	if err != nil {
+		t.Fatalf("reserve normal dispatch in work budget: %v", err)
+	}
+	ctx := withDispatchAdmission(t.Context(), &dispatchAdmission{hold: hold, priority: dispatchPriorityNormal})
+	reservation, err := c.reserveTokenStepFor(ctx, 1500)
+	if err != nil {
+		t.Fatalf("admit normal step in work budget: %v", err)
+	}
+	step := &tokenStepAdmission{reservation: reservation, estimate: 1500}
+	ctx = context.WithValue(ctx, tokenStepKey{}, step)
+	if err := step.beginInvocation(ctx, c, "first"); err != nil {
+		t.Fatalf("begin first invocation: %v", err)
+	}
+	step.settleInvocation(ctx, c, "first", agent.ProviderInvocationResult{Outcome: agent.ProviderInvocationProviderError})
+	if c.TokensUsed() != 7500 {
+		t.Fatalf("usage after 429 estimate = %d, want 7500", c.TokensUsed())
+	}
+
+	// The resend must stay normal-priority: 7500 used + 1500 requested exceeds
+	// the 8000 work ceiling and cannot borrow the required-review reserve.
+	err = step.beginInvocation(ctx, c, "second")
+	if !isBudgetAdmissionError(err) {
+		t.Fatalf("resend admission error = %v, want budgetAdmissionError", err)
+	}
+	budgetErr, ok := err.(budgetAdmissionError)
+	if !ok || !budgetErr.wrapUpReserve {
+		t.Fatalf("resend admission = %+v, want wrap-up reserve refusal", budgetErr)
+	}
+}
+
 func TestBudgetDegradationExhaustedNeverSkipsRequiredReview(t *testing.T) {
 	c := newTestCoordinator(t, withMaxRetries(0))
 	c.initEventStore()

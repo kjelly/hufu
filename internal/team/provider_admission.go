@@ -187,7 +187,7 @@ func (a providerRequestAdmission) CommitProviderInvocation(ctx context.Context, 
 		return err
 	}
 	if step, _ := ctx.Value(tokenStepKey{}).(*tokenStepAdmission); step != nil {
-		if err := step.beginInvocation(a.c, request.InvocationID); err != nil {
+		if err := step.beginInvocation(ctx, a.c, request.InvocationID); err != nil {
 			return err
 		}
 	}

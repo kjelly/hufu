@@ -108,12 +108,12 @@ func TestProviderTokenRetryWithinStep(t *testing.T) {
 		t.Fatal(err)
 	}
 	step := &tokenStepAdmission{reservation: first, estimate: 40}
-	if err := step.beginInvocation(c, "first"); err != nil {
+	if err := step.beginInvocation(t.Context(), c, "first"); err != nil {
 		t.Fatal(err)
 	}
 	result := agent.ProviderInvocationResult{Usage: &agent.ProviderInvocationUsage{TotalTokens: 10}}
 	step.settleInvocation(t.Context(), c, "first", result)
-	if err := step.beginInvocation(c, "second"); err != nil {
+	if err := step.beginInvocation(t.Context(), c, "second"); err != nil {
 		t.Fatal(err)
 	}
 	step.settleInvocation(t.Context(), c, "first", result)
@@ -121,7 +121,7 @@ func TestProviderTokenRetryWithinStep(t *testing.T) {
 		t.Fatal("late settlement changed retry reservation")
 	}
 	step.settleInvocation(t.Context(), c, "second", agent.ProviderInvocationResult{})
-	if err := step.beginInvocation(c, "third"); err == nil {
+	if err := step.beginInvocation(t.Context(), c, "third"); err == nil {
 		t.Fatal("retry admitted past budget")
 	}
 	if c.Budget().Reserved() != 0 || c.TokensUsed() != 50 {
