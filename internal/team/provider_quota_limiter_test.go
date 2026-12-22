@@ -405,32 +405,35 @@ func TestProviderAdmissionReanchorsQueuedTPMAtSlotAcquisition(t *testing.T) {
 	c.initEventStore()
 	c.providerQuotaLimiter = newProviderQuotaLimiter(clock)
 	c.providerManager = nil
-	c.SetProviderTPM("shared-fixture", 1000)
 	const model = "shared-fixture/model"
 	request := agent.ProviderRequest{ModelID: model, AdmissionContext: newQuotaTestContext(t, model)}
 	admission := providerRequestAdmission{c}
 	limiter := c.providerQuota()
+	// B is an auxiliary/sidecar-shaped send: it reserves shared TPM through the
+	// admission path but installs no token step, so the reservation can only be
+	// re-anchored through the attempt handoff.
+	sent := providerQuotaEstimate(t.Context(), request)
+	c.SetProviderTPM("shared-fixture", sent+sent/2)
 
-	// A holds 400 tokens and B queues 600 behind it for the single slot.
-	finishA, _, err := limiter.Wait(t.Context(), "shared-fixture", 400)
+	// A already holds half of B's estimate; B queues behind it for the slot.
+	finishA, _, err := limiter.Wait(t.Context(), "shared-fixture", sent/2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	finishB, entryB, err := limiter.Wait(t.Context(), "shared-fixture", 600)
+	bCtx := agent.WithProviderAdmissionAttempt(t.Context())
+	finishB, err := admission.WaitProviderRequest(bCtx, request)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if entryB == 0 {
-		t.Fatal("queued worker did not reserve TPM")
+	reservation, _ := agent.ProviderAdmissionAttemptFromContext(bCtx).Reservation().(providerTPMReservation)
+	if reservation.entryID == 0 {
+		t.Fatal("queued sidecar send did not reserve TPM")
 	}
 
-	// B acquires the slot 40s later. Its 600 tokens belong to the window from
-	// the send, not from the queue position it reserved at.
+	// B acquires the slot 40s later. Its tokens belong to the window from the
+	// send, not from the queue position it reserved at.
 	clock.Advance(40 * time.Second)
-	step := &tokenStepAdmission{estimate: 600}
-	step.setTPMEntry("shared-fixture", entryB)
-	ctx := context.WithValue(t.Context(), tokenStepKey{}, step)
-	ok, err := admission.RevalidateProviderRequest(ctx, request)
+	ok, err := admission.RevalidateProviderRequest(bCtx, request)
 	if err != nil || !ok {
 		t.Fatalf("slot revalidation = %v, %v; want re-anchored reservation", ok, err)
 	}
@@ -438,13 +441,13 @@ func TestProviderAdmissionReanchorsQueuedTPMAtSlotAcquisition(t *testing.T) {
 	finishB(true)
 
 	// At t=61 only A's queue-time reservation has expired. B's tokens were
-	// sent inside the window, so a third 600-token request must keep waiting
-	// until t=100 instead of seeing free headroom.
+	// sent inside the window, so a third send of the same size must keep
+	// waiting until t=100 instead of seeing free headroom.
 	clock.Advance(21 * time.Second)
 	done := make(chan error, 1)
 	finishC := make(chan func(bool), 1)
 	go func() {
-		finish, _, waitErr := limiter.Wait(t.Context(), "shared-fixture", 600)
+		finish, _, waitErr := limiter.Wait(t.Context(), "shared-fixture", sent)
 		finishC <- finish
 		done <- waitErr
 	}()
@@ -463,6 +466,50 @@ func TestProviderAdmissionReanchorsQueuedTPMAtSlotAcquisition(t *testing.T) {
 	if finish := <-finishC; finish != nil {
 		finish(true)
 	}
+}
+
+func TestProviderAdmissionSettlesSidecarTPMAtTerminalUsage(t *testing.T) {
+	clock := newFakeQuotaClock(time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC))
+	c := newTestCoordinator(t)
+	c.initEventStore()
+	c.providerQuotaLimiter = newProviderQuotaLimiter(clock)
+	c.providerManager = nil
+	const model = "shared-fixture/model"
+	request := agent.ProviderRequest{ModelID: model, InvocationID: "inv-sidecar", AdmissionContext: newQuotaTestContext(t, model)}
+	admission := providerRequestAdmission{c}
+	limiter := c.providerQuota()
+	c.SetProviderTPM("shared-fixture", providerQuotaEstimate(t.Context(), request))
+
+	// A sidecar send reserves TPM without a token step, so settlement must find
+	// its window entry through the attempt handoff.
+	ctx := agent.WithProviderAdmissionAttempt(t.Context())
+	finish, err := admission.WaitProviderRequest(ctx, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reservation, _ := agent.ProviderAdmissionAttemptFromContext(ctx).Reservation().(providerTPMReservation)
+	if reservation.entryID == 0 {
+		t.Fatal("sidecar send did not reserve TPM")
+	}
+	admission.SettleProviderInvocation(ctx, request, agent.ProviderInvocationResult{
+		Usage:         &agent.ProviderInvocationUsage{InputTokens: 3, OutputTokens: 2, TotalTokens: 5},
+		UsageReported: true,
+	})
+	limiter.mu.Lock()
+	tokens := int64(-1)
+	for _, entry := range limiter.buckets["shared-fixture"].window {
+		if entry.id == reservation.entryID {
+			tokens = entry.tokens
+		}
+	}
+	limiter.mu.Unlock()
+	if tokens != 5 {
+		t.Fatalf("settled window tokens = %d, want the reported 5", tokens)
+	}
+	if got := agent.ProviderAdmissionAttemptFromContext(ctx).Reservation(); got != nil {
+		t.Fatalf("settlement left the attempt reservation in place: %#v", got)
+	}
+	finish(true)
 }
 
 func TestProviderQuotaLimiterPersistent429BoundedAndClamped(t *testing.T) {

@@ -25,46 +25,19 @@ type tokenStepReservation struct {
 type tokenStepKey struct{}
 
 type tokenStepAdmission struct {
-	mu             sync.Mutex
-	estimate       int64
-	invocationID   string
-	charged        int64
-	outputFailure  *coordinatorStreamFailure
-	reservation    tokenStepReservation
-	requestTokens  int64
-	tpmProviderKey string
-	tpmEntryID     uint64
+	mu            sync.Mutex
+	estimate      int64
+	invocationID  string
+	charged       int64
+	outputFailure *coordinatorStreamFailure
+	reservation   tokenStepReservation
+	requestTokens int64
 }
 
 func (s *tokenStepAdmission) currentEstimate() int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.estimate
-}
-
-func (s *tokenStepAdmission) setTPMEntry(providerKey string, entryID uint64) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.tpmProviderKey = providerKey
-	s.tpmEntryID = entryID
-}
-
-// tpmEntry reports the step's current shared TPM reservation without consuming
-// it, so a queued invocation can re-anchor that reservation at its provider
-// slot before transport.
-func (s *tokenStepAdmission) tpmEntry() (string, uint64) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.tpmProviderKey, s.tpmEntryID
-}
-
-func (s *tokenStepAdmission) takeTPMEntry() (string, uint64) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	key, id := s.tpmProviderKey, s.tpmEntryID
-	s.tpmProviderKey = ""
-	s.tpmEntryID = 0
-	return key, id
 }
 
 func (c *Coordinator) reserveTokenStep(amount int64) (tokenStepReservation, error) {

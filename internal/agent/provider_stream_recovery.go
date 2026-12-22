@@ -65,7 +65,7 @@ func (m *admittedLanguageModel) recoverRejectedRequest(ctx context.Context, requ
 // Let admittedStream settle/release that invocation before considering a resend.
 // Once ANY part reaches the consumer, replay is forbidden: even a partial tool
 // call or provider-executed event may have started downstream work.
-func (m *admittedLanguageModel) recoverRejectedStream[T any](ctx context.Context, request ProviderRequest, state *providerRetryState, initial iter.Seq[T], open func() (iter.Seq[T], error), partError func(T) error, errorPart func(error) T) iter.Seq[T] {
+func (m *admittedLanguageModel) recoverRejectedStream[T any](ctx context.Context, request ProviderRequest, state *providerRetryState, initial iter.Seq[T], open func(context.Context) (iter.Seq[T], error), partError func(T) error, errorPart func(error) T) iter.Seq[T] {
 	recovery, ok := m.admission.(ProviderRequestRecovery)
 	if !ok || !recovery.CanRecoverProviderRequest(request) {
 		return initial
@@ -97,8 +97,8 @@ func (m *admittedLanguageModel) recoverRejectedStream[T any](ctx context.Context
 				yield(rejectedPart)
 				return
 			}
-			stream, err = m.recover(ctx, request, state, func() (iter.Seq[T], bool, error) {
-				next, err := open()
+			stream, err = m.recover(ctx, request, state, func(attemptCtx context.Context) (iter.Seq[T], bool, error) {
+				next, err := open(attemptCtx)
 				return next, next != nil, err
 			})
 			if err != nil {

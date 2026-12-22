@@ -29,7 +29,10 @@ type ProviderRequestRecovery interface {
 // recorded a shared 429 cooldown cannot send as soon as the slot becomes
 // available. The admission may also anchor its own shared quota accounting at
 // the slot, so queue wait does not move its reservation out of the accounting
-// window before transport.
+// window before transport. WaitProviderRequest, this revalidation and
+// ProviderInvocationSettler share the attempt carried by the request context,
+// so an admission can hand a reservation across all three without depending on
+// a token step that auxiliary requests never install.
 type ProviderRequestRevalidator interface {
 	RevalidateProviderRequest(context.Context, ProviderRequest) (bool, error)
 }

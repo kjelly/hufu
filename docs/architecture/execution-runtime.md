@@ -1653,10 +1653,14 @@ cooldowns per provider key across concurrent workers. HTTP 429 responses trigger
 bounded exponential backoff (clamping any `Retry-After` header) that can be
 cancelled immediately via context cancellation, and terminate once the retry
 limit is reached. A worker that passed this wait before a sibling recorded the
-cooldown rechecks it after acquiring the provider slot, and a queued worker's
-TPM reservation is re-anchored at that slot so queue wait cannot age its tokens
-out of the window before the send; a stale reservation releases the slot and
-waits again before transport. When a run configures an
+cooldown rechecks it after acquiring the provider slot. Every send attempt
+hands its reservation from the wait to slot-time revalidation and settlement
+through a per-attempt admission handoff, so a queued reservation is re-anchored
+at the slot, before transport, even for auxiliary or sidecar requests that
+install no token step; queue wait then cannot age its tokens out of the window
+or leave settlement without the entry the send is charged to. A stale
+reservation releases the slot and waits again before transport. When a run
+configures an
 in-memory wrap-up token reserve
 (`SetWrapUpTokenReserve`), low-priority tasks (`Optional`, `diagnostic`, and
 `sidecar`) pause as `TaskPaused` and normal tasks stop dispatching before

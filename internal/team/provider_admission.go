@@ -226,12 +226,12 @@ func (a providerRequestAdmission) SettleProviderInvocation(ctx context.Context, 
 	if a.c == nil || request.InvocationID == "" {
 		return
 	}
-	if step, _ := ctx.Value(tokenStepKey{}).(*tokenStepAdmission); step != nil {
-		if tpmKey, tpmEntryID := step.takeTPMEntry(); tpmEntryID != 0 {
-			if total, _, estimated := providerTokenCharge(result, step.currentEstimate()); !estimated {
-				a.c.providerQuota().SettleTPM(tpmKey, tpmEntryID, total)
-			}
+	if reservation, _ := agent.ProviderAdmissionAttemptFromContext(ctx).TakeReservation().(providerTPMReservation); reservation.entryID != 0 {
+		if total, _, estimated := providerTokenCharge(result, reservation.estimate); !estimated {
+			a.c.providerQuota().SettleTPM(reservation.providerKey, reservation.entryID, total)
 		}
+	}
+	if step, _ := ctx.Value(tokenStepKey{}).(*tokenStepAdmission); step != nil {
 		a.c.recordProviderInvocationSettlement(ctx, request, result)
 		step.settleInvocation(ctx, a.c, request.InvocationID, result)
 	} else {

@@ -18,6 +18,17 @@ var (
 	_ agent.ProviderRequestRevalidator = providerRequestAdmission{}
 )
 
+// providerTPMReservation is one send attempt's shared TPM window entry. The
+// attempt carried by agent.ProviderAdmissionAttempt records it so slot-time
+// revalidation and terminal settlement address the entry directly instead of
+// inferring it from a token step, which auxiliary and sidecar requests never
+// install.
+type providerTPMReservation struct {
+	providerKey string
+	entryID     uint64
+	estimate    int64
+}
+
 // ProviderQuotaWaiting reports a known quota wait for this coordinator and its
 // workers, sidecars, and extra models sharing the provider manager.
 func (c *Coordinator) ProviderQuotaWaiting() bool {
@@ -66,8 +77,12 @@ func (a providerRequestAdmission) WaitProviderRequest(ctx context.Context, reque
 		}
 		return nil, err
 	}
-	if step, _ := ctx.Value(tokenStepKey{}).(*tokenStepAdmission); step != nil && entryID != 0 {
-		step.setTPMEntry(providerKey, entryID)
+	if entryID != 0 {
+		agent.ProviderAdmissionAttemptFromContext(ctx).SetReservation(providerTPMReservation{
+			providerKey: providerKey,
+			entryID:     entryID,
+			estimate:    estimate,
+		})
 	}
 	if ollamaFinish == nil && quotaFinish == nil {
 		cancel()
@@ -99,22 +114,15 @@ func (a providerRequestAdmission) RevalidateProviderRequest(ctx context.Context,
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	step, _ := ctx.Value(tokenStepKey{}).(*tokenStepAdmission)
-	providerKey, entryID := "", uint64(0)
-	if step != nil {
-		providerKey, entryID = step.tpmEntry()
-	}
 	limiter := a.c.providerQuota()
-	if limiter == nil || entryID == 0 {
-		if limiter == nil {
-			return true, nil
-		}
+	if limiter == nil {
+		return true, nil
+	}
+	reservation, _ := agent.ProviderAdmissionAttemptFromContext(ctx).Reservation().(providerTPMReservation)
+	if reservation.entryID == 0 {
 		return !limiter.CooldownActive(a.c.providerQuotaKey(request)), nil
 	}
-	if providerKey == "" {
-		providerKey = a.c.providerQuotaKey(request)
-	}
-	return limiter.Reanchor(providerKey, entryID, providerQuotaEstimate(ctx, request)), nil
+	return limiter.Reanchor(reservation.providerKey, reservation.entryID, providerQuotaEstimate(ctx, request)), nil
 }
 
 func providerQuotaEstimate(ctx context.Context, request agent.ProviderRequest) int64 {
