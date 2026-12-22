@@ -692,3 +692,132 @@ func TestLegacyTSVFanOutEmitsWarningOnlyDeprecation(t *testing.T) {
 		t.Fatal("legacy TSV fan-out did not emit a warning-only deprecation finding")
 	}
 }
+
+// A model step refused by the run's token ledger after its worker started must
+// stop the run at that admission boundary: no retry is consumed, no terminal
+// failure is persisted, and the occurrence stays resumable.
+func TestWorksetStepRefusalKeepsOccurrenceResumable(t *testing.T) {
+	c, store := newDrainedWorkflow(t, 1, true)
+	c.wrapUp.Store(0)
+	c.reportStatus = func(StatusEvent) {}
+	c.session.Agents["worker"].MaxRetries = 0
+	c.session.Agents["worker"].Generation.MaxTokens = "2000"
+	c.session.Config.Reliability.MaxTokensPerAttempt = 1000
+	c.session.Config.Reliability.MaxTokensPerAttemptSet = true
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	manifest := WorksetManifest{SchemaVersion: WorksetSchemaVersion, Items: []WorksetItem{{Key: "1", Bindings: map[string]string{"key": "1"}}}}
+	data, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeWorksetManifest(t, c.session.Workspace, string(data))
+	leaf := TaskDef{
+		Agent: "worker", ID: "verify", ContractID: "verify", Goal: "verify inputs",
+		Phase: PhaseVerify, Optional: true, SideEffect: SideEffectNone, Recovery: RecoveryRetry,
+		FanOut: &FanOutSpec{Source: "manifest.json", GoalTemplate: "verify inputs {key}"},
+	}
+	// The per-attempt cap admits the dispatch hold, while the worker's prepared
+	// step carries the full output allowance, so the refusal arrives from the
+	// step admission instead of the scheduler.
+	const budget, reserve = 1600, 100
+	c.SetBudget(0, budget)
+	c.SetWrapUpTokenReserve(reserve)
+	var reachedProvider atomic.Bool
+	c.workerAgentOverride = scriptWorker(scriptedTurn{stream: func(ctx context.Context, call fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
+		// The override owns the fantasy step loop, so it makes the step
+		// admission call that a real model agent would make. The prepared
+		// step reserves the output allowance on top of the dispatch hold the
+		// scheduler admitted, which exceeds the work ceiling.
+		_, _, err := call.PrepareStep(ctx, fantasy.PrepareStepFunctionOptions{Messages: call.Messages})
+		if err != nil {
+			return nil, err
+		}
+		reachedProvider.Store(true)
+		return textAgentResult("unexpected provider call"), nil
+	}})
+	message, err := c.ExecuteTasks(ctx, []TaskDef{leaf})
+	if err != nil || !strings.Contains(message, "pending for resume") {
+		t.Fatalf("step refusal = %q, %v; want a resumable cutoff", message, err)
+	}
+	if reachedProvider.Load() || !c.workflowDispatchDraining() {
+		t.Fatalf("step refusal reached provider=%t draining=%t", reachedProvider.Load(), c.workflowDispatchDraining())
+	}
+	if _, ok := c.finalizeWorkflowWrapUp(ctx); !ok || c.LastRunResult().StopReason != StopReasonBudgetExceeded {
+		t.Fatal("step refusal did not seal a resumable workflow")
+	}
+	c.FinalizeRun(ctx, c.LastRunResult(), nil)
+	sealed := ReduceToSessionData(mustReadEvents(t, store))
+	if sealed.RunResult.Outcome != RunOutcomePartial || len(sealed.Tasks) != 2 {
+		t.Fatalf("sealed refusal outcome=%+v tasks=%d", sealed.RunResult, len(sealed.Tasks))
+	}
+	refused := sealed.Tasks[1]
+	if !strings.Contains(refused.Detail, "token budget admission refused") {
+		t.Fatalf("refusal detail = %q, want the model step admission", refused.Detail)
+	}
+	if refused.Status != TaskPending || refused.Retries != 0 || refused.FailureEvent != nil ||
+		refused.ExecutionReceipt == nil || refused.ExecutionReceipt.Succeeded() {
+		t.Fatalf("refused occurrence = %s retries=%d failure=%+v receipt=%+v", refused.Status, refused.Retries, refused.FailureEvent, refused.ExecutionReceipt)
+	}
+
+	resumed, _ := resumeWorksetTestCoordinator(t, c, sealed, 1, "resumed-step-refusal")
+	count, err := resumed.ResumeInterruptedTasks(WithSessionResume(ctx))
+	if err != nil || count != 1 {
+		t.Fatalf("resume after step refusal = %d, %v", count, err)
+	}
+	if current := todoByID(t, resumed, refused.ID); current.Status != TaskDone || current.Retries != 0 {
+		t.Fatalf("resumed occurrence = %s retries=%d, want done without a consumed retry", current.Status, current.Retries)
+	}
+}
+
+// A step refusal also stops a run whose scheduler was not built in drain mode:
+// the occurrence returns to pending without a retry or terminal failure, and
+// the run reports a resumable token cutoff instead of a failed task.
+func TestPlainTaskStepRefusalKeepsOccurrenceResumable(t *testing.T) {
+	c, store := newDrainedWorkflow(t, 1, false)
+	c.wrapUp.Store(0)
+	c.reportStatus = func(StatusEvent) {}
+	c.session.Agents["worker"].MaxRetries = 0
+	c.session.Agents["worker"].Generation.MaxTokens = "2000"
+	c.session.Config.Reliability.MaxTokensPerAttempt = 1000
+	c.session.Config.Reliability.MaxTokensPerAttemptSet = true
+	const budget, reserve = 1600, 100
+	c.SetBudget(0, budget)
+	c.SetWrapUpTokenReserve(reserve)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	var reachedProvider atomic.Bool
+	c.workerAgentOverride = scriptWorker(scriptedTurn{stream: func(ctx context.Context, call fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
+		_, _, err := call.PrepareStep(ctx, fantasy.PrepareStepFunctionOptions{Messages: call.Messages})
+		if err != nil {
+			return nil, err
+		}
+		reachedProvider.Store(true)
+		return textAgentResult("unexpected provider call"), nil
+	}})
+	task := TaskDef{
+		Agent: "worker", ID: "verify", ContractID: "verify", Goal: "verify inputs",
+		Phase: PhaseVerify, Optional: true, SideEffect: SideEffectNone, Recovery: RecoveryRetry,
+	}
+	message, err := c.ExecuteTasks(ctx, []TaskDef{task})
+	if err != nil || !strings.Contains(message, "pending for resume") {
+		t.Fatalf("step refusal = %q, %v; want a resumable cutoff", message, err)
+	}
+	if reachedProvider.Load() || !c.workflowDispatchDraining() {
+		t.Fatalf("step refusal reached provider=%t draining=%t", reachedProvider.Load(), c.workflowDispatchDraining())
+	}
+
+	if _, ok := c.finalizeWorkflowWrapUp(ctx); !ok || c.LastRunResult().StopReason != StopReasonBudgetExceeded {
+		t.Fatal("step refusal did not seal a resumable workflow")
+	}
+	c.FinalizeRun(ctx, c.LastRunResult(), nil)
+	sealed := ReduceToSessionData(mustReadEvents(t, store))
+	if sealed.RunResult.Outcome != RunOutcomePartial || len(sealed.Tasks) != 2 {
+		t.Fatalf("sealed refusal outcome=%+v tasks=%d", sealed.RunResult, len(sealed.Tasks))
+	}
+	refused := sealed.Tasks[1]
+	if refused.Status != TaskPending || refused.Retries != 0 || refused.FailureEvent != nil ||
+		refused.ExecutionReceipt == nil || refused.ExecutionReceipt.Succeeded() {
+		t.Fatalf("refused occurrence = %s retries=%d failure=%+v receipt=%+v", refused.Status, refused.Retries, refused.FailureEvent, refused.ExecutionReceipt)
+	}
+}

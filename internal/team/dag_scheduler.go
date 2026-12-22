@@ -31,6 +31,11 @@ type budgetAdmissionError struct {
 	reviewReserve    bool
 	pauseLowPriority bool
 	hardBoundary     bool
+	// fromStep marks a refusal raised by a model step admission, after the
+	// worker opened its attempt. Dispatch and start-time refusals leave the
+	// occurrence unentered; only a step refusal has to be handed back for
+	// resume instead of failing the occurrence that never called a provider.
+	fromStep bool
 }
 
 func (e budgetAdmissionError) Error() string {
@@ -43,6 +48,15 @@ func (e budgetAdmissionError) Error() string {
 func isBudgetAdmissionError(err error) bool {
 	_, ok := err.(budgetAdmissionError)
 	return ok
+}
+
+// isStepBudgetRefusal reports a model-step refusal raised after the worker
+// opened its attempt. The scheduler hands such an occurrence back to pending
+// for resume, so the worker's terminal postcondition must leave it for that
+// policy instead of failing the attempt first.
+func isStepBudgetRefusal(err error) bool {
+	refusal, ok := err.(budgetAdmissionError)
+	return ok && refusal.fromStep
 }
 
 // budgetAdmissionErrorFor reports the run budget's refusal at a task start.
@@ -299,30 +313,68 @@ func (s *dagScheduler) shouldDeferBudgetError(err error) bool {
 	return s.budgetDrain && isBudgetAdmissionError(err)
 }
 
-func (s *dagScheduler) deferWorksetBudgetAdmission(ctx context.Context, result agentTaskResult) bool {
-	if !s.shouldDeferBudgetError(result.err) {
+// deferStepBudgetRefusal hands a model-step refusal back to a run whose
+// scheduler was not constructed in drain mode. The worker made no provider
+// call and the ledger rejects the same estimate on every retry, so failing the
+// occurrence would consume retries and overwrite a resumable attempt. The
+// occurrence returns to pending and the run stops with a resumable token
+// cutoff; dispatch and start-time refusals keep their terminal budget failure.
+func (s *dagScheduler) deferStepBudgetRefusal(ctx context.Context, result agentTaskResult) bool {
+	budget, ok := result.err.(budgetAdmissionError)
+	if !ok || !budget.fromStep || s.coord == nil || result.todoID == "" {
 		return false
 	}
-	// The budget check raced slot acquisition. The worker has no receipt or
-	// provider call, so the original occurrence can still be scheduled.
+	if s.states[result.idx] != TaskInProgress {
+		return false
+	}
+	if err := s.coord.prepareInterruptedTaskForResume(ctx, result.todoID, budget.reason); err != nil {
+		log.Printf("dagScheduler: restore task %s for resume: %v", result.todoID, err)
+		return false
+	}
 	s.releaseInProgress(result)
 	s.restoreState(result.idx, TaskPending)
-	budget := result.err.(budgetAdmissionError)
-	// A non-review step that refused at the work ceiling still has the review
-	// reserve available to required review/verification. Restrict further
-	// dispatch to review before the run reports a resumable token cutoff,
-	// including when the refused task was low priority and already in progress:
-	// it is restored to pending for resume instead of being paused after
-	// possible side effects. A review step is not retried here: wrapUpOnly
-	// cannot skip that same ready task, so re-dispatching it would repeat the
-	// refusal. The run reports a resumable cutoff instead.
+	s.applyRefusalStopPolicy(ctx, result, budget)
+	return true
+}
+
+// applyRefusalStopPolicy stops dispatching after a refused task returned to
+// pending. A non-review refusal that still leaves the review reserve available
+// first lets any ready required review run; otherwise the run reports a
+// resumable token cutoff.
+func (s *dagScheduler) applyRefusalStopPolicy(ctx context.Context, result agentTaskResult, budget budgetAdmissionError) {
 	if budget.reviewReserve && dispatchPriorityForTask(s.tasks[result.idx]) != dispatchPriorityReview {
 		s.wrapUpOnly = true
 		s.wrapUpReason = budget.reason
 		s.launchReady(ctx)
-		return true
+		return
 	}
 	s.coord.startWorkflowBudgetDrain(budget.reason)
+}
+
+func (s *dagScheduler) deferWorksetBudgetAdmission(ctx context.Context, result agentTaskResult) bool {
+	if !s.shouldDeferBudgetError(result.err) {
+		return false
+	}
+	budget := result.err.(budgetAdmissionError)
+	// A dispatch refusal never starts the worker; a step refusal arrives from a
+	// worker that already opened its attempt but made no provider call. Return
+	// that occurrence to pending before releasing its slot so the run can
+	// resume it without consuming a retry or overwriting the attempt receipt.
+	if s.states[result.idx] == TaskInProgress && result.todoID != "" {
+		if err := s.coord.prepareInterruptedTaskForResume(ctx, result.todoID, budget.reason); err != nil {
+			log.Printf("dagScheduler: restore task %s for resume: %v", result.todoID, err)
+			return false
+		}
+	}
+	s.releaseInProgress(result)
+	s.restoreState(result.idx, TaskPending)
+	// A non-review step that refused at the work ceiling still has the review
+	// reserve available to required review/verification, including when that
+	// task was low priority and already in progress: it is restored to pending
+	// for resume instead of being paused after possible side effects. A review
+	// step is not retried here: wrapUpOnly cannot skip that same ready task, so
+	// re-dispatching it would repeat the refusal.
+	s.applyRefusalStopPolicy(ctx, result, budget)
 	return true
 }
 
@@ -585,6 +637,9 @@ func (s *dagScheduler) handleEvent(ctx context.Context, res agentTaskResult) {
 		return
 	}
 	if s.deferWorksetBudgetAdmission(ctx, res) {
+		return
+	}
+	if s.deferStepBudgetRefusal(ctx, res) {
 		return
 	}
 	if s.draining() {
