@@ -1079,6 +1079,14 @@ func (s *dagScheduler) markStranded() {
 			s.results[i] = agentTaskResult{agentName: s.tasks[i].Agent, todoID: item.ID, task: s.taskDesc(i), err: err, idx: i}
 			continue
 		}
+		if s.pausedWaitOnly(i, make(map[int]bool)) {
+			// The occurrence never ran and is only waiting for work the
+			// budget paused to resume. Keep it pending so the batch reports
+			// it as resumable and a resumed run dispatches it after its
+			// predecessor instead of leaving it terminal.
+			s.results[i] = agentTaskResult{agentName: s.tasks[i].Agent, todoID: item.ID, task: s.taskDesc(i), idx: i}
+			continue
+		}
 		stranded = true
 		detail, class := s.strandedDependencyDetail(i)
 		s.states[i] = TaskBlocked
@@ -1094,6 +1102,55 @@ func (s *dagScheduler) markStranded() {
 	if stranded {
 		c.report(c.newEvent("todos_updated").withTodos(c.taskTracker.TodoList().Items()))
 	}
+}
+
+// pausedWaitOnly reports whether a pending task waits only on budget-paused
+// work, directly or through other pending tasks. Such a successor stays
+// resumable instead of being persisted as a stranded dependency, while a
+// terminal failed dependency anywhere in its wait chain still strands it.
+func (s *dagScheduler) pausedWaitOnly(idx int, memo map[int]bool) bool {
+	if idx < 0 || idx >= len(s.tasks) || s.states[idx] != TaskPending {
+		return false
+	}
+	if waiting, ok := memo[idx]; ok {
+		return waiting
+	}
+	memo[idx] = false
+	waiting := false
+	for _, dep := range s.tasks[idx].DependsOn {
+		if dep < 0 || dep >= len(s.tasks) || dep == idx || s.states[dep] == TaskDone {
+			continue
+		}
+		if s.states[dep] == TaskPending {
+			if s.cannotStart(dep, make(map[int]bool)) || !s.pausedWaitOnly(dep, memo) {
+				return false
+			}
+			waiting = true
+			continue
+		}
+		if s.states[dep] != TaskPaused {
+			return false
+		}
+		waiting = true
+	}
+	for _, pred := range s.tasks[idx].OrderAfter {
+		if pred < 0 || pred >= len(s.tasks) || pred == idx || s.states[pred] == TaskDone {
+			continue
+		}
+		if s.states[pred] == TaskPending {
+			if s.cannotStart(pred, make(map[int]bool)) || !s.pausedWaitOnly(pred, memo) {
+				return false
+			}
+			waiting = true
+			continue
+		}
+		if s.states[pred] != TaskPaused {
+			return false
+		}
+		waiting = true
+	}
+	memo[idx] = waiting
+	return waiting
 }
 
 type strandedDependency struct {

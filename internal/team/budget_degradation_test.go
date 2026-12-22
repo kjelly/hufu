@@ -366,6 +366,92 @@ func TestBudgetDegradationPendingStepRefusalSurvivesBatchReporting(t *testing.T)
 	}
 }
 
+// A successor ordered after a budget-paused producer must stay pending for
+// resume. Blocking it would report a failure beside the pause and would make
+// the resumed run skip it as a terminal task.
+func TestBudgetDegradationPausedProducerKeepsOrderedSuccessorResumable(t *testing.T) {
+	c := newTestCoordinator(t, withMaxRetries(0))
+	c.initEventStore()
+	c.delegatedTasks = make(map[string]int)
+	c.session.Config.AllowFreeTextResults = true
+	c.session.Agents["worker"].SideEffect = string(SideEffectNone)
+	c.session.Agents["worker"].Generation.MaxTokens = "3000"
+	registry := NewExecutionRegistry()
+	if err := registry.Register(fakeLanguageModelBackend{fakeExecutionBackend{name: "ollama", kind: execution.BackendKindLLM}}); err != nil {
+		t.Fatal(err)
+	}
+	c.SetExecutionRegistry(registry)
+	reviewer := *c.session.Agents["worker"]
+	reviewer.Name = "reviewer"
+	reviewer.Generation.MaxTokens = "1000"
+	c.session.Agents["reviewer"] = &reviewer
+	c.maxConcurrent = 1
+	c.SetBudget(0, 10000)
+	c.SetWrapUpTokenReserve(2000) // work ceiling 8000; review ceiling 10000
+	c.addTokens(8000)             // the critic's dispatch hold exceeds the work ceiling
+	var ran []string
+	c.workerAgentOverride = scriptWorker(scriptedTurn{stream: func(ctx context.Context, _ fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
+		id, _ := ctx.Value(todoIDKey{}).(string)
+		ran = append(ran, id)
+		return textAgentResult("reviewed"), nil
+	}})
+	tasks := []TaskDef{
+		{Agent: "worker", Goal: "first critic", Phase: PhaseVerify, Optional: true},
+		{Agent: "worker", Goal: "second critic", Phase: PhaseVerify, Optional: true, OrderAfter: []int{0}},
+		{Agent: "reviewer", Goal: "required review", Phase: PhaseVerify},
+	}
+	message, err := c.ExecuteTasks(t.Context(), tasks)
+	if err != nil {
+		t.Fatalf("ExecuteTasks = %q, %v; want the ordered wait reported as resumable", message, err)
+	}
+	if strings.Contains(message, "failed") || strings.Contains(message, "ERROR") {
+		t.Fatalf("ordered wait reported as a failure: %q", message)
+	}
+	if !strings.Contains(message, "1 paused for resume") || !strings.Contains(message, "1 pending for resume") {
+		t.Fatalf("batch summary lost the resumable outcomes: %q", message)
+	}
+	items := make(map[string]*TodoItem, len(tasks))
+	for _, item := range c.taskTracker.TodoList().Items() {
+		items[item.Goal] = item
+	}
+	first, successor, review := items["first critic"], items["second critic"], items["required review"]
+	if first == nil || successor == nil || review == nil {
+		t.Fatalf("tracked tasks = %+v, want all three occurrences", items)
+	}
+	if first.Status != TaskPaused {
+		t.Fatalf("first critic status = %s, want paused", first.Status)
+	}
+	if successor.Status != TaskPending || successor.FailureEvent != nil || successor.Detail != "" {
+		t.Fatalf("ordered successor status=%s failure=%+v detail=%q; want pending for resume", successor.Status, successor.FailureEvent, successor.Detail)
+	}
+	if review.Status != TaskDone {
+		t.Fatalf("required review status = %s, want done", review.Status)
+	}
+	if !slices.Equal(ran, []string{review.ID}) {
+		t.Fatalf("executed task IDs = %v, want only the independent required review %s", ran, review.ID)
+	}
+
+	// A resumed run with replenished budget drives the paused critic and then
+	// its ordered successor without replaying the completed review.
+	c.wrapUp.Store(0)
+	c.SetBudget(0, 100000)
+	count, err := c.ResumeInterruptedTasks(t.Context())
+	if err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+	if count != 2 {
+		t.Fatalf("resumed occurrences = %d, want 2 (%v)", count, ran)
+	}
+	if !slices.Equal(ran, []string{review.ID, first.ID, successor.ID}) {
+		t.Fatalf("provider calls = %v, want review then both ordered critics", ran)
+	}
+	for _, item := range []*TodoItem{first, successor} {
+		if got := todoByID(t, c, item.ID); got.Status != TaskDone {
+			t.Fatalf("resumed task %s status = %s, want done", item.ID, got.Status)
+		}
+	}
+}
+
 // A leaf paused at dispatch during resume made no provider call: it is not a
 // re-driven occurrence and its refusal must not become the resume error.
 func TestBudgetDegradationResumedPausedLeafIsNotReportedAsDriven(t *testing.T) {
