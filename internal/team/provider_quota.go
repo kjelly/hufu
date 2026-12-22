@@ -129,6 +129,12 @@ func (a providerRequestAdmission) RevalidateProviderRequest(ctx context.Context,
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
+	// A resend that queued before the run deadline must not reach transport
+	// after it. A first send already admitted and in flight may still finish,
+	// subject to the shared quota checks below.
+	if request.Resending && !a.c.hasProviderRecoveryBudget() {
+		return false, nil
+	}
 	limiter := a.c.providerQuota()
 	if limiter == nil {
 		return true, nil

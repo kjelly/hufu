@@ -495,8 +495,8 @@ func reportedProviderInvocationUsage(usage fantasy.Usage) *ProviderInvocationUsa
 	return providerInvocationUsage(usage)
 }
 
-func (m *admittedLanguageModel) generateOnce(ctx context.Context, call fantasy.Call) (*fantasy.Response, error) {
-	request := m.request(ProviderRequest{Call: &call})
+func (m *admittedLanguageModel) generateOnce(ctx context.Context, request ProviderRequest) (*fantasy.Response, error) {
+	request = m.request(request)
 	release, err := m.acquireInvocation(ctx)
 	if err != nil {
 		return nil, err
@@ -530,8 +530,8 @@ func (m *admittedLanguageModel) generateOnce(ctx context.Context, call fantasy.C
 	return response, wrapProviderRejection(providerErr, response != nil || responsesWireObserved(ctx))
 }
 
-func (m *admittedLanguageModel) streamOnce(ctx context.Context, call fantasy.Call) (fantasy.StreamResponse, error) {
-	request := m.request(ProviderRequest{Call: &call})
+func (m *admittedLanguageModel) streamOnce(ctx context.Context, request ProviderRequest) (fantasy.StreamResponse, error) {
+	request = m.request(request)
 	release, err := m.acquireInvocation(ctx)
 	if err != nil {
 		return nil, err
@@ -587,8 +587,8 @@ func (m *admittedLanguageModel) streamOnce(ctx context.Context, call fantasy.Cal
 	return admittedStream(ctx, stream, state, cancel, stopCancellation, finalize, observation.observeSDKPart), nil
 }
 
-func (m *admittedLanguageModel) generateObjectOnce(ctx context.Context, call fantasy.ObjectCall) (*fantasy.ObjectResponse, error) {
-	request := m.request(ProviderRequest{ObjectCall: &call})
+func (m *admittedLanguageModel) generateObjectOnce(ctx context.Context, request ProviderRequest) (*fantasy.ObjectResponse, error) {
+	request = m.request(request)
 	release, err := m.acquireInvocation(ctx)
 	if err != nil {
 		return nil, err
@@ -622,8 +622,8 @@ func (m *admittedLanguageModel) generateObjectOnce(ctx context.Context, call fan
 	return response, wrapProviderRejection(providerErr, response != nil || responsesWireObserved(ctx))
 }
 
-func (m *admittedLanguageModel) streamObjectOnce(ctx context.Context, call fantasy.ObjectCall) (fantasy.ObjectStreamResponse, error) {
-	request := m.request(ProviderRequest{ObjectCall: &call})
+func (m *admittedLanguageModel) streamObjectOnce(ctx context.Context, request ProviderRequest) (fantasy.ObjectStreamResponse, error) {
+	request = m.request(request)
 	release, err := m.acquireInvocation(ctx)
 	if err != nil {
 		return nil, err
@@ -680,7 +680,7 @@ func (m *admittedLanguageModel) Model() string { return m.inner.Model() }
 
 // recover retries only a rejected provider request. The single-call methods
 // settle and release every invocation before this policy can wait or resend.
-func (m *admittedLanguageModel) recover[T any](ctx context.Context, request ProviderRequest, state *providerRetryState, once func(context.Context) (T, bool, error)) (T, error) {
+func (m *admittedLanguageModel) recover[T any](ctx context.Context, request ProviderRequest, state *providerRetryState, once func(context.Context, ProviderRequest) (T, bool, error)) (T, error) {
 	if m.protocolErr != nil {
 		var zero T
 		return zero, m.protocolErr
@@ -725,7 +725,7 @@ func (m *admittedLanguageModel) recover[T any](ctx context.Context, request Prov
 					finishErr = finish(completed && (err == nil || observed))
 				}
 			}()
-			response, observed, err = once(attemptCtx)
+			response, observed, err = once(attemptCtx, request)
 			completed = !errors.Is(err, errProviderQuotaStale)
 		}()
 		if finishErr != nil {
@@ -767,8 +767,8 @@ func (m *admittedLanguageModel) Generate(ctx context.Context, call fantasy.Call)
 		return nil, err
 	}
 	call.Prompt = sanitizeToolCallHistory(prompt)
-	return m.recover(ctx, m.request(ProviderRequest{Call: &call}), &providerRetryState{}, func(attemptCtx context.Context) (*fantasy.Response, bool, error) {
-		response, err := m.generateOnce(attemptCtx, call)
+	return m.recover(ctx, m.request(ProviderRequest{Call: &call}), &providerRetryState{}, func(attemptCtx context.Context, request ProviderRequest) (*fantasy.Response, bool, error) {
+		response, err := m.generateOnce(attemptCtx, request)
 		return response, response != nil, err
 	})
 }
@@ -780,15 +780,15 @@ func (m *admittedLanguageModel) Stream(ctx context.Context, call fantasy.Call) (
 	call.Prompt = sanitizeToolCallHistory(prompt)
 	request := m.request(ProviderRequest{Call: &call})
 	state := &providerRetryState{}
-	open := func(attemptCtx context.Context) (fantasy.StreamResponse, error) {
-		stream, err := m.streamOnce(attemptCtx, call)
+	open := func(attemptCtx context.Context, request ProviderRequest) (fantasy.StreamResponse, error) {
+		stream, err := m.streamOnce(attemptCtx, request)
 		if err == nil && ctx.Value(structuredResponseStreamKey{}) == true {
 			stream = bufferStructuredResponseStream(call, stream, structuredResponseBufferLimit)
 		}
 		return stream, err
 	}
-	stream, err := m.recover(ctx, request, state, func(attemptCtx context.Context) (fantasy.StreamResponse, bool, error) {
-		response, err := open(attemptCtx)
+	stream, err := m.recover(ctx, request, state, func(attemptCtx context.Context, request ProviderRequest) (fantasy.StreamResponse, bool, error) {
+		response, err := open(attemptCtx, request)
 		return response, response != nil, err
 	})
 	if err != nil {
@@ -806,8 +806,8 @@ func (m *admittedLanguageModel) GenerateObject(ctx context.Context, call fantasy
 		return nil, err
 	}
 	call.Prompt = sanitizeToolCallHistory(prompt)
-	return m.recover(ctx, m.request(ProviderRequest{ObjectCall: &call}), &providerRetryState{}, func(attemptCtx context.Context) (*fantasy.ObjectResponse, bool, error) {
-		response, err := m.generateObjectOnce(attemptCtx, call)
+	return m.recover(ctx, m.request(ProviderRequest{ObjectCall: &call}), &providerRetryState{}, func(attemptCtx context.Context, request ProviderRequest) (*fantasy.ObjectResponse, bool, error) {
+		response, err := m.generateObjectOnce(attemptCtx, request)
 		return response, response != nil, err
 	})
 }
@@ -819,11 +819,11 @@ func (m *admittedLanguageModel) StreamObject(ctx context.Context, call fantasy.O
 	call.Prompt = sanitizeToolCallHistory(prompt)
 	request := m.request(ProviderRequest{ObjectCall: &call})
 	state := &providerRetryState{}
-	open := func(attemptCtx context.Context) (fantasy.ObjectStreamResponse, error) {
-		return m.streamObjectOnce(attemptCtx, call)
+	open := func(attemptCtx context.Context, request ProviderRequest) (fantasy.ObjectStreamResponse, error) {
+		return m.streamObjectOnce(attemptCtx, request)
 	}
-	stream, err := m.recover(ctx, request, state, func(attemptCtx context.Context) (fantasy.ObjectStreamResponse, bool, error) {
-		response, err := m.streamObjectOnce(attemptCtx, call)
+	stream, err := m.recover(ctx, request, state, func(attemptCtx context.Context, request ProviderRequest) (fantasy.ObjectStreamResponse, bool, error) {
+		response, err := m.streamObjectOnce(attemptCtx, request)
 		return response, response != nil, err
 	})
 	if err != nil {

@@ -140,6 +140,65 @@ func testWorksetQuotaDrain(t *testing.T, model string) {
 	})
 }
 
+// A 429 resend that queued before the run deadline must not reach transport
+// once its slot opens after the deadline. A ready first send admitted before
+// the deadline may still finish.
+func TestWorksetQuotaDrainRefusesQueuedResendAtSlotAfterCutoff(t *testing.T) {
+	t.Setenv("OLLAMA_API_KEY", "")
+	c := newTestCoordinator(t)
+	item, err := c.CommitTaskCreation(t.Context(), []TodoSpec{{Agent: "worker", Desc: "read assigned evidence"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const model = "ollama/glm"
+	identity := submitResultRuntimeIdentity{RunID: c.executionRunID, TaskID: item[0].ID, Attempt: 1, Agent: "worker", OccurrenceRevision: 1, DispatchID: "original-dispatch"}
+	if err := c.activateTaskDispatch(identity); err != nil {
+		t.Fatal(err)
+	}
+	request := agent.ProviderRequest{ModelID: model}
+	admission := providerRequestAdmission{c}
+	c.SetBudget(1, 0)
+	synctest.Test(t, func(t *testing.T) {
+		c.sessionTime = time.Now()
+		base := withInvocationMetadata(t.Context(), InvocationMetadata{RunID: identity.RunID, TaskID: identity.TaskID, AgentName: identity.Agent, Attempt: 1, Purpose: "task_execution"})
+		admitted := c.withAdmittedWorksetBudgetTask(base, identity.TaskID)
+		worker := c.bindWorksetQuotaDrain(admitted, identity, model)
+		key := c.providerQuotaKey(request)
+		c.SetProviderTPM(key, providerQuotaEstimate(worker, request))
+
+		resend := request
+		resend.Resending = true
+		resend.RateLimitRetries = 1
+		queued := agent.WithProviderAdmissionAttempt(worker)
+		finish, err := admission.WaitProviderRequest(queued, resend)
+		if err != nil || finish == nil {
+			t.Fatalf("queued resend admission: finish=%t err=%v", finish != nil, err)
+		}
+		time.Sleep(2 * time.Second)
+		if ok, err := admission.RevalidateProviderRequest(queued, resend); err != nil || ok {
+			t.Fatalf("queued resend crossed the run cutoff: ok=%t err=%v", ok, err)
+		}
+		if err := finish(false); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := admission.WaitProviderRequest(worker, resend); !errors.Is(err, errProviderRecoveryWallClock) {
+			t.Fatalf("resend wait after cutoff: %v", err)
+		}
+
+		first := agent.WithProviderAdmissionAttempt(worker)
+		finishFirst, err := admission.WaitProviderRequest(first, request)
+		if err != nil || finishFirst == nil {
+			t.Fatalf("ready first send admission: finish=%t err=%v", finishFirst != nil, err)
+		}
+		if ok, err := admission.RevalidateProviderRequest(first, request); !ok || err != nil {
+			t.Fatalf("ready first send refused at the slot: ok=%t err=%v", ok, err)
+		}
+		if err := finishFirst(true); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 func TestProviderQuotaJournalRestoresLatestDeadlineAcrossRuns(t *testing.T) {
 	c := newTestCoordinator(t)
 	store, err := NewEventStore(c.session.Workspace, "run-quota", "session-quota")
