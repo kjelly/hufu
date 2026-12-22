@@ -662,10 +662,26 @@ to the inventory cannot silently widen an existing task's scope.
 | `policy_revoked` | Target, operation, or approval is revoked in current inventory |
 | `policy_drift` | Inventory version, target definition, or operation definition drifted from task snapshot |
 | `credential_invalid` | `credential_ref` is missing or does not map to a regular file |
-| `host_key_mismatch` | Remote host key was unknown or changed; a read-only operation did not run (mutating operations are reported as `mutation_outcome_unknown` instead) |
+| `host_key_mismatch` | Remote host key was unknown or changed; a read-only operation did not run (mutating operations are reported as `outcome_unknown` with `mutation_outcome_unknown` instead) |
 | `tool_conflict` | Agent or call attempted to use a conflicting tool (e.g. `bash`, `scp`, `sudo`) |
-| `mutation_outcome_unknown` | Prior mutating call timed out, cancelled, or disconnected; retry forbidden until reconciled |
+| `mutation_outcome_unknown` | Prior mutating call timed out, cancelled, disconnected, or ended with an ambiguous exit 255 after the client refused the connection; retry forbidden until reconciled |
 | `force_mcp_blocked` | `--force-mcp` blocked the built-in `ssh` tool |
+
+### Execution Outcomes
+
+Every decision record carries one execution outcome: `not_executed`,
+`executed_succeeded`, `executed_failed`, or `outcome_unknown`. OpenSSH exits
+255 for its own client-side failures. A refusal that names an auth or
+connectivity failure (`Permission denied`, `Connection refused`, or `No route
+to host`) is recorded as `not_executed` for a read-only operation, because the
+remote entrypoint never ran. A remote entrypoint can print the same text and
+exit 255, so a mutating operation stays ambiguous: it is recorded as
+`outcome_unknown`, latched as `mutation_outcome_unknown`, and cannot be retried
+automatically. Any other remote exit status is `executed_failed`.
+
+A mid-flight transport disconnect (exit 255 without an explicit client-side
+refusal) also reports `outcome_unknown`; mutating operations are latched the
+same way.
 
 ### Remote Deployment Requirements
 

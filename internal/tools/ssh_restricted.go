@@ -279,7 +279,15 @@ func emitRestrictedSSHDecision(ctx context.Context, rt *sshpolicy.Runtime, rec s
 	if rt != nil {
 		rt.Emit(rec)
 	}
-	if auditor := GetAuditLogger(ctx); auditor != nil {
+	// The coordinator installs its audit logger as the process-wide default
+	// when it is constructed. Only standalone callers and tests inject one
+	// into the context, so falling back to the default keeps real runs from
+	// silently dropping ssh_decision records.
+	auditor := GetAuditLogger(ctx)
+	if auditor == nil {
+		auditor = audit.GetDefault()
+	}
+	if auditor != nil {
 		agentName, _ := ctx.Value(AgentNameKey).(string)
 		auditor.LogSSHDecision(agentName, audit.SSHDecisionLog{
 			Decision:       rec.Decision,
@@ -393,10 +401,40 @@ func classifyRestrictedSSHResult(ctx context.Context, res restrictedSSHOutcome) 
 		return fantasy.NewTextErrorResponse(fmt.Sprintf("[SSH Denied: %s]\n\n%s", sshpolicy.DenialHostKeyMismatch, redactedStderr)), nil
 	}
 
+	// OpenSSH exits 255 for its own client-side failures. A refusal that names
+	// an auth or connectivity failure therefore never reached the entrypoint
+	// for a read-only operation. A remote entrypoint can print the same text and
+	// exit 255, so a mutating operation stays ambiguous: latch the unknown
+	// outcome instead of claiming the mutation never ran.
+	preExecutionRefusal := exitCode == 255 &&
+		(strings.Contains(redactedStderr, "Permission denied") ||
+			strings.Contains(redactedStderr, "Connection refused") ||
+			strings.Contains(redactedStderr, "No route to host"))
+	if res.ctxErr == nil && preExecutionRefusal {
+		rec.Error = redactedStderr
+		if res.op.Mode != sshpolicy.OperationModeMutating {
+			rec.Outcome = sshpolicy.OutcomeNotExecuted
+			emitRestrictedSSHDecision(ctx, res.rt, rec)
+			return fantasy.NewTextErrorResponse(fmt.Sprintf("[SSH Not Executed] %s", redactedStderr)), nil
+		}
+		rec.Outcome = sshpolicy.OutcomeUnknown
+		rec.DenialCategory = sshpolicy.DenialMutationOutcomeUnk
+		res.rt.MarkMutationOutcomeUnknown(res.taskID, res.target.TargetID, res.op.OperationID, res.paramsHash)
+		rec.Error = fmt.Sprintf("ssh refused before the remote entrypoint; mutating outcome is ambiguous: %s", redactedStderr)
+		ReportToolExecutionDisposition(ctx, ToolExecutionDisposition{
+			Kind:       string(sshpolicy.OutcomeUnknown),
+			ReasonCode: string(rec.DenialCategory),
+			ToolName:   "ssh",
+			ToolCallID: res.call.ID,
+			Executed:   true,
+		})
+		emitRestrictedSSHDecision(ctx, res.rt, rec)
+		return fantasy.NewTextErrorResponse(fmt.Sprintf("[SSH Outcome Unknown] %s", rec.Error)), nil
+	}
+
 	// Detect timeout, cancellation, or mid-flight transport disconnect (exit 255
-	// without explicit auth/connectivity refusal).
-	isAuthDenied := strings.Contains(redactedStderr, "Permission denied")
-	isTransportDisconnect := exitCode == 255 && !isAuthDenied && !strings.Contains(redactedStderr, "Connection refused") && !strings.Contains(redactedStderr, "No route to host")
+	// without an explicit client-side refusal).
+	isTransportDisconnect := exitCode == 255 && !preExecutionRefusal
 	if res.ctxErr != nil || (res.waitErr != nil && exitCode == -1) || isTransportDisconnect {
 		rec.Outcome = sshpolicy.OutcomeUnknown
 		if res.op.Mode == sshpolicy.OperationModeMutating {

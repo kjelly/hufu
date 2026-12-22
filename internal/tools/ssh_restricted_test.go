@@ -6,6 +6,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -134,7 +135,14 @@ operations:
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = auditor.Close() })
+	// A running coordinator installs its audit logger as the process-wide
+	// default in NewCoordinator. Registering it the same way here proves the
+	// restricted SSH decisions reach that sink without per-call injection.
+	audit.SetDefault(auditor)
+	t.Cleanup(func() {
+		audit.ClearDefault(auditor)
+		_ = auditor.Close()
+	})
 
 	return &restrictedSSHFixture{
 		invPath:  invPath,
@@ -161,8 +169,7 @@ func (f *restrictedSSHFixture) tool(script string) fantasy.AgentTool {
 }
 
 func (f *restrictedSSHFixture) ctx(taskID string, attempt int) context.Context {
-	ctx := SetAuditLogger(context.Background(), f.auditor)
-	ctx = SetToolsAllowed(ctx, []string{"ssh"})
+	ctx := SetToolsAllowed(context.Background(), []string{"ssh"})
 	ctx = context.WithValue(ctx, AgentNameKey, "worker")
 	return SetRestrictedSSHContext(ctx, RestrictedSSHContext{
 		Runtime:  f.rt,
@@ -403,6 +410,129 @@ func TestRestrictedSSH_MutationApprovalRevocationUnknownOutcomeAndRedaction(t *t
 	}
 	if !foundDecision {
 		t.Fatalf("expected structured %s entry in audit log", audit.EventSSHDecision)
+	}
+}
+
+func TestRestrictedSSH_DenialAuditedThroughDefaultSink(t *testing.T) {
+	f := newRestrictedSSHFixture(t, "")
+	tool := f.tool("")
+	ctx := f.ctx("task-1", 1)
+	if GetAuditLogger(ctx) != nil {
+		t.Fatal("fixture must not inject a per-call audit logger")
+	}
+
+	resp, err := tool.Run(ctx, fantasy.ToolCall{ID: "audit-1", Input: `{"target_id":"target-b","operation_id":"read_status"}`})
+	if err != nil || !resp.IsError || !strings.Contains(resp.Content, string(sshpolicy.DenialTargetNotAllowed)) {
+		t.Fatalf("expected target_not_allowed denial, got %+v %v", resp, err)
+	}
+
+	entries, err := os.ReadDir(filepath.Join(f.auditDir, "logs", "audit"))
+	if err != nil || len(entries) == 0 {
+		t.Fatalf("expected audit log file, err=%v", err)
+	}
+	rawAudit, err := os.ReadFile(filepath.Join(f.auditDir, "logs", "audit", entries[0].Name()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found audit.ToolAction
+	for _, line := range strings.Split(strings.TrimSpace(string(rawAudit)), "\n") {
+		var entry audit.ToolAction
+		if err := json.Unmarshal([]byte(line), &entry); err == nil && entry.Event == audit.EventSSHDecision {
+			found = entry
+		}
+	}
+	if found.Event != audit.EventSSHDecision {
+		t.Fatalf("expected %s entry written through the coordinator default sink", audit.EventSSHDecision)
+	}
+	if !strings.Contains(found.Disposition, string(sshpolicy.DenialTargetNotAllowed)) {
+		t.Fatalf("expected denial category in audit entry, got %q", found.Disposition)
+	}
+}
+
+func TestRestrictedSSH_PreExecutionRefusalIsNotExecuted(t *testing.T) {
+	f := newRestrictedSSHFixture(t, "")
+	call := fantasy.ToolCall{ID: "refuse-1", Input: `{"target_id":"target-a","operation_id":"read_status"}`}
+	lastRecord := func() sshpolicy.DecisionRecord {
+		t.Helper()
+		if len(*f.records) == 0 {
+			t.Fatal("expected a decision record")
+		}
+		return (*f.records)[len(*f.records)-1]
+	}
+
+	// Each client-side refusal must be reported as not executed for a read-only
+	// operation, distinct from a remote entrypoint that ran and exited non-zero.
+	for _, tc := range []struct{ name, stderr string }{
+		{"connection refused", "ssh: connect to host 192.0.2.10 port 22: Connection refused"},
+		{"publickey denied", "worker@192.0.2.10: Permission denied (publickey)."},
+		{"no route to host", "ssh: connect to host 192.0.2.10 port 22: No route to host"},
+	} {
+		script := fmt.Sprintf("cat >/dev/null; printf '%%s\\n' %q >&2; exit 255", tc.stderr)
+		before := len(*f.records)
+		resp, err := f.tool(script).Run(f.ctx("task-1", 1), call)
+		if err != nil || !resp.IsError || !strings.Contains(resp.Content, "Not Executed") {
+			t.Fatalf("%s: expected not-executed response, got %+v %v", tc.name, resp, err)
+		}
+		if len(*f.records) != before+1 {
+			t.Fatalf("%s: expected one decision record, got %d new", tc.name, len(*f.records)-before)
+		}
+		rec := lastRecord()
+		if rec.Outcome != sshpolicy.OutcomeNotExecuted {
+			t.Fatalf("%s: outcome = %q, want %q", tc.name, rec.Outcome, sshpolicy.OutcomeNotExecuted)
+		}
+		if rec.Decision != "allow" {
+			t.Fatalf("%s: decision = %q, want allow", tc.name, rec.Decision)
+		}
+	}
+
+	// A remote entrypoint that actually ran and failed stays executed_failed.
+	resp, err := f.tool(`cat >/dev/null; echo 'remote failed' >&2; exit 1`).Run(f.ctx("task-1", 1), call)
+	if err != nil || !resp.IsError {
+		t.Fatalf("expected remote failure, got %+v %v", resp, err)
+	}
+	if strings.Contains(resp.Content, "Not Executed") || strings.Contains(resp.Content, "Outcome Unknown") {
+		t.Fatalf("remote failure misclassified: %q", resp.Content)
+	}
+	if rec := lastRecord(); rec.Outcome != sshpolicy.OutcomeExecutedFailed {
+		t.Fatalf("outcome = %q, want %q", rec.Outcome, sshpolicy.OutcomeExecutedFailed)
+	}
+}
+
+func TestRestrictedSSH_MutatingRefusalIsUnknownAndLatched(t *testing.T) {
+	f := newRestrictedSSHFixture(t, "")
+	paramsHash, err := sshpolicy.CanonicalParamsHash(map[string]any{"revision": "rev-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.rt.Approvals.Grant(sshpolicy.MutationApproval{
+		ApprovalID:  "ap-refused",
+		TaskID:      "task-1",
+		TargetID:    "target-a",
+		OperationID: "apply_change",
+		ParamsHash:  paramsHash,
+		ExpiresAt:   time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	call := fantasy.ToolCall{ID: "m-refused", Input: `{"target_id":"target-a","operation_id":"apply_change","params":{"revision":"rev-1"}}`}
+	tool := f.tool(`cat >/dev/null; echo 'worker@192.0.2.10: Permission denied (publickey).' >&2; exit 255`)
+	resp, err := tool.Run(f.ctx("task-1", 1), call)
+	if err != nil || !resp.IsError || !strings.Contains(resp.Content, "Outcome Unknown") {
+		t.Fatalf("expected unknown outcome for a mutating refusal, got %+v %v", resp, err)
+	}
+	if len(*f.records) == 0 || (*f.records)[len(*f.records)-1].Outcome != sshpolicy.OutcomeUnknown {
+		t.Fatalf("expected outcome_unknown record, got %+v", *f.records)
+	}
+
+	// The ambiguous refusal never rearms the mutation: the approval stays spent
+	// and the latch blocks a retry with no second remote attempt.
+	before := len(*f.calls)
+	resp, err = tool.Run(f.ctx("task-1", 2), call)
+	if err != nil || !resp.IsError || !strings.Contains(resp.Content, string(sshpolicy.DenialMutationOutcomeUnk)) {
+		t.Fatalf("expected mutation_outcome_unknown on retry, got %+v %v", resp, err)
+	}
+	if len(*f.calls) != before {
+		t.Fatalf("expected no retry execution, got %d calls", len(*f.calls)-before)
 	}
 }
 
