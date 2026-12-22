@@ -209,7 +209,7 @@ func CanTransition(from, to TaskStatus) bool {
 	}
 	switch from {
 	case TaskPending:
-		return to == TaskPlanned || to == TaskInProgress || to == TaskDone || to == TaskSkipped || to == TaskBlocked || to == TaskError || to == TaskProtocolIncomplete
+		return to == TaskPlanned || to == TaskPaused || to == TaskInProgress || to == TaskDone || to == TaskSkipped || to == TaskBlocked || to == TaskError || to == TaskProtocolIncomplete
 	case TaskPlanned:
 		return to == TaskInProgress || to == TaskSkipped || to == TaskBlocked || to == TaskError || to == TaskProtocolIncomplete
 	case TaskInProgress:

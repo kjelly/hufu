@@ -1645,10 +1645,20 @@ reach its own step. A step that does not fit keeps the ordinary refusal.
 The hold is in memory only and is not persisted. The worker's first model step
 takes over the hold instead of stacking on it, and the scheduler releases
 whatever is left when the task ends, is cancelled or is deferred. Releasing
-never changes tokens already charged. The hold is an estimate: settling it
-against provider usage, retry and resume de-duplication, shared provider quota
-and TPM are separate budget work, and paths outside the DAG scheduler still
-reserve per model step only.
+never changes tokens already charged.
+
+In addition to cumulative token and cost ledgers, the run-wide in-memory
+`providerQuotaLimiter` tracks a sliding 1-minute TPM window and shared HTTP 429
+cooldowns per provider key across concurrent workers. HTTP 429 responses trigger
+bounded exponential backoff (clamping any `Retry-After` header) that can be
+cancelled immediately via context cancellation, and terminate once the retry
+limit is reached. When a run configures an in-memory wrap-up token reserve
+(`SetWrapUpTokenReserve`), low-priority tasks (`Optional`, `diagnostic`, and
+`sidecar`) pause as `TaskPaused` and normal tasks stop dispatching before
+spending into the reserve, while required review/verification tasks
+(`PhaseVerify` or `InvariantVerificationGate`, non-optional) remain eligible up
+to the full run limit and are never skipped. Paths outside the DAG scheduler
+still reserve per model step only.
 
 ## Transient provider requests
 

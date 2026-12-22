@@ -28,6 +28,9 @@ type ProviderRequest struct {
 	// TransientRetries counts resends of this model step, not worker attempts.
 	// It is recovery metadata and is never serialized into the provider body.
 	TransientRetries int
+	// RateLimitRetries counts HTTP 429 resends of this model step, not worker
+	// attempts. Like TransientRetries, it is never serialized into the request.
+	RateLimitRetries int
 	// Resending also covers quota resends, which have a separate counter.
 	Resending  bool
 	Call       *fantasy.Call
@@ -657,6 +660,7 @@ func (m *admittedLanguageModel) recover[T any](ctx context.Context, request Prov
 	recovery, _ := m.admission.(ProviderRequestRecovery)
 	for {
 		request.TransientRetries = state.transientRetries
+		request.RateLimitRetries = state.rateLimitRetries
 		request.Resending = state.resending
 		var zero T
 		if err := ctx.Err(); err != nil {

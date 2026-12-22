@@ -1,0 +1,249 @@
+package team
+
+import (
+	"context"
+	"slices"
+	"sync/atomic"
+	"testing"
+
+	"charm.land/fantasy"
+	"github.com/kjelly/hufu/internal/agent"
+)
+
+func TestBudgetDegradationPausesLowPriorityAndProtectsRequiredReview(t *testing.T) {
+	c := newTestCoordinator(t, withMaxRetries(0))
+	c.session.Agents["worker"].Generation.MaxTokens = "100"
+	c.maxConcurrent = 1
+	c.SetBudget(0, 1000)
+	c.SetWrapUpTokenReserve(400) // normal/low work ceiling = 600; review ceiling = 1000
+	c.addTokens(600)             // right at wrap-up reserve boundary
+
+	var ran []string
+	c.workerAgentOverride = scriptWorker(scriptedTurn{stream: func(ctx context.Context, _ fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
+		id, _ := ctx.Value(todoIDKey{}).(string)
+		ran = append(ran, id)
+		return textAgentResult("ok"), nil
+	}})
+
+	tasks := []TaskDef{
+		{Agent: "worker", Goal: "optional check", Optional: true},
+		{Agent: "worker", Goal: "diagnostic probe", Kind: TaskKindDiagnostic},
+		{Agent: "worker", Goal: "sidecar note", Sidecar: true},
+		{Agent: "worker", Goal: "normal work"},
+		{Agent: "worker", Goal: "required review", Phase: PhaseVerify},
+		{Agent: "worker", Goal: "required invariant gate", InvariantVerification: InvariantVerificationGate},
+	}
+	specs := make([]TodoSpec, len(tasks))
+	for i, td := range tasks {
+		specs[i] = TodoSpec{
+			Agent: td.Agent, Desc: td.Goal, Optional: td.Optional, Kind: td.Kind,
+			Phase: td.Phase, InvariantVerification: td.InvariantVerification,
+		}
+	}
+	items := c.taskTracker.TodoList().AddBatch(specs)
+	s := mustNewDAGScheduler(t, c, tasks, items, nil)
+	t.Cleanup(s.drainInProgress)
+	s.budgetDrain = true
+	if _, err := s.run(t.Context()); err != nil {
+		t.Fatalf("scheduler run failed: %v", err)
+	}
+
+	// Low-priority tasks must pause cleanly without running.
+	for _, idx := range []int{0, 1, 2} {
+		if s.states[idx] != TaskPaused {
+			t.Errorf("task %d (%s) state = %s, want paused", idx, tasks[idx].Goal, s.states[idx])
+		}
+		if got := todoByID(t, c, items[idx].ID).Status; got != TaskPaused {
+			t.Errorf("durable task %d status = %s, want paused", idx, got)
+		}
+	}
+	// Normal task must remain pending under budget drain (not dispatched into wrap-up reserve).
+	if s.states[3] != TaskPending {
+		t.Errorf("normal task state = %s, want pending", s.states[3])
+	}
+	// Required review tasks must run using the wrap-up reserve.
+	for _, idx := range []int{4, 5} {
+		if s.states[idx] != TaskDone {
+			t.Errorf("required review task %d (%s) state = %s, want done (err=%v)", idx, tasks[idx].Goal, s.states[idx], s.results[idx].err)
+		}
+	}
+	if !c.workflowDispatchDraining() {
+		t.Error("expected workflow dispatch drain to start after normal task hit wrap-up reserve")
+	}
+	wantRan := []string{items[4].ID, items[5].ID}
+	if !slices.Equal(ran, wantRan) {
+		t.Fatalf("executed task IDs = %v, want only required review %v", ran, wantRan)
+	}
+}
+
+func TestBudgetDegradationNormalStepCannotEnterWrapUpReserve(t *testing.T) {
+	c := newTestCoordinator(t)
+	c.SetBudget(0, 1000)
+	c.SetWrapUpTokenReserve(400) // normal/low ceiling = 600, review ceiling = 1000
+	c.addTokens(500)
+
+	normalHold, err := c.tokenBudgetRoot().reserveDispatchForPriority(50, dispatchPriorityNormal)
+	if err != nil {
+		t.Fatalf("expected normal dispatch hold to fit before reserve: %v", err)
+	}
+	normalCtx := withDispatchAdmission(t.Context(), &dispatchAdmission{hold: normalHold, priority: dispatchPriorityNormal})
+	if _, err := c.reserveTokenStepFor(normalCtx, 150); !isBudgetAdmissionError(err) {
+		t.Fatalf("normal step into wrap-up reserve = %v, want budgetAdmissionError", err)
+	}
+
+	reviewHold, err := c.tokenBudgetRoot().reserveDispatchForPriority(100, dispatchPriorityReview)
+	if err != nil {
+		t.Fatalf("expected review dispatch hold to fit in wrap-up reserve: %v", err)
+	}
+	reviewCtx := withDispatchAdmission(t.Context(), &dispatchAdmission{hold: reviewHold, priority: dispatchPriorityReview})
+	step, err := c.reserveTokenStepFor(reviewCtx, 200)
+	if err != nil {
+		t.Fatalf("expected review step inside wrap-up reserve to succeed: %v", err)
+	}
+	c.releaseTokenStep(&step)
+}
+
+func TestBudgetDegradationExhaustedNeverSkipsRequiredReview(t *testing.T) {
+	c := newTestCoordinator(t, withMaxRetries(0))
+	c.initEventStore()
+	c.maxConcurrent = 1
+	c.SetBudget(0, 100)
+	c.SetWrapUpTokenReserve(40)
+	c.addTokens(100) // completely exhausted
+
+	var calls atomic.Int32
+	c.workerAgentOverride = scriptWorker(scriptedTurn{stream: func(_ context.Context, _ fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
+		calls.Add(1)
+		return textAgentResult("should not run"), nil
+	}})
+
+	tasks := []TaskDef{
+		{Agent: "worker", Goal: "normal task"},
+		{Agent: "worker", Goal: "required review", Phase: PhaseVerify},
+	}
+	items := c.taskTracker.TodoList().AddBatch([]TodoSpec{
+		{Agent: "worker", Desc: "normal task"},
+		{Agent: "worker", Desc: "required review", Phase: PhaseVerify},
+	})
+	s := mustNewDAGScheduler(t, c, tasks, items, nil)
+	if _, err := s.run(t.Context()); err != nil {
+		t.Fatalf("scheduler run err = %v", err)
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("exhausted budget invoked model %d times, want 0", calls.Load())
+	}
+	for i, state := range s.states {
+		if state != TaskError {
+			t.Errorf("task %d state = %s, want error (never skipped)", i, state)
+		}
+		if !isBudgetAdmissionError(s.results[i].err) {
+			t.Errorf("task %d err = %v, want budgetAdmissionError", i, s.results[i].err)
+		}
+	}
+}
+
+func TestBudgetDegradationPendingFromResumeAndRetrySettlement(t *testing.T) {
+	c := newTestCoordinator(t, withMaxRetries(0))
+	c.session.Agents["worker"].Generation.MaxTokens = "100"
+	c.maxConcurrent = 1
+	c.SetBudget(0, 1000)
+	c.SetWrapUpTokenReserve(400) // normal/low ceiling = 600; review ceiling = 1000
+
+	var effects atomic.Int32
+	c.workerAgentOverride = scriptWorker(scriptedTurn{stream: func(ctx context.Context, _ fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
+		id, _ := ctx.Value(todoIDKey{}).(string)
+		if id == "1" {
+			effects.Add(1)
+			// Simulate consuming up to the wrap-up boundary while running task 0.
+			c.addTokens(600)
+		}
+		return textAgentResult("done-" + id), nil
+	}})
+
+	tasks := []TaskDef{
+		{Agent: "worker", Goal: "accepted side effect"},
+		{Agent: "worker", Goal: "optional task", Optional: true},
+		{Agent: "worker", Goal: "deferred normal task"},
+		{Agent: "worker", Goal: "required review", Phase: PhaseVerify},
+	}
+	specs := make([]TodoSpec, len(tasks))
+	for i, td := range tasks {
+		specs[i] = TodoSpec{Agent: td.Agent, Desc: td.Goal, Optional: td.Optional, Phase: td.Phase}
+	}
+	items := c.taskTracker.TodoList().AddBatch(specs)
+
+	s := mustNewDAGScheduler(t, c, tasks, items, nil)
+	t.Cleanup(s.drainInProgress)
+	s.budgetDrain = true
+	s.launchReady(t.Context())
+	first := scanCompletion(t, s, 0)
+	s.handleEvent(t.Context(), first)
+
+	// Task 0 done (pendingFrom passed 0); task 1 paused; task 2 remains pending pinning pendingFrom at 2; task 3 runs with wrap-up reserve.
+	if s.states[0] != TaskDone || s.states[1] != TaskPaused || s.states[2] != TaskPending || s.states[3] != TaskInProgress {
+		t.Fatalf("states after first wave = %v, want [done paused pending in_progress] (first err=%v)", s.states, first.err)
+	}
+	if s.pendingFrom != 2 {
+		t.Fatalf("pendingFrom = %d, want 2 (pinned at deferred normal task)", s.pendingFrom)
+	}
+	if slices.Contains(s.states[:s.pendingFrom], TaskPending) {
+		t.Fatalf("pendingFrom=%d skipped a pending task in %v", s.pendingFrom, s.states)
+	}
+	s.handleEvent(t.Context(), scanCompletion(t, s, 3))
+	if s.states[3] != TaskDone {
+		t.Fatalf("review task state = %s, want done", s.states[3])
+	}
+
+	// Simulate resume with replenished budget: pendingFrom rebuilds from 0,
+	// already-accepted task 0 is NOT replayed, and task 2 executes cleanly.
+	c.wrapUp.Store(0)
+	c.SetBudget(0, 2000)
+	acceptedReceipt := todoByID(t, c, items[0].ID).ExecutionReceipt
+	resumed := mustNewDAGScheduler(t, c, tasks, items, nil)
+	t.Cleanup(resumed.drainInProgress)
+	resumed.states[0] = TaskDone
+	resumed.states[1] = TaskPaused
+	resumed.states[2] = TaskPending
+	resumed.states[3] = TaskDone
+	resumed.launchReady(t.Context())
+	if resumed.pendingFrom != 4 || resumed.states[2] != TaskInProgress {
+		t.Fatalf("resumed pendingFrom=%d states=%v, want pendingFrom=4 and task 2 in_progress", resumed.pendingFrom, resumed.states)
+	}
+	resumed.handleEvent(t.Context(), scanCompletion(t, resumed, 2))
+	if resumed.states[2] != TaskDone {
+		t.Fatalf("resumed task 2 state = %s, want done", resumed.states[2])
+	}
+	if effects.Load() != 1 {
+		t.Fatalf("accepted side effects = %d, want 1 (must not replay on resume)", effects.Load())
+	}
+	if got := todoByID(t, c, items[0].ID).ExecutionReceipt; !sameCanonicalEvidence(got, acceptedReceipt) {
+		t.Fatalf("accepted receipt changed across resume")
+	}
+
+	// Reconcile retry token settlement across restart without double charging.
+	c.initEventStore()
+	req := agent.ProviderRequest{ModelID: "ollama/gpt", InvocationID: "retry-settle-1", AdmissionContext: providerAdmissionTestContext(t, "ollama/gpt")}
+	r, err := c.reserveTokenStep(50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.WithValue(t.Context(), tokenStepKey{}, &tokenStepAdmission{reservation: r, estimate: 50})
+	adm := providerRequestAdmission{c: c}
+	if err := adm.CommitProviderInvocation(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	result := agent.ProviderInvocationResult{Outcome: agent.ProviderInvocationSuccess, Usage: &agent.ProviderInvocationUsage{TotalTokens: 30}}
+	adm.SettleProviderInvocation(ctx, req, result)
+	usedAfterFirst := c.TokensUsed()
+	adm.SettleProviderInvocation(ctx, req, result)
+	if c.TokensUsed() != usedAfterFirst {
+		t.Fatalf("duplicate settlement changed TokensUsed: %d -> %d", usedAfterFirst, c.TokensUsed())
+	}
+	events := mustReadEvents(t, c.eventStore)
+	if err := c.restoreProviderTokens(events); err != nil {
+		t.Fatal(err)
+	}
+	if c.TokensUsed() != usedAfterFirst {
+		t.Fatalf("replay changed TokensUsed: %d -> %d", usedAfterFirst, c.TokensUsed())
+	}
+}

@@ -701,6 +701,9 @@ func (c *Coordinator) executeTask(parentCtx context.Context, task TaskDef, todoI
 	// route. A fallback attempt runs on the next candidate and does not use
 	// the retry budget, so the loop bound grows with every fallback taken.
 	fallback := newExecutionFallbackState(task.ExecutionRoute)
+	if task.ExecutionRoute != nil && slices.Contains(task.ExecutionRoute.FallbackOn, ProviderRateLimited) {
+		parentCtx = withRouteOwnedRateLimit(parentCtx)
+	}
 	// One service per call: a retry carries earlier tool messages, so its
 	// references must stay readable across attempts.
 	contextArtifacts := c.newContextArtifactService(todoID, task)

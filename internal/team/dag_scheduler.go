@@ -26,8 +26,11 @@ type semSlot struct {
 // permit and the run budget expired before that permit became available. It is
 // distinct from a provider or local tool failure: the task was never invoked.
 type budgetAdmissionError struct {
-	reason    string
-	wallClock bool
+	reason           string
+	wallClock        bool
+	wrapUpReserve    bool
+	pauseLowPriority bool
+	hardBoundary     bool
 }
 
 func (e budgetAdmissionError) Error() string {
@@ -346,6 +349,78 @@ func (s *dagScheduler) restoreState(i int, status TaskStatus) {
 	}
 }
 
+// pauseLowPriorityDispatch transitions an unstarted low-priority task from
+// pending to paused via the canonical task transition API so ready required
+// review work is not starved by budget degradation.
+func (s *dagScheduler) pauseLowPriorityDispatch(ctx context.Context, idx int, refusal budgetAdmissionError) bool {
+	item := s.todoItems[idx]
+	if item == nil {
+		return false
+	}
+	if s.coord != nil {
+		if err := s.coord.CommitTaskTransition(ctx, item.ID, TaskPending, TaskPaused, refusal.reason, "", nil); err != nil {
+			log.Printf("dagScheduler: pause low-priority task %s failed: %v", item.ID, err)
+			return false
+		}
+	}
+	s.states[idx] = TaskPaused
+	s.results[idx] = agentTaskResult{agentName: s.tasks[idx].Agent, todoID: item.ID, task: s.taskDesc(idx), err: refusal, idx: idx}
+	s.advancePendingFrom(idx)
+	if s.coord != nil {
+		s.coord.report(s.coord.newEvent("todos_updated").withTodos(s.coord.taskTracker.TodoList().Items()))
+	}
+	return true
+}
+
+type dispatchRefusalAction int
+
+const (
+	dispatchRefusalProceed dispatchRefusalAction = iota
+	dispatchRefusalContinue
+	dispatchRefusalReturn
+)
+
+// handleDispatchRefusal resolves a refused dispatch admission: pausing
+// low-priority tasks when budget degrades, deferring normal tasks around the
+// wrap-up reserve so required review can still run, or stopping the loop.
+func (s *dagScheduler) handleDispatchRefusal(ctx context.Context, idx int, teamSlot semSlot, refusal error, deferredWrapUp **budgetAdmissionError) dispatchRefusalAction {
+	if refusal == nil {
+		return dispatchRefusalProceed
+	}
+	budgetErr, isBudget := refusal.(budgetAdmissionError)
+	if isBudget && budgetErr.pauseLowPriority && (budgetErr.hardBoundary || s.inProgress == 0) {
+		teamSlot.release()
+		if s.pauseLowPriorityDispatch(ctx, idx, budgetErr) {
+			return dispatchRefusalContinue
+		}
+		return dispatchRefusalReturn
+	}
+	if s.inProgress > 0 {
+		teamSlot.release()
+		if isBudget && budgetErr.wrapUpReserve {
+			return dispatchRefusalContinue
+		}
+		return dispatchRefusalReturn
+	}
+	if !s.budgetDrain {
+		return dispatchRefusalProceed
+	}
+	teamSlot.release()
+	if isBudget && budgetErr.wrapUpReserve {
+		if *deferredWrapUp == nil {
+			copied := budgetErr
+			*deferredWrapUp = &copied
+		}
+		return dispatchRefusalContinue
+	}
+	reason := refusal.Error()
+	if isBudget {
+		reason = budgetErr.reason
+	}
+	s.coord.startWorkflowBudgetDrain(reason)
+	return dispatchRefusalReturn
+}
+
 // launchReady starts pending tasks whose dependencies are all done, in input
 // order, up to the configured team concurrency limit. Tasks beyond that limit
 // remain pending in both scheduler and durable projections until a slot opens.
@@ -353,6 +428,7 @@ func (s *dagScheduler) launchReady(ctx context.Context) {
 	if s.dispatchStopped || s.draining() || (s.running && ctx.Err() != nil) {
 		return
 	}
+	var deferredWrapUpRefusal *budgetAdmissionError
 	for i := s.pendingFrom; i < len(s.tasks); i++ {
 		if s.dispatchStopped || s.draining() || (s.running && ctx.Err() != nil) {
 			return
@@ -397,9 +473,13 @@ func (s *dagScheduler) launchReady(ctx context.Context) {
 		// wait for, so the task is started only to report the refusal through
 		// the ordinary budget path.
 		admission := s.coord.admitDispatch(t, s.taskDesc(i))
-		if admission != nil && admission.refusal != nil && s.inProgress > 0 {
-			teamSlot.release()
-			return
+		if admission != nil {
+			switch s.handleDispatchRefusal(ctx, i, teamSlot, admission.refusal, &deferredWrapUpRefusal) {
+			case dispatchRefusalContinue:
+				continue
+			case dispatchRefusalReturn:
+				return
+			}
 		}
 		if admission != nil {
 			if s.dispatchHolds == nil {
@@ -456,6 +536,9 @@ func (s *dagScheduler) launchReady(ctx context.Context) {
 			taskCtx = withWorkItemLease(taskCtx, claimedLease)
 		}
 		go s.runTask(taskCtx, t, s.todoItems[i].ID, i, s.duplicates[i])
+	}
+	if deferredWrapUpRefusal != nil && s.inProgress == 0 && s.budgetDrain {
+		s.coord.startWorkflowBudgetDrain(deferredWrapUpRefusal.reason)
 	}
 }
 

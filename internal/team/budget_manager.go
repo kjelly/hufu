@@ -24,6 +24,7 @@ import (
 type BudgetLimits struct {
 	MaxWallClock time.Duration // Run duration excluding explicit runtime idle.
 	MaxTokens    int64
+	WrapUpTokens int64
 }
 
 // BudgetManager is the read/interpret surface over the run's resource ledger.
@@ -71,6 +72,9 @@ type budgetLedger struct {
 	// that has not started. Stop policy counts both, because the run already
 	// committed to the held work.
 	holdTokens int64
+	// wrapUpReserve holds back a portion of tokenBudget exclusively for
+	// required review/verification and wrap-up work. Zero disables reservation.
+	wrapUpReserve int64
 }
 
 // runBudgetElapsed is the single elapsed-duration view used by run admission,
@@ -123,11 +127,31 @@ func (l *budgetLedger) Reserved() int64 {
 	return l.stepTokens + l.holdTokens
 }
 
+// setWrapUpReserve sets the in-memory token reserve held back for required
+// review/verification and wrap-up work. Negative values clamp to zero.
+func (l *budgetLedger) setWrapUpReserve(tokens int64) {
+	l.tokenBudgetMu.Lock()
+	defer l.tokenBudgetMu.Unlock()
+	if tokens < 0 {
+		tokens = 0
+	}
+	l.wrapUpReserve = tokens
+}
+
+// SetWrapUpTokenReserve configures how many tokens of the run's token budget
+// are reserved for required review/verification and wrap-up work. It is
+// in-memory only and applies to the run-wide budget ledger.
+func (c *Coordinator) SetWrapUpTokenReserve(tokens int64) {
+	if owner := c.tokenBudgetRoot(); owner != nil {
+		owner.setWrapUpReserve(tokens)
+	}
+}
+
 // Limits implements BudgetManager.
 func (l *budgetLedger) Limits() BudgetLimits {
 	l.tokenBudgetMu.Lock()
 	defer l.tokenBudgetMu.Unlock()
-	return BudgetLimits{MaxWallClock: l.maxWallClock, MaxTokens: l.tokenBudget}
+	return BudgetLimits{MaxWallClock: l.maxWallClock, MaxTokens: l.tokenBudget, WrapUpTokens: l.wrapUpReserve}
 }
 
 // addTokens charges observed usage to the run.
@@ -205,12 +229,28 @@ func (l *budgetLedger) reserve(amount int64) (tokenStepReservation, error) {
 	return l.reserveStepLocked(amount)
 }
 
-// reserveStepLocked decides one step admission. The caller holds
+// effectiveLimitLocked returns the token ceiling available to priority.
+// Required review/verification (and non-DAG callers) can use the full
+// tokenBudget; normal and low-priority work stop before wrapUpReserve.
+func (l *budgetLedger) effectiveLimitLocked(priority dispatchPriority) int64 {
+	if l.tokenBudget <= 0 || l.wrapUpReserve <= 0 || priority == dispatchPriorityReview {
+		return l.tokenBudget
+	}
+	return max(0, l.tokenBudget-l.wrapUpReserve)
+}
+
+// reserveStepLocked decides one step admission for callers outside the DAG
+// scheduler (such as wrap-up/finalization), which may spend the full limit.
+func (l *budgetLedger) reserveStepLocked(amount int64) (tokenStepReservation, error) {
+	return l.reserveStepForPriorityLocked(amount, dispatchPriorityReview)
+}
+
+// reserveStepForPriorityLocked decides one step admission. The caller holds
 // tokenBudgetMu. Dispatch holds are launch-time estimates for work that has
 // not produced a step yet, so the decision counts usage and in-flight steps
 // only: counting a sibling's hold would make a fitting step wait or fail for
 // an estimate that sibling may never spend.
-func (l *budgetLedger) reserveStepLocked(amount int64) (tokenStepReservation, error) {
+func (l *budgetLedger) reserveStepForPriorityLocked(amount int64, priority dispatchPriority) (tokenStepReservation, error) {
 	if amount <= 0 {
 		return tokenStepReservation{}, nil
 	}
@@ -218,9 +258,19 @@ func (l *budgetLedger) reserveStepLocked(amount int64) (tokenStepReservation, er
 		return tokenStepReservation{}, nil
 	}
 	used := l.tokensUsed.Load()
-	limit := l.tokenBudget
+	limit := l.effectiveLimitLocked(priority)
 	if used+l.stepTokens+amount > limit {
-		return tokenStepReservation{}, fmt.Errorf("token budget admission refused (%d requested, %d used, %d reserved, limit %d)", amount, used, l.stepTokens+l.holdTokens, limit)
+		wrapUp := limit < l.tokenBudget && used+l.stepTokens+amount <= l.tokenBudget
+		reason := fmt.Sprintf("token budget admission refused (%d requested, %d used, %d reserved, limit %d)", amount, used, l.stepTokens+l.holdTokens, limit)
+		if wrapUp {
+			reason = fmt.Sprintf("token budget entered wrap-up reserve (%d requested, %d used, %d reserved, work limit %d, total limit %d)", amount, used, l.stepTokens+l.holdTokens, limit, l.tokenBudget)
+		}
+		return tokenStepReservation{}, budgetAdmissionError{
+			reason:           reason,
+			wrapUpReserve:    wrapUp,
+			pauseLowPriority: priority == dispatchPriorityLow && (wrapUp || used+l.stepTokens >= l.tokenBudget),
+			hardBoundary:     used+l.stepTokens >= limit,
+		}
 	}
 	l.stepTokens += amount
 	return tokenStepReservation{amount: amount}, nil
@@ -291,10 +341,15 @@ func (l *budgetLedger) commitLocked(reservation *tokenStepReservation, total int
 	return true
 }
 
-// reserveDispatch admits one worker dispatch. Unlike a step reservation it
-// must also leave the run below Exceeded's threshold, so a dispatch that is
-// admitted can never make the run look exhausted to its own worker.
+// reserveDispatch admits one normal-priority worker dispatch. Unlike a step
+// reservation it must also leave the run below Exceeded's threshold, so a
+// dispatch that is admitted can never make the run look exhausted to its own
+// worker.
 func (l *budgetLedger) reserveDispatch(amount int64) (tokenStepReservation, error) {
+	return l.reserveDispatchForPriority(amount, dispatchPriorityNormal)
+}
+
+func (l *budgetLedger) reserveDispatchForPriority(amount int64, priority dispatchPriority) (tokenStepReservation, error) {
 	if amount <= 0 {
 		return tokenStepReservation{}, nil
 	}
@@ -304,8 +359,19 @@ func (l *budgetLedger) reserveDispatch(amount int64) (tokenStepReservation, erro
 		return tokenStepReservation{}, nil
 	}
 	used := l.tokensUsed.Load()
-	if used+l.stepTokens+l.holdTokens+amount >= l.tokenBudget {
-		return tokenStepReservation{}, fmt.Errorf("dispatch token reservation refused (%d requested, %d used, %d reserved, limit %d)", amount, used, l.stepTokens+l.holdTokens, l.tokenBudget)
+	limit := l.effectiveLimitLocked(priority)
+	if used+l.stepTokens+l.holdTokens+amount >= limit {
+		wrapUp := limit < l.tokenBudget && used+l.stepTokens+l.holdTokens+amount < l.tokenBudget
+		reason := fmt.Sprintf("dispatch token reservation refused (%d requested, %d used, %d reserved, limit %d)", amount, used, l.stepTokens+l.holdTokens, limit)
+		if wrapUp {
+			reason = fmt.Sprintf("dispatch token reservation entered wrap-up reserve (%d requested, %d used, %d reserved, work limit %d, total limit %d)", amount, used, l.stepTokens+l.holdTokens, limit, l.tokenBudget)
+		}
+		return tokenStepReservation{}, budgetAdmissionError{
+			reason:           reason,
+			wrapUpReserve:    wrapUp,
+			pauseLowPriority: priority == dispatchPriorityLow && (wrapUp || used+l.stepTokens >= l.tokenBudget),
+			hardBoundary:     used+l.stepTokens >= limit,
+		}
 	}
 	l.holdTokens += amount
 	return tokenStepReservation{amount: amount, hold: true}, nil
@@ -319,7 +385,7 @@ func (l *budgetLedger) reserveDispatch(amount int64) (tokenStepReservation, erro
 // waiting for one would happen while the caller holds the backend slot the
 // sibling needs to reach its own first step. Later steps arrive with the hold
 // already settled and take the same path.
-func (l *budgetLedger) reserveStepHandoff(hold *tokenStepReservation, amount int64) (tokenStepReservation, error) {
+func (l *budgetLedger) reserveStepHandoff(hold *tokenStepReservation, amount int64, priority dispatchPriority) (tokenStepReservation, error) {
 	l.tokenBudgetMu.Lock()
 	defer l.tokenBudgetMu.Unlock()
 	if !hold.settled && hold.amount > 0 {
@@ -327,5 +393,5 @@ func (l *budgetLedger) reserveStepHandoff(hold *tokenStepReservation, amount int
 		hold.amount = 0
 		hold.settled = true
 	}
-	return l.reserveStepLocked(amount)
+	return l.reserveStepForPriorityLocked(amount, priority)
 }

@@ -15,6 +15,7 @@ const ProviderTransientRetryLimit = 2
 
 type providerRetryState struct {
 	transientRetries int
+	rateLimitRetries int
 	resending        bool
 }
 
@@ -47,11 +48,14 @@ func (m *admittedLanguageModel) recoverRejectedRequest(ctx context.Context, requ
 		return false, nil
 	}
 	request.TransientRetries = state.transientRetries
+	request.RateLimitRetries = state.rateLimitRetries
 	retry, err := recovery.RecoverProviderRequest(ctx, request, cause)
 	if err == nil && retry {
 		state.resending = true
 		if transient {
 			state.transientRetries++
+		} else {
+			state.rateLimitRetries++
 		}
 	}
 	return retry, err
