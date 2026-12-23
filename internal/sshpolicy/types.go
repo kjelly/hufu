@@ -35,6 +35,7 @@ const (
 	DenialCredentialInvalid     DenialCategory = "credential_invalid"
 	DenialHostKeyMismatch       DenialCategory = "host_key_mismatch"
 	DenialToolConflict          DenialCategory = "tool_conflict"
+	DenialUnknownAgent          DenialCategory = "unknown_agent"
 	DenialNoDowngrade           DenialCategory = "no_downgrade"
 	DenialMutationOutcomeUnk    DenialCategory = "mutation_outcome_unknown"
 	DenialForceMCPBlocked       DenialCategory = "force_mcp_blocked"

@@ -390,12 +390,34 @@ func (t *policyGatedTool) Run(ctx context.Context, call fantasy.ToolCall) (respo
 		return fantasy.NewTextErrorResponse(denial), nil
 	}
 	if t.coordinator != nil && t.coordinator.restrictedSSH != nil && t.Info().Name == "ssh" {
+		// Tool contexts stamp either the lowered registry key or the authored
+		// display name. Indexing the registry with the raw value silently
+		// produced a nil definition for a padded or mixed-case name, and the
+		// resulting zero role policy admitted every inventory target. Resolve
+		// the caller the same way dispatch does and refuse an identity that
+		// cannot be attributed to a configured worker.
 		var agentDef *agent.AgentDef
 		if t.coordinator.session != nil {
-			agentDef = t.coordinator.session.Agents[agentName]
+			agentDef, _, _ = t.coordinator.AgentPool().ResolveAgentName(agentName)
 		}
 		todoID, _ := ctx.Value(todoIDKey{}).(string)
 		attempt, _ := ctx.Value(executionAttemptKey{}).(int)
+		if agentDef == nil {
+			reason := fmt.Sprintf("restricted SSH call cannot be attributed to a configured worker agent (%q)", agentName)
+			tools.ReportToolExecutionDisposition(ctx, tools.ToolExecutionDisposition{
+				Kind:       "policy_denied",
+				ReasonCode: string(sshpolicy.DenialUnknownAgent),
+				ToolName:   t.Info().Name,
+				ToolCallID: call.ID,
+				Executed:   false,
+			})
+			t.coordinator.setToolPolicyVerdict(call.ID, "denied")
+			tools.ReportRestrictedSSHRefusal(ctx, t.coordinator.auditLogger, t.coordinator.restrictedSSH, sshpolicy.DecisionRecord{
+				TaskID:  todoID,
+				Attempt: attempt,
+			}, sshpolicy.DenialUnknownAgent, reason)
+			return fantasy.NewTextErrorResponse(fmt.Sprintf("[SSH Denied: %s] %s", sshpolicy.DenialUnknownAgent, reason)), nil
+		}
 		var bindErr error
 		ctx, bindErr = t.coordinator.bindRestrictedSSHContext(ctx, agentDef, todoID, attempt)
 		if bindErr != nil {

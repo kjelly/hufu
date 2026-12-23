@@ -669,6 +669,7 @@ to the inventory cannot silently widen an existing task's scope.
 | `credential_invalid` | `credential_ref` is missing or does not map to a regular file |
 | `host_key_mismatch` | Remote host key was unknown or changed; a read-only operation did not run (mutating operations are reported as `outcome_unknown` with `mutation_outcome_unknown` instead) |
 | `tool_conflict` | Agent or call attempted to use a conflicting tool (e.g. `bash`, `scp`, `sudo`) |
+| `unknown_agent` | The call's agent identity does not resolve to a configured worker, so no role policy can be applied |
 | `mutation_outcome_unknown` | Prior mutating call timed out, cancelled, disconnected, or ended with an ambiguous exit 255 after the client refused the connection; retry forbidden until reconciled |
 | `force_mcp_blocked` | `--force-mcp` blocked the built-in `ssh` tool |
 
