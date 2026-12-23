@@ -614,6 +614,162 @@ func TestRestrictedSSH_DeclaredStepAppliesRoleOfPaddedAgentName(t *testing.T) {
 	}
 }
 
+// The registry the gate consults is built by LoadTeam, whose index keys are
+// trimmed while dispatch stamps lowered, untrimmed display names. Every
+// spelling a dispatch site can stamp, plus the file alias, must resolve to the
+// same role policy on both the worker gate and the declared-tool path.
+func TestRestrictedSSH_LoadTeamResolvesEveryStampedSpelling(t *testing.T) {
+	invPath, keyPath := writeSharedSSHInventory(t)
+	op := &sshpolicy.OperatorPolicy{
+		Enabled:       true,
+		InventoryPath: invPath,
+		Credentials:   map[string]string{"shared-key": keyPath},
+	}
+	// Each load gets its own workspace so a decision log from one case cannot
+	// be counted by the next.
+	load := func(t *testing.T) *TeamSession {
+		t.Helper()
+		dir := t.TempDir()
+		manifest := `name: ssh-identity-team
+restricted-ssh:
+  enabled: true
+  allowed_targets: [host-a]
+`
+		if err := os.WriteFile(filepath.Join(dir, "team.yaml"), []byte(manifest), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		writeAgentFile(t, dir, "coordinator.md", `name: coordinator
+role: coordinator
+description: Coordinates.
+tools: view`, "Coordinate.")
+		writeAgentFile(t, dir, "ops-identity.md", `name: "Ops "
+role: worker
+description: Runs restricted SSH reads.
+tools: ssh
+restricted-ssh:
+  allowed_targets: [host-b]`, "Check status.")
+		session, err := LoadTeam(dir, nil, nil, DefaultProviderRegistry)
+		if err != nil {
+			t.Fatalf("LoadTeam: %v", err)
+		}
+		// LoadTeam resolves the session workspace from the manifest default;
+		// keep each case's audit log private.
+		session.Workspace = t.TempDir()
+		if err := session.SetCompatibilityWorkspaceScope(session.Workspace); err != nil {
+			t.Fatal(err)
+		}
+		return session
+	}
+	def := load(t).Agents["ops"]
+	if def == nil || def.Name != "Ops " || def.FileAlias != "ops-identity" || def.RestrictedSSH == nil {
+		t.Fatalf("unexpected loaded worker: %+v", def)
+	}
+
+	// Dispatch stamps strings.ToLower(def.Name) in direct workers and the
+	// authored display name through ExecuteSubAgent; the file alias is also a
+	// registry key.
+	for _, stamp := range []string{"ops ", "Ops ", "ops-identity"} {
+		t.Run("worker-"+strings.ReplaceAll(stamp, " ", "_"), func(t *testing.T) {
+			session := load(t)
+			def := session.Agents["ops"]
+			c, err := NewCoordinator(session, "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false,
+				WithOperatorSSHPolicy(op),
+				WithSSHApprovedScope(sshpolicy.ApprovedScope{ApprovedTargets: []string{"host-a"}}),
+			)
+			if err != nil {
+				t.Fatalf("NewCoordinator: %v", err)
+			}
+			t.Cleanup(func() { _ = c.Close() })
+			c.initEventStore()
+			if c.eventStore == nil {
+				t.Fatal("event store was not initialized")
+			}
+			item := todoItemFromSpec(TodoSpec{Agent: def.Name, Desc: "check status"}, "task-stamped")
+			c.taskTracker.TodoList().AddReserved([]*TodoItem{item})
+			ctx, cancel, roundCancel, err := c.buildDirectAgentTaskContext(t.Context(), def, stamp, item.Desc, item.ID, "test", []string{"ssh"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cancel()
+			defer roundCancel()
+			defer c.unregisterTerminalRound(item.ID)
+			var ran bool
+			for _, tool := range c.gatePolicyTools(c.coreTools) {
+				if tool.Info().Name != "ssh" {
+					continue
+				}
+				ran = true
+				resp, err := tool.Run(ctx, fantasy.ToolCall{
+					ID: "call-stamped", Name: "ssh",
+					Input: `{"target_id":"host-a","operation_id":"read_status"}`,
+				})
+				if err != nil {
+					t.Fatalf("gate refusal must not abort the run: %v", err)
+				}
+				if !resp.IsError || !strings.Contains(resp.Content, string(sshpolicy.DenialTargetNotAllowed)) {
+					t.Fatalf("expected target denial for stamp %q, got %+v", stamp, resp)
+				}
+				break
+			}
+			if !ran {
+				t.Fatal("missing ssh tool")
+			}
+			events := readSSHDecisionEvents(t, c)
+			if len(events) != 1 {
+				t.Fatalf("expected exactly one target denial for stamp %q, got %d", stamp, len(events))
+			}
+			decision := decodeSSHDecision(t, events[0])
+			if decision.TaskID != item.ID || decision.Attempt != 1 ||
+				decision.DenialCategory != string(sshpolicy.DenialTargetNotAllowed) ||
+				decision.Outcome != string(sshpolicy.OutcomeNotExecuted) {
+				t.Fatalf("unexpected decision for stamp %q: %+v", stamp, decision)
+			}
+		})
+	}
+
+	t.Run("declared-step", func(t *testing.T) {
+		session := load(t)
+		c, err := NewCoordinator(session, "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false,
+			WithOperatorSSHPolicy(op),
+			WithSSHApprovedScope(sshpolicy.ApprovedScope{ApprovedTargets: []string{"host-a"}}),
+		)
+		if err != nil {
+			t.Fatalf("NewCoordinator: %v", err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+		c.initEventStore()
+		if c.eventStore == nil {
+			t.Fatal("event store was not initialized")
+		}
+		c.taskTracker.TodoList().Restore([]*TodoItem{{
+			ID: "task-loaded", Agent: "Ops ", Desc: "declared ssh step", Goal: "declared ssh step",
+		}})
+		result, err := (&coordinatorDeclaredToolRunner{c: c}).RunStructuredStep(t.Context(), StructuredStepRequest{
+			TaskID: "task-loaded", Attempt: 1,
+			Step: ExecutionStep{ID: "probe", Tool: "ssh", Effect: ExecutionEffectRead},
+			ResolvedInput: map[string]any{
+				"target_id": "host-a", "operation_id": "read_status", "params": map[string]any{},
+			},
+		})
+		if err != nil {
+			t.Fatalf("declared step must not abort on the gate refusal: %v", err)
+		}
+		if result.ExitCode != 1 || !strings.Contains(result.Stderr, string(sshpolicy.DenialTargetNotAllowed)) {
+			t.Fatalf("expected the role target exclusion to stop the step, got %+v", result)
+		}
+		events := readSSHDecisionEvents(t, c)
+		if len(events) != 1 {
+			t.Fatalf("expected exactly one target denial, got %d", len(events))
+		}
+		decision := decodeSSHDecision(t, events[0])
+		if decision.TaskID != "task-loaded" || decision.Attempt != 1 ||
+			decision.DenialCategory != string(sshpolicy.DenialTargetNotAllowed) ||
+			decision.Outcome != string(sshpolicy.OutcomeNotExecuted) {
+			t.Fatalf("unexpected declared-step decision: %+v", decision)
+		}
+	})
+}
+
 func TestRestrictedSSH_TaskBindingSurvivesRestartAndRejectsDrift(t *testing.T) {
 	invPath, keyPath := writeSharedSSHInventory(t)
 	op := &sshpolicy.OperatorPolicy{
