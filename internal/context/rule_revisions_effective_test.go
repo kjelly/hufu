@@ -655,3 +655,117 @@ func TestRuleRevisionsRollbackReopenAndRebuildConsistency(t *testing.T) {
 		t.Fatalf("Get(revB) after rebuild = %+v err=%v", oldItemB, err)
 	}
 }
+
+func TestListEffectiveRuleRevisionsFiltersScopeStatusAndWindow(t *testing.T) {
+	t.Parallel()
+	baseTime := time.Date(2026, 4, 2, 9, 0, 0, 0, time.UTC)
+	ctx := WithEvaluationTime(context.Background(), baseTime)
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "context.sqlite")
+	repo, err := OpenSQLite(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = repo.Close() })
+
+	scopeA := Scope{ProjectID: "proj-a", TeamID: "team"}
+	scopeB := Scope{ProjectID: "proj-b", TeamID: "team"}
+	reviewed := baseTime.Add(-time.Hour)
+	reviewedLater := baseTime.Add(-10 * time.Minute)
+	future := baseTime.Add(time.Hour)
+	expired := baseTime.Add(-time.Minute)
+
+	// Active chain: rev1 superseded by rev2, followed by pending and rejected tails.
+	r1, err := repo.AppendRuleRevision(ctx, AppendRuleRevisionInput{
+		RuleKey: "rule.alpha", Kind: ContextConvention, Content: "alpha v1",
+		Scope: scopeA, Source: SourceRef{Type: "review", Ref: "1"},
+		ReviewStatus: RuleReviewApproved, ReviewedBy: "op", ReviewedAt: &reviewed,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2, err := repo.AppendRuleRevision(ctx, AppendRuleRevisionInput{
+		RuleKey: "rule.alpha", SupersedesRevisionID: r1.RevisionID, Kind: ContextConvention, Content: "alpha v2",
+		Scope: scopeA, Source: SourceRef{Type: "review", Ref: "2"},
+		ReviewStatus: RuleReviewApproved, ReviewedBy: "op", ReviewedAt: &reviewedLater,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rPend, err := repo.AppendRuleRevision(ctx, AppendRuleRevisionInput{
+		RuleKey: "rule.alpha", SupersedesRevisionID: r2.RevisionID, Kind: ContextConvention, Content: "alpha pending",
+		Scope: scopeA, Source: SourceRef{Type: "manual", Ref: "3"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.AppendRuleRevision(ctx, AppendRuleRevisionInput{
+		RuleKey: "rule.alpha", SupersedesRevisionID: rPend.RevisionID, Kind: ContextConvention, Content: "alpha rejected",
+		Scope: scopeA, Source: SourceRef{Type: "review", Ref: "4"},
+		ReviewStatus: RuleReviewRejected, ReviewedBy: "op", ReviewedAt: &reviewedLater,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Second effective rule (sorted after alpha).
+	rBeta, err := repo.AppendRuleRevision(ctx, AppendRuleRevisionInput{
+		RuleKey: "rule.beta", Kind: ContextConvention, Content: "beta v1",
+		Scope: scopeA, Source: SourceRef{Type: "review", Ref: "b1"},
+		ReviewStatus: RuleReviewApproved, ReviewedBy: "op", ReviewedAt: &reviewed,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Not-yet-valid, expired, and foreign-project rules must be excluded.
+	if _, err := repo.AppendRuleRevision(ctx, AppendRuleRevisionInput{
+		RuleKey: "rule.future", Kind: ContextConvention, Content: "future",
+		Scope: scopeA, Source: SourceRef{Type: "review", Ref: "f1"},
+		ValidFrom: &future, ReviewStatus: RuleReviewApproved, ReviewedBy: "op", ReviewedAt: &reviewed,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.AppendRuleRevision(ctx, AppendRuleRevisionInput{
+		RuleKey: "rule.expired", Kind: ContextConvention, Content: "expired",
+		Scope: scopeA, Source: SourceRef{Type: "review", Ref: "e1"},
+		ExpiresAt: &expired, ReviewStatus: RuleReviewApproved, ReviewedBy: "op", ReviewedAt: &reviewed,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.AppendRuleRevision(ctx, AppendRuleRevisionInput{
+		RuleKey: "rule.alpha", Kind: ContextConvention, Content: "other project alpha",
+		Scope: scopeB, Source: SourceRef{Type: "review", Ref: "x1"},
+		ReviewStatus: RuleReviewApproved, ReviewedBy: "op", ReviewedAt: &reviewed,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Default IncludeContent=false omits content and orders by rule_key ASC.
+	meta, err := repo.ListEffectiveRuleRevisions(ctx, ScopedReadOptions{Scope: scopeA})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(meta) != 2 || meta[0].RevisionID != r2.RevisionID || meta[1].RevisionID != rBeta.RevisionID {
+		t.Fatalf("ListEffectiveRuleRevisions(meta) = %+v, want [%s, %s]", meta, r2.RevisionID, rBeta.RevisionID)
+	}
+	if meta[0].Content != "" || meta[1].Content != "" {
+		t.Fatalf("expected content omitted by default, got %+v", meta)
+	}
+	full, err := repo.ListEffectiveRuleRevisions(ctx, ScopedReadOptions{Scope: scopeA, IncludeContent: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(full) != 2 || full[0].Content != "alpha v2" || full[1].Content != "beta v1" {
+		t.Fatalf("ListEffectiveRuleRevisions(full) = %+v", full)
+	}
+
+	// RuleRevisionContextItem produces a non-superseded reserved rule_revision item.
+	item := RuleRevisionContextItem(full[0])
+	if item.ID != r2.RevisionID || item.SupersededBy != "" || item.Source.Type != SourceTypeRuleRevision || item.ContentHash != r2.ContentHash {
+		t.Fatalf("RuleRevisionContextItem mismatch: %+v", item)
+	}
+
+	// Pre-migration-14 read-only store reports ErrRuleRevisionsUnavailable.
+	preV14 := &SQLiteRepository{db: nil, schemaVersion: schemaVersionRuleRevisions - 1}
+	if _, err := preV14.ListEffectiveRuleRevisions(ctx, ScopedReadOptions{Scope: scopeA}); !errors.Is(err, ErrRuleRevisionsUnavailable) {
+		t.Fatalf("legacy ListEffectiveRuleRevisions err = %v, want ErrRuleRevisionsUnavailable", err)
+	}
+}

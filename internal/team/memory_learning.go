@@ -180,15 +180,23 @@ func (c *Coordinator) validateMemoryUseRecords(ctx context.Context, agentName st
 		byID[record.ID] = record
 	}
 	now := contextstore.EvaluationTime(ctx)
+	// A pinned revision stays attributable after an unaccepted successor
+	// supersedes it: it is still what this invocation was given.
+	pinned := make(map[string]bool)
+	if snap := c.ActiveRuleSnapshot(); snap != nil {
+		for _, binding := range snap.Bindings {
+			pinned[binding.RevisionID] = true
+		}
+	}
 	for _, id := range ids {
 		record, ok := byID[id]
-		if !ok || record.Lifecycle != contextstore.LifecycleConfirmed || record.SupersededBy != "" ||
+		if !ok || record.Lifecycle != contextstore.LifecycleConfirmed || (record.SupersededBy != "" && !pinned[id]) ||
 			(record.ExpiresAt != nil && !now.Before(*record.ExpiresAt)) ||
 			(record.ValidFrom != nil && now.Before(*record.ValidFrom)) ||
 			(record.ValidUntil != nil && !now.Before(*record.ValidUntil)) {
 			return fmt.Errorf("memory context item %q is no longer eligible for attribution", id)
 		}
-		if checker != nil {
+		if checker != nil && !pinned[id] {
 			isRule, effective, checkErr := checker.CheckRuleRevisionEffective(ctx, id)
 			if checkErr != nil {
 				return fmt.Errorf("validate memory rule revision: %w", checkErr)

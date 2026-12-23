@@ -176,6 +176,14 @@ func ReduceToSessionData(events []RunEvent) *SessionData {
 				session.RunInputSnapshots = appendRunInputSnapshot(session.RunInputSnapshots, snapshot)
 				session.ActiveRunInputSnapshotID = snapshot.ID
 			}
+		case string(EventRuleRevisionSnapshotBound):
+			reduceRuleRevisionSnapshotBound(session, e)
+		case string(EventRuleRevisionNotified):
+			reduceRuleRevisionNotified(session, e)
+		case string(EventRuleRevisionDecision):
+			reduceRuleRevisionDecision(session, e)
+		case string(EventRuleRevisionRecompiled):
+			reduceRuleRevisionRecompiled(session, e)
 		case string(EventExecutionPolicySnapshotMigrated):
 			var payload ExecutionPolicySnapshotMigratedPayload
 			if err := json.Unmarshal(e.Payload, &payload); err == nil && validateExecutionPolicyCompatibilityMigrationPayload(payload) == nil {

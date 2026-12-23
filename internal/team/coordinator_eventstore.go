@@ -572,6 +572,9 @@ func (c *Coordinator) replaceCanonicalProjection(replayedSD *SessionData, replay
 		sd.RunInputSnapshots = append([]RunInputSnapshot(nil), replayedSD.RunInputSnapshots...)
 		sd.MediaInputSnapshots = cloneMediaInputSnapshots(replayedSD.MediaInputSnapshots)
 		sd.ActiveRunInputSnapshotID = replayedSD.ActiveRunInputSnapshotID
+		sd.RuleRevisionSnapshots = cloneInvocationRuleSnapshots(replayedSD.RuleRevisionSnapshots)
+		sd.ActiveRuleSnapshotID = replayedSD.ActiveRuleSnapshotID
+		sd.RuleRevisionNotifications = cloneRuleRevisionNotifications(replayedSD.RuleRevisionNotifications)
 		sd.Entries = replayedSD.Entries
 		sd.Tasks = replayedTasks
 		sd.WorksetReceipts = append([]WorksetExpansionReceipt(nil), replayedSD.WorksetReceipts...)

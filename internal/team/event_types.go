@@ -61,6 +61,10 @@ const (
 	EventModelProfileResolved                    EventType = "model_profile_resolved"
 	EventExecutionPolicySnapshot                 EventType = "execution_policy_snapshot"
 	EventRunInputsResolved                       EventType = "run_inputs_resolved"
+	EventRuleRevisionSnapshotBound               EventType = "rule_revision_snapshot_bound"
+	EventRuleRevisionNotified                    EventType = "rule_revision_notified"
+	EventRuleRevisionDecision                    EventType = "rule_revision_decision"
+	EventRuleRevisionRecompiled                  EventType = "rule_revision_recompiled"
 	EventDecisionPrimitiveReused                 EventType = "decision_primitive_reused"
 	EventDecisionPrimitiveStarted                EventType = "decision_primitive_started"
 	EventDecisionPrimitiveSettled                EventType = "decision_primitive_settled"
@@ -158,7 +162,9 @@ func IsKnownEventType(eventType string) bool {
 		EventCoordinatorCompactionCommitted, EventCoordinatorCompactionCheckpointAttested,
 		EventCoordinatorModelContinuationAdmitted, EventContextWindowAdmission,
 		EventContextWindowCompactionCommitted, EventContextWindowDownshift,
-		EventModelProfileResolved, EventExecutionPolicySnapshot, EventRunInputsResolved, EventDecisionAdmitted, EventProviderSessionBound, EventBackendSessionBound, EventExecutionTargetMigrated,
+		EventModelProfileResolved, EventExecutionPolicySnapshot, EventRunInputsResolved,
+		EventRuleRevisionSnapshotBound, EventRuleRevisionNotified, EventRuleRevisionDecision, EventRuleRevisionRecompiled,
+		EventDecisionAdmitted, EventProviderSessionBound, EventBackendSessionBound, EventExecutionTargetMigrated,
 		EventDecisionRunOpened, EventDecisionRunAttached, EventPrimaryDecisionPrepared, EventPrimaryDecisionAdmitted,
 		EventDecisionRoleCallStarted, EventDecisionRoleCallUnconfirmed, EventDecisionRoleCallSettled,
 		EventPrimaryDecisionBlocked, EventPrimaryDecisionBound, EventPrimaryDecisionInvalidated,

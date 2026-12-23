@@ -1,6 +1,8 @@
 package context
 
 import (
+	"context"
+	"fmt"
 	"strings"
 	"unicode"
 )
@@ -35,4 +37,33 @@ func ftsQuery(query string) string {
 		}
 	}
 	return strings.Join(terms, " OR ")
+}
+
+// MatchIndexedIDs returns which of ids the full-text index matches for query,
+// with lexical search's tokenization and any-term rule but none of its
+// lifecycle filters. The caller must already have authorized every id; it
+// serves superseded rule revisions that search no longer returns.
+func (r *SQLiteRepository) MatchIndexedIDs(ctx context.Context, query string, ids []string) ([]string, error) {
+	match := ftsQuery(query)
+	if match == "" || len(ids) == 0 {
+		return nil, nil
+	}
+	args := []any{match}
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	rows, err := r.db.QueryContext(ctx, "SELECT id FROM context_items_fts WHERE context_items_fts MATCH ? AND id IN (?"+strings.Repeat(",?", len(ids)-1)+")", args...)
+	if err != nil {
+		return nil, fmt.Errorf("match indexed context items: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("match indexed context items: %w", err)
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
 }

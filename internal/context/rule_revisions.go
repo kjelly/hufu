@@ -540,6 +540,48 @@ func effectiveRuleRevisionSQL(prefix string, nowMs int64, args *[]any) string {
 		" AND newer.ordinal>rr.ordinal)))"
 }
 
+// RuleRevisionContextItem converts an immutable approved RuleRevision snapshot
+// into its canonical ContextItem representation. SupersededBy is left empty
+// because it represents the snapshot itself, not a mutable context_items row.
+func RuleRevisionContextItem(rev RuleRevision) ContextItem {
+	metadata := map[string]string{
+		"rule_key":         rev.RuleKey,
+		"rule_revision_id": rev.RevisionID,
+		"rule_ordinal":     strconv.FormatInt(rev.Ordinal, 10),
+		"rule_source_type": rev.Source.Type,
+	}
+	if rev.Source.Ref != "" {
+		metadata["rule_source_ref"] = rev.Source.Ref
+	}
+	if rev.Scope.SessionID == "" && rev.Scope.BranchID == "" && rev.Scope.TaskID == "" && rev.Scope.AttemptID == "" {
+		metadata["memory_lifetime"] = "persistent"
+		if rev.Scope.AgentID == "" {
+			metadata["visibility"] = "shared"
+		}
+	}
+	return ContextItem{
+		ID:             rev.RevisionID,
+		Kind:           rev.Kind,
+		Content:        rev.Content,
+		ContentHash:    rev.ContentHash,
+		Scope:          rev.Scope,
+		Authority:      AuthoritySystem,
+		TrustLevel:     TrustInternal,
+		Priority:       PriorityHigh,
+		Confidence:     1.0,
+		Source:         SourceRef{Type: SourceTypeRuleRevision, Ref: rev.RuleKey, Path: rev.Source.Path},
+		Evidence:       rev.Evidence,
+		Metadata:       metadata,
+		CreatedAt:      rev.CreatedAt,
+		UpdatedAt:      rev.CreatedAt,
+		ValidFrom:      rev.ValidFrom,
+		ValidUntil:     rev.ValidUntil,
+		ExpiresAt:      rev.ExpiresAt,
+		Lifecycle:      LifecycleConfirmed,
+		EmbeddingState: "pending",
+	}
+}
+
 // projectApprovedRuleRevisionTx mirrors an approved rule revision into
 // context_items and FTS in the same transaction, marking any earlier active
 // revisions of the same (project_id, rule_key) superseded without deleting
@@ -581,42 +623,7 @@ func projectApprovedRuleRevisionTx(ctx context.Context, tx *sql.Tx, rev RuleRevi
 		return err
 	}
 
-	metadata := map[string]string{
-		"rule_key":         rev.RuleKey,
-		"rule_revision_id": rev.RevisionID,
-		"rule_ordinal":     strconv.FormatInt(rev.Ordinal, 10),
-		"rule_source_type": rev.Source.Type,
-	}
-	if rev.Source.Ref != "" {
-		metadata["rule_source_ref"] = rev.Source.Ref
-	}
-	if rev.Scope.SessionID == "" && rev.Scope.BranchID == "" && rev.Scope.TaskID == "" && rev.Scope.AttemptID == "" {
-		metadata["memory_lifetime"] = "persistent"
-		if rev.Scope.AgentID == "" {
-			metadata["visibility"] = "shared"
-		}
-	}
-	item := ContextItem{
-		ID:             rev.RevisionID,
-		Kind:           rev.Kind,
-		Content:        rev.Content,
-		ContentHash:    rev.ContentHash,
-		Scope:          rev.Scope,
-		Authority:      AuthoritySystem,
-		TrustLevel:     TrustInternal,
-		Priority:       PriorityHigh,
-		Confidence:     1.0,
-		Source:         SourceRef{Type: SourceTypeRuleRevision, Ref: rev.RuleKey, Path: rev.Source.Path},
-		Evidence:       rev.Evidence,
-		Metadata:       metadata,
-		CreatedAt:      rev.CreatedAt,
-		UpdatedAt:      rev.CreatedAt,
-		ValidFrom:      rev.ValidFrom,
-		ValidUntil:     rev.ValidUntil,
-		ExpiresAt:      rev.ExpiresAt,
-		Lifecycle:      LifecycleConfirmed,
-		EmbeddingState: "pending",
-	}
+	item := RuleRevisionContextItem(rev)
 	if err = insertItemRowTx(ctx, tx, item); err != nil {
 		return err
 	}
@@ -728,6 +735,50 @@ func (r *SQLiteRepository) EffectiveRuleRevision(ctx context.Context, ruleKey st
 		return RuleRevision{}, existsErr
 	}
 	return RuleRevision{}, sql.ErrNoRows
+}
+
+// ListEffectiveRuleRevisions returns all effective revisions within the caller's
+// authorized scope at EvaluationTime(ctx), ordered deterministically by rule key,
+// descending ordinal, and revision ID. Content is omitted unless IncludeContent
+// is true. On pre-migration-14 read-only stores it returns ErrRuleRevisionsUnavailable.
+func (r *SQLiteRepository) ListEffectiveRuleRevisions(ctx context.Context, options ScopedReadOptions) ([]RuleRevision, error) {
+	if !r.schemaAtLeast(schemaVersionRuleRevisions) {
+		return nil, ErrRuleRevisionsUnavailable
+	}
+	nowMs := EvaluationTime(ctx).UnixMilli()
+	args := []any{nowMs, nowMs, nowMs}
+	scopeWhere, err := ruleRevisionScopePredicates(options.Scope, options.AllAgents, &args)
+	if err != nil {
+		return nil, err
+	}
+	where := append([]string{
+		"review_status='approved'",
+		"(valid_from IS NULL OR valid_from<=?)",
+		"(valid_until IS NULL OR valid_until>?)",
+		"(expires_at IS NULL OR expires_at>?)",
+		"NOT EXISTS (SELECT 1 FROM canonical_rule_revisions newer WHERE newer.project_id=canonical_rule_revisions.project_id AND newer.rule_key=canonical_rule_revisions.rule_key AND newer.review_status='approved' AND newer.ordinal>canonical_rule_revisions.ordinal)",
+	}, scopeWhere...)
+	columns := ruleRevisionColumnsWithoutContent
+	if options.IncludeContent {
+		columns = ruleRevisionColumns
+	}
+	rows, err := r.db.QueryContext(ctx, "SELECT "+columns+" FROM canonical_rule_revisions WHERE "+strings.Join(where, " AND ")+" ORDER BY rule_key ASC, ordinal DESC, revision_id ASC", args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []RuleRevision
+	for rows.Next() {
+		rev, scanErr := scanRuleRevision(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, rev)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // CheckRuleRevisionEffective reports whether itemID exists in

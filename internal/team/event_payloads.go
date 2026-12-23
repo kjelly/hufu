@@ -216,6 +216,8 @@ func validateNonMediaEventPayload(event RunEvent) error {
 		if snapshot.RunID != event.RunID {
 			return fmt.Errorf("run_inputs_resolved payload run_id does not match event envelope")
 		}
+	case EventRuleRevisionSnapshotBound, EventRuleRevisionNotified, EventRuleRevisionDecision, EventRuleRevisionRecompiled:
+		return validateRuleRevisionEventPayload(event)
 	case EventExecutionCompatibilityObserved:
 		var payload ExecutionCompatibilityObservedPayload
 		if err := json.Unmarshal(event.Payload, &payload); err != nil {

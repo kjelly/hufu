@@ -141,6 +141,7 @@ func resetWorkflowCycleProjection(sd *SessionData, cycleID string, floor int) {
 	sd.WorkflowState, sd.PhaseResults, sd.RetryState = PhaseInit, nil, NewRetryState()
 	sd.RunResult, sd.ContinuationCheckpoint = nil, nil
 	sd.ActiveRunInputSnapshotID = ""
+	sd.ActiveRuleSnapshotID = ""
 	sd.CriterionResults, sd.CriterionCheckpoints, sd.LastCriterionProgressAt = nil, nil, ""
 	sd.DiagnosticPackets, sd.PlanRevisions, sd.PlanReviews = nil, nil, nil
 	sd.DelegationPhase = DelegationPhaseInitialPending
