@@ -113,6 +113,27 @@ func TestParseInventory_Validation(t *testing.T) {
 			wantErr: "host_keys",
 		},
 		{
+			name:    "truncated host key rejected",
+			yaml:    strings.Replace(validTestInventoryYAML(), testHostKeyEd25519, testHostKeyEd25519[:len(testHostKeyEd25519)-4], 1),
+			wantErr: "host_keys[0]",
+		},
+		{
+			name: "truncated host key beside a valid pin rejected",
+			yaml: strings.Replace(validTestInventoryYAML(), `"`+testHostKeyEd25519+`"`,
+				`"`+testHostKeyEd25519+`"`+"\n      - "+`"`+testHostKeyEd25519[:len(testHostKeyEd25519)-4]+`"`, 1),
+			wantErr: "host_keys[1]",
+		},
+		{
+			name:    "host key type not matching its blob rejected",
+			yaml:    strings.Replace(validTestInventoryYAML(), testHostKeyEd25519, strings.Replace(testHostKeyEd25519, "ssh-ed25519", "ssh-rsa", 1), 1),
+			wantErr: "does not match",
+		},
+		{
+			name:    "host key with trailing bytes rejected",
+			yaml:    strings.Replace(validTestInventoryYAML(), testHostKeyEd25519, testHostKeyEd25519+"AAAA", 1),
+			wantErr: "host_keys[0]",
+		},
+		{
 			name:    "shell metacharacter entrypoint rejected",
 			yaml:    strings.Replace(validTestInventoryYAML(), "/usr/local/bin/ops-entry", "/bin/sh -c id", 1),
 			wantErr: "remote_entrypoint",

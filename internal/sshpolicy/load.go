@@ -15,6 +15,7 @@ import (
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"go.yaml.in/yaml/v3"
+	"golang.org/x/crypto/ssh"
 )
 
 var (
@@ -263,6 +264,15 @@ func validateHostKey(line string) error {
 	decoded, err := base64.StdEncoding.DecodeString(keyData)
 	if err != nil || len(decoded) == 0 {
 		return fmt.Errorf("host key data is not valid base64")
+	}
+	// OpenSSH silently skips a known_hosts line it cannot parse, so a damaged
+	// pin must fail here rather than leave the target with fewer usable keys.
+	key, err := ssh.ParsePublicKey(decoded)
+	if err != nil {
+		return fmt.Errorf("host key data is not a complete SSH public key: %w", err)
+	}
+	if key.Type() != keyType {
+		return fmt.Errorf("host key type %q does not match key data type %q", keyType, key.Type())
 	}
 	return nil
 }
