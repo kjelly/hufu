@@ -15,9 +15,13 @@ func (r *SQLiteRepository) IterateAgentActivations(ctx context.Context, query Re
 	if query.Limit != 0 || query.Scope.AgentID == "" || visit == nil {
 		return errors.New("agent activation iteration requires an agent, zero limit and visitor")
 	}
-	where, args, err := compileRepositoryPredicates(query, EvaluationTime(ctx).UnixMilli())
+	now := EvaluationTime(ctx).UnixMilli()
+	where, args, err := compileRepositoryPredicates(query, now)
 	if err != nil {
 		return err
+	}
+	if !query.IncludeSuperseded && r.schemaAtLeast(schemaVersionRuleRevisions) {
+		where = append(where, effectiveRuleRevisionSQL("", now, &args))
 	}
 	where = append(where, "agent_id=?")
 	args = append(args, query.Scope.AgentID)

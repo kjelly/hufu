@@ -26,7 +26,8 @@ var (
 )
 
 // RuleReviewStatus records the auditable review state of a rule revision.
-// Revisions remain inactive regardless of status until read paths support them.
+// Only the latest approved revision for a (project_id, rule_key) chain within
+// its validity window is effective on read, search, recall, and promotion paths.
 type RuleReviewStatus string
 
 const (
@@ -288,8 +289,11 @@ func scanRuleRevision(row interface{ Scan(...any) error }) (RuleRevision, error)
 
 // AppendRuleRevision appends one immutable snapshot to a project-local linear
 // rule chain and records an opaque audit event in the same IMMEDIATE
-// transaction. It never writes to context_items, FTS, semantic inventories,
-// edges, or projections.
+// transaction. Pending and rejected revisions never enter context_items, FTS,
+// semantic inventories, edges, or projections. Approved revisions are
+// projected into context_items and FTS as reserved rule_revision records, and
+// earlier active revisions for the same (project_id, rule_key) are marked
+// superseded without deleting their rows so historical replay stays intact.
 func (r *SQLiteRepository) AppendRuleRevision(ctx context.Context, input AppendRuleRevisionInput) (RuleRevision, error) {
 	if !r.schemaAtLeast(schemaVersionRuleRevisions) {
 		return RuleRevision{}, ErrRuleRevisionsUnavailable
@@ -371,6 +375,11 @@ func (r *SQLiteRepository) AppendRuleRevision(ctx context.Context, input AppendR
 			rev.CreatedAt.UnixMilli(),
 		); err != nil {
 			return err
+		}
+		if rev.ReviewStatus == RuleReviewApproved {
+			if err = projectApprovedRuleRevisionTx(ctx, tx, rev); err != nil {
+				return err
+			}
 		}
 		eventPayload := map[string]any{
 			"revision_id":            rev.RevisionID,
@@ -499,4 +508,216 @@ func (r *SQLiteRepository) ListRuleRevisions(ctx context.Context, ruleKey string
 		}
 	}
 	return out, nil
+}
+
+// effectiveRuleRevisionSQL returns the single SQL predicate enforcing that a
+// context_items row belonging to canonical_rule_revisions is eligible only when
+// it is the latest approved revision for its (project_id, rule_key) and lies
+// within its validity and expiry window at nowMs. Non-rule context items pass
+// through unchanged.
+func effectiveRuleRevisionSQL(prefix string, nowMs int64, args *[]any) string {
+	*args = append(*args, nowMs, nowMs, nowMs)
+	return "(NOT EXISTS (SELECT 1 FROM canonical_rule_revisions rr WHERE rr.revision_id=" + prefix + "id)" +
+		" OR EXISTS (SELECT 1 FROM canonical_rule_revisions rr" +
+		" WHERE rr.revision_id=" + prefix + "id" +
+		" AND rr.project_id=" + prefix + "project_id" +
+		" AND rr.review_status='approved'" +
+		" AND (rr.valid_from IS NULL OR rr.valid_from<=?)" +
+		" AND (rr.valid_until IS NULL OR rr.valid_until>?)" +
+		" AND (rr.expires_at IS NULL OR rr.expires_at>?)" +
+		" AND NOT EXISTS (SELECT 1 FROM canonical_rule_revisions newer" +
+		" WHERE newer.project_id=rr.project_id" +
+		" AND newer.rule_key=rr.rule_key" +
+		" AND newer.review_status='approved'" +
+		" AND newer.ordinal>rr.ordinal)))"
+}
+
+// projectApprovedRuleRevisionTx mirrors an approved rule revision into
+// context_items and FTS in the same transaction, marking any earlier active
+// revisions of the same (project_id, rule_key) superseded without deleting
+// historical rows.
+func projectApprovedRuleRevisionTx(ctx context.Context, tx *sql.Tx, rev RuleRevision) error {
+	rows, err := tx.QueryContext(ctx, `SELECT ci.id, ci.project_id, ci.team_id, ci.session_id, ci.branch_id, ci.agent_id, ci.task_id, ci.attempt_id
+		FROM context_items ci
+		JOIN canonical_rule_revisions rr ON rr.revision_id = ci.id
+		WHERE rr.project_id = ? AND rr.rule_key = ? AND rr.ordinal < ? AND ci.superseded_by IS NULL`,
+		rev.Scope.ProjectID, rev.RuleKey, rev.Ordinal,
+	)
+	if err != nil {
+		return err
+	}
+	type priorRow struct {
+		id    string
+		scope Scope
+	}
+	var prior []priorRow
+	for rows.Next() {
+		var p priorRow
+		var team, session, branch, agent, task, attempt sql.NullString
+		if err = rows.Scan(&p.id, &p.scope.ProjectID, &team, &session, &branch, &agent, &task, &attempt); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		p.scope.TeamID = team.String
+		p.scope.SessionID = session.String
+		p.scope.BranchID = branch.String
+		p.scope.AgentID = agent.String
+		p.scope.TaskID = task.String
+		p.scope.AttemptID = attempt.String
+		prior = append(prior, p)
+	}
+	if err = rows.Close(); err != nil {
+		return err
+	}
+	if err = rows.Err(); err != nil {
+		return err
+	}
+
+	metadata := map[string]string{
+		"rule_key":         rev.RuleKey,
+		"rule_revision_id": rev.RevisionID,
+		"rule_ordinal":     strconv.FormatInt(rev.Ordinal, 10),
+		"rule_source_type": rev.Source.Type,
+	}
+	if rev.Source.Ref != "" {
+		metadata["rule_source_ref"] = rev.Source.Ref
+	}
+	if rev.Scope.SessionID == "" && rev.Scope.BranchID == "" && rev.Scope.TaskID == "" && rev.Scope.AttemptID == "" {
+		metadata["memory_lifetime"] = "persistent"
+		if rev.Scope.AgentID == "" {
+			metadata["visibility"] = "shared"
+		}
+	}
+	item := ContextItem{
+		ID:             rev.RevisionID,
+		Kind:           rev.Kind,
+		Content:        rev.Content,
+		ContentHash:    rev.ContentHash,
+		Scope:          rev.Scope,
+		Authority:      AuthoritySystem,
+		TrustLevel:     TrustInternal,
+		Priority:       PriorityHigh,
+		Confidence:     1.0,
+		Source:         SourceRef{Type: SourceTypeRuleRevision, Ref: rev.RuleKey, Path: rev.Source.Path},
+		Evidence:       rev.Evidence,
+		Metadata:       metadata,
+		CreatedAt:      rev.CreatedAt,
+		UpdatedAt:      rev.CreatedAt,
+		ValidFrom:      rev.ValidFrom,
+		ValidUntil:     rev.ValidUntil,
+		ExpiresAt:      rev.ExpiresAt,
+		Lifecycle:      LifecycleConfirmed,
+		EmbeddingState: "pending",
+	}
+	if err = insertItemRowTx(ctx, tx, item); err != nil {
+		return err
+	}
+	if len(prior) == 0 {
+		return nil
+	}
+	nowMs := rev.CreatedAt.UnixMilli()
+	oldIDs := make([]string, 0, len(prior))
+	for _, p := range prior {
+		oldIDs = append(oldIDs, p.id)
+		if _, err = tx.ExecContext(ctx, "UPDATE context_items SET superseded_by=?,updated_at=? WHERE id=?", rev.RevisionID, nowMs, p.id); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, "INSERT OR IGNORE INTO context_edges(from_id,relation,to_id,metadata_json,created_at) VALUES(?,?,?,?,?)", p.id, "supersedes", rev.RevisionID, "{}", nowMs); err != nil {
+			return err
+		}
+		if err = insertEvent(ctx, tx, "supersede", p.id, p.scope, map[string]string{"superseded_by": rev.RevisionID}); err != nil {
+			return err
+		}
+	}
+	return demoteDerivedConsolidationsTx(ctx, tx, oldIDs, ReasonSourceSuperseded)
+}
+
+// EffectiveRuleRevision returns the single effective revision for a
+// (project_id, rule_key) chain at EvaluationTime(ctx) within the caller's
+// authorized scope. It returns ErrRuleRevisionsUnavailable on pre-migration-14
+// read-only stores, ErrReadScopeDenied when an effective revision exists outside
+// the caller's scope, or sql.ErrNoRows when no revision is currently effective.
+func (r *SQLiteRepository) EffectiveRuleRevision(ctx context.Context, ruleKey string, options ScopedReadOptions) (RuleRevision, error) {
+	if !r.schemaAtLeast(schemaVersionRuleRevisions) {
+		return RuleRevision{}, ErrRuleRevisionsUnavailable
+	}
+	ruleKey = strings.TrimSpace(ruleKey)
+	if ruleKey == "" {
+		return RuleRevision{}, errors.New("rule key is required")
+	}
+	nowMs := EvaluationTime(ctx).UnixMilli()
+	args := []any{ruleKey, nowMs, nowMs, nowMs}
+	scopeWhere, err := ruleRevisionScopePredicates(options.Scope, options.AllAgents, &args)
+	if err != nil {
+		return RuleRevision{}, err
+	}
+	where := append([]string{
+		"rule_key=?",
+		"review_status='approved'",
+		"(valid_from IS NULL OR valid_from<=?)",
+		"(valid_until IS NULL OR valid_until>?)",
+		"(expires_at IS NULL OR expires_at>?)",
+		"NOT EXISTS (SELECT 1 FROM canonical_rule_revisions newer WHERE newer.project_id=canonical_rule_revisions.project_id AND newer.rule_key=canonical_rule_revisions.rule_key AND newer.review_status='approved' AND newer.ordinal>canonical_rule_revisions.ordinal)",
+	}, scopeWhere...)
+	columns := ruleRevisionColumnsWithoutContent
+	if options.IncludeContent {
+		columns = ruleRevisionColumns
+	}
+	rev, err := scanRuleRevision(r.db.QueryRowContext(ctx, "SELECT "+columns+" FROM canonical_rule_revisions WHERE "+strings.Join(where, " AND ")+" ORDER BY ordinal DESC LIMIT 1", args...))
+	if !errors.Is(err, sql.ErrNoRows) {
+		return rev, err
+	}
+	var exists int
+	existsErr := r.db.QueryRowContext(ctx, `SELECT 1 FROM canonical_rule_revisions
+		WHERE project_id=? AND rule_key=? AND review_status='approved'
+		AND (valid_from IS NULL OR valid_from<=?)
+		AND (valid_until IS NULL OR valid_until>?)
+		AND (expires_at IS NULL OR expires_at>?)
+		AND NOT EXISTS (SELECT 1 FROM canonical_rule_revisions newer WHERE newer.project_id=canonical_rule_revisions.project_id AND newer.rule_key=canonical_rule_revisions.rule_key AND newer.review_status='approved' AND newer.ordinal>canonical_rule_revisions.ordinal)
+		LIMIT 1`, strings.TrimSpace(options.Scope.ProjectID), ruleKey, nowMs, nowMs, nowMs).Scan(&exists)
+	if existsErr == nil {
+		return RuleRevision{}, fmt.Errorf("%w: rule %q is outside the requested scope", ErrReadScopeDenied, ruleKey)
+	}
+	if !errors.Is(existsErr, sql.ErrNoRows) {
+		return RuleRevision{}, existsErr
+	}
+	return RuleRevision{}, sql.ErrNoRows
+}
+
+// CheckRuleRevisionEffective reports whether itemID exists in
+// canonical_rule_revisions and, if so, whether it is currently effective at
+// EvaluationTime(ctx). On pre-migration-14 read-only stores it reports
+// (false, true, nil).
+func (r *SQLiteRepository) CheckRuleRevisionEffective(ctx context.Context, itemID string) (bool, bool, error) {
+	if !r.schemaAtLeast(schemaVersionRuleRevisions) {
+		return false, true, nil
+	}
+	var exists int
+	err := r.db.QueryRowContext(ctx, "SELECT 1 FROM canonical_rule_revisions WHERE revision_id=?", itemID).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, true, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	nowMs := EvaluationTime(ctx).UnixMilli()
+	var effective int
+	err = r.db.QueryRowContext(ctx, `SELECT 1 FROM canonical_rule_revisions rr
+		WHERE rr.revision_id=?
+		AND rr.review_status='approved'
+		AND (rr.valid_from IS NULL OR rr.valid_from<=?)
+		AND (rr.valid_until IS NULL OR rr.valid_until>?)
+		AND (rr.expires_at IS NULL OR rr.expires_at>?)
+		AND NOT EXISTS (SELECT 1 FROM canonical_rule_revisions newer
+			WHERE newer.project_id=rr.project_id
+			AND newer.rule_key=rr.rule_key
+			AND newer.review_status='approved'
+			AND newer.ordinal>rr.ordinal)`, itemID, nowMs, nowMs, nowMs).Scan(&effective)
+	if errors.Is(err, sql.ErrNoRows) {
+		return true, false, nil
+	}
+	if err != nil {
+		return true, false, err
+	}
+	return true, true, nil
 }

@@ -759,9 +759,13 @@ func scopeAuthorizationPredicates(prefix string, scope Scope, visibility ScopeVi
 }
 
 func (r *SQLiteRepository) Query(ctx context.Context, q RepositoryQuery) ([]ContextItem, error) {
-	where, args, err := compileRepositoryPredicates(q, EvaluationTime(ctx).UnixMilli())
+	now := EvaluationTime(ctx).UnixMilli()
+	where, args, err := compileRepositoryPredicates(q, now)
 	if err != nil {
 		return nil, err
+	}
+	if !q.IncludeSuperseded && r.schemaAtLeast(schemaVersionRuleRevisions) {
+		where = append(where, effectiveRuleRevisionSQL("", now, &args))
 	}
 	limit := q.Limit
 	if limit <= 0 {
@@ -912,9 +916,13 @@ func (r *SQLiteRepository) Iterate(ctx context.Context, q RepositoryQuery, visit
 	if visit == nil {
 		return errors.New("repository iteration requires a visitor")
 	}
-	where, args, err := compileRepositoryPredicates(q, EvaluationTime(ctx).UnixMilli())
+	now := EvaluationTime(ctx).UnixMilli()
+	where, args, err := compileRepositoryPredicates(q, now)
 	if err != nil {
 		return err
+	}
+	if !q.IncludeSuperseded && r.schemaAtLeast(schemaVersionRuleRevisions) {
+		where = append(where, effectiveRuleRevisionSQL("", now, &args))
 	}
 	rows, err := r.db.QueryContext(ctx, "SELECT "+itemColumns+" FROM "+contextItemsTableForIDs(q.IDs)+" WHERE "+strings.Join(where, " AND ")+" ORDER BY priority DESC, created_at DESC, id ASC", args...)
 	if err != nil {
@@ -1256,6 +1264,9 @@ func (r *SQLiteRepository) SearchExact(ctx context.Context, req SearchRequest) (
 		where = append(where, "lifecycle='confirmed'")
 	}
 	args = append(args, now, now, now)
+	if r.schemaAtLeast(schemaVersionRuleRevisions) {
+		where = append(where, effectiveRuleRevisionSQL("", now, &args))
+	}
 	if err := appendSearchFilters("", &where, &args, req); err != nil {
 		return nil, err
 	}
@@ -1324,6 +1335,9 @@ func (r *SQLiteRepository) searchLexical(ctx context.Context, req SearchRequest,
 		where = append(where, "c.lifecycle='confirmed'")
 	}
 	args = append(args, now, now, now)
+	if r.schemaAtLeast(schemaVersionRuleRevisions) {
+		where = append(where, effectiveRuleRevisionSQL("c.", now, &args))
+	}
 	filters := req
 	filters.AllowedItemIDs = nil
 	if err := appendSearchFilters("c.", &where, &args, filters); err != nil {

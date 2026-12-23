@@ -57,6 +57,9 @@ func TestRuleRevisionsUpgradeAndPersistence(t *testing.T) {
 	if _, err := roOld.GetRuleRevisionScoped(ctx, "rev-missing", ScopedReadOptions{Scope: Scope{ProjectID: "proj-a"}}); !errors.Is(err, ErrRuleRevisionsUnavailable) {
 		t.Fatalf("old store GetRuleRevisionScoped err = %v, want ErrRuleRevisionsUnavailable", err)
 	}
+	if _, err := roOld.EffectiveRuleRevision(ctx, "rule.tests", ScopedReadOptions{Scope: Scope{ProjectID: "proj-a"}}); !errors.Is(err, ErrRuleRevisionsUnavailable) {
+		t.Fatalf("old store EffectiveRuleRevision err = %v, want ErrRuleRevisionsUnavailable", err)
+	}
 	if _, err := roOld.ListRuleRevisions(ctx, "rule.tests", RuleRevisionHistoryOptions{Scope: Scope{ProjectID: "proj-a"}}); !errors.Is(err, ErrRuleRevisionsUnavailable) {
 		t.Fatalf("old store ListRuleRevisions err = %v, want ErrRuleRevisionsUnavailable", err)
 	}
@@ -183,7 +186,7 @@ func TestRuleRevisionsUpgradeAndPersistence(t *testing.T) {
 		}
 	}
 
-	// Verify legacy tables are untouched.
+	// Pending rev1 must stay out of context_items/FTS; approved rev2 is projected.
 	var itemCount, ftsCount int
 	if err := repo.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM context_items`).Scan(&itemCount); err != nil {
 		t.Fatal(err)
@@ -191,8 +194,8 @@ func TestRuleRevisionsUpgradeAndPersistence(t *testing.T) {
 	if err := repo.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM context_items_fts`).Scan(&ftsCount); err != nil {
 		t.Fatal(err)
 	}
-	if itemCount != 1 || ftsCount != 1 {
-		t.Fatalf("expected only legacy item in context_items/FTS, got items=%d fts=%d", itemCount, ftsCount)
+	if itemCount != 2 || ftsCount != 2 {
+		t.Fatalf("expected legacy item plus approved rev2 in context_items/FTS, got items=%d fts=%d", itemCount, ftsCount)
 	}
 
 	// Append-only triggers block UPDATE and DELETE directly in SQLite.
@@ -505,73 +508,5 @@ func TestRuleRevisionsConcurrentWritersSerializeOnHead(t *testing.T) {
 	}
 	if len(history) != 2 || history[0].Ordinal != 1 || history[1].Ordinal != 2 || history[1].SupersedesRevisionID != head.RevisionID {
 		t.Fatalf("expected linear history of length 2, got %+v", history)
-	}
-}
-
-func TestRuleRevisionsStayInactiveAcrossContextReadsAndConfirmation(t *testing.T) {
-	ctx := context.Background()
-	repo, err := OpenSQLite(filepath.Join(t.TempDir(), "context.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = repo.Close() }()
-
-	scope := Scope{ProjectID: "proj-inactive", TeamID: "team-a"}
-	control := ContextItem{
-		ID:        "ctx-control",
-		Kind:      ContextConvention,
-		Content:   "alpha_control_only confirmed persistent rule",
-		Scope:     scope,
-		Lifecycle: LifecycleConfirmed,
-		Metadata:  map[string]string{"memory_lifetime": "persistent"},
-	}
-	if err := repo.Append(ctx, control); err != nil {
-		t.Fatal(err)
-	}
-	pending, err := repo.AppendRuleRevision(ctx, AppendRuleRevisionInput{
-		RuleKey: "rule.inactive", Kind: ContextConvention, Content: "beta_revision_only pending draft", Scope: scope, Source: SourceRef{Type: "manual"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	reviewedAt := time.Now().UTC()
-	approved, err := repo.AppendRuleRevision(ctx, AppendRuleRevisionInput{
-		RuleKey: "rule.inactive", SupersedesRevisionID: pending.RevisionID, Kind: ContextConvention, Content: "beta_revision_only approved draft", Scope: scope, Source: SourceRef{Type: "review"}, ReviewStatus: RuleReviewApproved, ReviewedBy: "reviewer", ReviewedAt: &reviewedAt,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Generic reads must never return rule revisions.
-	for _, revID := range []string{pending.RevisionID, approved.RevisionID} {
-		if _, err := repo.Get(ctx, revID); !errors.Is(err, sql.ErrNoRows) {
-			t.Fatalf("Get(%s) err = %v, want sql.ErrNoRows", revID, err)
-		}
-		if err := repo.ConfirmCandidates(ctx, []string{revID}, CandidateBinding{Evidence: EvidenceRef{Type: "receipt", Ref: "r1"}}); !errors.Is(err, sql.ErrNoRows) {
-			t.Fatalf("ConfirmCandidates(%s) err = %v, want sql.ErrNoRows", revID, err)
-		}
-	}
-	queried, err := repo.Query(ctx, RepositoryQuery{Scope: scope, Visibility: VisibilitySubtree, IncludeCandidates: true, IncludeSuperseded: true, IncludeExpired: true})
-	if err != nil || len(queried) != 1 || queried[0].ID != control.ID {
-		t.Fatalf("Query = %+v err=%v, want only control", queried, err)
-	}
-	var iterated []string
-	if err := repo.Iterate(ctx, RepositoryQuery{Scope: scope, Visibility: VisibilitySubtree, IncludeCandidates: true, IncludeSuperseded: true, IncludeExpired: true}, func(it ContextItem) error {
-		iterated = append(iterated, it.ID)
-		return nil
-	}); err != nil || len(iterated) != 1 || iterated[0] != control.ID {
-		t.Fatalf("Iterate = %v err=%v, want only control", iterated, err)
-	}
-	exact, err := repo.SearchExact(ctx, SearchRequest{Query: "beta_revision_only", Scope: scope, Visibility: VisibilitySubtree, IncludeCandidates: true})
-	if err != nil || len(exact) != 0 {
-		t.Fatalf("SearchExact leaked revision: %+v err=%v", exact, err)
-	}
-	lexical, err := repo.SearchLexical(ctx, SearchRequest{Query: "beta_revision_only", Scope: scope, Visibility: VisibilitySubtree, IncludeCandidates: true})
-	if err != nil || len(lexical) != 0 {
-		t.Fatalf("SearchLexical leaked revision: %+v err=%v", lexical, err)
-	}
-	proj, err := repo.QuerySharedPersistentProjection(ctx, scope)
-	if err != nil || len(proj) != 1 || proj[0].ID != control.ID {
-		t.Fatalf("QuerySharedPersistentProjection = %+v err=%v, want only control", proj, err)
 	}
 }

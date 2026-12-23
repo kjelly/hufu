@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/kjelly/hufu/internal/agent"
 	contextstore "github.com/kjelly/hufu/internal/context"
@@ -36,7 +35,7 @@ type EligibilityOptions struct {
 }
 
 func EligibleSources(ctx context.Context, repo EligibilityRepository, opts EligibilityOptions, policy agent.MemoryLearningPolicy) ([]EligibleSource, []Diagnostic, error) {
-	now := time.Now().UTC()
+	now := contextstore.EvaluationTime(ctx)
 	var diagnostics []Diagnostic
 	type eligibleItem struct {
 		item  contextstore.ContextItem

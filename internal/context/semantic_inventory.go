@@ -67,7 +67,7 @@ func (r *SQLiteRepository) LoadEmbeddingInventoryForPolicy(ctx context.Context, 
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	inventory, err := loadEmbeddingInventory(ctx, tx, projectID, policy)
+	inventory, err := loadEmbeddingInventory(ctx, tx, projectID, policy, r.schemaAtLeast(schemaVersionRuleRevisions))
 	if err != nil {
 		return EmbeddingInventory{}, err
 	}
@@ -100,7 +100,7 @@ func inventoryPolicyCovers(policy string, item ContextItem) bool {
 	return (lifecycle == LifecycleCandidate || lifecycle == LifecycleConfirmed) && item.SupersededBy == ""
 }
 
-func loadEmbeddingInventory(ctx context.Context, query sqlQueryer, projectID, policy string) (EmbeddingInventory, error) {
+func loadEmbeddingInventory(ctx context.Context, query sqlQueryer, projectID, policy string, enforceRuleRevisions bool) (EmbeddingInventory, error) {
 	predicate, err := inventoryPredicate(policy)
 	if err != nil {
 		return EmbeddingInventory{}, err
@@ -109,8 +109,12 @@ func loadEmbeddingInventory(ctx context.Context, query sqlQueryer, projectID, po
 	if err := query.QueryRowContext(ctx, "SELECT COALESCE(MAX(sequence),0) FROM context_events").Scan(&inventory.Revision); err != nil {
 		return EmbeddingInventory{}, fmt.Errorf("read canonical revision: %w", err)
 	}
+	args := []any{projectID}
+	if policy == InventoryPolicyRetrievable && enforceRuleRevisions {
+		predicate += " AND " + effectiveRuleRevisionSQL("", EvaluationTime(ctx).UnixMilli(), &args)
+	}
 	rows, err := query.QueryContext(ctx, `SELECT id,content,LOWER(content_hash)
-		FROM context_items WHERE project_id=?`+predicate+` ORDER BY id COLLATE BINARY`, projectID)
+		FROM context_items WHERE project_id=?`+predicate+` ORDER BY id COLLATE BINARY`, args...)
 	if err != nil {
 		return EmbeddingInventory{}, fmt.Errorf("read embedding inventory: %w", err)
 	}
