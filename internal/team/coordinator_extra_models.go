@@ -446,6 +446,10 @@ func (c *Coordinator) executeSingleAgentWithModel(
 	// Clone Coordinator with isolated session to prevent data race on c.session.Workspace.
 	// Direct mutation of c.session.Workspace is unsafe because multiple goroutines
 	// execute this function concurrently for different models.
+	// Bind on the parent first so every leaf inherits one rule snapshot.
+	if _, err := c.EnsureInvocationRuleSnapshot(parentCtx); err != nil {
+		return "", err
+	}
 	isolatedSession := cloneSession(c.session, subWS)
 	// Keep the frozen parent definitions. The runtime-owned target binding and
 	// executionModelOverride make the leaf singleton without changing policy.
@@ -783,6 +787,8 @@ func cloneCoordinator(orig *Coordinator, newSession *TeamSession) *Coordinator {
 			copy(entriesCopy, orig.sessionData.Entries)
 		}
 		sessionDataClone = &SessionData{
+			RuleRevisionSnapshots:       cloneInvocationRuleSnapshots(orig.sessionData.RuleRevisionSnapshots),
+			ActiveRuleSnapshotID:        orig.sessionData.ActiveRuleSnapshotID,
 			CreatedAt:                   orig.sessionData.CreatedAt,
 			UpdatedAt:                   orig.sessionData.UpdatedAt,
 			Rounds:                      orig.sessionData.Rounds,

@@ -54,6 +54,9 @@ type WorkerMemoryRecallRequest struct {
 	Trace SemanticTraceAttribution
 	// LineageUnavailable limits session recall to the active branch.
 	LineageUnavailable bool
+	// PinnedRules are the invocation's authorized pinned rules, for an explicit
+	// query. Dispatch leaves it empty: routed context already carries them.
+	PinnedRules []contextstore.ContextItem
 }
 
 // WorkerMemoryLineageBranch describes one branch visible to session-memory
@@ -349,9 +352,14 @@ func (s *defaultWorkerMemoryService) Recall(ctx context.Context, req WorkerMemor
 		}
 	}
 
-	// Shared rules are delivered by the pinned shared projection, never by
-	// this live recall.
+	// Live shared rules may be unconfirmed or rejected successors, so only the
+	// caller's pinned rows may stand in for them.
 	allResults = slices.DeleteFunc(allResults, func(r rankedMemory) bool { return isSharedRuleRevision(r.item) })
+	for _, rule := range req.PinnedRules {
+		if contextstore.MatchesLexicalQuery(query, rule.Content) {
+			allResults = append(allResults, rankedMemory{item: rule, score: rule.Confidence, tier: "shared"})
+		}
+	}
 	if querySnapshot != nil {
 		querySnapshot.capturePrimary(allResults)
 	}

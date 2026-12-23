@@ -304,6 +304,32 @@ func (c *Coordinator) applyPinnedRuleSnapshot(ctx context.Context, scope context
 	return session, persistent, nil
 }
 
+// authorizedPinnedRules returns the pinned rules request is eligible to read.
+func (c *Coordinator) authorizedPinnedRules(ctx context.Context, request ContextRequest) ([]contextstore.ContextItem, error) {
+	if c.contextRepo == nil {
+		return nil, nil
+	}
+	_, pinned, err := c.applyPinnedRuleSnapshot(ctx, c.contextScope(), nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	eligible := pinned[:0]
+	for _, item := range pinned {
+		item, err = activationItemFromRepository(ctx, c.contextRepo, item)
+		if err != nil {
+			return nil, fmt.Errorf("context item %s activation projection: %w", item.ID, err)
+		}
+		ok, _, err := EvaluateContextEligibility(item, request, c.candidateRunID(request), contextstore.EvaluationTime(ctx))
+		if err != nil {
+			return nil, fmt.Errorf("context item %s activation: %w", item.ID, err)
+		}
+		if ok {
+			eligible = append(eligible, item)
+		}
+	}
+	return eligible, nil
+}
+
 func (router coordinatorContextRouter) Route(ctx context.Context, request ContextRequest) (ContextRoute, error) {
 	if err := request.Validate(); err != nil {
 		return ContextRoute{}, err
