@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"unicode"
+	"unicode/utf8"
 )
 
 // SecretRedactor is the process-memory redaction boundary used by
@@ -445,9 +446,11 @@ func hasSourcePathPrefix(value string) bool {
 var (
 	numericLiteralRe = regexp.MustCompile(`^[0-9][0-9_.,]*$`)
 	// fileReferenceRe is a file name or relative path ending in a short
-	// extension, optionally with a line and column: `team.yaml`,
-	// `docs/reference/action-providers.md`, `internal/team/runtime.go:42`.
-	fileReferenceRe = regexp.MustCompile(`^[A-Za-z0-9_./-]*[A-Za-z0-9_-]\.[a-z][a-z0-9]{0,4}(?::[0-9]+)*$`)
+	// extension, optionally with a line, column, or line range: `team.yaml`,
+	// `docs/reference/action-providers.md`, `internal/team/runtime.go:42`,
+	// `internal/team/token_budget.go:108-129`.
+	fileReferenceRe        = regexp.MustCompile(`^[A-Za-z0-9_./-]*[A-Za-z0-9_-]\.[a-z][a-z0-9]{0,4}(?::[0-9]+(?::[0-9]+)?(?:-[0-9]+(?::[0-9]+)?)?)?$`)
+	sourceLocationPrefixRe = regexp.MustCompile(`^[A-Za-z0-9_./-]*[A-Za-z0-9_-]\.[a-z][a-z0-9]{0,4}:[0-9]+(?::[0-9]+)?(?:-[0-9]+(?::[0-9]+)?)?`)
 	// callOrIndexRe is a name followed by a call or an index: `ToSlash(`,
 	// `append(`, `token[`.
 	callOrIndexRe = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*[(\[]`)
@@ -456,6 +459,36 @@ var (
 	// keeps a JWT, whose base64 segments carry digits, learnable.
 	selectorChainRe = regexp.MustCompile(`^[A-Za-z_]+(?:\.[A-Za-z_]+)+$`)
 )
+
+func splitLeadingSourceLocationReference(match string) (ref, rest string, ok bool) {
+	loc := sourceLocationPrefixRe.FindStringIndex(match)
+	if loc == nil {
+		return "", "", false
+	}
+	ref = match[:loc[1]]
+	rest = match[loc[1]:]
+	if !isSourceLocationBoundary(rest) {
+		return "", "", false
+	}
+	return ref, rest, true
+}
+
+func isSourceLocationBoundary(rest string) bool {
+	if rest == "" {
+		return true
+	}
+	r, size := utf8.DecodeRuneInString(rest)
+	switch r {
+	case ')', ']', '}', '>', '`', ',', ';':
+		return true
+	case '.', ':', '*', '?', '!':
+		return isSourceLocationBoundary(rest[size:])
+	}
+	if r > unicode.MaxASCII && unicode.IsPunct(r) && !unicode.Is(unicode.Pd, r) {
+		return true
+	}
+	return false
+}
 
 // isSourceAfterProseLabel recognizes a source token after a weak colon label.
 // Markdown code spans are presentation syntax here. Literal quotes and
@@ -554,13 +587,14 @@ func scanTextCredentialValues(content string, record func(string)) {
 		return
 	}
 	for _, re := range []*regexp.Regexp{secretKeyValueRe, secretJSONRe, secretEnvRe, secretAuthorizationRe} {
+		if re == secretKeyValueRe {
+			scanKeyValueCredentialValues(content, record)
+			continue
+		}
 		for _, match := range re.FindAllStringSubmatch(content, -1) {
 			if len(match) == 3 {
-				if (re == secretKeyValueRe || re == secretJSONRe) &&
+				if re == secretJSONRe &&
 					safeSecretMetadataValue(secretKeyFromPrefix(match[1]), unquoteSecretValue(match[2])) {
-					continue
-				}
-				if re == secretKeyValueRe && isSourceAfterProseLabel(match[1], match[2]) {
 					continue
 				}
 				// Authorization's value group captures the trailing quote
@@ -574,6 +608,27 @@ func scanTextCredentialValues(content string, record func(string)) {
 				record(value)
 			}
 		}
+	}
+}
+
+func scanKeyValueCredentialValues(content string, record func(string)) {
+	for _, match := range secretKeyValueRe.FindAllStringSubmatch(content, -1) {
+		if len(match) != 3 {
+			continue
+		}
+		if _, rest, ok := splitLeadingSourceLocationReference(match[0]); ok {
+			if rest != "" {
+				scanKeyValueCredentialValues(rest, record)
+			}
+			continue
+		}
+		if safeSecretMetadataValue(secretKeyFromPrefix(match[1]), unquoteSecretValue(match[2])) {
+			continue
+		}
+		if isSourceAfterProseLabel(match[1], match[2]) {
+			continue
+		}
+		record(match[2])
 	}
 }
 
@@ -988,12 +1043,17 @@ func redactKeyValue(match string) string {
 		return match
 	}
 	// A source-code location reference (`secrets.go:123`,
+	// `internal/team/token_budget.go:108-129`,
 	// `internal/team/token_store.go:45:9`) carries a key whose own word is a
-	// credential name and a value that is just a line number or
-	// line-and-column. Treating the pair as a credential rewrites evidence a
-	// failed run is read for; let it through unchanged.
-	if fileReferenceRe.MatchString(match) {
-		return match
+	// credential name and a value that is just a line number, column, or line
+	// range. Treating the pair as a credential rewrites evidence a failed run
+	// is read for; let the reference through unchanged while still redacting
+	// any credential glued after its boundary punctuation.
+	if ref, rest, ok := splitLeadingSourceLocationReference(match); ok {
+		if rest == "" {
+			return ref
+		}
+		return ref + secretKeyValueRe.ReplaceAllStringFunc(rest, redactKeyValue)
 	}
 	value := parts[2]
 	if safeSecretMetadataValue(secretKeyFromPrefix(parts[1]), unquoteSecretValue(value)) {

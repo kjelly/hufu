@@ -121,6 +121,46 @@ func TestRedactionInstabilityDiagnosticNamesSafeLocation(t *testing.T) {
 			t.Fatalf("stable payload rejected: %v", err)
 		}
 	})
+	t.Run("source location references remain stable", func(t *testing.T) {
+		const payload = `{"verdict":"approve","findings":[{"summary":"token_budget.go:108-129, next; (internal/team/token_budget.go:108) next; ` + "`token_budget.go:108-129`" + `"}],"sources":[{"quote":"ok"}]}`
+		if _, err := validateStructuredResultPayload(compiled, ref, []byte(payload)); err != nil {
+			t.Fatalf("source location references rejected: %v", err)
+		}
+	})
+	t.Run("mixed source location and credential is still rejected without leaking", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			summary string
+			secret  string
+		}{
+			{
+				name:    "line dash secret",
+				summary: "See token_budget.go:108-129, next and token_budget.go:108-s3cr3tValue123",
+				secret:  "s3cr3tValue123",
+			},
+			{
+				name:    "api_token assignment",
+				summary: "See (internal/team/token_budget.go:108) next; api_token=mixSecretValue99",
+				secret:  "mixSecretValue99",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				payload := `{"verdict":"approve","findings":[{"summary":"` + tc.summary + `"}],"sources":[{"quote":"ok"}]}`
+				_, err := validateStructuredResultPayload(compiled, ref, []byte(payload))
+				if err == nil || !strings.Contains(err.Error(), structuredPayloadInvalidCode) {
+					t.Fatalf("error = %v, want %s", err, structuredPayloadInvalidCode)
+				}
+				message := err.Error()
+				if !strings.Contains(message, "attribution="+redactionModelField) || !strings.Contains(message, "locations=/findings/0/summary") {
+					t.Fatalf("error %q missing expected attribution/location", message)
+				}
+				if strings.Contains(message, tc.secret) {
+					t.Fatalf("error leaks secret %q: %q", tc.secret, message)
+				}
+			})
+		}
+	})
 	t.Run("locations are bounded", func(t *testing.T) {
 		items := strings.Repeat(`{"summary":"`+redactionSecretText+`"},`, 6)
 		_, err := validateStructuredResultPayload(compiled, ref, []byte(`{"verdict":"approve","findings":[`+strings.TrimSuffix(items, ",")+`]}`))

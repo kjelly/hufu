@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -76,51 +77,230 @@ func TestRedactSecretsLeavesTextWithoutKeyNamesUnchanged(t *testing.T) {
 }
 
 // TestRedactSecretsKeepsSourceCodeLocationReferences is the regression for
-// treating `secrets.go:123`, `token_store.go:45`, or
+// treating `secrets.go:123`, `token_budget.go:108-129, next`,
+// `(internal/team/token_budget.go:108) next`, or
 // `internal/teampkg/secrets.go:123:45` as a credential. The key word in the
-// filename is a credential name and the value is just a line number, but the
-// pair is a stack trace / diagnostic reference, not a key/value credential,
-// and rewriting it loses the only evidence a failed run records.
+// filename is a credential name and the value is just a line/column/range, so
+// rewriting it loses the evidence a failed run or review records.
 func TestRedactSecretsKeepsSourceCodeLocationReferences(t *testing.T) {
-	resetLearnedSecrets(t)
-	cases := []string{
-		"secrets.go:123",
-		"token_store.go:45",
-		"internal/teampkg/secrets.go:123:45",
-		"see internal/team/secrets.go:99 for the leak",
-		"trace ends at credential_store.go:7:42",
+	cases := []struct {
+		name    string
+		content string
+	}{
+		// Issue #295 exact cases and controls
+		{name: "issue 295 line range with comma", content: "token_budget.go:108-129, next"},
+		{name: "issue 295 parenthesized line", content: "(internal/team/token_budget.go:108) next"},
+		{name: "issue 295 line only", content: "token_budget.go:108"},
+		{name: "issue 295 line and column", content: "token_budget.go:108:129"},
+		{name: "issue 295 non-keyword filename control", content: "budget_manager.go:108-129, next"},
+
+		// Existing cases
+		{name: "secrets line", content: "secrets.go:123"},
+		{name: "token store line", content: "token_store.go:45"},
+		{name: "path line and column", content: "internal/teampkg/secrets.go:123:45"},
+		{name: "prose around path line", content: "see internal/team/secrets.go:99 for the leak"},
+		{name: "trace credential store", content: "trace ends at credential_store.go:7:42"},
+
+		// Other credential-word filenames, ranges, columns, parens, Markdown, punctuation
+		{name: "secrets line range", content: "secrets.go:10-20"},
+		{name: "credential store line col range", content: "credential_store.go:7:4-7:42"},
+		{name: "password policy line col to line", content: "password_policy.py:12:3-45"},
+		{name: "api key loader line to line col", content: "api_key_loader.ts:12-45:8"},
+		{name: "four digit line range", content: "token_budget.go:1080-1290"},
+		{name: "ascii parenthesized range", content: "(internal/team/token_budget.go:108-129)"},
+		{name: "cjk parenthesized range", content: "（internal/team/token_budget.go:108-129）說明"},
+		{name: "markdown inline code range", content: "`token_budget.go:108-129`"},
+		{name: "parenthesized inline code with period", content: "(`internal/team/token_budget.go:108-129`)."},
+		{name: "inline code separated by cjk comma", content: "`token_budget.go:108`、`token_budget.go:108:129`"},
+		{name: "bold markdown range", content: "**token_budget.go:108-129**"},
+		{name: "adjacent ascii punctuation", content: "refs: token_budget.go:108-129. token_budget.go:108; token_budget.go:108: token_budget.go:108, token_budget.go:108? token_budget.go:108!"},
+		{name: "adjacent cjk punctuation", content: "見 token_budget.go:108-129，token_budget.go:108。token_budget.go:108:129、下一個"},
+		{name: "square bracketed range", content: "[internal/team/token_budget.go:108-129]"},
 	}
-	for _, content := range cases {
-		got := RedactSecrets(content)
-		if got != content {
-			t.Errorf("RedactSecrets rewrote source-code location reference %q -> %q", content, got)
-		}
-		if twice := RedactSecrets(got); twice != got {
-			t.Errorf("redaction of %q was not idempotent: got %q then %q", content, got, twice)
-		}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resetLearnedSecrets(t)
+			got := RedactSecrets(tc.content)
+			if got != tc.content {
+				t.Errorf("RedactSecrets rewrote source-code location reference %q -> %q", tc.content, got)
+			}
+			if twice := RedactSecrets(got); twice != got {
+				t.Errorf("redaction of %q was not idempotent: got %q then %q", tc.content, got, twice)
+			}
+
+			rawJSON, err := json.Marshal(map[string]any{
+				"report":      tc.content,
+				"limitations": []map[string]string{{"kind": "missing_context", "impact": tc.content}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			redactedJSON, err := RedactJSON(rawJSON)
+			if err != nil {
+				t.Fatalf("RedactJSON(%q) error: %v", tc.content, err)
+			}
+			var decoded struct {
+				Report      string `json:"report"`
+				Limitations []struct {
+					Impact string `json:"impact"`
+				} `json:"limitations"`
+			}
+			if err := json.Unmarshal(redactedJSON, &decoded); err != nil {
+				t.Fatalf("unmarshal redacted JSON: %v", err)
+			}
+			if decoded.Report != tc.content || len(decoded.Limitations) != 1 || decoded.Limitations[0].Impact != tc.content {
+				t.Errorf("RedactJSON rewrote %q -> report=%q impact=%q", tc.content, decoded.Report, decoded.Limitations[0].Impact)
+			}
+			twiceJSON, err := RedactJSON(redactedJSON)
+			if err != nil {
+				t.Fatalf("second RedactJSON error: %v", err)
+			}
+			if string(twiceJSON) != string(redactedJSON) {
+				t.Errorf("RedactJSON of %q was not idempotent", tc.content)
+			}
+		})
 	}
+
+	t.Run("four digit line range is not learned", func(t *testing.T) {
+		resetLearnedSecrets(t)
+		const content = "see token_budget.go:1080-1290 then count 1080-1290"
+		if got := RedactSecrets(content); got != content {
+			t.Fatalf("RedactSecrets learned line range: %q -> %q", content, got)
+		}
+	})
 }
 
 // TestRedactSecretsStillRedactsRealCredentials pins the other half of the
 // regression: even though file references with credential words must survive,
 // a real key/value pair under the same kind of key still has to be redacted.
 func TestRedactSecretsStillRedactsRealCredentials(t *testing.T) {
-	resetLearnedSecrets(t)
 	cases := []struct {
+		name    string
 		content string
 		secret  string
 	}{
-		{content: "api_token=abcd1234efgh", secret: "abcd1234efgh"},
-		{content: "password: hunter2", secret: "hunter2"},
-		{content: "DB_PASSWORD=xyz", secret: "xyz"},
+		{name: "api_token assignment", content: "api_token=abcd1234efgh", secret: "abcd1234efgh"},
+		{name: "password colon space", content: "password: hunter2", secret: "hunter2"},
+		{name: "env db password", content: "DB_PASSWORD=xyz", secret: "xyz"},
+		{name: "filename colon space secret", content: "token_budget.go: s3cr3tValue123", secret: "s3cr3tValue123"},
+		{name: "filename equals range", content: "token_budget.go=108-129", secret: "108-129"},
+		{name: "filename line dash secret", content: "token_budget.go:108-s3cr3tValue123", secret: "s3cr3tValue123"},
+		{name: "filename triple range", content: "token_budget.go:108-129-345", secret: "108-129-345"},
+		{name: "filename line dot secret", content: "token_budget.go:108.s3cr3tValue123", secret: "s3cr3tValue123"},
+		{name: "filename line colon secret", content: "token_budget.go:108:s3cr3tValue123", secret: "s3cr3tValue123"},
+		{name: "filename line star secret", content: "token_budget.go:108*s3cr3tValue123", secret: "s3cr3tValue123"},
+		{name: "filename quoted range", content: `token_budget.go:"108-129"`, secret: "108-129"},
+		{name: "non-file api_token range", content: "api_token:108-129", secret: "108-129"},
 	}
 	for _, tc := range cases {
-		got := RedactSecrets(tc.content)
-		if strings.Contains(got, tc.secret) || !strings.Contains(got, redactedSecret) {
-			t.Fatalf("RedactSecrets(%q) = %q, want %q redacted", tc.content, got, tc.secret)
-		}
-		if twice := RedactSecrets(got); twice != got {
-			t.Fatalf("redaction of %q was not idempotent: got %q then %q", tc.content, got, twice)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			resetLearnedSecrets(t)
+			got := RedactSecrets(tc.content)
+			if strings.Contains(got, tc.secret) || !strings.Contains(got, redactedSecret) {
+				t.Fatalf("RedactSecrets(%q) = %q, want %q redacted", tc.content, got, tc.secret)
+			}
+			if twice := RedactSecrets(got); twice != got {
+				t.Fatalf("redaction of %q was not idempotent: got %q then %q", tc.content, got, twice)
+			}
+
+			rawJSON, err := json.Marshal(map[string]string{"report": tc.content})
+			if err != nil {
+				t.Fatal(err)
+			}
+			redactedJSON, err := RedactJSON(rawJSON)
+			if err != nil {
+				t.Fatalf("RedactJSON(%q) error: %v", tc.content, err)
+			}
+			var decoded struct {
+				Report string `json:"report"`
+			}
+			if err := json.Unmarshal(redactedJSON, &decoded); err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(decoded.Report, tc.secret) || !strings.Contains(decoded.Report, redactedSecret) {
+				t.Fatalf("RedactJSON(%q) = %q, want %q redacted", tc.content, decoded.Report, tc.secret)
+			}
+			twiceJSON, err := RedactJSON(redactedJSON)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(twiceJSON) != string(redactedJSON) {
+				t.Fatalf("RedactJSON of %q was not idempotent", tc.content)
+			}
+		})
+	}
+}
+
+func TestRedactSecretsMixedSourceReferenceAndCredential(t *testing.T) {
+	cases := []struct {
+		name           string
+		content        string
+		wantPreserved  string
+		secretToRedact string
+		wantLearned    bool
+	}{
+		{
+			name:           "ascii parenthesized ref and credential",
+			content:        "See (internal/team/token_budget.go:108-129) next; api_token=mixSecretValue99",
+			wantPreserved:  "See (internal/team/token_budget.go:108-129) next; ",
+			secretToRedact: "mixSecretValue99",
+			wantLearned:    true,
+		},
+		{
+			name:           "cjk comma glued credential",
+			content:        "見 token_budget.go:108-129，api_token=cjkMixSecret99",
+			wantPreserved:  "見 token_budget.go:108-129，",
+			secretToRedact: "cjkMixSecret99",
+			wantLearned:    true,
+		},
+		{
+			name:           "inline code ref and trailing dash secret",
+			content:        "參考 `internal/team/token_budget.go:108` 與 token_budget.go:108-s3cr3tValue123",
+			wantPreserved:  "參考 `internal/team/token_budget.go:108` 與 ",
+			secretToRedact: "108-s3cr3tValue123",
+			wantLearned:    false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resetLearnedSecrets(t)
+			got := RedactSecrets(tc.content)
+			if !strings.Contains(got, tc.wantPreserved) {
+				t.Fatalf("RedactSecrets(%q) = %q, lost %q", tc.content, got, tc.wantPreserved)
+			}
+			if strings.Contains(got, tc.secretToRedact) || !strings.Contains(got, redactedSecret) {
+				t.Fatalf("RedactSecrets(%q) = %q, want %q redacted", tc.content, got, tc.secretToRedact)
+			}
+			if tc.wantLearned {
+				if bare := RedactSecrets("repeat " + tc.secretToRedact); strings.Contains(bare, tc.secretToRedact) {
+					t.Fatalf("expected %q to be learned after mixed redaction, got %q", tc.secretToRedact, bare)
+				}
+			}
+			if twice := RedactSecrets(got); twice != got {
+				t.Fatalf("redaction of %q was not idempotent: got %q then %q", tc.content, got, twice)
+			}
+
+			resetLearnedSecrets(t)
+			rawJSON, err := json.Marshal(map[string]string{"report": tc.content})
+			if err != nil {
+				t.Fatal(err)
+			}
+			redactedJSON, err := RedactJSON(rawJSON)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var decoded struct {
+				Report string `json:"report"`
+			}
+			if err := json.Unmarshal(redactedJSON, &decoded); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(decoded.Report, tc.wantPreserved) {
+				t.Fatalf("RedactJSON(%q) = %q, lost %q", tc.content, decoded.Report, tc.wantPreserved)
+			}
+			if strings.Contains(decoded.Report, tc.secretToRedact) || !strings.Contains(decoded.Report, redactedSecret) {
+				t.Fatalf("RedactJSON(%q) = %q, want %q redacted", tc.content, decoded.Report, tc.secretToRedact)
+			}
+		})
 	}
 }
