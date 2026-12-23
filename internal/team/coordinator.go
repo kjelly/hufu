@@ -1079,7 +1079,9 @@ func (c *Coordinator) SetAcceptanceSpecWithReason(spec AcceptanceSpec, reason st
 	goalModeStr := string(c.GoalMode())
 	if valErr := validateAcceptanceWithRequest(&spec, goalModeStr, c.requestAcceptanceEnabled()); valErr != nil {
 		rejectReason := fmt.Sprintf("%s (rejected: %v)", reason, valErr)
-		audit.LogAcceptanceRejected("coordinator", string(oldState), oldSpecJSON, string(newState), newSpecJSON, rejectReason)
+		if c.auditLogger != nil {
+			c.auditLogger.LogAcceptanceRejected("coordinator", string(oldState), oldSpecJSON, string(newState), newSpecJSON, rejectReason)
+		}
 		c.persistAcceptanceAuditEvent("acceptance_contract_rejected", "rejected", oldState, oldSpecJSON, newState, newSpecJSON, rejectReason)
 		c.report(c.newEvent("acceptance_contract_rejected").
 			withData(map[string]any{
@@ -1119,7 +1121,9 @@ func (c *Coordinator) SetAcceptanceSpecWithReason(spec AcceptanceSpec, reason st
 			}).
 			withMessage(message))
 	}
-	audit.LogAcceptanceChange(audit.EventAcceptanceModified, "accepted", "coordinator", string(oldState), oldSpecJSON, string(newState), newSpecJSON, reason)
+	if c.auditLogger != nil {
+		c.auditLogger.LogAcceptanceChange(audit.EventAcceptanceModified, "accepted", "coordinator", string(oldState), oldSpecJSON, string(newState), newSpecJSON, reason)
+	}
 	c.persistAcceptanceAuditEvent("acceptance_contract_modified", "accepted", oldState, oldSpecJSON, newState, newSpecJSON, reason)
 
 	c.acceptanceContractRevision++
@@ -1811,7 +1815,6 @@ func newScopedCoordinator(params coordinatorParams, services RuntimeServices) (*
 	c.contextRepo = repo
 	c.ownsContextRepo = true
 	constructionComplete := false
-	var ownedAuditLogger *audit.AuditLogger
 	defer func() {
 		if constructionComplete {
 			return
@@ -1821,9 +1824,7 @@ func newScopedCoordinator(params coordinatorParams, services RuntimeServices) (*
 			c.semanticRuntime.Close()
 		}
 		_ = repo.Close()
-		if ownedAuditLogger != nil {
-			_ = ownedAuditLogger.Close()
-		}
+		_ = c.closeAuditLogger()
 	}()
 	if err := c.loadAdoptedMemoryPolicy(context.Background()); err != nil {
 		return nil, fmt.Errorf("load adopted memory policy: %w", err)
@@ -1850,12 +1851,8 @@ func newScopedCoordinator(params coordinatorParams, services RuntimeServices) (*
 	}
 	c.executionPolicy = executionPolicy
 	c.costManager = newCostManager(executionPolicy.snapshot.Cost)
-	auditLogger, err := audit.NewAuditLogger(session.Workspace, session.Config.Name)
-	if err == nil {
-		c.auditLogger = auditLogger
-		c.ownsAuditLogger = true
-		ownedAuditLogger = auditLogger
-		auditLogger.SetRedactor(c.SecretRegistry())
+	if err := c.initAuditLogger(); err != nil {
+		return nil, err
 	}
 
 	// Initialize SSH session manager
@@ -1923,6 +1920,21 @@ func newScopedCoordinator(params coordinatorParams, services RuntimeServices) (*
 	}
 	constructionComplete = true
 	return c, nil
+}
+
+func (c *Coordinator) initAuditLogger() error {
+	logger, err := audit.NewAuditLogger(c.session.Workspace, c.session.Config.Name)
+	if err != nil {
+		if c.restrictedSSH != nil {
+			return fmt.Errorf("initialize restricted SSH audit log: %w", err)
+		}
+		// Legacy teams keep best-effort logging.
+		return nil
+	}
+	logger.SetRedactor(c.SecretRegistry())
+	c.auditLogger = logger
+	c.ownsAuditLogger = true
+	return nil
 }
 
 // initializeCoordinatorCompaction loads the canonical coordinator history and

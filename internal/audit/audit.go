@@ -200,12 +200,11 @@ func (l *AuditLogger) Close() error {
 	return nil
 }
 
+// SetDefault publishes a borrowed logger for callers without a coordinator.
+// Replacing it must not close a log still in use by its owning coordinator.
 func SetDefault(logger *AuditLogger) {
 	defaultLoggerMu.Lock()
 	defer defaultLoggerMu.Unlock()
-	if defaultLogger != nil {
-		_ = defaultLogger.Close()
-	}
 	defaultLogger = logger
 }
 

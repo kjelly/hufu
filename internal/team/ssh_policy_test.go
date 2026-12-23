@@ -2,13 +2,16 @@ package team
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"charm.land/fantasy"
 	"github.com/kjelly/hufu/internal/agent"
+	"github.com/kjelly/hufu/internal/audit"
 	"github.com/kjelly/hufu/internal/sshpolicy"
 	"github.com/kjelly/hufu/internal/tools"
 )
@@ -135,6 +138,154 @@ func TestCloneCoordinatorPreservesRestrictedSSHState(t *testing.T) {
 	}
 }
 
+func restrictedSSHSession(t *testing.T, name, allowedTarget string) *TeamSession {
+	t.Helper()
+	ws := t.TempDir()
+	s := &TeamSession{
+		Dir:       ws,
+		Workspace: ws,
+		Config: agent.TeamConfig{
+			Name:          name,
+			Timeout:       30,
+			RestrictedSSH: &sshpolicy.TeamPolicy{Enabled: true, AllowedTargets: []string{allowedTarget}},
+		},
+		Agents: map[string]*agent.AgentDef{
+			"ops": {Name: "ops", Role: "worker", Tools: "ssh"},
+		},
+	}
+	if err := s.SetCompatibilityWorkspaceScope(ws); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func TestRestrictedSSH_RequiresWritableAuditLog(t *testing.T) {
+	invPath, keyPath := writeSharedSSHInventory(t)
+	session := restrictedSSHSession(t, "team-a", "host-a")
+	if err := os.MkdirAll(filepath.Join(session.Workspace, "logs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(session.Workspace, "logs", "audit"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := newCoordinator(coordinatorParams{
+		Session:           session,
+		OperatorSSHPolicy: &sshpolicy.OperatorPolicy{Enabled: true, InventoryPath: invPath, Credentials: map[string]string{"shared-key": keyPath}},
+	}, RuntimeServices{})
+	if c != nil {
+		_ = c.Close()
+	}
+	if err == nil || !strings.Contains(err.Error(), "restricted SSH audit log") {
+		t.Fatalf("expected audit initialization failure, got %v", err)
+	}
+}
+
+func TestRestrictedSSH_AuditFollowsOwningCoordinator(t *testing.T) {
+	invPath, keyPath := writeSharedSSHInventory(t)
+	op := &sshpolicy.OperatorPolicy{Enabled: true, InventoryPath: invPath, Credentials: map[string]string{"shared-key": keyPath}}
+	// The production constructor installs the process default and owns the log file.
+	openTeam := func(t *testing.T, name string) *Coordinator {
+		t.Helper()
+		c, err := newCoordinator(coordinatorParams{
+			Session:           restrictedSSHSession(t, name, "host-a"),
+			OperatorSSHPolicy: op,
+			SSHApprovedScope:  sshpolicy.ApprovedScope{ApprovedTargets: []string{"host-a"}},
+		}, RuntimeServices{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := c.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+		c.initEventStore()
+		return c
+	}
+	deny := func(t *testing.T, c *Coordinator, task string) {
+		t.Helper()
+		item := todoItemFromSpec(TodoSpec{Agent: "ops", Desc: "check status"}, task)
+		c.taskTracker.TodoList().AddReserved([]*TodoItem{item})
+		ctx, cancel, roundCancel, err := c.buildDirectAgentTaskContext(t.Context(), c.session.Agents["ops"], "ops", item.Desc, item.ID, "test", []string{"ssh"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer cancel()
+		defer roundCancel()
+		defer c.unregisterTerminalRound(task)
+		for _, tool := range c.gatePolicyTools(c.coreTools) {
+			if tool.Info().Name != "ssh" {
+				continue
+			}
+			resp, err := tool.Run(ctx, fantasy.ToolCall{ID: task, Name: "ssh", Input: `{"target_id":"host-b","operation_id":"read_status"}`})
+			if err != nil || !resp.IsError || !strings.Contains(resp.Content, string(sshpolicy.DenialTargetNotAllowed)) {
+				t.Fatalf("%s: expected target denial, got %+v, %v", task, resp, err)
+			}
+			return
+		}
+		t.Fatal("missing ssh tool")
+	}
+	for _, closeFirst := range []string{"team-a", "team-b"} {
+		t.Run("close-"+closeFirst, func(t *testing.T) {
+			a := openTeam(t, "team-a")
+			deny(t, a, "a-alone")
+			b := openTeam(t, "team-b")
+			deny(t, a, "a-together")
+			deny(t, b, "b-together")
+			wantA, wantB := []string{"a-alone", "a-together"}, []string{"b-together"}
+			first, survivor := a, b
+			if closeFirst == "team-b" {
+				first, survivor = b, a
+				wantA = append(wantA, "survivor")
+			} else {
+				wantB = append(wantB, "survivor")
+			}
+			if err := first.Close(); err != nil {
+				t.Fatal(err)
+			}
+			deny(t, survivor, "survivor")
+			checkSSHDecisionTasks(t, a, wantA)
+			checkSSHDecisionTasks(t, b, wantB)
+		})
+	}
+}
+
+func checkSSHDecisionTasks(t *testing.T, c *Coordinator, want []string) {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(c.session.Workspace, "logs", "audit", "*.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tasks []string
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for line := range strings.Lines(string(data)) {
+			var event audit.ToolAction
+			if err := json.Unmarshal([]byte(line), &event); err != nil {
+				t.Fatal(err)
+			}
+			if event.Event != audit.EventSSHDecision {
+				continue
+			}
+			var decision audit.SSHDecisionLog
+			if err := json.Unmarshal([]byte(event.Result), &decision); err != nil {
+				t.Fatal(err)
+			}
+			if event.Team != c.session.Config.Name || event.Agent != "ops" || decision.Attempt != 1 ||
+				decision.DenialCategory != string(sshpolicy.DenialTargetNotAllowed) || decision.Outcome != string(sshpolicy.OutcomeNotExecuted) {
+				t.Fatalf("unexpected denial in %s: %+v", path, event)
+			}
+			tasks = append(tasks, decision.TaskID)
+		}
+	}
+	if !slices.Equal(tasks, want) {
+		t.Errorf("%s logged tasks %v, want %v", c.session.Config.Name, tasks, want)
+	}
+}
+
 func TestRestrictedSSH_TwoTeamsSharedPolicyAndSnapshotReuse(t *testing.T) {
 	invPath, keyPath := writeSharedSSHInventory(t)
 	op := &sshpolicy.OperatorPolicy{
@@ -143,26 +294,7 @@ func TestRestrictedSSH_TwoTeamsSharedPolicyAndSnapshotReuse(t *testing.T) {
 		Credentials:   map[string]string{"shared-key": keyPath},
 	}
 
-	makeSession := func(name, allowedTarget string) *TeamSession {
-		ws := t.TempDir()
-		s := &TeamSession{
-			Dir:       ws,
-			Workspace: ws,
-			Config: agent.TeamConfig{
-				Name:          name,
-				RestrictedSSH: &sshpolicy.TeamPolicy{Enabled: true, AllowedTargets: []string{allowedTarget}},
-			},
-			Agents: map[string]*agent.AgentDef{
-				"ops": {Name: "ops", Role: "worker", Tools: "ssh"},
-			},
-		}
-		if err := s.SetCompatibilityWorkspaceScope(ws); err != nil {
-			t.Fatal(err)
-		}
-		return s
-	}
-
-	cA, err := NewCoordinator(makeSession("team-a", "host-a"), "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false,
+	cA, err := NewCoordinator(restrictedSSHSession(t, "team-a", "host-a"), "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false,
 		WithOperatorSSHPolicy(op),
 		WithSSHApprovedScope(sshpolicy.ApprovedScope{ApprovedTargets: []string{"host-a"}}),
 	)
@@ -184,7 +316,7 @@ func TestRestrictedSSH_TwoTeamsSharedPolicyAndSnapshotReuse(t *testing.T) {
 	}
 
 	// Team B policy allows only host-b; requesting host-a fails snapshot resolution.
-	cB, err := NewCoordinator(makeSession("team-b", "host-b"), "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false,
+	cB, err := NewCoordinator(restrictedSSHSession(t, "team-b", "host-b"), "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false,
 		WithOperatorSSHPolicy(op),
 		WithSSHApprovedScope(sshpolicy.ApprovedScope{ApprovedTargets: []string{"host-a"}}),
 	)
@@ -528,6 +660,9 @@ func TestRestrictedSSH_LeafBindsThroughParentJournal(t *testing.T) {
 		t.Fatalf("bind leaf: %v", err)
 	}
 	leafBound, ok := tools.GetRestrictedSSHContext(leafCtx)
+	if got := tools.GetAuditLogger(leafCtx); got == nil || got != parent.auditLogger {
+		t.Fatal("leaf must use the parent audit logger")
+	}
 	if !ok || leafBound.Snapshot == nil {
 		t.Fatal("expected a bound restricted SSH snapshot for the leaf")
 	}

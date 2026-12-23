@@ -174,6 +174,10 @@ func TestGlobalFunctionsUseTheDefaultLogger(t *testing.T) {
 	if GetDefault() != replacement {
 		t.Error("GetDefault() did not return the replacement logger")
 	}
+	logger.LogToolCall("agent-a", "ssh", "status", "call-2")
+	if entries := readLogEntries(t, dir); len(entries) != 3 || entries[2].CallID != "call-2" {
+		t.Fatalf("replacing the default closed the previous owner's log: %+v", entries)
+	}
 }
 
 // TestAuditLoggerRedactsSecretsAcrossAllFields asserts the JSON-aware

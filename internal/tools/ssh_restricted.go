@@ -279,15 +279,8 @@ func emitRestrictedSSHDecision(ctx context.Context, rt *sshpolicy.Runtime, rec s
 	if rt != nil {
 		rt.Emit(rec)
 	}
-	// The coordinator installs its audit logger as the process-wide default
-	// when it is constructed. Only standalone callers and tests inject one
-	// into the context, so falling back to the default keeps real runs from
-	// silently dropping ssh_decision records.
-	auditor := GetAuditLogger(ctx)
-	if auditor == nil {
-		auditor = audit.GetDefault()
-	}
-	if auditor != nil {
+	// The process default may belong to a different team's workspace.
+	if auditor := GetAuditLogger(ctx); auditor != nil {
 		agentName, _ := ctx.Value(AgentNameKey).(string)
 		auditor.LogSSHDecision(agentName, audit.SSHDecisionLog{
 			Decision:       rec.Decision,

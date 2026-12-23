@@ -669,6 +669,11 @@ to the inventory cannot silently widen an existing task's scope.
 
 ### Execution Outcomes
 
+Each coordinator writes restricted SSH decisions to its own workspace under
+`logs/audit/`. Loading or closing another team leaves that log open. Extra
+model workers share the parent team's log. If the log cannot be opened,
+restricted mode stops during initialization before any SSH operation.
+
 Every decision record carries one execution outcome: `not_executed`,
 `executed_succeeded`, `executed_failed`, or `outcome_unknown`. OpenSSH exits
 255 for its own client-side failures. A refusal that names an auth or

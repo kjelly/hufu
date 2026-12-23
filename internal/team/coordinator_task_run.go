@@ -23,7 +23,6 @@ import (
 	"charm.land/fantasy"
 
 	"github.com/kjelly/hufu/internal/agent"
-	"github.com/kjelly/hufu/internal/audit"
 	"github.com/kjelly/hufu/internal/cost"
 	"github.com/kjelly/hufu/internal/execution"
 	"github.com/kjelly/hufu/internal/hooks"
@@ -5379,7 +5378,9 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 			}
 			reportFn(c.newEvent("tool_call").withAgent(agentName).withTodoID(todoID).withTool(tc.ToolName, argsPreview))
 			llmLogStreamEvent(logWrite, "tool_call", formatToolCallContent(tc))
-			audit.LogToolCall(agentName, tc.ToolName, tc.Input, tc.ToolCallID)
+			if c.auditLogger != nil {
+				c.auditLogger.LogToolCall(agentName, tc.ToolName, tc.Input, tc.ToolCallID)
+			}
 			if collectorID, _ := ctx.Value(resultCollectionInvocationKey{}).(string); collectorID != "" {
 				tools.ReportToolExecutionDisposition(ctx, tools.ToolExecutionDisposition{Kind: "policy_denied", ReasonCode: "collector_tool_call", ToolName: tc.ToolName, ToolCallID: tc.ToolCallID, Executed: false})
 				return errCollectionToolCall
@@ -5512,7 +5513,9 @@ func (c *Coordinator) runAgentWithStatusAndHistory(ctx context.Context, ag fanta
 					return err
 				}
 			}
-			audit.LogToolResult(agentName, tr.ToolName, resultPreview, isErrResult, tr.ToolCallID)
+			if c.auditLogger != nil {
+				c.auditLogger.LogToolResult(agentName, tr.ToolName, resultPreview, isErrResult, tr.ToolCallID)
+			}
 			// Record the tool result for retry context (§6.1), redacted
 			// and stored in per-attempt evidence via context.
 			if ev, _ := ctx.Value(toolCallEvidenceKey{}).(*toolCallEvidence); ev != nil {

@@ -311,6 +311,9 @@ func (c *Coordinator) bindRestrictedSSHContext(ctx context.Context, def *agent.A
 		c.sshSnapshotMu.Unlock()
 	}
 
+	// Always bind the owner, even for a cached snapshot or a context inherited
+	// from another team. Model leaves borrow their parent's audit logger.
+	ctx = tools.SetAuditLogger(ctx, c.auditLogger)
 	return tools.SetRestrictedSSHContext(ctx, tools.RestrictedSSHContext{
 		Runtime:    c.restrictedSSH,
 		Snapshot:   snap,

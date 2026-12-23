@@ -135,14 +135,7 @@ operations:
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A running coordinator installs its audit logger as the process-wide
-	// default in NewCoordinator. Registering it the same way here proves the
-	// restricted SSH decisions reach that sink without per-call injection.
-	audit.SetDefault(auditor)
-	t.Cleanup(func() {
-		audit.ClearDefault(auditor)
-		_ = auditor.Close()
-	})
+	t.Cleanup(func() { _ = auditor.Close() })
 
 	return &restrictedSSHFixture{
 		invPath:  invPath,
@@ -169,7 +162,7 @@ func (f *restrictedSSHFixture) tool(script string) fantasy.AgentTool {
 }
 
 func (f *restrictedSSHFixture) ctx(taskID string, attempt int) context.Context {
-	ctx := SetToolsAllowed(context.Background(), []string{"ssh"})
+	ctx := SetToolsAllowed(SetAuditLogger(context.Background(), f.auditor), []string{"ssh"})
 	ctx = context.WithValue(ctx, AgentNameKey, "worker")
 	return SetRestrictedSSHContext(ctx, RestrictedSSHContext{
 		Runtime:  f.rt,
@@ -413,14 +406,21 @@ func TestRestrictedSSH_MutationApprovalRevocationUnknownOutcomeAndRedaction(t *t
 	}
 }
 
-func TestRestrictedSSH_DenialAuditedThroughDefaultSink(t *testing.T) {
+func TestRestrictedSSH_DecisionsNeverUseAnotherTeamsDefault(t *testing.T) {
 	f := newRestrictedSSHFixture(t, "")
 	tool := f.tool("")
-	ctx := f.ctx("task-1", 1)
-	if GetAuditLogger(ctx) != nil {
-		t.Fatal("fixture must not inject a per-call audit logger")
+	otherDir := t.TempDir()
+	other, err := audit.NewAuditLogger(otherDir, "other")
+	if err != nil {
+		t.Fatal(err)
 	}
-
+	previous := audit.GetDefault()
+	audit.SetDefault(other)
+	t.Cleanup(func() {
+		audit.SetDefault(previous)
+		_ = other.Close()
+	})
+	ctx := f.ctx("task-1", 1)
 	resp, err := tool.Run(ctx, fantasy.ToolCall{ID: "audit-1", Input: `{"target_id":"target-b","operation_id":"read_status"}`})
 	if err != nil || !resp.IsError || !strings.Contains(resp.Content, string(sshpolicy.DenialTargetNotAllowed)) {
 		t.Fatalf("expected target_not_allowed denial, got %+v %v", resp, err)
@@ -442,10 +442,23 @@ func TestRestrictedSSH_DenialAuditedThroughDefaultSink(t *testing.T) {
 		}
 	}
 	if found.Event != audit.EventSSHDecision {
-		t.Fatalf("expected %s entry written through the coordinator default sink", audit.EventSSHDecision)
+		t.Fatalf("expected %s entry written through the bound logger", audit.EventSSHDecision)
 	}
 	if !strings.Contains(found.Disposition, string(sshpolicy.DenialTargetNotAllowed)) {
 		t.Fatalf("expected denial category in audit entry, got %q", found.Disposition)
+	}
+	// A standalone call with no logger must not redirect the decision either.
+	ctx = SetAuditLogger(ctx, nil)
+	resp, err = tool.Run(ctx, fantasy.ToolCall{ID: "audit-2", Input: `{"target_id":"target-b","operation_id":"read_status"}`})
+	if err != nil || !resp.IsError || len(*f.records) != 2 {
+		t.Fatalf("expected two denied decisions, got %+v %v", resp, err)
+	}
+	entries, err = os.ReadDir(filepath.Join(otherDir, "logs", "audit"))
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("other audit log: %v, %v", entries, err)
+	}
+	if info, err := entries[0].Info(); err != nil || info.Size() != 0 {
+		t.Fatalf("unrelated default log must stay empty: %v, %v", info, err)
 	}
 }
 
