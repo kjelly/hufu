@@ -610,3 +610,59 @@ func TestRuleRevisionCrossProjectIsolationAndCycleReset(t *testing.T) {
 		t.Fatalf("expected empty bindings snapshot to pass ValidateEventPayload: %v", err)
 	}
 }
+
+// Every model-facing read, not only the routed projection, must honour the
+// pinned snapshot after the operator rejects a newer revision.
+func TestRuleRevisionRejectedUpdateStaysHiddenFromWorkerReads(t *testing.T) {
+	for _, mode := range []agent.WorkerMemoryMode{agent.WorkerMemorySession, agent.WorkerMemoryPersistent} {
+		t.Run(string(mode), func(t *testing.T) {
+			baseTime := time.Date(2026, 4, 3, 17, 0, 0, 0, time.UTC)
+			ctx, workspace, repo, scope, _, rev1 := setupRuleSnapshotFixture(t, baseTime)
+			c := newRuleSnapshotCoordinator(t, workspace, repo, scope, "run-1", "")
+			c.workerMemorySvc = NewWorkerMemoryService(repo, nil)
+			compileSnapshotRequest(t, ctx, c, "run-1", "run tests before commit")
+
+			rev2 := appendApprovedRevision(t, ctx, repo, scope, "rule.python-tests", rev1.RevisionID, "verification rule: run tests with unittest before commit", "pr-2", baseTime.Add(-5*time.Minute))
+			notice, _, err := c.NotifyRuleRevisionMismatch(ctx)
+			if err != nil || notice == nil {
+				t.Fatalf("notify = %+v, %v", notice, err)
+			}
+			if _, err := c.RejectRuleRevisionNotification(ctx, notice.NotificationID, "maintainer", "keep pytest"); err != nil {
+				t.Fatal(err)
+			}
+
+			// A private record of the same worker must stay recallable.
+			private := contextstore.ContextItem{
+				Kind: contextstore.ContextSummary, Content: "private note: run tests from the repository root before commit",
+				Scope:     resolveWorkerScope(c.contextScope(), &agent.AgentDef{MemoryID: "worker-1", Memory: agent.WorkerMemoryPolicy{Mode: mode}}, "main"),
+				Source:    contextstore.SourceRef{Type: "worker_memory_session", Ref: "note"},
+				Lifecycle: contextstore.LifecycleConfirmed,
+			}
+			if err := repo.Append(ctx, private); err != nil {
+				t.Fatal(err)
+			}
+			def := &agent.AgentDef{MemoryID: "worker-1", Memory: agent.WorkerMemoryPolicy{Mode: mode, MaxItems: 5, MaxTokens: 1500}}
+			req := semanticRouteRequest("run tests before commit")
+			req.RunID = "run-1"
+			req.AssignRequestID()
+			bundle, err := c.recallWorkerMemory(ctx, def, req)
+			if err != nil || bundle == nil {
+				t.Fatalf("recall = %+v, %v", bundle, err)
+			}
+			var recalled strings.Builder
+			for _, item := range bundle.Items {
+				recalled.WriteString(item.Content + "\n")
+			}
+			if got := recalled.String(); strings.Contains(got, "unittest") || !strings.Contains(got, "private note") {
+				t.Fatalf("worker recall = %q", got)
+			}
+
+			if item, _, err := c.GetAuthorizedContextItem(ctx, req, rev1.RevisionID); err != nil || !strings.Contains(item.Content, "pytest") {
+				t.Fatalf("pinned revision = %q, %v", item.Content, err)
+			}
+			if item, _, err := c.GetAuthorizedContextItem(ctx, req, rev2.RevisionID); err == nil {
+				t.Fatalf("rejected revision was returned: %q", item.Content)
+			}
+		})
+	}
+}

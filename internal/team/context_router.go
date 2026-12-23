@@ -244,6 +244,17 @@ func itemWithContextActivation(item contextstore.ContextItem, record contextstor
 	return item
 }
 
+// isSharedRuleRevision reports whether item mirrors a rule revision that an
+// invocation snapshot pins. Such rows reach a model only through
+// applyPinnedRuleSnapshot: the repository lists the latest effective revision,
+// so any other live read would expose an unconfirmed or rejected one.
+// Agent-, branch- and task-scoped revisions are not part of the snapshot.
+func isSharedRuleRevision(item contextstore.ContextItem) bool {
+	s := item.Scope
+	return item.Source.Type == contextstore.SourceTypeRuleRevision &&
+		s.AgentID == "" && s.BranchID == "" && s.TaskID == "" && s.AttemptID == ""
+}
+
 // applyPinnedRuleSnapshot replaces rule revisions in both shared projections
 // with the active snapshot's pinned set. Rule revisions can be mirrored into
 // either projection by scope, so filtering only one would expose an

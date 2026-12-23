@@ -25,6 +25,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -348,6 +349,9 @@ func (s *defaultWorkerMemoryService) Recall(ctx context.Context, req WorkerMemor
 		}
 	}
 
+	// Shared rules are delivered by the pinned shared projection, never by
+	// this live recall.
+	allResults = slices.DeleteFunc(allResults, func(r rankedMemory) bool { return isSharedRuleRevision(r.item) })
 	if querySnapshot != nil {
 		querySnapshot.capturePrimary(allResults)
 	}
