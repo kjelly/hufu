@@ -666,3 +666,90 @@ func TestRuleRevisionRejectedUpdateStaysHiddenFromWorkerReads(t *testing.T) {
 		})
 	}
 }
+
+// A supplemental hit makes active query routing replace the routed selection.
+// The pinned rule is no longer searchable once superseded and must survive it.
+func TestRuleRevisionPinnedRuleSurvivesContextQuerySelection(t *testing.T) {
+	for _, tc := range []struct {
+		query  string
+		memory agent.WorkerMemoryMode
+	}{
+		{"legacy", agent.WorkerMemoryPersistent},
+		{"active", agent.WorkerMemoryOff},
+		{"active", agent.WorkerMemorySession},
+		{"active", agent.WorkerMemoryPersistent},
+	} {
+		t.Run(tc.query+"/"+string(tc.memory), func(t *testing.T) {
+			baseTime := time.Date(2026, 4, 3, 18, 0, 0, 0, time.UTC)
+			ctx, workspace, repo, scope, _, rev1 := setupRuleSnapshotFixture(t, baseTime)
+			c := newRuleSnapshotCoordinator(t, workspace, repo, scope, "run-1", "")
+			useQueryMode := func(c *Coordinator) {
+				c.executionPolicy = &executionPolicyState{snapshot: &ExecutionPolicySnapshot{ContextQuery: contextQueryPolicyForMode(tc.query)}}
+				c.workerMemorySvc = NewWorkerMemoryService(repo, nil)
+			}
+			useQueryMode(c)
+			if err := repo.Append(ctx, contextstore.ContextItem{
+				Kind: contextstore.ContextConvention, Content: "preserve backwards compatibility of the public API",
+				Scope: scope, Source: contextstore.SourceRef{Type: "memory", Ref: "compat"},
+				Lifecycle: contextstore.LifecycleConfirmed,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			def := &agent.AgentDef{Name: "worker", MemoryID: "worker-1", Memory: agent.WorkerMemoryPolicy{Mode: tc.memory, MaxItems: 5, MaxTokens: 1500}}
+
+			assertRules := func(c *Coordinator, runID, want, absent, wantID string) {
+				t.Helper()
+				req := semanticRouteRequest("run tests before commit")
+				req.RunID, req.Constraints, req.AgentName = runID, "preserve backwards compatibility", def.Name
+				req.AssignRequestID()
+				queryCtx := c.withContextQueryPolicy(ctx)
+				bundle, decisions, _, err := c.canonicalContextBundleForRequest(queryCtx, req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				recalled, err := c.recallWorkerMemory(withContextQueryIdentity(queryCtx, req), def, req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				compiled, err := c.compileWorkerContext(queryCtx, WorkerContextInput{Request: req, AgentDef: def, Goal: req.Goal, CanonicalMemory: bundle, WorkerMemory: recalled, ModelContext: ModelContextSpec{ContextWindow: 32000}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tc.query == "active" && (compiled.Query == nil || querySourceAttribution(*compiled.Query, QuerySharedPersistent).Mode != QueryModeActive) {
+					t.Fatalf("shared selection was not active: %+v", compiled.Query)
+				}
+				if strings.Count(compiled.Prompt, want) != 1 || strings.Contains(compiled.Prompt, absent) {
+					t.Fatalf("want one %q and no %q:\n%s", want, absent, compiled.Prompt)
+				}
+				manifest, err := BuildContextInjectionManifest(req, compiled, decisions, def.Name, contextstore.EvaluationTime(ctx), c.session.Config.MemoryLearning)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var rules []string
+				for _, item := range manifest.Items {
+					if item.Included && strings.HasPrefix(item.ID, "rev-") {
+						rules = append(rules, item.ID)
+					}
+				}
+				if len(rules) != 1 || rules[0] != wantID {
+					t.Fatalf("included rules = %v, want %s", rules, wantID)
+				}
+			}
+
+			assertRules(c, "run-1", "pytest", "unittest", rev1.RevisionID)
+			rev2 := appendApprovedRevision(t, ctx, repo, scope, "rule.python-tests", rev1.RevisionID, "verification rule: run tests with unittest before commit", "pr-2", baseTime.Add(-5*time.Minute))
+			notice, _, err := c.NotifyRuleRevisionMismatch(ctx)
+			if err != nil || notice == nil {
+				t.Fatalf("notify = %+v, %v", notice, err)
+			}
+			if _, err := c.RejectRuleRevisionNotification(ctx, notice.NotificationID, "maintainer", "keep pytest"); err != nil {
+				t.Fatal(err)
+			}
+			assertRules(c, "run-1", "pytest", "unittest", rev1.RevisionID)
+
+			fresh := newRuleSnapshotCoordinator(t, workspace, repo, scope, "run-2", "")
+			useQueryMode(fresh)
+			assertRules(fresh, "run-2", "unittest", "pytest", rev2.RevisionID)
+		})
+	}
+}

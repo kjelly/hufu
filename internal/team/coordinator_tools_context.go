@@ -203,7 +203,7 @@ func (c *Coordinator) GetAuthorizedContextItem(ctx context.Context, request Cont
 		return contextstore.ContextItem{}, ContextOmittedLifecycle, fmt.Errorf("query canonical context: %w", err)
 	}
 	// A lookup by ID sees the same rule revisions as routed context.
-	_, items, _, err = c.applyPinnedRuleSnapshot(ctx, c.contextScope(), nil, items)
+	_, items, err = c.applyPinnedRuleSnapshot(ctx, c.contextScope(), nil, items)
 	if err != nil {
 		return contextstore.ContextItem{}, ContextOmittedLifecycle, err
 	}

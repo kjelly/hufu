@@ -255,22 +255,29 @@ func isSharedRuleRevision(item contextstore.ContextItem) bool {
 		s.AgentID == "" && s.BranchID == "" && s.TaskID == "" && s.AttemptID == ""
 }
 
+// mustSurviveSelection reports whether a routed shared row is kept whatever
+// optional ranking chooses; every step that rebuilds the selection applies it.
+// A shared rule row here can only be a pinned one, which live search no longer
+// returns once it has been superseded.
+func mustSurviveSelection(item contextstore.ContextItem) bool {
+	return item.MustKeep || isSharedRuleRevision(item)
+}
+
 // applyPinnedRuleSnapshot replaces rule revisions in both shared projections
 // with the active snapshot's pinned set. Rule revisions can be mirrored into
 // either projection by scope, so filtering only one would expose an
 // unconfirmed revision next to the approved one.
-func (c *Coordinator) applyPinnedRuleSnapshot(ctx context.Context, scope contextstore.Scope, session, persistent []contextstore.ContextItem) ([]contextstore.ContextItem, []contextstore.ContextItem, map[string]bool, error) {
-	pinnedRuleIDs := make(map[string]bool)
+func (c *Coordinator) applyPinnedRuleSnapshot(ctx context.Context, scope contextstore.Scope, session, persistent []contextstore.ContextItem) ([]contextstore.ContextItem, []contextstore.ContextItem, error) {
 	snap, err := c.EnsureInvocationRuleSnapshot(ctx)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 	if snap == nil {
-		return session, persistent, pinnedRuleIDs, nil
+		return session, persistent, nil
 	}
 	reader, hasReader := c.contextRepo.(ruleRevisionScopedReader)
 	if !hasReader {
-		return nil, nil, nil, fmt.Errorf("%w: context repository cannot hydrate pinned rule revisions", ErrRuleRevisionScopeViolation)
+		return nil, nil, fmt.Errorf("%w: context repository cannot hydrate pinned rule revisions", ErrRuleRevisionScopeViolation)
 	}
 	filter := func(items []contextstore.ContextItem) []contextstore.ContextItem {
 		out := make([]contextstore.ContextItem, 0, len(items)+len(snap.Bindings))
@@ -287,16 +294,14 @@ func (c *Coordinator) applyPinnedRuleSnapshot(ctx context.Context, scope context
 	for _, b := range snap.Bindings {
 		rev, readErr := reader.GetRuleRevisionScoped(ctx, b.RevisionID, contextstore.ScopedReadOptions{Scope: scope, IncludeContent: true})
 		if readErr != nil {
-			return nil, nil, nil, fmt.Errorf("%w: hydrate %s: %v", ErrRuleRevisionScopeViolation, b.RevisionID, readErr)
+			return nil, nil, fmt.Errorf("%w: hydrate %s: %v", ErrRuleRevisionScopeViolation, b.RevisionID, readErr)
 		}
 		if rev.RuleKey != b.RuleKey || rev.Ordinal != b.Ordinal || rev.ContentHash != b.ContentHash {
-			return nil, nil, nil, fmt.Errorf("%w: pinned binding mismatch for %s", ErrRuleRevisionScopeViolation, b.RevisionID)
+			return nil, nil, fmt.Errorf("%w: pinned binding mismatch for %s", ErrRuleRevisionScopeViolation, b.RevisionID)
 		}
-		item := contextstore.RuleRevisionContextItem(rev)
-		persistent = append(persistent, item)
-		pinnedRuleIDs[item.ID] = true
+		persistent = append(persistent, contextstore.RuleRevisionContextItem(rev))
 	}
-	return session, persistent, pinnedRuleIDs, nil
+	return session, persistent, nil
 }
 
 func (router coordinatorContextRouter) Route(ctx context.Context, request ContextRequest) (ContextRoute, error) {
@@ -360,7 +365,7 @@ func (router coordinatorContextRouter) Route(ctx context.Context, request Contex
 	if err != nil {
 		return ContextRoute{}, err
 	}
-	sessionItems, persistent, pinnedRuleIDs, err := c.applyPinnedRuleSnapshot(ctx, scope, sessionItems, persistent)
+	sessionItems, persistent, err = c.applyPinnedRuleSnapshot(ctx, scope, sessionItems, persistent)
 	if err != nil {
 		return ContextRoute{}, err
 	}
@@ -410,7 +415,7 @@ func (router coordinatorContextRouter) Route(ctx context.Context, request Contex
 	}
 	for i := len(eligiblePersistent) - 1; i >= 0; i-- {
 		item := eligiblePersistent[i]
-		if (item.MustKeep || pinnedRuleIDs[item.ID]) && !selectedLookup[item.ID] {
+		if mustSurviveSelection(item) && !selectedLookup[item.ID] {
 			selected = append([]contextstore.ContextItem{item}, selected...)
 			selectedLookup[item.ID] = true
 			if scores == nil {

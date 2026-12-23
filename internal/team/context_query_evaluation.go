@@ -129,9 +129,10 @@ func (c *Coordinator) evaluateWorkerContextQueries(ctx context.Context, input Wo
 			}
 			bundle := *input.CanonicalMemory
 			bundle.SharedPersistent, bundle.SharedPersistentScores, bundle.SharedPersistentFinalScores, bundle.SharedPersistentAggregates = ranked.Selected, ranked.Scores, ranked.FinalScores, ranked.Aggregates
-			// Required memory follows the original route independently of optional K.
+			// Required memory and pinned rules follow the original route
+			// independently of optional K and of live search.
 			for _, item := range input.CanonicalMemory.SharedPersistent {
-				if item.MustKeep && !slices.ContainsFunc(bundle.SharedPersistent, func(row contextstore.ContextItem) bool { return row.ID == item.ID }) {
+				if mustSurviveSelection(item) && !slices.ContainsFunc(bundle.SharedPersistent, func(row contextstore.ContextItem) bool { return row.ID == item.ID }) {
 					bundle.SharedPersistent = append(bundle.SharedPersistent, item)
 					if bundle.SharedPersistentScores == nil {
 						bundle.SharedPersistentScores = make(map[string]MemoryScoreParts)
