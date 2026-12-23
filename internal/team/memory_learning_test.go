@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"charm.land/fantasy"
 
@@ -301,5 +303,154 @@ func TestNormalizerChecksLegacyMemoryClaimsBeforeAction(t *testing.T) {
 		if err != nil || response.IsError || calls != 1 || result == nil || len(result.MemoryUses) != 1 || result.MemoryUses[0].ContextItemID != manifest.Items[0].ContextItemID {
 			t.Fatalf("bound memory claim was not settled: calls=%d result=%+v response=%+v err=%v", calls, result, response, err)
 		}
+	}
+}
+
+func TestRuleRevisionCannotBeAttributedThroughMemoryLearning(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	workspace := t.TempDir()
+	repo, err := contextstore.OpenSQLite(filepath.Join(workspace, "context.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := contextstore.Scope{ProjectID: "proj-mem", TeamID: "demo"}
+	control := contextstore.ContextItem{
+		ID:        "ltm-control",
+		Kind:      contextstore.ContextPattern,
+		Content:   "confirmed persistent procedure",
+		Scope:     scope,
+		Lifecycle: contextstore.LifecycleConfirmed,
+		Metadata:  map[string]string{"memory_lifetime": "persistent"},
+	}
+	if err := repo.Append(ctx, control); err != nil {
+		t.Fatal(err)
+	}
+	storedControl, err := repo.Get(ctx, control.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pendingRev, err := repo.AppendRuleRevision(ctx, contextstore.AppendRuleRevisionInput{
+		RuleKey: "rule.pending",
+		Kind:    contextstore.ContextConvention,
+		Content: "pending rule draft",
+		Scope:   scope,
+		Source:  contextstore.SourceRef{Type: "manual"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reviewedAt := time.Now().UTC()
+	approvedRev, err := repo.AppendRuleRevision(ctx, contextstore.AppendRuleRevisionInput{
+		RuleKey:              "rule.pending",
+		SupersedesRevisionID: pendingRev.RevisionID,
+		Kind:                 contextstore.ContextConvention,
+		Content:              "approved rule draft",
+		Scope:                scope,
+		Source:               contextstore.SourceRef{Type: "review"},
+		ReviewStatus:         contextstore.RuleReviewApproved,
+		ReviewedBy:           "maintainer",
+		ReviewedAt:           &reviewedAt,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = repo.Close() })
+
+	newCoordinator := func(live bool) (*Coordinator, MemoryInjectionManifest) {
+		tracker := NewTaskTracker()
+		tasks := tracker.TodoList().AddBatch([]TodoSpec{{Agent: "worker", Desc: "task"}})
+		manifest := MemoryInjectionManifest{
+			RetrievalID:   "retrieval-1",
+			RunID:         "run-1",
+			TaskID:        tasks[0].ID,
+			Attempt:       1,
+			Agent:         "worker",
+			PolicyVersion: "v1",
+			Items: []MemoryInjectionItem{
+				{ContextItemID: storedControl.ID, ContentHash: storedControl.ContentHash},
+				{ContextItemID: pendingRev.RevisionID, ContentHash: pendingRev.ContentHash},
+				{ContextItemID: approvedRev.RevisionID, ContentHash: approvedRev.ContentHash},
+			},
+		}
+		if err := tracker.TodoList().SetMemoryManifest(tasks[0].ID, &manifest); err != nil {
+			t.Fatal(err)
+		}
+		c := &Coordinator{
+			taskTracker:    tracker,
+			executionRunID: "run-1",
+			taskAttempts:   map[string]int{tasks[0].ID: 1},
+			session: &TeamSession{
+				Workspace: workspace,
+				Scope:     WorkspaceScope{ContextScopeID: scope.ProjectID},
+				Config:    agent.TeamConfig{Name: scope.TeamID, MemoryLearning: agent.MemoryLearningPolicy{Mode: agent.MemoryLearningObserve}},
+				Agents:    map[string]*agent.AgentDef{"worker": {Name: "worker"}},
+			},
+		}
+		if live {
+			c.contextRepo = repo
+		}
+		return c, manifest
+	}
+
+	for _, mode := range []struct {
+		name string
+		live bool
+	}{
+		{name: "live GetMany", live: true},
+		{name: "recovery read-only Query", live: false},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			c, manifest := newCoordinator(mode.live)
+			allowed := memoryUseManifestItems(&manifest)
+
+			check := func(id string, wantErr bool, substr string) {
+				t.Helper()
+				var err error
+				if mode.live {
+					result := &TaskResult{
+						TaskID:     manifest.TaskID,
+						Attempt:    1,
+						Source:     "submitted",
+						MemoryUses: []MemoryUseRef{{RetrievalID: manifest.RetrievalID, ContextItemID: id, Disposition: MemoryUseApplied, Confidence: 1}},
+					}
+					err = c.validateMemoryUseClaims(ctx, manifest.TaskID, result)
+				} else {
+					err = c.validateMemoryUseRecords(ctx, manifest.Agent, []string{id}, allowed)
+				}
+				if wantErr {
+					if err == nil {
+						t.Fatalf("id %q was unexpectedly accepted for attribution", id)
+					}
+					if substr != "" && !strings.Contains(err.Error(), substr) {
+						t.Fatalf("id %q err = %v, want substring %q", id, err, substr)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("valid id %q failed attribution: %v", id, err)
+				}
+			}
+
+			for _, revID := range []string{pendingRev.RevisionID, approvedRev.RevisionID} {
+				check(revID, true, "")
+			}
+
+			// Mismatched hash on the valid control item must also fail closed.
+			badHashManifest := manifest
+			badHashManifest.Items = []MemoryInjectionItem{{ContextItemID: storedControl.ID, ContentHash: "mismatched-hash"}}
+			if err := c.taskTracker.TodoList().SetMemoryManifest(manifest.TaskID, &badHashManifest); err != nil {
+				t.Fatal(err)
+			}
+			allowed = memoryUseManifestItems(&badHashManifest)
+			check(storedControl.ID, true, "revision changed")
+
+			// Valid confirmed control succeeds.
+			if err := c.taskTracker.TodoList().SetMemoryManifest(manifest.TaskID, &manifest); err != nil {
+				t.Fatal(err)
+			}
+			allowed = memoryUseManifestItems(&manifest)
+			check(storedControl.ID, false, "")
+		})
 	}
 }

@@ -9,6 +9,7 @@ const (
 	schemaVersionPromotionEditTracking = 10
 	schemaVersionPairJudgments         = 11
 	schemaVersionStrongEvidenceRecency = 12
+	schemaVersionRuleRevisions         = 14
 )
 
 // latestSchemaVersion is the newest migration this build knows.

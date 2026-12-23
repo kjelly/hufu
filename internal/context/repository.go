@@ -76,6 +76,8 @@ type Repository interface {
 // rebuild method from Repository.
 type ReadOnlyRepository interface {
 	GetScoped(context.Context, string, ScopedReadOptions) (ContextItem, error)
+	GetRuleRevisionScoped(context.Context, string, ScopedReadOptions) (RuleRevision, error)
+	ListRuleRevisions(context.Context, string, RuleRevisionHistoryOptions) ([]RuleRevision, error)
 	Query(context.Context, RepositoryQuery) ([]ContextItem, error)
 	// Iterate has the same non-reentrancy contract as Repository.Iterate.
 	Iterate(context.Context, RepositoryQuery, func(ContextItem) error) error
