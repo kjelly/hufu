@@ -658,6 +658,105 @@ func TestRestrictedSSH_DowngradeAfterRestartIsRefused(t *testing.T) {
 	}
 }
 
+// A call whose admission binding no longer matches the live policy must be
+// refused by the gate and still leave one decision in the owning workspace.
+func TestRestrictedSSH_DriftRefusalIsAudited(t *testing.T) {
+	invPath, keyPath := writeSharedSSHInventory(t)
+	op := &sshpolicy.OperatorPolicy{
+		Enabled:       true,
+		InventoryPath: invPath,
+		Credentials:   map[string]string{"shared-key": keyPath},
+	}
+	ws := t.TempDir()
+	newSession := func() *TeamSession {
+		session := &TeamSession{
+			Dir:       ws,
+			Workspace: ws,
+			Config:    agent.TeamConfig{Name: "team-ssh"},
+			Agents: map[string]*agent.AgentDef{
+				"ops": {Name: "ops", Role: "worker", Tools: "ssh"},
+			},
+		}
+		if err := session.SetCompatibilityWorkspaceScope(ws); err != nil {
+			t.Fatal(err)
+		}
+		return session
+	}
+	scope := sshpolicy.ApprovedScope{TaskID: "task-restart", ApprovedTargets: []string{"host-a"}, MaxTargets: 1}
+	open := func() *Coordinator {
+		t.Helper()
+		c, err := NewCoordinator(newSession(), "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false,
+			WithOperatorSSHPolicy(op),
+			WithSSHApprovedScope(scope),
+		)
+		if err != nil {
+			t.Fatalf("NewCoordinator: %v", err)
+		}
+		c.initEventStore()
+		if c.eventStore == nil {
+			t.Fatal("event store was not initialized")
+		}
+		return c
+	}
+
+	first := open()
+	if _, err := first.bindRestrictedSSHContext(t.Context(), first.session.Agents["ops"], "task-restart", 1); err != nil {
+		t.Fatalf("bind before restart: %v", err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatalf("close first coordinator: %v", err)
+	}
+
+	// Change the inventory under the admitted task without bumping its version.
+	raw, err := os.ReadFile(invPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	drifted := strings.Replace(string(raw), "port: 2222", "port: 4222", 1)
+	if drifted == string(raw) {
+		t.Fatal("inventory fixture did not contain the expected port")
+	}
+	if err := os.WriteFile(invPath, []byte(drifted), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	second := open()
+	t.Cleanup(func() { _ = second.Close() })
+	if second.restrictedSSH == nil {
+		t.Fatal("expected the restricted SSH runtime to stay enabled")
+	}
+	if _, err := second.bindRestrictedSSHContext(t.Context(), second.session.Agents["ops"], "task-restart", 1); err == nil || !strings.Contains(err.Error(), "drift") {
+		t.Fatalf("expected the rebind to report drift, got %v", err)
+	}
+
+	legacy := &recordingTool{name: "ssh"}
+	gated := second.gatePolicyTools([]fantasy.AgentTool{legacy})[0]
+	ctx := context.WithValue(context.Background(), todoIDKey{}, "task-restart")
+	ctx = context.WithValue(ctx, executionAttemptKey{}, 1)
+	ctx = tools.SetToolsAllowed(ctx, []string{"ssh"})
+	ctx = context.WithValue(ctx, tools.AgentNameKey, "ops")
+	resp, err := gated.Run(ctx, fantasy.ToolCall{ID: "drifted-ssh", Name: "ssh", Input: `{"target_id":"host-a","operation_id":"read_status","params":{}}`})
+	if err != nil {
+		t.Fatalf("gate refusal must not abort the stream: %v", err)
+	}
+	if !resp.IsError || !strings.Contains(resp.Content, string(sshpolicy.DenialPolicyDrift)) {
+		t.Fatalf("expected the gate to refuse a drifted binding, got %+v", resp)
+	}
+	events := readSSHDecisionEvents(t, second)
+	if len(events) != 1 {
+		t.Fatalf("expected exactly one policy_drift decision, got %d", len(events))
+	}
+	decision := decodeSSHDecision(t, events[0])
+	if decision.TaskID != "task-restart" || decision.Attempt != 1 ||
+		decision.DenialCategory != string(sshpolicy.DenialPolicyDrift) ||
+		decision.Outcome != string(sshpolicy.OutcomeNotExecuted) {
+		t.Fatalf("unexpected gate refusal decision: %+v", decision)
+	}
+	if legacy.ran {
+		t.Fatal("ssh handler ran for a call whose binding drifted")
+	}
+}
+
 func TestRestrictedSSH_LeafBindsThroughParentJournal(t *testing.T) {
 	invPath, keyPath := writeSharedSSHInventory(t)
 	op := &sshpolicy.OperatorPolicy{
