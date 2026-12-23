@@ -275,12 +275,16 @@ func loadInventoryForRuntime(rt *sshpolicy.Runtime, path string) (*sshpolicy.Inv
 }
 
 func emitRestrictedSSHDecision(ctx context.Context, rt *sshpolicy.Runtime, rec sshpolicy.DecisionRecord) {
+	emitRestrictedSSHDecisionWithAuditor(ctx, GetAuditLogger(ctx), rt, rec)
+}
+
+func emitRestrictedSSHDecisionWithAuditor(ctx context.Context, auditor *audit.AuditLogger, rt *sshpolicy.Runtime, rec sshpolicy.DecisionRecord) {
 	rec.Error = utils.RedactSecrets(rec.Error)
 	if rt != nil {
 		rt.Emit(rec)
 	}
 	// The process default may belong to a different team's workspace.
-	if auditor := GetAuditLogger(ctx); auditor != nil {
+	if auditor != nil {
 		agentName, _ := ctx.Value(AgentNameKey).(string)
 		auditor.LogSSHDecision(agentName, audit.SSHDecisionLog{
 			Decision:       rec.Decision,
@@ -296,6 +300,34 @@ func emitRestrictedSSHDecision(ctx context.Context, rt *sshpolicy.Runtime, rec s
 			Error:          rec.Error,
 		})
 	}
+}
+
+// ReportRestrictedSSHRefusal records a restricted-SSH refusal that happens
+// before an execution context can be bound: the gate may have no runtime yet,
+// but the owning coordinator still must leave one decision in its own
+// workspace. The caller supplies the coordinator's audit sink explicitly
+// because a global default can belong to another loaded team.
+func ReportRestrictedSSHRefusal(ctx context.Context, auditor *audit.AuditLogger, rt *sshpolicy.Runtime, rec sshpolicy.DecisionRecord, cat sshpolicy.DenialCategory, msg string) {
+	rec.Decision = "deny"
+	rec.DenialCategory = cat
+	rec.Outcome = sshpolicy.OutcomeNotExecuted
+	rec.Error = msg
+	emitRestrictedSSHDecisionWithAuditor(ctx, auditor, rt, rec)
+}
+
+// reportRestrictedSSHInvalidInput records a call that failed schema validation
+// before the restricted handler ran. Without it a malformed call is invisible
+// in the task's audit trail even though the tool was bound and refused.
+func reportRestrictedSSHInvalidInput(ctx context.Context, msg string) {
+	rctx, ok := GetRestrictedSSHContext(ctx)
+	if !ok {
+		return
+	}
+	rec := sshpolicy.DecisionRecord{TaskID: rctx.TaskID, Attempt: rctx.Attempt}
+	if rctx.Snapshot != nil {
+		rec.PolicyVersion = rctx.Snapshot.PolicyVersion
+	}
+	ReportRestrictedSSHRefusal(ctx, GetAuditLogger(ctx), rctx.Runtime, rec, sshpolicy.DenialInvalidArguments, msg)
 }
 
 func denyRestrictedSSH(ctx context.Context, rt *sshpolicy.Runtime, call fantasy.ToolCall, start time.Time, rec sshpolicy.DecisionRecord, cat sshpolicy.DenialCategory, msg string) (fantasy.ToolResponse, error) {
@@ -562,6 +594,9 @@ func executeRestrictedSSH(ctx context.Context, call fantasy.ToolCall, command ss
 	credPath, err := sshpolicy.ResolveCredentialPath(target.CredentialRef, rt.OperatorPolicy.Credentials)
 	if err != nil {
 		return denyRestrictedSSH(ctx, rt, call, start, rec, sshpolicy.DenialCredentialInvalid, err.Error())
+	}
+	if err := sshpolicy.VerifyCredentialBinding(snap, target.TargetID, credPath); err != nil {
+		return denyRestrictedSSH(ctx, rt, call, start, rec, sshpolicy.DenialPolicyDrift, err.Error())
 	}
 
 	tmpDir, emptyHome, knownHostsPath, err := prepareRestrictedSSHDir(target)

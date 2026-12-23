@@ -633,6 +633,11 @@ error, not an ignorable extension. An invalid operator section rejects that
 `hufu.yaml` layer before merging, so a typo cannot silently drop the operator's
 narrowing and leave the wider team scope in force.
 
+An explicitly empty narrowing list (`allowed_targets: []`, and likewise
+`allowed_environments` or `allowed_operations`) is also an error at every
+layer: omit the field to leave that layer unset. An empty list never widens a
+scope.
+
 The first time a task binds a target, the runtime records the effective
 `PolicyVersion` and approved scope as a `policy_decision` event. A restarted
 or resumed session recomputes the snapshot from that binding; if the
@@ -660,7 +665,7 @@ to the inventory cannot silently widen an existing task's scope.
 | `approval_expired` | Mutation approval has passed its expiry time |
 | `approval_replayed` | Approval belongs to another task, was already used, or is reserved by a concurrent call |
 | `policy_revoked` | Target, operation, or approval is revoked in current inventory |
-| `policy_drift` | Inventory version, target definition, or operation definition drifted from task snapshot |
+| `policy_drift` | Inventory version, target definition, operation definition, or the credential path resolved for an admitted target drifted from the task snapshot |
 | `credential_invalid` | `credential_ref` is missing or does not map to a regular file |
 | `host_key_mismatch` | Remote host key was unknown or changed; a read-only operation did not run (mutating operations are reported as `outcome_unknown` with `mutation_outcome_unknown` instead) |
 | `tool_conflict` | Agent or call attempted to use a conflicting tool (e.g. `bash`, `scp`, `sudo`) |

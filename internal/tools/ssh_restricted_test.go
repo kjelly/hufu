@@ -221,6 +221,33 @@ func TestRestrictedSSH_NoDowngradeAndStrictArguments(t *testing.T) {
 			}
 		})
 	}
+
+	// Schema validation rejects a call before the handler runs, but a restricted
+	// task must still leave one decision in its owning workspace.
+	t.Run("missing required arguments", func(t *testing.T) {
+		beforeCalls := len(*f.calls)
+		before := len(*f.records)
+		resp, err := tool.Run(f.ctx("task-1", 1), fantasy.ToolCall{ID: "missing-target", Input: `{"host":"127.0.0.1","command":"id"}`})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !resp.IsError {
+			t.Fatalf("expected an error response, got %+v", resp)
+		}
+		if len(*f.calls) != beforeCalls {
+			t.Fatalf("command factory was invoked for rejected input: %v", (*f.calls)[beforeCalls:])
+		}
+		var denied []sshpolicy.DecisionRecord
+		for _, rec := range (*f.records)[before:] {
+			if rec.TaskID == "task-1" && rec.Attempt == 1 &&
+				rec.DenialCategory == sshpolicy.DenialInvalidArguments && rec.Outcome == sshpolicy.OutcomeNotExecuted {
+				denied = append(denied, rec)
+			}
+		}
+		if len(denied) != 1 {
+			t.Fatalf("expected exactly one invalid_arguments decision, got %v", (*f.records)[before:])
+		}
+	})
 }
 
 func TestRestrictedSSH_HardenedInvocationAndTwoTeams(t *testing.T) {

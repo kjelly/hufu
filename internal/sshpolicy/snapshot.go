@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -16,6 +17,18 @@ import (
 // The default target cap is 1; expanding beyond 1 requires explicit MaxTargets > 1
 // and explicit per-target entries in scope.ApprovedTargets.
 func ResolveSnapshot(inv *Inventory, invDigest, invPath string, op OperatorPolicy, team TeamPolicy, role RolePolicy, scope ApprovedScope) (*PolicySnapshot, error) {
+	if err := op.validateGrants(); err != nil {
+		return nil, err
+	}
+	if err := team.validateGrants(); err != nil {
+		return nil, err
+	}
+	if err := role.validateGrants(); err != nil {
+		return nil, err
+	}
+	if err := scope.validateGrants(); err != nil {
+		return nil, err
+	}
 	if err := ValidateInventory(inv); err != nil {
 		return nil, err
 	}
@@ -146,10 +159,16 @@ func ResolveSnapshot(inv *Inventory, invDigest, invPath string, op OperatorPolic
 		return nil, fmt.Errorf("effective admitted targets (%d) require explicit approved_targets; max_targets alone must not widen task scope", len(admittedTargets))
 	}
 
+	credentialPaths := make(map[string]string, len(admittedTargets))
+	for id, target := range admittedTargets {
+		credentialPaths[id] = op.Credentials[target.CredentialRef]
+	}
+
 	snap := &PolicySnapshot{
 		Targets:          admittedTargets,
 		Operations:       admittedOps,
 		TargetOperations: admittedTargetOps,
+		CredentialPaths:  credentialPaths,
 		MaxTargets:       effectiveCap,
 		AllowMutations:   allowMutations,
 		TaskID:           scope.TaskID,
@@ -274,6 +293,24 @@ func CheckRevocationAndDrift(snap *PolicySnapshot, currentInv *Inventory, target
 		return DenialPolicyDrift, fmt.Errorf("operation %q definition drifted from frozen task snapshot; re-authorization required", operationID)
 	}
 	return "", nil
+}
+
+// VerifyCredentialBinding compares the credential file resolved for target
+// against the path frozen into the task snapshot. A different mapping is a
+// policy change that needs new authorization even though the credential
+// reference in the inventory is unchanged.
+func VerifyCredentialBinding(snap *PolicySnapshot, targetID, credentialPath string) error {
+	if snap == nil {
+		return fmt.Errorf("restricted SSH policy snapshot is missing")
+	}
+	expected, ok := snap.CredentialPaths[targetID]
+	if !ok {
+		return fmt.Errorf("no credential binding recorded for target %q", targetID)
+	}
+	if expected == "" || filepath.Clean(expected) != filepath.Clean(credentialPath) {
+		return fmt.Errorf("credential binding for target %q changed since the task snapshot; re-authorization required", targetID)
+	}
+	return nil
 }
 
 // ValidateOperationParams validates structured params against the operation's
@@ -419,8 +456,9 @@ func computePolicyVersion(snap *PolicySnapshot) string {
 	sort.Strings(opIDs)
 
 	type targetEntry struct {
-		Target TargetSpec `json:"target"`
-		Ops    []string   `json:"ops"`
+		Target         TargetSpec `json:"target"`
+		Ops            []string   `json:"ops"`
+		CredentialPath string     `json:"credential_path"`
 	}
 	entries := make([]targetEntry, 0, len(targetIDs))
 	for _, id := range targetIDs {
@@ -429,7 +467,7 @@ func computePolicyVersion(snap *PolicySnapshot) string {
 			allowed = append(allowed, opID)
 		}
 		sort.Strings(allowed)
-		entries = append(entries, targetEntry{Target: snap.Targets[id], Ops: allowed})
+		entries = append(entries, targetEntry{Target: snap.Targets[id], Ops: allowed, CredentialPath: snap.CredentialPaths[id]})
 	}
 	ops := make([]OperationSpec, 0, len(opIDs))
 	for _, id := range opIDs {

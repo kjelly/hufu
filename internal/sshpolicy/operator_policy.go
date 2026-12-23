@@ -30,6 +30,9 @@ func (p *OperatorPolicy) UnmarshalYAML(value *yaml.Node) error {
 	if err := decodePolicyMapping(value, operatorPolicyFields, &plain); err != nil {
 		return err
 	}
+	if err := OperatorPolicy(plain).validateGrants(); err != nil {
+		return err
+	}
 	*p = OperatorPolicy(plain)
 	return nil
 }

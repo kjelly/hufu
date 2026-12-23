@@ -132,6 +132,10 @@ type PolicySnapshot struct {
 	Targets          map[string]TargetSpec
 	Operations       map[string]OperationSpec
 	TargetOperations map[string]map[string]bool
+	// CredentialPaths freezes the configured non-secret credential file path
+	// per admitted target so remapping a shared credential after admission is
+	// detected as policy drift instead of silently reusing the task grant.
+	CredentialPaths  map[string]string
 	MaxTargets       int
 	AllowMutations   bool
 	TaskID           string

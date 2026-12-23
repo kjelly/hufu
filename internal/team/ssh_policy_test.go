@@ -252,11 +252,29 @@ func TestRestrictedSSH_AuditFollowsOwningCoordinator(t *testing.T) {
 
 func checkSSHDecisionTasks(t *testing.T, c *Coordinator, want []string) {
 	t.Helper()
+	var tasks []string
+	for _, event := range readSSHDecisionEvents(t, c) {
+		decision := decodeSSHDecision(t, event)
+		if event.Team != c.session.Config.Name || event.Agent != "ops" || decision.Attempt != 1 ||
+			decision.DenialCategory != string(sshpolicy.DenialTargetNotAllowed) || decision.Outcome != string(sshpolicy.OutcomeNotExecuted) {
+			t.Fatalf("unexpected denial in %s: %+v", c.session.Config.Name, event)
+		}
+		tasks = append(tasks, decision.TaskID)
+	}
+	if !slices.Equal(tasks, want) {
+		t.Errorf("%s logged tasks %v, want %v", c.session.Config.Name, tasks, want)
+	}
+}
+
+// readSSHDecisionEvents returns the ssh_decision records in the coordinator's
+// own workspace audit directory.
+func readSSHDecisionEvents(t *testing.T, c *Coordinator) []audit.ToolAction {
+	t.Helper()
 	paths, err := filepath.Glob(filepath.Join(c.session.Workspace, "logs", "audit", "*.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var tasks []string
+	var events []audit.ToolAction
 	for _, path := range paths {
 		data, err := os.ReadFile(path)
 		if err != nil {
@@ -267,23 +285,21 @@ func checkSSHDecisionTasks(t *testing.T, c *Coordinator, want []string) {
 			if err := json.Unmarshal([]byte(line), &event); err != nil {
 				t.Fatal(err)
 			}
-			if event.Event != audit.EventSSHDecision {
-				continue
+			if event.Event == audit.EventSSHDecision {
+				events = append(events, event)
 			}
-			var decision audit.SSHDecisionLog
-			if err := json.Unmarshal([]byte(event.Result), &decision); err != nil {
-				t.Fatal(err)
-			}
-			if event.Team != c.session.Config.Name || event.Agent != "ops" || decision.Attempt != 1 ||
-				decision.DenialCategory != string(sshpolicy.DenialTargetNotAllowed) || decision.Outcome != string(sshpolicy.OutcomeNotExecuted) {
-				t.Fatalf("unexpected denial in %s: %+v", path, event)
-			}
-			tasks = append(tasks, decision.TaskID)
 		}
 	}
-	if !slices.Equal(tasks, want) {
-		t.Errorf("%s logged tasks %v, want %v", c.session.Config.Name, tasks, want)
+	return events
+}
+
+func decodeSSHDecision(t *testing.T, event audit.ToolAction) audit.SSHDecisionLog {
+	t.Helper()
+	var decision audit.SSHDecisionLog
+	if err := json.Unmarshal([]byte(event.Result), &decision); err != nil {
+		t.Fatal(err)
 	}
+	return decision
 }
 
 func TestRestrictedSSH_TwoTeamsSharedPolicyAndSnapshotReuse(t *testing.T) {
@@ -451,9 +467,9 @@ func TestRestrictedSSH_TaskBindingSurvivesRestartAndRejectsDrift(t *testing.T) {
 		return session
 	}
 	defaultScope := sshpolicy.ApprovedScope{TaskID: "task-restart", ApprovedTargets: []string{"host-a"}, MaxTargets: 1}
-	open := func(scope sshpolicy.ApprovedScope) *Coordinator {
+	open := func(operator *sshpolicy.OperatorPolicy, scope sshpolicy.ApprovedScope) *Coordinator {
 		c, err := NewCoordinator(makeSession(), "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false,
-			WithOperatorSSHPolicy(op),
+			WithOperatorSSHPolicy(operator),
 			WithSSHApprovedScope(scope),
 		)
 		if err != nil {
@@ -477,7 +493,7 @@ func TestRestrictedSSH_TaskBindingSurvivesRestartAndRejectsDrift(t *testing.T) {
 		return bound.Snapshot, nil
 	}
 
-	first := open(defaultScope)
+	first := open(op, defaultScope)
 	firstSnapshot, err := bind(first)
 	if err != nil {
 		t.Fatalf("bind before restart: %v", err)
@@ -488,7 +504,7 @@ func TestRestrictedSSH_TaskBindingSurvivesRestartAndRejectsDrift(t *testing.T) {
 
 	// A fresh coordinator over the same workspace must reuse the durable task
 	// binding instead of resolving a new snapshot against the live inventory.
-	second := open(defaultScope)
+	second := open(op, defaultScope)
 	t.Cleanup(func() { _ = second.Close() })
 	secondSnapshot, err := bind(second)
 	if err != nil {
@@ -501,8 +517,28 @@ func TestRestrictedSSH_TaskBindingSurvivesRestartAndRejectsDrift(t *testing.T) {
 		t.Fatalf("close second coordinator: %v", err)
 	}
 
+	// Remapping the credential reference to another file changes the resolved
+	// authorization binding even though the inventory is byte-identical.
+	remappedPath := filepath.Join(t.TempDir(), "remapped-key")
+	keyData, err := os.ReadFile(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(remappedPath, keyData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	remappedOp := *op
+	remappedOp.Credentials = map[string]string{"shared-key": remappedPath}
+	remapped := open(&remappedOp, defaultScope)
+	if _, err := bind(remapped); err == nil || !strings.Contains(err.Error(), "drift") {
+		t.Fatalf("expected credential remap rejection, got %v", err)
+	}
+	if err := remapped.Close(); err != nil {
+		t.Fatalf("close remapped-credential coordinator: %v", err)
+	}
+
 	// A withdrawn or changed task approval must not reuse the stored scope.
-	withdrawn := open(sshpolicy.ApprovedScope{TaskID: "task-restart", MaxTargets: 1})
+	withdrawn := open(op, sshpolicy.ApprovedScope{TaskID: "task-restart", MaxTargets: 1})
 	if _, err := bind(withdrawn); err == nil || !strings.Contains(err.Error(), "approval scope changed") {
 		t.Fatalf("expected approval scope rejection, got %v", err)
 	}
@@ -523,7 +559,7 @@ func TestRestrictedSSH_TaskBindingSurvivesRestartAndRejectsDrift(t *testing.T) {
 	if err := os.WriteFile(invPath, []byte(drifted), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	third := open(defaultScope)
+	third := open(op, defaultScope)
 	t.Cleanup(func() { _ = third.Close() })
 	if _, err := bind(third); err == nil || !strings.Contains(err.Error(), "drift") {
 		t.Fatalf("expected policy drift rejection after inventory change, got %v", err)
@@ -607,6 +643,15 @@ func TestRestrictedSSH_DowngradeAfterRestartIsRefused(t *testing.T) {
 	}
 	if !resp.IsError || !strings.Contains(resp.Content, string(sshpolicy.DenialNoDowngrade)) {
 		t.Fatalf("expected the gate to refuse legacy SSH, got %+v", resp)
+	}
+	events := readSSHDecisionEvents(t, second)
+	if len(events) != 1 {
+		t.Fatalf("expected exactly one no_downgrade decision, got %d", len(events))
+	}
+	decision := decodeSSHDecision(t, events[0])
+	if decision.TaskID != "task-restart" || decision.DenialCategory != string(sshpolicy.DenialNoDowngrade) ||
+		decision.Outcome != string(sshpolicy.OutcomeNotExecuted) {
+		t.Fatalf("unexpected gate refusal decision: %+v", decision)
 	}
 	if legacy.ran {
 		t.Fatal("legacy ssh handler ran for a task admitted under restricted SSH")

@@ -407,6 +407,10 @@ func (t *policyGatedTool) Run(ctx context.Context, call fantasy.ToolCall) (respo
 				Executed:   false,
 			})
 			t.coordinator.setToolPolicyVerdict(call.ID, "denied")
+			tools.ReportRestrictedSSHRefusal(ctx, t.coordinator.auditLogger, t.coordinator.restrictedSSH, sshpolicy.DecisionRecord{
+				TaskID:  todoID,
+				Attempt: attempt,
+			}, sshpolicy.DenialPolicyDrift, bindErr.Error())
 			return fantasy.NewTextErrorResponse(fmt.Sprintf("[SSH Denied: policy_drift] %v", bindErr)), nil
 		}
 	} else if t.coordinator != nil && t.Info().Name == "ssh" {
@@ -420,6 +424,11 @@ func (t *policyGatedTool) Run(ctx context.Context, call fantasy.ToolCall) (respo
 				Executed:   false,
 			})
 			t.coordinator.setToolPolicyVerdict(call.ID, "denied")
+			attempt, _ := ctx.Value(executionAttemptKey{}).(int)
+			tools.ReportRestrictedSSHRefusal(ctx, t.coordinator.auditLogger, nil, sshpolicy.DecisionRecord{
+				TaskID:  todoID,
+				Attempt: attempt,
+			}, sshpolicy.DenialNoDowngrade, refusal)
 			return fantasy.NewTextErrorResponse(refusal), nil
 		}
 	}

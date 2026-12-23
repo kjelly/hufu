@@ -27,6 +27,9 @@ func (r *RolePolicy) UnmarshalYAML(value *yaml.Node) error {
 	if err := decodePolicyMapping(value, rolePolicyFields, &plain); err != nil {
 		return err
 	}
+	if err := RolePolicy(plain).validateGrants(); err != nil {
+		return err
+	}
 	*r = RolePolicy(plain)
 	return nil
 }
