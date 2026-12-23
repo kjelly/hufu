@@ -470,8 +470,10 @@ var (
 // leadingSourceLocationReference returns the source-location reference that
 // starts a key/value match, when boundary punctuation or nothing follows it.
 // A match that is wholly `name.ext:line[:col]` counts for any short extension.
-// before is the content preceding the match: a file named like a credential
-// key needs a directory there, otherwise the match stays a property assignment.
+// before is the content preceding the match. Without a directory there, the
+// name must not be spelled like a property key: no dotted segments
+// (`password.prod.go`) and not ending in the credential word. Otherwise the
+// match stays a property assignment.
 func leadingSourceLocationReference(before, match string) (string, bool) {
 	if fileReferenceRe.MatchString(match) {
 		return match, true
@@ -481,7 +483,8 @@ func leadingSourceLocationReference(before, match string) (string, bool) {
 		return "", false
 	}
 	ref := match[:loc[1]]
-	if credentialNamedFileRe.MatchString(ref) && !strings.HasSuffix(before, "/") {
+	name, _, _ := strings.Cut(ref, ":")
+	if !strings.HasSuffix(before, "/") && (strings.Count(name, ".") > 1 || credentialNamedFileRe.MatchString(ref)) {
 		return "", false
 	}
 	return ref, true

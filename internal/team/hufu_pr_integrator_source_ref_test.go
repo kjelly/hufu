@@ -87,6 +87,18 @@ func TestHufuPRIntegratorSourceLocationReferencesPersistAndReplay(t *testing.T) 
 			},
 			secret: "SummerDemo",
 		},
+		{
+			name:         "environment-qualified paired properties rejected without leaking",
+			report:       preservedReport + "\nusername.prod.go:app\npassword.prod.go:75395128!",
+			impact:       preservedImpact + "\nusername.prod.php:app\npassword.prod.php:2026;SummerDemo!",
+			wantRejected: true,
+			wantToolErrSub: []string{
+				structuredPayloadInvalidCode,
+				"/limitations/0/impact",
+				"/report",
+			},
+			secret: "SummerDemo",
+		},
 	}
 
 	for _, tc := range cases {
