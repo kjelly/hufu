@@ -40,6 +40,9 @@ func CompareCanonicalProjection(live *SessionData, events []RunEvent) error {
 	if err := compareRunInputSnapshotProjection(live.RunInputSnapshots, live.ActiveRunInputSnapshotID, replayed.RunInputSnapshots, replayed.ActiveRunInputSnapshotID); err != nil {
 		return err
 	}
+	if err := compareRuleRevisionProjection(live, replayed); err != nil {
+		return err
+	}
 	if !sameConversationProjection(live.Entries, replayed.Entries) {
 		return fmt.Errorf("conversation entries differ")
 	}
@@ -606,7 +609,9 @@ func hasCurrentCanonicalProjectionEvents(events []RunEvent) bool {
 			continue
 		}
 		switch EventType(event.Type) {
-		case EventExecutionPolicySnapshot, EventRunInputsResolved, EventUserMessageAdded, EventAssistantMessageAdded, EventWorkflowCycleStarted, EventDerivedForkCreated, EventHistoricalResultsGranted, EventTaskCreated, EventTaskStarted, EventTaskVerifying, EventTaskCompleted, EventTaskFailed, EventTaskBlocked, EventTaskSkipped, EventTaskProtocolIncomplete:
+		case EventExecutionPolicySnapshot, EventRunInputsResolved,
+			EventRuleRevisionSnapshotBound, EventRuleRevisionNotified, EventRuleRevisionDecision, EventRuleRevisionRecompiled,
+			EventUserMessageAdded, EventAssistantMessageAdded, EventWorkflowCycleStarted, EventDerivedForkCreated, EventHistoricalResultsGranted, EventTaskCreated, EventTaskStarted, EventTaskVerifying, EventTaskCompleted, EventTaskFailed, EventTaskBlocked, EventTaskSkipped, EventTaskProtocolIncomplete:
 			return true
 		}
 	}
