@@ -14,6 +14,7 @@ import (
 	"charm.land/fantasy"
 
 	"github.com/kjelly/hufu/internal/agent"
+	"github.com/kjelly/hufu/internal/sshpolicy"
 	"github.com/kjelly/hufu/internal/tools"
 )
 
@@ -65,6 +66,12 @@ func (r *coordinatorDeclaredToolRunner) RunStructuredStep(ctx context.Context, r
 	stepCtx = tools.SetSSHSessionManager(stepCtx, r.c.sshSessionMgr)
 	if r.c.restrictedSSH != nil {
 		if boundCtx, bindErr := r.c.bindRestrictedSSHContext(stepCtx, agentDef, request.TaskID, request.Attempt); bindErr != nil {
+			// The binding failure is decided before the tool gate runs, so the
+			// refusal must be audited here through the same owning logger.
+			tools.ReportRestrictedSSHRefusal(stepCtx, r.c.auditLogger, r.c.restrictedSSH, sshpolicy.DecisionRecord{
+				TaskID:  request.TaskID,
+				Attempt: request.Attempt,
+			}, sshpolicy.DenialPolicyDrift, bindErr.Error())
 			return ExecutionStepResult{}, fmt.Errorf("restricted SSH policy binding failed: %w", bindErr)
 		} else {
 			stepCtx = boundCtx

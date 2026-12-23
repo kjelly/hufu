@@ -24,7 +24,7 @@ type teamPolicyYAML TeamPolicy
 // rejecting explicitly empty narrowing lists before the policy can be merged.
 func (p *TeamPolicy) UnmarshalYAML(value *yaml.Node) error {
 	var plain teamPolicyYAML
-	if err := decodePolicyMapping(value, teamPolicyFields, &plain); err != nil {
+	if err := decodePolicyMapping(value, teamPolicyFields, &plain, grantListFields...); err != nil {
 		return err
 	}
 	if err := TeamPolicy(plain).validateGrants(); err != nil {

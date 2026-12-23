@@ -27,7 +27,7 @@ type operatorPolicyYAML OperatorPolicy
 // instead of silently decoding as an unrestricted operator scope.
 func (p *OperatorPolicy) UnmarshalYAML(value *yaml.Node) error {
 	var plain operatorPolicyYAML
-	if err := decodePolicyMapping(value, operatorPolicyFields, &plain); err != nil {
+	if err := decodePolicyMapping(value, operatorPolicyFields, &plain, grantListFields...); err != nil {
 		return err
 	}
 	if err := OperatorPolicy(plain).validateGrants(); err != nil {

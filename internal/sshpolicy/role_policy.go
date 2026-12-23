@@ -24,7 +24,7 @@ type rolePolicyYAML RolePolicy
 // without the role's narrowing.
 func (r *RolePolicy) UnmarshalYAML(value *yaml.Node) error {
 	var plain rolePolicyYAML
-	if err := decodePolicyMapping(value, rolePolicyFields, &plain); err != nil {
+	if err := decodePolicyMapping(value, rolePolicyFields, &plain, grantListFields...); err != nil {
 		return err
 	}
 	if err := RolePolicy(plain).validateGrants(); err != nil {

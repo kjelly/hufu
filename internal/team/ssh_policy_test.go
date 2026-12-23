@@ -757,6 +757,96 @@ func TestRestrictedSSH_DriftRefusalIsAudited(t *testing.T) {
 	}
 }
 
+// The declared-step runner decides the binding before the tool gate runs, so a
+// drifted rebind must audit its own refusal through the owning logger instead
+// of failing with zero decisions.
+func TestRestrictedSSH_DeclaredStepDriftRefusalIsAudited(t *testing.T) {
+	invPath, keyPath := writeSharedSSHInventory(t)
+	op := &sshpolicy.OperatorPolicy{
+		Enabled:       true,
+		InventoryPath: invPath,
+		Credentials:   map[string]string{"shared-key": keyPath},
+	}
+	ws := t.TempDir()
+	newSession := func() *TeamSession {
+		session := &TeamSession{
+			Dir:       ws,
+			Workspace: ws,
+			Config:    agent.TeamConfig{Name: "team-ssh"},
+			Agents: map[string]*agent.AgentDef{
+				"ops": {Name: "ops", Role: "worker", Tools: "ssh"},
+			},
+		}
+		if err := session.SetCompatibilityWorkspaceScope(ws); err != nil {
+			t.Fatal(err)
+		}
+		return session
+	}
+	scope := sshpolicy.ApprovedScope{TaskID: "task-declared", ApprovedTargets: []string{"host-a"}, MaxTargets: 1}
+	open := func() *Coordinator {
+		t.Helper()
+		c, err := NewCoordinator(newSession(), "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false,
+			WithOperatorSSHPolicy(op),
+			WithSSHApprovedScope(scope),
+		)
+		if err != nil {
+			t.Fatalf("NewCoordinator: %v", err)
+		}
+		c.initEventStore()
+		if c.eventStore == nil {
+			t.Fatal("event store was not initialized")
+		}
+		return c
+	}
+
+	first := open()
+	if _, err := first.bindRestrictedSSHContext(t.Context(), first.session.Agents["ops"], "task-declared", 1); err != nil {
+		t.Fatalf("bind before restart: %v", err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatalf("close first coordinator: %v", err)
+	}
+
+	raw, err := os.ReadFile(invPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	drifted := strings.Replace(string(raw), "port: 2222", "port: 4222", 1)
+	if drifted == string(raw) {
+		t.Fatal("inventory fixture did not contain the expected port")
+	}
+	if err := os.WriteFile(invPath, []byte(drifted), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	second := open()
+	t.Cleanup(func() { _ = second.Close() })
+	second.taskTracker.TodoList().Restore([]*TodoItem{{
+		ID: "task-declared", Agent: "ops", Desc: "declared ssh step", Goal: "declared ssh step",
+	}})
+	runner := &coordinatorDeclaredToolRunner{c: second}
+	_, err = runner.RunStructuredStep(t.Context(), StructuredStepRequest{
+		TaskID: "task-declared", Attempt: 1,
+		Step: ExecutionStep{ID: "probe", Tool: "ssh", Effect: ExecutionEffectRead},
+		ResolvedInput: map[string]any{
+			"target_id": "host-a", "operation_id": "read_status", "params": map[string]any{},
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), "drift") {
+		t.Fatalf("expected the declared step to report drift, got %v", err)
+	}
+	events := readSSHDecisionEvents(t, second)
+	if len(events) != 1 {
+		t.Fatalf("expected exactly one policy_drift decision, got %d", len(events))
+	}
+	decision := decodeSSHDecision(t, events[0])
+	if decision.TaskID != "task-declared" || decision.Attempt != 1 ||
+		decision.DenialCategory != string(sshpolicy.DenialPolicyDrift) ||
+		decision.Outcome != string(sshpolicy.OutcomeNotExecuted) {
+		t.Fatalf("unexpected declared-step refusal decision: %+v", decision)
+	}
+}
+
 func TestRestrictedSSH_LeafBindsThroughParentJournal(t *testing.T) {
 	invPath, keyPath := writeSharedSSHInventory(t)
 	op := &sshpolicy.OperatorPolicy{

@@ -5,6 +5,11 @@ import (
 	"strings"
 )
 
+// grantListFields are the narrowing lists shared by every policy layer. Their
+// presence has to be checked on the raw YAML nodes before decoding, because a
+// present null and an omitted field both decode to nil.
+var grantListFields = []string{"allowed_targets", "allowed_environments", "allowed_operations"}
+
 // grantField names one authored narrowing list so an empty-grant error says
 // which field the operator must omit instead of emptying.
 type grantField struct {

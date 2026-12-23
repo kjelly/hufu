@@ -92,6 +92,55 @@ func TestPolicyYAML_RejectsExplicitEmptyGrants(t *testing.T) {
 	}
 }
 
+// A present-but-null grant decodes to the same nil as an omitted field. Left
+// unchecked it silently widens that layer, so decoding must reject it while the
+// raw YAML node still distinguishes the two.
+func TestPolicyYAML_RejectsNullGrants(t *testing.T) {
+	forms := []struct {
+		name string
+		body string
+	}{
+		{name: "blank", body: "\n"},
+		{name: "null", body: " null\n"},
+		{name: "tilde", body: " ~\n"},
+	}
+	newPolicy := map[string]func() any{
+		"operator": func() any { return &OperatorPolicy{} },
+		"team":     func() any { return &TeamPolicy{} },
+		"role":     func() any { return &RolePolicy{} },
+	}
+	for layer, policy := range newPolicy {
+		for _, field := range grantListFields {
+			for _, form := range forms {
+				t.Run(layer+"/"+field+"/"+form.name, func(t *testing.T) {
+					err := yaml.Unmarshal([]byte(field+":"+form.body), policy())
+					if err == nil || !strings.Contains(err.Error(), field+" must be a list") {
+						t.Fatalf("expected null %s rejection, got %v", field, err)
+					}
+				})
+			}
+		}
+	}
+
+	t.Run("omitted stays unset", func(t *testing.T) {
+		var operator OperatorPolicy
+		if err := yaml.Unmarshal([]byte("max_targets: 1\n"), &operator); err != nil {
+			t.Fatalf("omitted operator grants must decode: %v", err)
+		}
+		var team TeamPolicy
+		if err := yaml.Unmarshal([]byte("max_targets: 1\n"), &team); err != nil {
+			t.Fatalf("omitted team grants must decode: %v", err)
+		}
+		var role RolePolicy
+		if err := yaml.Unmarshal([]byte("max_targets: 1\n"), &role); err != nil {
+			t.Fatalf("omitted role grants must decode: %v", err)
+		}
+		if operator.AllowedTargets != nil || team.AllowedTargets != nil || role.AllowedTargets != nil {
+			t.Fatal("an omitted grant must stay nil")
+		}
+	})
+}
+
 func TestPolicyVersion_TracksCredentialBinding(t *testing.T) {
 	inv, digest, err := ParseInventory([]byte(validTestInventoryYAML()))
 	if err != nil {
