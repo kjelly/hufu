@@ -757,9 +757,8 @@ func TestRestrictedSSH_DriftRefusalIsAudited(t *testing.T) {
 	}
 }
 
-// The declared-step runner decides the binding before the tool gate runs, so a
-// drifted rebind must audit its own refusal through the owning logger instead
-// of failing with zero decisions.
+// A declared ssh step shares the policy gate with model attempts, so a drifted
+// rebind must be refused once with a decision in the owning workspace.
 func TestRestrictedSSH_DeclaredStepDriftRefusalIsAudited(t *testing.T) {
 	invPath, keyPath := writeSharedSSHInventory(t)
 	op := &sshpolicy.OperatorPolicy{
@@ -825,15 +824,21 @@ func TestRestrictedSSH_DeclaredStepDriftRefusalIsAudited(t *testing.T) {
 		ID: "task-declared", Agent: "ops", Desc: "declared ssh step", Goal: "declared ssh step",
 	}})
 	runner := &coordinatorDeclaredToolRunner{c: second}
-	_, err = runner.RunStructuredStep(t.Context(), StructuredStepRequest{
+	result, err := runner.RunStructuredStep(t.Context(), StructuredStepRequest{
 		TaskID: "task-declared", Attempt: 1,
 		Step: ExecutionStep{ID: "probe", Tool: "ssh", Effect: ExecutionEffectRead},
 		ResolvedInput: map[string]any{
 			"target_id": "host-a", "operation_id": "read_status", "params": map[string]any{},
 		},
 	})
-	if err == nil || !strings.Contains(err.Error(), "drift") {
-		t.Fatalf("expected the declared step to report drift, got %v", err)
+	if err != nil {
+		t.Fatalf("gate refusal must not abort the declared step: %v", err)
+	}
+	if result.ExitCode != 1 || !strings.Contains(result.Stderr, string(sshpolicy.DenialPolicyDrift)) {
+		t.Fatalf("expected the declared step to stop on drift, got %+v", result)
+	}
+	if result.PolicyVerdict != "denied" {
+		t.Fatalf("expected the gate to record a denial verdict, got %q", result.PolicyVerdict)
 	}
 	events := readSSHDecisionEvents(t, second)
 	if len(events) != 1 {
@@ -844,6 +849,146 @@ func TestRestrictedSSH_DeclaredStepDriftRefusalIsAudited(t *testing.T) {
 		decision.DenialCategory != string(sshpolicy.DenialPolicyDrift) ||
 		decision.Outcome != string(sshpolicy.OutcomeNotExecuted) {
 		t.Fatalf("unexpected declared-step refusal decision: %+v", decision)
+	}
+}
+
+// A non-ssh declared step must not evaluate the restricted SSH policy. A
+// binding that would be refused for an ssh call cannot fail a math step or
+// leave a decision in the workspace.
+func TestRestrictedSSH_DeclaredNonSSHStepSkipsSSHBinding(t *testing.T) {
+	invPath, keyPath := writeSharedSSHInventory(t)
+	op := &sshpolicy.OperatorPolicy{
+		Enabled:       true,
+		InventoryPath: invPath,
+		Credentials:   map[string]string{"shared-key": keyPath},
+	}
+	ws := t.TempDir()
+	session := &TeamSession{
+		Dir:       ws,
+		Workspace: ws,
+		Config:    agent.TeamConfig{Name: "team-ssh"},
+		Agents: map[string]*agent.AgentDef{
+			"calculator": {Name: "calculator", Role: "worker", Tools: "math"},
+		},
+	}
+	if err := session.SetCompatibilityWorkspaceScope(ws); err != nil {
+		t.Fatal(err)
+	}
+	// Two approved targets exceed the default cap of one, so an ssh call in
+	// this task would be refused with policy_drift.
+	scope := sshpolicy.ApprovedScope{TaskID: "task-math", ApprovedTargets: []string{"host-a", "host-b"}, MaxTargets: 1}
+	c, err := NewCoordinator(session, "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false,
+		WithOperatorSSHPolicy(op),
+		WithSSHApprovedScope(scope),
+	)
+	if err != nil {
+		t.Fatalf("NewCoordinator: %v", err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	if _, err := c.bindRestrictedSSHContext(t.Context(), session.Agents["calculator"], "task-math", 1); err == nil {
+		t.Fatal("fixture must make the restricted SSH binding fail")
+	}
+	c.taskTracker.TodoList().Restore([]*TodoItem{{
+		ID: "task-math", Agent: "calculator", Desc: "declared math step", Goal: "1+1",
+	}})
+	result, err := (&coordinatorDeclaredToolRunner{c: c}).RunStructuredStep(t.Context(), StructuredStepRequest{
+		TaskID: "task-math", Attempt: 1,
+		Step:          ExecutionStep{ID: "calc", Tool: "math", Effect: ExecutionEffectRead},
+		ResolvedInput: map[string]any{"expression": "1+1"},
+	})
+	if err != nil {
+		t.Fatalf("declared math step must not fail on the SSH policy: %v", err)
+	}
+	if result.ExitCode != 0 || !strings.Contains(result.Stdout, "2") {
+		t.Fatalf("expected the declared math step to return 2, got %+v", result)
+	}
+	if events := readSSHDecisionEvents(t, c); len(events) != 0 {
+		t.Fatalf("expected no SSH decisions for a math step, got %d", len(events))
+	}
+}
+
+// Reopening a declared ssh task without the operator policy must refuse the
+// downgrade through the same gate as a model attempt and record exactly one
+// decision in the owning workspace.
+func TestRestrictedSSH_DeclaredDowngradeRefusalIsAuditedOnce(t *testing.T) {
+	invPath, keyPath := writeSharedSSHInventory(t)
+	op := &sshpolicy.OperatorPolicy{
+		Enabled:       true,
+		InventoryPath: invPath,
+		Credentials:   map[string]string{"shared-key": keyPath},
+	}
+	ws := t.TempDir()
+	newSession := func() *TeamSession {
+		session := &TeamSession{
+			Dir:       ws,
+			Workspace: ws,
+			Config:    agent.TeamConfig{Name: "team-ssh"},
+			Agents: map[string]*agent.AgentDef{
+				"ops": {Name: "ops", Role: "worker", Tools: "ssh"},
+			},
+		}
+		if err := session.SetCompatibilityWorkspaceScope(ws); err != nil {
+			t.Fatal(err)
+		}
+		return session
+	}
+	scope := sshpolicy.ApprovedScope{TaskID: "task-declared-downgrade", ApprovedTargets: []string{"host-a"}, MaxTargets: 1}
+	open := func(withOperatorPolicy bool) *Coordinator {
+		t.Helper()
+		var opts []CoordinatorOption
+		if withOperatorPolicy {
+			opts = append(opts, WithOperatorSSHPolicy(op))
+		}
+		opts = append(opts, WithSSHApprovedScope(scope))
+		c, err := NewCoordinator(newSession(), "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false, opts...)
+		if err != nil {
+			t.Fatalf("NewCoordinator: %v", err)
+		}
+		c.initEventStore()
+		if c.eventStore == nil {
+			t.Fatal("event store was not initialized")
+		}
+		return c
+	}
+
+	first := open(true)
+	if _, err := first.bindRestrictedSSHContext(t.Context(), first.session.Agents["ops"], "task-declared-downgrade", 1); err != nil {
+		t.Fatalf("bind before restart: %v", err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatalf("close first coordinator: %v", err)
+	}
+
+	second := open(false)
+	t.Cleanup(func() { _ = second.Close() })
+	second.taskTracker.TodoList().Restore([]*TodoItem{{
+		ID: "task-declared-downgrade", Agent: "ops", Desc: "declared ssh step", Goal: "declared ssh step",
+	}})
+	result, err := (&coordinatorDeclaredToolRunner{c: second}).RunStructuredStep(t.Context(), StructuredStepRequest{
+		TaskID: "task-declared-downgrade", Attempt: 1,
+		Step: ExecutionStep{ID: "probe", Tool: "ssh", Effect: ExecutionEffectRead},
+		ResolvedInput: map[string]any{
+			"target_id": "host-a", "operation_id": "read_status", "params": map[string]any{},
+		},
+	})
+	if err != nil {
+		t.Fatalf("gate refusal must not abort the declared step: %v", err)
+	}
+	if result.ExitCode != 1 || !strings.Contains(result.Stderr, string(sshpolicy.DenialNoDowngrade)) {
+		t.Fatalf("expected the declared step to stop on the downgrade, got %+v", result)
+	}
+	if result.PolicyVerdict != "denied" {
+		t.Fatalf("expected the gate to record a denial verdict, got %q", result.PolicyVerdict)
+	}
+	events := readSSHDecisionEvents(t, second)
+	if len(events) != 1 {
+		t.Fatalf("expected exactly one no_downgrade decision, got %d", len(events))
+	}
+	decision := decodeSSHDecision(t, events[0])
+	if decision.TaskID != "task-declared-downgrade" || decision.Attempt != 1 ||
+		decision.DenialCategory != string(sshpolicy.DenialNoDowngrade) ||
+		decision.Outcome != string(sshpolicy.OutcomeNotExecuted) {
+		t.Fatalf("unexpected declared-step downgrade decision: %+v", decision)
 	}
 }
 
