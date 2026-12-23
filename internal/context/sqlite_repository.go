@@ -1015,9 +1015,11 @@ func (r *SQLiteRepository) itemScope(ctx context.Context, tx *sql.Tx, id string)
 	return s
 }
 
-// reservedItemTx reports whether id is a row owned by a dedicated review
-// workflow. A missing row is not reserved so callers keep their own handling.
-func reservedItemTx(ctx context.Context, tx *sql.Tx, id string) (bool, error) {
+// ruleRevisionItemTx reports whether id is a row mirrored from an approved
+// canonical rule revision. Those rows are superseded only by the revision
+// approval transaction, so generic supersession refuses them. A missing row is
+// not reserved so callers keep their own handling.
+func ruleRevisionItemTx(ctx context.Context, tx *sql.Tx, id string) (bool, error) {
 	var sourceType sql.NullString
 	if err := tx.QueryRowContext(ctx, `SELECT json_extract(source_json,'$.type') FROM context_items WHERE id=?`, id).Scan(&sourceType); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -1025,7 +1027,7 @@ func reservedItemTx(ctx context.Context, tx *sql.Tx, id string) (bool, error) {
 		}
 		return false, err
 	}
-	return IsReservedSourceType(sourceType.String), nil
+	return sourceType.String == SourceTypeRuleRevision, nil
 }
 
 // insertEvent appends a context_events row inside tx. Every mutation that
@@ -1047,11 +1049,11 @@ func (r *SQLiteRepository) MarkSuperseded(ctx context.Context, old []string, new
 	}
 	defer tx.Rollback()
 	for _, id := range old {
-		reserved, err := reservedItemTx(ctx, tx, id)
+		ruleRevision, err := ruleRevisionItemTx(ctx, tx, id)
 		if err != nil {
 			return err
 		}
-		if reserved {
+		if ruleRevision {
 			return reservedSourceError(id)
 		}
 		scope := r.itemScope(ctx, tx, id)

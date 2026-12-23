@@ -60,6 +60,38 @@ func TestGenericMethodsRefuseReservedSourceType(t *testing.T) {
 	}
 }
 
+func TestGenericSupersessionReplacesApprovedConsolidation(t *testing.T) {
+	ctx := context.Background()
+	repo := newConsolidationTestRepo(t)
+	seedTwoConsolidationSources(t, repo)
+	proposal := mustCreateConsolidation(t, repo, "merged guidance", "src-a", "src-b")
+	if _, err := repo.ApproveConsolidationProposal(ctx, consolidationReview(proposal.ID, "explicit operator approval")); err != nil {
+		t.Fatal(err)
+	}
+	approved, err := repo.Get(ctx, proposal.CandidateContextItemID)
+	if err != nil || approved.Lifecycle != LifecycleConfirmed {
+		t.Fatalf("approved consolidation = %+v err=%v", approved, err)
+	}
+
+	replacement := ContextItem{ID: "ctx-replacement", Kind: ContextDecision, Content: "replacement guidance", Scope: consolidationTestScope, Lifecycle: LifecycleConfirmed}
+	if err := repo.Append(ctx, replacement); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.MarkSuperseded(ctx, []string{approved.ID}, replacement.ID); err != nil {
+		t.Fatalf("MarkSuperseded approved consolidation: %v", err)
+	}
+	superseded, err := repo.Get(ctx, approved.ID)
+	if err != nil || superseded.SupersededBy != replacement.ID {
+		t.Fatalf("approved consolidation superseded_by = %q err=%v, want %q", superseded.SupersededBy, err, replacement.ID)
+	}
+	if n := countRows(t, repo, "SELECT COUNT(*) FROM context_edges WHERE from_id=? AND relation='supersedes' AND to_id=?", approved.ID, replacement.ID); n != 1 {
+		t.Fatalf("supersedes edges = %d, want 1", n)
+	}
+	if n := countRows(t, repo, "SELECT COUNT(*) FROM context_events WHERE event_type='supersede' AND item_id=?", approved.ID); n != 1 {
+		t.Fatalf("supersede events = %d, want 1", n)
+	}
+}
+
 func TestAppendDeduplicationKeepsReservedProvenance(t *testing.T) {
 	repo := newConsolidationTestRepo(t)
 	seedTwoConsolidationSources(t, repo)
