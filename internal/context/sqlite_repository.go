@@ -59,9 +59,9 @@ var migrations = []migrationDef{
 	// (for example input over the model limit) so coverage stays per item.
 	{13, "semantic_inventory_policy_and_exclusions", `ALTER TABLE context_embedding_generations ADD COLUMN identity_scheme TEXT NOT NULL DEFAULT 'static-table-v1'; ALTER TABLE context_embedding_generations ADD COLUMN inventory_policy TEXT NOT NULL DEFAULT 'project-all-v0'; DROP INDEX idx_context_embedding_generations_active; CREATE UNIQUE INDEX idx_context_embedding_generations_active_policy ON context_embedding_generations(project_id, model_id, model_revision, inventory_policy) WHERE state = 'active'; CREATE TABLE context_embedding_exclusions (generation_id TEXT NOT NULL, item_id TEXT NOT NULL, content_hash TEXT NOT NULL, reason TEXT NOT NULL, PRIMARY KEY (generation_id, item_id), FOREIGN KEY (generation_id) REFERENCES context_embedding_generations(generation_id) ON DELETE CASCADE, FOREIGN KEY (item_id) REFERENCES context_items(id) ON DELETE CASCADE);`},
 	// Append-only canonical rule revision snapshots with provenance, validity
-	// intervals, and review state. Revisions remain inactive until all read
-	// paths support them safely; they are intentionally separate from
-	// context_items, FTS, semantic inventories, and projections.
+	// intervals, and review state. Approved revisions are mirrored into
+	// context_items and FTS as reserved rows so the single effective-version
+	// predicate governs retrieval, LTM projections, and promotion.
 	{14, "canonical_rule_revisions", `CREATE TABLE canonical_rule_revisions (revision_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, rule_key TEXT NOT NULL, ordinal INTEGER NOT NULL CHECK (ordinal >= 1), supersedes_revision_id TEXT REFERENCES canonical_rule_revisions(revision_id), team_id TEXT, session_id TEXT, branch_id TEXT, agent_id TEXT, task_id TEXT, attempt_id TEXT, kind TEXT NOT NULL, content TEXT NOT NULL, content_hash TEXT NOT NULL, source_json TEXT NOT NULL, evidence_json TEXT NOT NULL DEFAULT '[]', valid_from INTEGER, valid_until INTEGER, expires_at INTEGER, review_status TEXT NOT NULL CHECK (review_status IN ('pending','approved','rejected')), reviewed_by TEXT NOT NULL DEFAULT '', reviewed_at INTEGER, created_at INTEGER NOT NULL, UNIQUE (project_id, rule_key, ordinal), CHECK ((ordinal = 1 AND supersedes_revision_id IS NULL) OR (ordinal > 1 AND supersedes_revision_id IS NOT NULL)), CHECK (supersedes_revision_id IS NULL OR supersedes_revision_id <> revision_id), CHECK (valid_from IS NULL OR valid_until IS NULL OR valid_from < valid_until), CHECK (valid_from IS NULL OR expires_at IS NULL OR valid_from < expires_at), CHECK ((review_status = 'pending' AND reviewed_by = '' AND reviewed_at IS NULL) OR (review_status IN ('approved','rejected') AND reviewed_by <> '' AND reviewed_at IS NOT NULL))); CREATE UNIQUE INDEX idx_canonical_rule_revisions_chain ON canonical_rule_revisions(supersedes_revision_id) WHERE supersedes_revision_id IS NOT NULL; CREATE INDEX idx_canonical_rule_revisions_scope ON canonical_rule_revisions(project_id, rule_key, ordinal ASC); CREATE TRIGGER canonical_rule_revisions_no_update BEFORE UPDATE ON canonical_rule_revisions BEGIN SELECT RAISE(ABORT, 'canonical_rule_revisions is append-only'); END; CREATE TRIGGER canonical_rule_revisions_no_delete BEFORE DELETE ON canonical_rule_revisions BEGIN SELECT RAISE(ABORT, 'canonical_rule_revisions is append-only'); END;`},
 }
 
@@ -1015,6 +1015,19 @@ func (r *SQLiteRepository) itemScope(ctx context.Context, tx *sql.Tx, id string)
 	return s
 }
 
+// reservedItemTx reports whether id is a row owned by a dedicated review
+// workflow. A missing row is not reserved so callers keep their own handling.
+func reservedItemTx(ctx context.Context, tx *sql.Tx, id string) (bool, error) {
+	var sourceType sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT json_extract(source_json,'$.type') FROM context_items WHERE id=?`, id).Scan(&sourceType); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, err
+	}
+	return IsReservedSourceType(sourceType.String), nil
+}
+
 // insertEvent appends a context_events row inside tx. Every mutation that
 // changes canonical state (append, supersede, edge, expiry) MUST insert one
 // of these so Revision reflects the true repository state and can be used
@@ -1034,6 +1047,13 @@ func (r *SQLiteRepository) MarkSuperseded(ctx context.Context, old []string, new
 	}
 	defer tx.Rollback()
 	for _, id := range old {
+		reserved, err := reservedItemTx(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if reserved {
+			return reservedSourceError(id)
+		}
 		scope := r.itemScope(ctx, tx, id)
 		if _, e = tx.ExecContext(ctx, "UPDATE context_items SET superseded_by=?,updated_at=? WHERE id=?", newID, time.Now().UnixMilli(), id); e != nil {
 			return e

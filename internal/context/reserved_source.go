@@ -23,8 +23,8 @@ var (
 )
 
 // SourceTypeRuleRevision marks canonical context rows mirrored from approved
-// canonical_rule_revisions snapshots. Generic append/confirm/retire methods
-// refuse direct mutations on these rows.
+// canonical_rule_revisions snapshots. Generic append, confirm, bind, reject,
+// retire, and supersede paths refuse direct mutations on these rows.
 const SourceTypeRuleRevision = "rule_revision"
 
 // IsReservedSourceType reports whether only a dedicated workflow may create or

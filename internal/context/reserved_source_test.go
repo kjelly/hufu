@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"testing"
+	"time"
 )
 
 func TestGenericMethodsRefuseReservedSourceType(t *testing.T) {
@@ -106,5 +107,61 @@ func TestUpdateLifecycleOnlyRejectsCandidates(t *testing.T) {
 				t.Fatalf("lifecycle = %s, want %s", item.Lifecycle, want)
 			}
 		})
+	}
+}
+
+func TestGenericSupersessionRefusesRuleRevisions(t *testing.T) {
+	ctx := context.Background()
+	repo := newConsolidationTestRepo(t)
+	reviewedAt := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	rev, err := repo.AppendRuleRevision(ctx, AppendRuleRevisionInput{
+		RuleKey:      "rule.test-runner",
+		Kind:         ContextConvention,
+		Content:      "Run go test before committing",
+		Scope:        consolidationTestScope,
+		Source:       SourceRef{Type: "review", Ref: "rule-1"},
+		ReviewStatus: RuleReviewApproved,
+		ReviewedBy:   "reviewer",
+		ReviewedAt:   &reviewedAt,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mirror, err := repo.Get(ctx, rev.RevisionID)
+	if err != nil || mirror.Source.Type != SourceTypeRuleRevision || mirror.Lifecycle != LifecycleConfirmed {
+		t.Fatalf("approved rule not projected as reserved row: %+v err=%v", mirror, err)
+	}
+
+	if err := repo.MarkSuperseded(ctx, []string{rev.RevisionID}, "ctx-replacement"); !errors.Is(err, ErrReservedSourceType) {
+		t.Fatalf("MarkSuperseded err = %v, want ErrReservedSourceType", err)
+	}
+
+	if err := repo.Append(ctx, ContextItem{
+		ID:        "ctx-worker-followup",
+		Kind:      ContextConvention,
+		Content:   "Run go test before committing with coverage",
+		Scope:     consolidationTestScope,
+		Source:    SourceRef{Type: "worker_memory_candidate", Ref: "run-1"},
+		Metadata:  map[string]string{"supersedes_ids": rev.RevisionID},
+		Lifecycle: LifecycleCandidate,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	binding := CandidateBinding{Evidence: EvidenceRef{Type: EvidenceTypeOperatorApproval, Ref: "review-1"}}
+	before := mustRevision(t, repo)
+	err = repo.ConfirmCandidates(ctx, []string{"ctx-worker-followup"}, binding)
+	if !errors.Is(err, ErrReservedSourceType) {
+		t.Fatalf("ConfirmCandidates err = %v, want ErrReservedSourceType", err)
+	}
+	if after := mustRevision(t, repo); after != before {
+		t.Fatalf("refused confirmation wrote records: revision %d -> %d", before, after)
+	}
+	kept, err := repo.Get(ctx, rev.RevisionID)
+	if err != nil || kept.SupersededBy != "" {
+		t.Fatalf("rule mirror changed: %+v err=%v", kept, err)
+	}
+	candidate, err := repo.Get(ctx, "ctx-worker-followup")
+	if err != nil || candidate.Lifecycle != LifecycleCandidate {
+		t.Fatalf("candidate changed: %+v err=%v", candidate, err)
 	}
 }

@@ -93,11 +93,11 @@ Pending and rejected revisions stay solely in `canonical_rule_revisions` and are
 never mirrored into `context_items`, FTS, semantic inventories, or projections.
 Approved revisions are projected in the same transaction into `context_items`
 and `context_items_fts` with reserved source type `rule_revision` (refusing
-generic append, confirm, bind, reject, and retire mutations). Any earlier active
-revision rows for the same `(project_id, rule_key)` are marked `superseded_by`
-with a `supersedes` edge and never deleted, so historical replay via `Get`,
-`GetScoped`, `GetRuleRevisionScoped`, and `ListRuleRevisions` keeps returning
-the original snapshot.
+generic append, confirm, bind, reject, retire, and supersede mutations). Any
+earlier active revision rows for the same `(project_id, rule_key)` are marked
+`superseded_by` with a `supersedes` edge and never deleted, so historical
+replay via `Get`, `GetScoped`, `GetRuleRevisionScoped`, and `ListRuleRevisions`
+keeps returning the original snapshot.
 
 All runtime read, search, lexical, semantic-inventory, LTM projection, and
 promotion paths share one effective-version predicate (`effectiveRuleRevisionSQL`):
