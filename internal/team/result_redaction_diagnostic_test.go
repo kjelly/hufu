@@ -143,6 +143,11 @@ func TestRedactionInstabilityDiagnosticNamesSafeLocation(t *testing.T) {
 				summary: "See (internal/team/token_budget.go:108) next; api_token=mixSecretValue99",
 				secret:  "mixSecretValue99",
 			},
+			{
+				name:    "glued key with spaced value",
+				summary: "See token_budget.go:108，api_token: gluedSpaced99",
+				secret:  "gluedSpaced99",
+			},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {

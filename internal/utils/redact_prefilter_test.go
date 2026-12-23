@@ -254,6 +254,27 @@ func TestRedactSecretsMixedSourceReferenceAndCredential(t *testing.T) {
 			wantLearned:    true,
 		},
 		{
+			name:           "glued key with spaced value",
+			content:        `見 token_budget.go:108，api_token: gluedSpaced99`,
+			wantPreserved:  `見 token_budget.go:108，api_token: `,
+			secretToRedact: "gluedSpaced99",
+			wantLearned:    true,
+		},
+		{
+			name:           "glued key with quoted value",
+			content:        `token_budget.go:108，api_token="gluedQuoted99"`,
+			wantPreserved:  `token_budget.go:108，api_token="`,
+			secretToRedact: "gluedQuoted99",
+			wantLearned:    true,
+		},
+		{
+			name:           "glued key after semicolon",
+			content:        `token_budget.go:108;password= gluedSemi99`,
+			wantPreserved:  `token_budget.go:108;password= `,
+			secretToRedact: "gluedSemi99",
+			wantLearned:    true,
+		},
+		{
 			name:           "inline code ref and trailing dash secret",
 			content:        "參考 `internal/team/token_budget.go:108` 與 token_budget.go:108-s3cr3tValue123",
 			wantPreserved:  "參考 `internal/team/token_budget.go:108` 與 ",

@@ -460,17 +460,34 @@ var (
 	selectorChainRe = regexp.MustCompile(`^[A-Za-z_]+(?:\.[A-Za-z_]+)+$`)
 )
 
-func splitLeadingSourceLocationReference(match string) (ref, rest string, ok bool) {
+// leadingSourceLocationReference returns the source-location reference that
+// starts a key/value match, when boundary punctuation or nothing follows it.
+func leadingSourceLocationReference(match string) (string, bool) {
 	loc := sourceLocationPrefixRe.FindStringIndex(match)
-	if loc == nil {
-		return "", "", false
+	if loc == nil || !isSourceLocationBoundary(match[loc[1]:]) {
+		return "", false
 	}
-	ref = match[:loc[1]]
-	rest = match[loc[1]:]
-	if !isSourceLocationBoundary(rest) {
-		return "", "", false
+	return match[:loc[1]], true
+}
+
+// eachKeyValueMatch visits credential key/value matches in order. A leading
+// source-location reference is not visited: the search resumes right after it
+// in the full content, so an assignment glued behind its punctuation is matched
+// together with its whole value, including a spaced or quoted one.
+func eachKeyValueMatch(content string, visit func(start, end int)) {
+	for offset := 0; ; {
+		loc := secretKeyValueRe.FindStringIndex(content[offset:])
+		if loc == nil {
+			return
+		}
+		start, end := offset+loc[0], offset+loc[1]
+		if ref, ok := leadingSourceLocationReference(content[start:end]); ok {
+			offset = start + len(ref)
+			continue
+		}
+		visit(start, end)
+		offset = end
 	}
-	return ref, rest, true
 }
 
 func isSourceLocationBoundary(rest string) bool {
@@ -612,24 +629,38 @@ func scanTextCredentialValues(content string, record func(string)) {
 }
 
 func scanKeyValueCredentialValues(content string, record func(string)) {
-	for _, match := range secretKeyValueRe.FindAllStringSubmatch(content, -1) {
+	eachKeyValueMatch(content, func(start, end int) {
+		match := secretKeyValueRe.FindStringSubmatch(content[start:end])
 		if len(match) != 3 {
-			continue
-		}
-		if _, rest, ok := splitLeadingSourceLocationReference(match[0]); ok {
-			if rest != "" {
-				scanKeyValueCredentialValues(rest, record)
-			}
-			continue
+			return
 		}
 		if safeSecretMetadataValue(secretKeyFromPrefix(match[1]), unquoteSecretValue(match[2])) {
-			continue
+			return
 		}
 		if isSourceAfterProseLabel(match[1], match[2]) {
-			continue
+			return
 		}
 		record(match[2])
+	})
+}
+
+// redactKeyValues rewrites credential key/value pairs and leaves source-code
+// location references (`secrets.go:123`,
+// `internal/team/token_budget.go:108-129`) unchanged: their key word is part of
+// a filename and the value is a line number, column, or range.
+func redactKeyValues(content string) string {
+	var out strings.Builder
+	copied := 0
+	eachKeyValueMatch(content, func(start, end int) {
+		out.WriteString(content[copied:start])
+		out.WriteString(redactKeyValue(content[start:end]))
+		copied = end
+	})
+	if copied == 0 {
+		return content
 	}
+	out.WriteString(content[copied:])
+	return out.String()
 }
 
 // redactLearnedSecrets replaces every remembered credential value, wherever it
@@ -736,7 +767,7 @@ func redactSecretsPlainText(content string, learn bool, scope *SecretRedactionSc
 	}
 	if hasKeyName {
 		content = secretJSONRe.ReplaceAllStringFunc(content, redactJSONKeyValue)
-		content = secretKeyValueRe.ReplaceAllStringFunc(content, redactKeyValue)
+		content = redactKeyValues(content)
 		content = secretEnvRe.ReplaceAllString(content, "${1}"+redactedSecret)
 	}
 	content = redactLearnedSecrets(content)
@@ -1041,19 +1072,6 @@ func redactKeyValue(match string) string {
 	parts := secretKeyValueRe.FindStringSubmatch(match)
 	if len(parts) != 3 {
 		return match
-	}
-	// A source-code location reference (`secrets.go:123`,
-	// `internal/team/token_budget.go:108-129`,
-	// `internal/team/token_store.go:45:9`) carries a key whose own word is a
-	// credential name and a value that is just a line number, column, or line
-	// range. Treating the pair as a credential rewrites evidence a failed run
-	// is read for; let the reference through unchanged while still redacting
-	// any credential glued after its boundary punctuation.
-	if ref, rest, ok := splitLeadingSourceLocationReference(match); ok {
-		if rest == "" {
-			return ref
-		}
-		return ref + secretKeyValueRe.ReplaceAllStringFunc(rest, redactKeyValue)
 	}
 	value := parts[2]
 	if safeSecretMetadataValue(secretKeyFromPrefix(parts[1]), unquoteSecretValue(value)) {
