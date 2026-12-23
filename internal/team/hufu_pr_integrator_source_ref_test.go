@@ -56,6 +56,7 @@ func TestHufuPRIntegratorSourceLocationReferencesPersistAndReplay(t *testing.T) 
 		impact         string
 		wantRejected   bool
 		wantToolErrSub []string
+		secret         string
 	}{
 		{
 			name:   "valid source location references persist and replay",
@@ -72,6 +73,19 @@ func TestHufuPRIntegratorSourceLocationReferencesPersistAndReplay(t *testing.T) 
 				"/limitations/0/impact",
 				"/report",
 			},
+			secret: syntheticSecret,
+		},
+		{
+			name:         "paired properties named like source files rejected without leaking",
+			report:       preservedReport + "\nusername.go:app\npassword.go:75395128!",
+			impact:       preservedImpact + "\nusername.php:app\npassword.php:2026;SummerDemo!",
+			wantRejected: true,
+			wantToolErrSub: []string{
+				structuredPayloadInvalidCode,
+				"/limitations/0/impact",
+				"/report",
+			},
+			secret: "SummerDemo",
 		},
 	}
 
@@ -232,8 +246,8 @@ func TestHufuPRIntegratorSourceLocationReferencesPersistAndReplay(t *testing.T) 
 						t.Errorf("rejection diagnostic missing %q:\n%s", want, combinedDiag)
 					}
 				}
-				if strings.Contains(combinedDiag, syntheticSecret) {
-					t.Fatalf("rejection diagnostic leaked synthetic credential %q:\n%s", syntheticSecret, combinedDiag)
+				if strings.Contains(combinedDiag, tc.secret) {
+					t.Fatalf("rejection diagnostic leaked synthetic credential %q:\n%s", tc.secret, combinedDiag)
 				}
 				return
 			}

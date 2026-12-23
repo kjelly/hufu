@@ -454,6 +454,10 @@ var (
 	// key such as `auth.token`, `password.db` or `password.sql` has the shape of
 	// a file name, so data, config, query and document extensions do not count.
 	sourceLocationPrefixRe = regexp.MustCompile(`^[A-Za-z0-9_./-]*[A-Za-z0-9_-]\.(?:c|cc|cjs|cpp|cs|go|h|hpp|java|js|jsx|kt|mjs|php|py|rb|rs|scala|swift|ts|tsx):[0-9]+(?::[0-9]+)?(?:-[0-9]+(?::[0-9]+)?)?`)
+	// credentialNamedFileRe matches a reference whose name ends in the
+	// credential word itself (`password.go`, `db_password.php`), which is how a
+	// property key is spelled. `token_budget.go` names something else.
+	credentialNamedFileRe = regexp.MustCompile(`(?i)(?:password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)s?[0-9_-]*\.[a-z]+:`)
 	// callOrIndexRe is a name followed by a call or an index: `ToSlash(`,
 	// `append(`, `token[`.
 	callOrIndexRe = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*[(\[]`)
@@ -466,7 +470,9 @@ var (
 // leadingSourceLocationReference returns the source-location reference that
 // starts a key/value match, when boundary punctuation or nothing follows it.
 // A match that is wholly `name.ext:line[:col]` counts for any short extension.
-func leadingSourceLocationReference(match string) (string, bool) {
+// before is the content preceding the match: a file named like a credential
+// key needs a directory there, otherwise the match stays a property assignment.
+func leadingSourceLocationReference(before, match string) (string, bool) {
 	if fileReferenceRe.MatchString(match) {
 		return match, true
 	}
@@ -474,7 +480,11 @@ func leadingSourceLocationReference(match string) (string, bool) {
 	if loc == nil || !isSourceLocationBoundary(match[loc[1]:]) {
 		return "", false
 	}
-	return match[:loc[1]], true
+	ref := match[:loc[1]]
+	if credentialNamedFileRe.MatchString(ref) && !strings.HasSuffix(before, "/") {
+		return "", false
+	}
+	return ref, true
 }
 
 // eachKeyValueMatch visits credential key/value matches in order. A leading
@@ -488,7 +498,7 @@ func eachKeyValueMatch(content string, visit func(start, end int)) {
 			return
 		}
 		start, end := offset+loc[0], offset+loc[1]
-		if ref, ok := leadingSourceLocationReference(content[start:end]); ok {
+		if ref, ok := leadingSourceLocationReference(content[:start], content[start:end]); ok {
 			offset = start + len(ref)
 			continue
 		}
