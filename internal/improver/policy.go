@@ -44,7 +44,7 @@ var agentFields = map[string]policyFieldClass{
 	"Name": fixedPolicy, "FileAlias": fixedPolicy, "Description": fixedPolicy, "Tools": fixedPolicy,
 	"Role": fixedPolicy, "System": variantPrompt, "Capabilities": derivedPrompt, "Skills": fixedPolicy,
 	"Guard": fixedPolicy, "Timeout": fixedPolicy, "MaxRetries": fixedPolicy, "MaxSteps": fixedPolicy,
-	"AllowedPaths": fixedPolicy, "RestrictedPath": fixedPolicy, "NoNet": fixedPolicy, "ForceMCP": fixedPolicy,
+	"AllowedPaths": fixedPolicy, "RestrictedPath": fixedPolicy, "NoNet": fixedPolicy, "ForceMCP": fixedPolicy, "RestrictedSSH": fixedPolicy,
 	"Shell": fixedPolicy, "MCPTools": fixedPolicy, "Requirements": fixedPolicy, "ProviderURL": fixedPolicy,
 	"SideEffect": fixedPolicy, "Recovery": fixedPolicy, "ReconcileTool": fixedPolicy, "ToolRecovery": fixedPolicy,
 	"MemoryID": fixedPolicy, "Memory": fixedPolicy, "Generation": fixedPolicy, "ExtraModels": fixedPolicy,

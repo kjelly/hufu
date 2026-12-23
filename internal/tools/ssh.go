@@ -42,6 +42,10 @@ func NewSshTool(opts ...ToolOption) fantasy.AgentTool {
 }
 
 func newSshTool(command sshCommandFactory, opts ...ToolOption) fantasy.AgentTool {
+	cfg := ApplyOptions(opts)
+	if cfg.RestrictedSSH != nil {
+		return newRestrictedSshTool(command, cfg.RestrictedSSH, cfg.NetworkBlock)
+	}
 	return &coreTool{
 		workspaceScope: workspaceReadWriteUnsupportedScope(),
 		info: fantasy.ToolInfo{
@@ -205,6 +209,9 @@ func executeSSH(ctx context.Context, call fantasy.ToolCall) (fantasy.ToolRespons
 }
 
 func executeSSHWithCommand(ctx context.Context, call fantasy.ToolCall, command sshCommandFactory) (fantasy.ToolResponse, error) {
+	if rctx, ok := GetRestrictedSSHContext(ctx); ok && rctx.Runtime != nil {
+		return executeRestrictedSSH(ctx, call, command, rctx.Runtime)
+	}
 	startTime := time.Now()
 
 	// Check force-mcp mode

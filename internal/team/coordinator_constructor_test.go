@@ -2,15 +2,18 @@ package team
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"charm.land/fantasy"
 	"github.com/kjelly/hufu/internal/agent"
 	"github.com/kjelly/hufu/internal/audit"
 	"github.com/kjelly/hufu/internal/runtimestore"
@@ -134,6 +137,68 @@ func TestCoordinatorCloseReleasesActiveContextPreflight(t *testing.T) {
 	}
 	if open := openFileDescriptorsUnder(t, workspace); len(open) != 0 {
 		t.Fatalf("Close leaked preflight resources: %v", open)
+	}
+}
+
+func TestCoordinatorAuditsStayWithOwner(t *testing.T) {
+	c := newTestCoordinator(t, withTeamConfig(func(cfg *agent.TeamConfig) { cfg.GoalMode = "exploratory" }))
+	c.sessionData = NewSession()
+	logger, err := audit.NewAuditLogger(c.session.Workspace, c.session.Config.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.auditLogger, c.ownsAuditLogger = logger, true
+	otherDir := t.TempDir()
+	other, err := audit.NewAuditLogger(otherDir, "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := audit.GetDefault()
+	audit.SetDefault(other)
+	t.Cleanup(func() {
+		audit.SetDefault(previous)
+		_ = other.Close()
+	})
+
+	worker := scriptWorker(scriptedTurn{stream: func(_ context.Context, call fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
+		if err := call.OnToolCall(fantasy.ToolCallContent{ToolName: "ssh", ToolCallID: "local", Input: "{}"}); err != nil {
+			return nil, err
+		}
+		err := call.OnToolResult(fantasy.ToolResultContent{ToolName: "ssh", ToolCallID: "local", Result: fantasy.ToolResultOutputContentText{Text: "ok"}})
+		return textAgentResult("done"), err
+	}})
+	if _, _, err := c.runAgentWithStatusAndHistory(t.Context(), worker, "worker", "audit", nil, &taskTiming{}); err != nil {
+		t.Fatal(err)
+	}
+	report := dynamicInvocationDiagnosticsReporter(c, nil, nil, "worker", "task")
+	report(DynamicToolInvocationEvent{Phase: "denied", LogicalTool: "lookup", ToolCallID: "remote"}, "{}", "denied")
+	if err := c.SetAcceptance(""); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, dir := range []string{c.session.Workspace, otherDir} {
+		files, err := filepath.Glob(filepath.Join(dir, "logs", "audit", "*.jsonl"))
+		if err != nil || len(files) != 1 {
+			t.Fatalf("audit files in %s: %v, %v", dir, files, err)
+		}
+		data, err := os.ReadFile(files[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got, want []string
+		if dir == c.session.Workspace {
+			want = []string{audit.EventToolCall, audit.EventToolResult, audit.EventToolCall, audit.EventToolError, audit.EventAcceptanceModified}
+		}
+		for line := range strings.Lines(string(data)) {
+			var event audit.ToolAction
+			if err := json.Unmarshal([]byte(line), &event); err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, event.Event)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("audit events in %s = %v, want %v", dir, got, want)
+		}
 	}
 }
 

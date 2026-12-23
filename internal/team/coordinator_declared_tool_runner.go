@@ -62,6 +62,9 @@ func (r *coordinatorDeclaredToolRunner) RunStructuredStep(ctx context.Context, r
 	stepCtx = context.WithValue(stepCtx, executionAttemptKey{}, request.Attempt)
 	stepCtx = context.WithValue(stepCtx, tools.AgentNameKey, strings.ToLower(agentDef.Name))
 	stepCtx = tools.SetSSHSessionManager(stepCtx, r.c.sshSessionMgr)
+	// Restricted SSH binding, drift refusal and the no-downgrade check belong
+	// to the policy gate, which applies them to ssh calls only and audits each
+	// refusal once through the owning coordinator.
 	stepCtx = r.c.withEffectiveToolsAllowed(stepCtx, agentDef, exposed)
 	artifactScope, scopeErr := r.c.buildArtifactAccessScope(stepCtx, request.TaskID, request.Attempt, taskDefFromTodoItem(item).Goal)
 	if scopeErr != nil {

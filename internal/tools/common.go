@@ -5,6 +5,7 @@ package tools
 
 import (
 	"github.com/kjelly/hufu/internal/hooks"
+	"github.com/kjelly/hufu/internal/sshpolicy"
 )
 
 func WithWorkDir(dir string) ToolOption {
@@ -82,6 +83,14 @@ func WithDirenv(enabled bool) ToolOption {
 func WithForceMCP(enabled bool) ToolOption {
 	return func(c *ToolConfig) {
 		c.ForceMCP = enabled
+	}
+}
+
+// WithRestrictedSSH configures the built-in ssh tool to operate exclusively in
+// hardened restricted mode using the provided policy runtime.
+func WithRestrictedSSH(rt *sshpolicy.Runtime) ToolOption {
+	return func(c *ToolConfig) {
+		c.RestrictedSSH = rt
 	}
 }
 

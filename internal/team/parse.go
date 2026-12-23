@@ -26,6 +26,7 @@ import (
 	"github.com/kjelly/hufu/internal/media"
 	"github.com/kjelly/hufu/internal/semantic"
 	"github.com/kjelly/hufu/internal/skill"
+	"github.com/kjelly/hufu/internal/sshpolicy"
 	"github.com/kjelly/hufu/internal/team/preset"
 	"github.com/kjelly/hufu/internal/yamlutil"
 )
@@ -127,6 +128,7 @@ type agentFrontmatter struct {
 	RestrictedPath         string                            `yaml:"restricted-path"`
 	NoNet                  bool                              `yaml:"no-net"`
 	ForceMCP               bool                              `yaml:"force-mcp"`
+	RestrictedSSH          *sshpolicy.RolePolicy             `yaml:"restricted-ssh,omitempty"`
 	Shell                  string                            `yaml:"shell"`
 	MCPTools               map[string]agent.MCPToolConfig    `yaml:"mcp-tools"`
 	Requirements           agent.ContractRequirements        `yaml:"requires"`
@@ -574,8 +576,9 @@ func inferAgentNameFromFilename(path string) (string, error) {
 }
 
 // strictAgentFrontmatterKey detects settings the simple YAML parser cannot
-// safely preserve after a parse error.
-var strictAgentFrontmatterKey = regexp.MustCompile(`(?m)^[ \t]*["']?(result-contract|worker-workspace|execution-route|result-transport|reasoning-effort-by-model)["']?[ \t]*:`)
+// safely preserve after a parse error. A dropped restricted-ssh section would
+// widen the agent to the team scope, so it must never fall back.
+var strictAgentFrontmatterKey = regexp.MustCompile(`(?m)^[ \t]*["']?(result-contract|worker-workspace|execution-route|result-transport|reasoning-effort-by-model|restricted-ssh)["']?[ \t]*:`)
 
 func parseAgentContent(raw []byte, path string, vars map[string]string) (*agent.AgentDef, error) {
 	text := string(raw)
@@ -680,6 +683,7 @@ func normalizeAgentDefinition(fm agentFrontmatter, body, path, inferredRole stri
 		RestrictedPath: fm.RestrictedPath,
 		NoNet:          fm.NoNet,
 		ForceMCP:       fm.ForceMCP,
+		RestrictedSSH:  fm.RestrictedSSH,
 		Shell:          fm.Shell,
 		MCPTools:       fm.MCPTools,
 		Requirements: agent.ContractRequirements{
@@ -995,6 +999,10 @@ func parseTeamYMLWithAuthoring(teamDir string, vars map[string]string) (agent.Te
 	}
 	if yc.ForceMCP {
 		cfg.ForceMCP = true
+	}
+	if yc.RestrictedSSH != nil {
+		cp := *yc.RestrictedSSH
+		cfg.RestrictedSSH = &cp
 	}
 	if yc.ProjectContext {
 		cfg.ProjectContext = true

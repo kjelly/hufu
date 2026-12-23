@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"charm.land/fantasy"
+	"github.com/kjelly/hufu/internal/sshpolicy"
 )
 
 var StdinMu PromptMutex
@@ -200,3 +201,28 @@ func GetPathReviewerFromContext(ctx context.Context) PathReviewer {
 var BrowserInteractionAllowedKey = browserInteractionAllowedKeyType{}
 
 type browserInteractionAllowedKeyType struct{}
+
+// RestrictedSSHContext carries the runtime-bound restricted SSH policy and
+// immutable per-task snapshot into tool handlers.
+type RestrictedSSHContext struct {
+	Runtime    *sshpolicy.Runtime
+	Snapshot   *sshpolicy.PolicySnapshot
+	RolePolicy sshpolicy.RolePolicy
+	TaskID     string
+	Attempt    int
+}
+
+type restrictedSSHContextKeyType struct{}
+
+var RestrictedSSHContextKey = restrictedSSHContextKeyType{}
+
+// SetRestrictedSSHContext installs the restricted SSH execution context.
+func SetRestrictedSSHContext(ctx context.Context, rctx RestrictedSSHContext) context.Context {
+	return context.WithValue(ctx, RestrictedSSHContextKey, rctx)
+}
+
+// GetRestrictedSSHContext retrieves the restricted SSH execution context if present.
+func GetRestrictedSSHContext(ctx context.Context) (RestrictedSSHContext, bool) {
+	v, ok := ctx.Value(RestrictedSSHContextKey).(RestrictedSSHContext)
+	return v, ok
+}

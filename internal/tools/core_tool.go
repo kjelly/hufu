@@ -83,6 +83,9 @@ func (t *coreTool) Run(ctx context.Context, call fantasy.ToolCall) (fantasy.Tool
 
 	call.Input, _ = CanonicalToolArguments(call.Input, t.info)
 	if err := validateToolInput(call.Input, t.info); err != nil {
+		if t.info.Name == "ssh" {
+			reportRestrictedSSHInvalidInput(ctx, err.Error())
+		}
 		return fantasy.NewTextErrorResponse(err.Error()), nil
 	}
 

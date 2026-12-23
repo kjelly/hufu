@@ -14,7 +14,6 @@ import (
 
 	"charm.land/fantasy"
 
-	"github.com/kjelly/hufu/internal/audit"
 	internalmcp "github.com/kjelly/hufu/internal/mcp"
 	"github.com/kjelly/hufu/internal/tools"
 	"github.com/kjelly/hufu/internal/utils"
@@ -515,7 +514,9 @@ func dynamicInvocationDiagnosticsReporter(c *Coordinator, transcript *taskTransc
 				// that extend beyond the operator/retry preview.
 				_ = transcript.RecordToolCall(utils.RedactSecrets(event.ToolCallID), event.LogicalTool, input)
 			}
-			audit.LogToolCall(agentName, event.LogicalTool, boundedInput, event.ToolCallID)
+			if c.auditLogger != nil {
+				c.auditLogger.LogToolCall(agentName, event.LogicalTool, boundedInput, event.ToolCallID)
+			}
 			c.report(c.newEvent("tool_call").withAgent(agentName).withTodoID(todoID).withTool(event.LogicalTool, boundedInput))
 			if evidence != nil {
 				evidence.toolName = event.LogicalTool
@@ -538,7 +539,9 @@ func dynamicInvocationDiagnosticsReporter(c *Coordinator, transcript *taskTransc
 				transcriptResult, _, _ := boundDynamicToolOutput(utils.RedactSecrets(result))
 				_ = transcript.RecordToolResult(utils.RedactSecrets(event.ToolCallID), event.LogicalTool, transcriptResult, isError)
 			}
-			audit.LogToolResult(agentName, event.LogicalTool, boundedResult, isError, event.ToolCallID)
+			if c.auditLogger != nil {
+				c.auditLogger.LogToolResult(agentName, event.LogicalTool, boundedResult, isError, event.ToolCallID)
+			}
 			c.report(c.newEvent("tool_result").withAgent(agentName).withTodoID(todoID).withToolResult(event.LogicalTool, boundedResult))
 			if evidence != nil {
 				evidence.resultText = boundedResult

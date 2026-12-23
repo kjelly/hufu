@@ -56,6 +56,7 @@ const (
 	EventToolError                   = "tool_error"
 	EventToolArgumentSchemaViolation = "tool_argument_schema_violation"
 	EventSSH                         = "ssh_connection"
+	EventSSHDecision                 = "ssh_decision"
 	EventWaitPoll                    = "wait_poll"
 	// Consent instrumentation: an interactive path-consent prompt can block a
 	// tool for minutes (stdin lock + a human who has not noticed the prompt).
@@ -199,12 +200,11 @@ func (l *AuditLogger) Close() error {
 	return nil
 }
 
+// SetDefault publishes a borrowed logger for callers without a coordinator.
+// Replacing it must not close a log still in use by its owning coordinator.
 func SetDefault(logger *AuditLogger) {
 	defaultLoggerMu.Lock()
 	defer defaultLoggerMu.Unlock()
-	if defaultLogger != nil {
-		_ = defaultLogger.Close()
-	}
 	defaultLogger = logger
 }
 
@@ -310,6 +310,40 @@ func (l *AuditLogger) LogSSHConnection(agent, host, command string, exitCode int
 		Event:     EventSSH,
 		Input:     fmt.Sprintf("host=%s, command=%s", host, l.redactText(utils.TruncateString(command, 500))),
 		Result:    fmt.Sprintf("exit_code=%d, duration_ms=%d", exitCode, durationMs),
+	})
+}
+
+// SSHDecisionLog is the structured audit payload for restricted SSH authorization
+// and execution decisions. It deliberately excludes credentials and raw params.
+type SSHDecisionLog struct {
+	Decision       string `json:"decision"`
+	TaskID         string `json:"task_id,omitempty"`
+	Attempt        int    `json:"attempt,omitempty"`
+	TargetID       string `json:"target_id,omitempty"`
+	OperationID    string `json:"operation_id,omitempty"`
+	PolicyVersion  string `json:"policy_version,omitempty"`
+	DenialCategory string `json:"denial_category,omitempty"`
+	DurationMs     int64  `json:"duration_ms"`
+	Outcome        string `json:"outcome"`
+	ExitCode       int    `json:"exit_code,omitempty"`
+	Error          string `json:"error,omitempty"`
+}
+
+func (l *AuditLogger) LogSSHDecision(agent string, rec SSHDecisionLog) {
+	rec.Error = l.redactText(utils.TruncateString(rec.Error, 1000))
+	payload, err := json.Marshal(rec)
+	if err != nil {
+		return
+	}
+	l.log(ToolAction{
+		Timestamp:   time.Now().Format(time.RFC3339Nano),
+		Team:        l.teamName,
+		Agent:       agent,
+		Tool:        "ssh",
+		Action:      rec.Decision,
+		Event:       EventSSHDecision,
+		Disposition: rec.DenialCategory,
+		Result:      string(payload),
 	})
 }
 

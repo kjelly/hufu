@@ -11,6 +11,7 @@ import (
 	"charm.land/fantasy"
 
 	"github.com/kjelly/hufu/internal/agent"
+	"github.com/kjelly/hufu/internal/sshpolicy"
 	"github.com/kjelly/hufu/internal/tools"
 )
 
@@ -377,6 +378,82 @@ func (t *policyGatedTool) Run(ctx context.Context, call fantasy.ToolCall) (respo
 		}
 	}
 	agentName, _ := ctx.Value(tools.AgentNameKey).(string)
+	if denial := t.coordinator.restrictedSSHConflictingToolDenial(t.Info().Name); denial != "" {
+		tools.ReportToolExecutionDisposition(ctx, tools.ToolExecutionDisposition{
+			Kind:       "policy_denied",
+			ReasonCode: "tool_conflict",
+			ToolName:   t.Info().Name,
+			ToolCallID: call.ID,
+			Executed:   false,
+		})
+		t.coordinator.setToolPolicyVerdict(call.ID, "denied")
+		return fantasy.NewTextErrorResponse(denial), nil
+	}
+	if t.coordinator != nil && t.coordinator.restrictedSSH != nil && t.Info().Name == "ssh" {
+		// Tool contexts stamp either the lowered registry key or the authored
+		// display name. Indexing the registry with the raw value silently
+		// produced a nil definition for a padded or mixed-case name, and the
+		// resulting zero role policy admitted every inventory target. Resolve
+		// the caller the same way dispatch does and refuse an identity that
+		// cannot be attributed to a configured worker.
+		var agentDef *agent.AgentDef
+		if t.coordinator.session != nil {
+			agentDef, _, _ = t.coordinator.AgentPool().ResolveAgentName(agentName)
+		}
+		todoID, _ := ctx.Value(todoIDKey{}).(string)
+		attempt, _ := ctx.Value(executionAttemptKey{}).(int)
+		if agentDef == nil {
+			reason := fmt.Sprintf("restricted SSH call cannot be attributed to a configured worker agent (%q)", agentName)
+			tools.ReportToolExecutionDisposition(ctx, tools.ToolExecutionDisposition{
+				Kind:       "policy_denied",
+				ReasonCode: string(sshpolicy.DenialUnknownAgent),
+				ToolName:   t.Info().Name,
+				ToolCallID: call.ID,
+				Executed:   false,
+			})
+			t.coordinator.setToolPolicyVerdict(call.ID, "denied")
+			tools.ReportRestrictedSSHRefusal(ctx, t.coordinator.auditLogger, t.coordinator.restrictedSSH, sshpolicy.DecisionRecord{
+				TaskID:  todoID,
+				Attempt: attempt,
+			}, sshpolicy.DenialUnknownAgent, reason)
+			return fantasy.NewTextErrorResponse(fmt.Sprintf("[SSH Denied: %s] %s", sshpolicy.DenialUnknownAgent, reason)), nil
+		}
+		var bindErr error
+		ctx, bindErr = t.coordinator.bindRestrictedSSHContext(ctx, agentDef, todoID, attempt)
+		if bindErr != nil {
+			tools.ReportToolExecutionDisposition(ctx, tools.ToolExecutionDisposition{
+				Kind:       "policy_denied",
+				ReasonCode: "policy_drift",
+				ToolName:   t.Info().Name,
+				ToolCallID: call.ID,
+				Executed:   false,
+			})
+			t.coordinator.setToolPolicyVerdict(call.ID, "denied")
+			tools.ReportRestrictedSSHRefusal(ctx, t.coordinator.auditLogger, t.coordinator.restrictedSSH, sshpolicy.DecisionRecord{
+				TaskID:  todoID,
+				Attempt: attempt,
+			}, sshpolicy.DenialPolicyDrift, bindErr.Error())
+			return fantasy.NewTextErrorResponse(fmt.Sprintf("[SSH Denied: policy_drift] %v", bindErr)), nil
+		}
+	} else if t.coordinator != nil && t.Info().Name == "ssh" {
+		todoID, _ := ctx.Value(todoIDKey{}).(string)
+		if refusal := t.coordinator.restrictedSSHDowngradeDenial(todoID); refusal != "" {
+			tools.ReportToolExecutionDisposition(ctx, tools.ToolExecutionDisposition{
+				Kind:       "policy_denied",
+				ReasonCode: string(sshpolicy.DenialNoDowngrade),
+				ToolName:   t.Info().Name,
+				ToolCallID: call.ID,
+				Executed:   false,
+			})
+			t.coordinator.setToolPolicyVerdict(call.ID, "denied")
+			attempt, _ := ctx.Value(executionAttemptKey{}).(int)
+			tools.ReportRestrictedSSHRefusal(ctx, t.coordinator.auditLogger, nil, sshpolicy.DecisionRecord{
+				TaskID:  todoID,
+				Attempt: attempt,
+			}, sshpolicy.DenialNoDowngrade, refusal)
+			return fantasy.NewTextErrorResponse(refusal), nil
+		}
+	}
 	denial, fatal := t.coordinator.authorizeToolInvocation(ctx, agentName, t.Info().Name)
 	if fatal != nil {
 		return fantasy.ToolResponse{}, fatal
