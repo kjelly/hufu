@@ -18,6 +18,7 @@ var sessionFieldClass = map[string]string{
 	"ExecutionPolicySnapshot": "replay", "RunInputSnapshots": "replay",
 	"MediaInputSnapshots":      "replay",
 	"DecisionPrimitiveResults": "replay", "ActiveRunInputSnapshotID": "replay",
+	"RuleRevisionSnapshots": "replay", "ActiveRuleSnapshotID": "replay", "RuleRevisionNotifications": "replay",
 	"RequiredResourceLockSet":         "replay",
 	"ConversationHistorySourceOffset": "carry", "ConversationHistorySourceCounts": "carry",
 	"ConversationHistorySourceRanges": "carry", "ConversationHistoryNextSourceIndex": "carry",

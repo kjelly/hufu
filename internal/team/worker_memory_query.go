@@ -34,7 +34,12 @@ func (c *Coordinator) queryWorkerMemory(ctx context.Context, todoID, query strin
 	}
 	scope := resolveWorkerScope(c.contextScope(), def, c.activeBranchID())
 	lineage, lineageOK := c.workerMemoryLineage(scope.BranchID)
+	pinned, err := c.authorizedPinnedRules(ctx, c.contextToolRequest(ctx, query, "", nil))
+	if err != nil {
+		return fantasy.NewTextErrorResponse(fmt.Sprintf("worker memory query failed: %v", err))
+	}
 	bundle, err := c.workerMemorySvc.Recall(ctx, WorkerMemoryRecallRequest{
+		PinnedRules:        pinned,
 		WorkerID:           def.MemoryID,
 		BranchID:           scope.BranchID,
 		Scope:              scope,

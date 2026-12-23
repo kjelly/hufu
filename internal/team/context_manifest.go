@@ -206,6 +206,24 @@ func (c *Coordinator) buildAndPersistContextManifest(request ContextRequest, com
 	return manifest, nil
 }
 
+// buildAndPersistPreparedContextManifest records context compiled for an
+// already-dispatched request. It must not claim a second model call, and it
+// keeps a distinct request identity so the consumed checkpoint manifest stays
+// replayable.
+func (c *Coordinator) buildAndPersistPreparedContextManifest(request ContextRequest, compiled CompiledContext, decisions []ContextRouteDecision, agentName string, createdAt time.Time, diagnosticContexts ...context.Context) (ContextInjectionManifest, error) {
+	manifest, err := BuildContextInjectionManifest(request, compiled, decisions, agentName, createdAt, c.session.Config.MemoryLearning)
+	if err != nil {
+		return ContextInjectionManifest{}, err
+	}
+	manifest.ModelCalled = false
+	manifest.Outcome = "prepared"
+	manifest.Fingerprint = contextManifestFingerprint(manifest)
+	if err := c.persistContextManifest(&manifest, diagnosticContexts...); err != nil {
+		return ContextInjectionManifest{}, err
+	}
+	return manifest, nil
+}
+
 func contextDisclosureLevel(kind string) string {
 	switch {
 	case strings.HasPrefix(kind, "skill_summary"):

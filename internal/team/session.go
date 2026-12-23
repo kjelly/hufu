@@ -103,6 +103,14 @@ type SessionData struct {
 	RunInputSnapshots        []RunInputSnapshot        `json:"run_input_snapshots,omitempty"`
 	DecisionPrimitiveResults []DecisionPrimitiveRecord `json:"decision_primitive_results,omitempty"`
 	ActiveRunInputSnapshotID string                    `json:"active_run_input_snapshot_id,omitempty"`
+	// RuleRevisionSnapshots, ActiveRuleSnapshotID, and
+	// RuleRevisionNotifications track the canonical rule revisions pinned to
+	// each invocation and any explicit revision mismatch notifications/decisions.
+	// They are metadata-only (IDs, ordinals, digests, status); rule content is
+	// never persisted in SessionData or event payloads.
+	RuleRevisionSnapshots     []InvocationRuleSnapshot   `json:"rule_revision_snapshots,omitempty"`
+	ActiveRuleSnapshotID      string                     `json:"active_rule_snapshot_id,omitempty"`
+	RuleRevisionNotifications []RuleRevisionNotification `json:"rule_revision_notifications,omitempty"`
 	// RequiredResourceLockSet is the durable, metadata-only record of every
 	// required resource (skill/prompt/project_rules/schema) resolved and
 	// hash-locked before dispatch (spec.md "Generic Required Resource

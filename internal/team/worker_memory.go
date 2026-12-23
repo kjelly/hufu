@@ -25,6 +25,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -53,6 +55,9 @@ type WorkerMemoryRecallRequest struct {
 	Trace SemanticTraceAttribution
 	// LineageUnavailable limits session recall to the active branch.
 	LineageUnavailable bool
+	// PinnedRules are the invocation's authorized pinned rules, for an explicit
+	// query. Dispatch leaves it empty: routed context already carries them.
+	PinnedRules []contextstore.ContextItem
 }
 
 // WorkerMemoryLineageBranch describes one branch visible to session-memory
@@ -348,6 +353,13 @@ func (s *defaultWorkerMemoryService) Recall(ctx context.Context, req WorkerMemor
 		}
 	}
 
+	allResults, err := s.applyPinnedRules(ctx, allResults, query, req.PinnedRules)
+	if err != nil {
+		if isContextCancellation(err) {
+			return WorkerMemoryBundle{}, fmt.Errorf("recall pinned rules: %w", err)
+		}
+		degraded = append(degraded, "rules:"+workerMemoryErrorClass(err))
+	}
 	if querySnapshot != nil {
 		querySnapshot.capturePrimary(allResults)
 	}
@@ -356,6 +368,42 @@ func (s *defaultWorkerMemoryService) Recall(ctx context.Context, req WorkerMemor
 	bundle.querySnapshot = querySnapshot
 	bundle.Trace.Degraded = degraded
 	return bundle, nil
+}
+
+type indexedIDMatcher interface {
+	MatchIndexedIDs(context.Context, string, []string) ([]string, error)
+}
+
+// applyPinnedRules keeps a live shared rule only when it is one of the caller's
+// pinned rows, so unconfirmed or rejected successors drop out, then adds the
+// pinned rows that match but live search no longer returns.
+func (s *defaultWorkerMemoryService) applyPinnedRules(ctx context.Context, rows []rankedMemory, query string, pinned []contextstore.ContextItem) ([]rankedMemory, error) {
+	missing := make(map[string]contextstore.ContextItem, len(pinned))
+	for _, rule := range pinned {
+		missing[rule.ID] = rule
+	}
+	rows = slices.DeleteFunc(rows, func(r rankedMemory) bool {
+		if !isSharedRuleRevision(r.item) {
+			return false
+		}
+		_, ok := missing[r.item.ID]
+		return !ok
+	})
+	for _, row := range rows {
+		delete(missing, row.item.ID)
+	}
+	matcher, ok := s.repo.(indexedIDMatcher)
+	if len(missing) == 0 || !ok {
+		return rows, nil
+	}
+	ids, err := matcher.MatchIndexedIDs(ctx, query, slices.Sorted(maps.Keys(missing)))
+	if err != nil {
+		return rows, err
+	}
+	for _, id := range ids {
+		rows = append(rows, rankedMemory{item: missing[id], score: missing[id].Confidence, tier: "shared"})
+	}
+	return rows, nil
 }
 
 func selectWorkerMemoryRows(allResults []rankedMemory, maxItems, maxTokens int, workerID, query string, semanticIdentity *SemanticRetrievalIdentity) WorkerMemoryBundle {

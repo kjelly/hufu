@@ -244,6 +244,92 @@ func itemWithContextActivation(item contextstore.ContextItem, record contextstor
 	return item
 }
 
+// isSharedRuleRevision reports whether item mirrors a rule revision that an
+// invocation snapshot pins. Such rows reach a model only through
+// applyPinnedRuleSnapshot: the repository lists the latest effective revision,
+// so any other live read would expose an unconfirmed or rejected one.
+// Agent-, branch- and task-scoped revisions are not part of the snapshot.
+func isSharedRuleRevision(item contextstore.ContextItem) bool {
+	s := item.Scope
+	return item.Source.Type == contextstore.SourceTypeRuleRevision &&
+		s.AgentID == "" && s.BranchID == "" && s.TaskID == "" && s.AttemptID == ""
+}
+
+// mustSurviveSelection reports whether a routed shared row is kept whatever
+// optional ranking chooses; every step that rebuilds the selection applies it.
+// A shared rule row here can only be a pinned one, which live search no longer
+// returns once it has been superseded.
+func mustSurviveSelection(item contextstore.ContextItem) bool {
+	return item.MustKeep || isSharedRuleRevision(item)
+}
+
+// applyPinnedRuleSnapshot replaces rule revisions in both shared projections
+// with the active snapshot's pinned set. Rule revisions can be mirrored into
+// either projection by scope, so filtering only one would expose an
+// unconfirmed revision next to the approved one.
+func (c *Coordinator) applyPinnedRuleSnapshot(ctx context.Context, scope contextstore.Scope, session, persistent []contextstore.ContextItem) ([]contextstore.ContextItem, []contextstore.ContextItem, error) {
+	snap, err := c.EnsureInvocationRuleSnapshot(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	if snap == nil {
+		return session, persistent, nil
+	}
+	reader, hasReader := c.contextRepo.(ruleRevisionScopedReader)
+	if !hasReader {
+		return nil, nil, fmt.Errorf("%w: context repository cannot hydrate pinned rule revisions", ErrRuleRevisionScopeViolation)
+	}
+	filter := func(items []contextstore.ContextItem) []contextstore.ContextItem {
+		out := make([]contextstore.ContextItem, 0, len(items)+len(snap.Bindings))
+		for _, item := range items {
+			if item.Source.Type == contextstore.SourceTypeRuleRevision {
+				continue
+			}
+			out = append(out, item)
+		}
+		return out
+	}
+	session = filter(session)
+	persistent = filter(persistent)
+	for _, b := range snap.Bindings {
+		rev, readErr := reader.GetRuleRevisionScoped(ctx, b.RevisionID, contextstore.ScopedReadOptions{Scope: scope, IncludeContent: true})
+		if readErr != nil {
+			return nil, nil, fmt.Errorf("%w: hydrate %s: %v", ErrRuleRevisionScopeViolation, b.RevisionID, readErr)
+		}
+		if rev.RuleKey != b.RuleKey || rev.Ordinal != b.Ordinal || rev.ContentHash != b.ContentHash {
+			return nil, nil, fmt.Errorf("%w: pinned binding mismatch for %s", ErrRuleRevisionScopeViolation, b.RevisionID)
+		}
+		persistent = append(persistent, contextstore.RuleRevisionContextItem(rev))
+	}
+	return session, persistent, nil
+}
+
+// authorizedPinnedRules returns the pinned rules request is eligible to read.
+func (c *Coordinator) authorizedPinnedRules(ctx context.Context, request ContextRequest) ([]contextstore.ContextItem, error) {
+	if c.contextRepo == nil {
+		return nil, nil
+	}
+	_, pinned, err := c.applyPinnedRuleSnapshot(ctx, c.contextScope(), nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	eligible := pinned[:0]
+	for _, item := range pinned {
+		item, err = activationItemFromRepository(ctx, c.contextRepo, item)
+		if err != nil {
+			return nil, fmt.Errorf("context item %s activation projection: %w", item.ID, err)
+		}
+		ok, _, err := EvaluateContextEligibility(item, request, c.candidateRunID(request), contextstore.EvaluationTime(ctx))
+		if err != nil {
+			return nil, fmt.Errorf("context item %s activation: %w", item.ID, err)
+		}
+		if ok {
+			eligible = append(eligible, item)
+		}
+	}
+	return eligible, nil
+}
+
 func (router coordinatorContextRouter) Route(ctx context.Context, request ContextRequest) (ContextRoute, error) {
 	if err := request.Validate(); err != nil {
 		return ContextRoute{}, err
@@ -305,6 +391,10 @@ func (router coordinatorContextRouter) Route(ctx context.Context, request Contex
 	if err != nil {
 		return ContextRoute{}, err
 	}
+	sessionItems, persistent, err = c.applyPinnedRuleSnapshot(ctx, scope, sessionItems, persistent)
+	if err != nil {
+		return ContextRoute{}, err
+	}
 	runID := c.candidateRunID(request)
 	eligibleSession := make([]contextstore.ContextItem, 0, len(sessionItems))
 	for _, item := range sessionItems {
@@ -351,7 +441,7 @@ func (router coordinatorContextRouter) Route(ctx context.Context, request Contex
 	}
 	for i := len(eligiblePersistent) - 1; i >= 0; i-- {
 		item := eligiblePersistent[i]
-		if item.MustKeep && !selectedLookup[item.ID] {
+		if mustSurviveSelection(item) && !selectedLookup[item.ID] {
 			selected = append([]contextstore.ContextItem{item}, selected...)
 			selectedLookup[item.ID] = true
 			if scores == nil {

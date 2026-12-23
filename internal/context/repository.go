@@ -79,6 +79,7 @@ type ReadOnlyRepository interface {
 	GetRuleRevisionScoped(context.Context, string, ScopedReadOptions) (RuleRevision, error)
 	HeadRuleRevision(context.Context, string, ScopedReadOptions) (RuleRevision, error)
 	EffectiveRuleRevision(context.Context, string, ScopedReadOptions) (RuleRevision, error)
+	ListEffectiveRuleRevisions(context.Context, ScopedReadOptions) ([]RuleRevision, error)
 	CheckRuleRevisionEffective(context.Context, string) (bool, bool, error)
 	ListRuleRevisions(context.Context, string, RuleRevisionHistoryOptions) ([]RuleRevision, error)
 	Query(context.Context, RepositoryQuery) ([]ContextItem, error)
