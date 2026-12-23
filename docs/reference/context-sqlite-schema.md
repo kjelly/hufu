@@ -33,6 +33,7 @@ an existing store requires a new migration, hufu creates a timestamped
 | 11 | `context_pair_judgments` | Adds model judgments about pairs of existing persistent memories and their human review state (memory conflicts). |
 | 12 | `experience_strong_evidence_recency` | Adds `experience_aggregates.last_strong_evidence_at`, the last time an item received strong evidence; knowledge staleness is measured from it. Earlier rows read 0 (unknown) until rebuilt. |
 | 13 | `semantic_inventory_policy_and_exclusions` | Adds `identity_scheme` and `inventory_policy` to semantic generations, keys the active index by inventory policy, and adds `context_embedding_exclusions`. Earlier generations read as `static-table-v1` / `project-all-v0`. |
+| 14 | `canonical_rule_revisions` | Adds append-only canonical rule revision snapshots with provenance, validity, and review state, plus content-free `rule_revision_append` audit events. Revisions stay inactive until every read path supports them safely. |
 
 ## Tables
 
@@ -66,6 +67,35 @@ edges. Supersession writes a `supersedes` edge in addition to setting
 Append-only mutation audit log: monotonic `sequence`, event type, optional item
 ID, scope JSON, payload JSON, and creation time. `Revision()` returns the
 highest sequence for cache invalidation and observability.
+
+### `canonical_rule_revisions`
+
+One row per immutable canonical rule snapshot. `revision_id` is an opaque
+`rev-` identifier hashed from the project, rule key, ordinal, predecessor,
+content hash, and a random nonce; it is not deterministic and not a
+`context_items.id`. Each project-local rule key forms a linear chain: `ordinal`
+starts at 1, `supersedes_revision_id` is null only for that first row, a unique
+index permits at most one successor per revision, and
+`(project_id, rule_key, ordinal)` is unique.
+
+A row records its scope (`project_id` through `attempt_id`), redacted `content`
+and `content_hash`, `source_json`, `evidence_json`, the validity and expiry
+window, and the review state: `review_status` is `pending`, `approved`, or
+`rejected`, with `reviewed_by` and `reviewed_at` present only for a decided
+state. The table has no update path. Triggers reject `UPDATE` and `DELETE`,
+including changes to review state, so a decision is recorded by appending a
+superseding revision. The same transaction writes a `rule_revision_append`
+event carrying the revision ID, rule key, ordinal, predecessor, content hash,
+and review status; it embeds neither rule content nor the source or evidence
+payloads.
+
+Revisions remain inactive. They are not mirrored into `context_items`, FTS,
+retrieval, consolidation, memory learning, or promotion, and this migration
+adds no activation switch or read-path selection. `AppendRuleRevision`,
+`GetRuleRevisionScoped`, and `ListRuleRevisions` are the only writers and
+readers; a read-only store older than migration 14 reports
+`ErrRuleRevisionsUnavailable`. An existing store with applied migrations is
+copied to `context.sqlite.bak-*` before migration 14 is applied.
 
 ### `context_items_fts`
 

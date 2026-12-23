@@ -2,13 +2,19 @@ package promotion
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	_ "modernc.org/sqlite"
+
 	"github.com/kjelly/hufu/internal/agent"
 	contextstore "github.com/kjelly/hufu/internal/context"
+	"github.com/kjelly/hufu/internal/team"
 )
 
 func proposedSkillProposal(t *testing.T, repo *contextstore.SQLiteRepository, search string) Proposal {
@@ -120,5 +126,180 @@ func TestApproveWithCurrentEvidenceIsIdempotent(t *testing.T) {
 		if err != nil || approved.Status != StatusApproved {
 			t.Fatalf("approve #%d = %s err=%v", i+1, approved.Status, err)
 		}
+	}
+}
+
+func TestRuleRevisionCannotBePromotedEvenWithStrongEvidence(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "context.sqlite")
+	repo, err := contextstore.OpenSQLite(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = repo.Close() })
+	search := t.TempDir()
+	writeTeam(t, search)
+	control := contextstore.ContextItem{
+		ID:        "pattern",
+		Kind:      contextstore.ContextPattern,
+		Content:   "Generate code then run two verification commands",
+		Scope:     contextstore.Scope{ProjectID: "p", TeamID: "demo"},
+		Lifecycle: contextstore.LifecycleConfirmed,
+		Metadata:  map[string]string{"memory_lifetime": "persistent"},
+	}
+	appendEligible(t, repo, control)
+
+	scope := contextstore.Scope{ProjectID: "p", TeamID: "demo"}
+	pendingRev, err := repo.AppendRuleRevision(ctx, contextstore.AppendRuleRevisionInput{
+		RuleKey: "rule.promote",
+		Kind:    contextstore.ContextPattern,
+		Content: "Pending rule revision draft",
+		Scope:   scope,
+		Source:  contextstore.SourceRef{Type: "manual"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reviewedAt := time.Now().UTC()
+	approvedRev, err := repo.AppendRuleRevision(ctx, contextstore.AppendRuleRevisionInput{
+		RuleKey:              "rule.promote",
+		SupersedesRevisionID: pendingRev.RevisionID,
+		Kind:                 contextstore.ContextPattern,
+		Content:              "Approved rule revision draft",
+		Scope:                scope,
+		Source:               contextstore.SourceRef{Type: "review"},
+		ReviewStatus:         contextstore.RuleReviewApproved,
+		ReviewedBy:           "maintainer",
+		ReviewedAt:           &reviewedAt,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Normal observation ingestion must refuse rule revision IDs because they
+	// do not exist in context_items.
+	for _, rev := range []contextstore.RuleRevision{pendingRev, approvedRev} {
+		if _, err := repo.ApplyExperienceObservation(ctx, contextstore.ExperienceObservation{
+			IdempotencyKey:       rev.RevisionID + "-obs",
+			ContextItemID:        rev.RevisionID,
+			PolicyVersion:        "memory-policy-v1",
+			ProjectID:            "p",
+			TaskID:               "task-1",
+			ObservedAt:           time.Now().UTC(),
+			AppliedDelta:         1,
+			VerifiedSupportDelta: 1,
+			PositiveWeight:       1,
+			StrongEvidence:       true,
+		}); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("ApplyExperienceObservation(%s) err = %v, want sql.ErrNoRows", rev.RevisionID, err)
+		}
+	}
+
+	// Even if strong experience aggregates already exist in SQLite for both
+	// rule revision IDs, eligibility, analyze, approve, and apply must reject them.
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nowMs := time.Now().UTC().UnixMilli()
+	for _, rev := range []contextstore.RuleRevision{pendingRev, approvedRev} {
+		if _, err := rawDB.ExecContext(ctx, `INSERT INTO experience_aggregates(context_item_id, policy_version, positive_weight, negative_weight, exposure_count, consulted_count, applied_count, rejected_count, verified_support_count, causal_failure_count, independent_task_count, independent_project_count, utility_lower_bound, last_observed_at, revision, last_strong_evidence_at) VALUES(?, 'memory-policy-v1', 5, 0, 5, 5, 5, 0, 5, 0, 5, 1, 0.9, ?, 5, ?)`, rev.RevisionID, nowMs, nowMs); err != nil {
+			_ = rawDB.Close()
+			t.Fatal(err)
+		}
+	}
+	if err := rawDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// EligibleSources must only return the confirmed persistent LTM control.
+	eligible, _, err := EligibleSources(ctx, repo, EligibilityOptions{ProjectID: "p", TeamID: "demo", PolicyVersion: "memory-policy-v1"}, agent.DefaultMemoryLearningPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(eligible) != 1 || eligible[0].Item.ID != "pattern" {
+		t.Fatalf("EligibleSources = %+v, want only pattern control", eligible)
+	}
+
+	// Analyzer must only propose from the confirmed control.
+	controlProposal := proposedSkillProposal(t, repo, search)
+	if len(controlProposal.Sources) != 1 || controlProposal.Sources[0].ContextItemID != "pattern" {
+		t.Fatalf("control proposal sources = %+v, want pattern", controlProposal.Sources)
+	}
+
+	// Forge proposals citing rule revision IDs and a mismatched content hash.
+	svc := Service{Repo: repo}
+	registry := team.NewTeamRegistry([]string{search})
+	for _, tc := range []struct {
+		name     string
+		sourceID string
+		hash     string
+		skill    string
+		status   contextstore.PromotionStatus
+	}{
+		{name: "pending revision proposed", sourceID: pendingRev.RevisionID, hash: pendingRev.ContentHash, skill: "forged-pending", status: contextstore.PromotionStatusProposed},
+		{name: "approved revision proposed", sourceID: approvedRev.RevisionID, hash: approvedRev.ContentHash, skill: "forged-approved", status: contextstore.PromotionStatusProposed},
+		{name: "pending revision approved apply", sourceID: pendingRev.RevisionID, hash: pendingRev.ContentHash, skill: "forged-apply", status: contextstore.PromotionStatusApproved},
+		{name: "mismatched hash control", sourceID: "pattern", hash: "wrong-hash", skill: "forged-hash", status: contextstore.PromotionStatusProposed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			draft := "---\nname: " + tc.skill + "\ndescription: Forged draft.\n---\n1. Step one.\n2. Step two."
+			forged := contextstore.PromotionProposal{
+				ProjectID:     "p",
+				TeamID:        "demo",
+				Type:          contextstore.PromotionTypeSkill,
+				TargetPath:    TargetPathForSkill(tc.skill),
+				Draft:         draft,
+				DraftHash:     contextstore.HashPromotionContent(draft),
+				PolicyVersion: "memory-policy-v1",
+				Status:        contextstore.PromotionStatusProposed,
+				Sources: []contextstore.PromotionSourceSnapshot{
+					{ContextItemID: tc.sourceID, ContentHash: tc.hash, AggregateRevision: 3},
+				},
+			}
+			forged.ID = contextstore.PromotionProposalID(forged)
+			if _, _, err := repo.CreatePromotion(ctx, forged, contextstore.PromotionOutboxEvent{
+				IdempotencyKey: forged.ID + ":created", EventType: "memory_promotion_proposed", Payload: []byte(`{}`),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.status == contextstore.PromotionStatusApproved {
+				rawDB, err := sql.Open("sqlite", dbPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := rawDB.ExecContext(ctx, `UPDATE promotion_proposals SET status='approved' WHERE id=?`, forged.ID); err != nil {
+					_ = rawDB.Close()
+					t.Fatal(err)
+				}
+				if err := rawDB.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.status == contextstore.PromotionStatusProposed {
+				got, err := svc.Approve(ctx, forged.ID, "p", "demo")
+				if err == nil || !strings.Contains(err.Error(), "evidence is stale") || got.Status != StatusStale {
+					t.Fatalf("forged Approve = %+v err=%v, want stale evidence error", got, err)
+				}
+			} else {
+				res, err := svc.Apply(ctx, forged.ID, "p", "demo", registry)
+				if err == nil || !strings.Contains(err.Error(), "evidence is stale") || res.Proposal.Status != StatusStale {
+					t.Fatalf("forged Apply = %+v err=%v, want stale evidence error", res, err)
+				}
+			}
+			if _, statErr := os.Stat(filepath.Join(search, "demo", "skills", tc.skill, "SKILL.md")); !os.IsNotExist(statErr) {
+				t.Fatalf("forged proposal wrote skill file: %v", statErr)
+			}
+		})
+	}
+
+	// Valid control proposal still approves and applies cleanly.
+	approved, err := svc.Approve(ctx, controlProposal.ID, "p", "demo")
+	if err != nil || approved.Status != StatusApproved {
+		t.Fatalf("control Approve = %+v err=%v", approved, err)
+	}
+	applied, err := svc.Apply(ctx, controlProposal.ID, "p", "demo", registry)
+	if err != nil || applied.Proposal.Status != StatusApplied {
+		t.Fatalf("control Apply = %+v err=%v", applied, err)
 	}
 }
