@@ -450,9 +450,10 @@ var (
 	// `docs/reference/action-providers.md`, `internal/team/runtime.go:42`.
 	fileReferenceRe = regexp.MustCompile(`^[A-Za-z0-9_./-]*[A-Za-z0-9_-]\.[a-z][a-z0-9]{0,4}(?::[0-9]+)*$`)
 	// sourceLocationPrefixRe also accepts line ranges and trailing text, so it
-	// requires a known source or document extension: a dotted configuration key
-	// such as `auth.token` or `password.db` has the shape of a file name.
-	sourceLocationPrefixRe = regexp.MustCompile(`^[A-Za-z0-9_./-]*[A-Za-z0-9_-]\.(?:c|cc|cjs|cpp|cs|go|h|hpp|java|js|json|jsx|kt|md|mjs|php|proto|py|rb|rs|rst|scala|sh|sql|swift|toml|ts|tsx|yaml|yml):[0-9]+(?::[0-9]+)?(?:-[0-9]+(?::[0-9]+)?)?`)
+	// requires a programming-language source extension. A dotted configuration
+	// key such as `auth.token`, `password.db` or `password.sql` has the shape of
+	// a file name, so data, config, query and document extensions do not count.
+	sourceLocationPrefixRe = regexp.MustCompile(`^[A-Za-z0-9_./-]*[A-Za-z0-9_-]\.(?:c|cc|cjs|cpp|cs|go|h|hpp|java|js|jsx|kt|mjs|php|py|rb|rs|scala|swift|ts|tsx):[0-9]+(?::[0-9]+)?(?:-[0-9]+(?::[0-9]+)?)?`)
 	// callOrIndexRe is a name followed by a call or an index: `ToSlash(`,
 	// `append(`, `token[`.
 	callOrIndexRe = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*[(\[]`)

@@ -193,6 +193,8 @@ func TestRedactSecretsStillRedactsRealCredentials(t *testing.T) {
 		{name: "non-file api_token range", content: "api_token:108-129", secret: "108-129"},
 		{name: "dotted token key range", content: "auth.token:4839-7251", secret: "4839-7251"},
 		{name: "dotted password key punctuation", content: "password.db:75395128!", secret: "75395128"},
+		{name: "sql password property punctuation", content: "password.sql:75395128!", secret: "75395128"},
+		{name: "data file key range", content: "secret.json:4839-7251", secret: "4839-7251"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -287,6 +289,13 @@ func TestRedactSecretsMixedSourceReferenceAndCredential(t *testing.T) {
 			name:           "dotted password key beside reference",
 			content:        "See token_budget.go:108-129, next\npassword.db:75395128!",
 			wantPreserved:  "token_budget.go:108-129, next\n",
+			secretToRedact: "75395128",
+			wantLearned:    false,
+		},
+		{
+			name:           "sql properties beside reference",
+			content:        "See token_budget.go:108-129, next\nusername.sql:app\npassword.sql:75395128!",
+			wantPreserved:  "token_budget.go:108-129, next\nusername.sql:app\n",
 			secretToRedact: "75395128",
 			wantLearned:    false,
 		},

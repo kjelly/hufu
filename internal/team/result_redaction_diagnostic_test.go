@@ -153,6 +153,11 @@ func TestRedactionInstabilityDiagnosticNamesSafeLocation(t *testing.T) {
 				summary: "See token_budget.go:108-129, next and auth.token:4839-7251",
 				secret:  "4839-7251",
 			},
+			{
+				name:    "sql password property beside reference",
+				summary: "See token_budget.go:108-129, next and password.sql:75395128!",
+				secret:  "75395128",
+			},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
