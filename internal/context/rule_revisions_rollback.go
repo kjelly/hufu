@@ -26,11 +26,12 @@ type RollbackRuleRevisionInput struct {
 // ExpectedHeadRevisionID. The immutable target row, its ID, provenance, and
 // review record stay untouched; the new revision receives a distinct RevisionID,
 // copies kind, content, evidence, and validity window, and links the target via
-// SourceRef{Type: "rollback", Ref: TargetRevisionID}.
+// SourceRef{Type: "rollback", Ref: TargetRevisionID}. Copied fields are
+// canonical snapshot values from the immutable target row, not caller input,
+// so they are appended without re-normalization or re-redaction.
 //
-// AppendRuleRevision's IMMEDIATE transaction validates ExpectedHeadRevisionID
-// against the current write head, so concurrent edits produce
-// ErrRuleRevisionConflict.
+// The append transaction validates ExpectedHeadRevisionID against the current
+// write head, so concurrent edits produce ErrRuleRevisionConflict.
 func (r *SQLiteRepository) RollbackRuleRevision(ctx context.Context, input RollbackRuleRevisionInput) (RuleRevision, error) {
 	if !r.schemaAtLeast(schemaVersionRuleRevisions) {
 		return RuleRevision{}, ErrRuleRevisionsUnavailable
@@ -81,7 +82,8 @@ func (r *SQLiteRepository) RollbackRuleRevision(ctx context.Context, input Rollb
 		return RuleRevision{}, fmt.Errorf("%w: rollback target %q has review status %q, want approved", ErrInvalidRuleRevision, targetID, target.ReviewStatus)
 	}
 
-	nowMs := EvaluationTime(ctx).UnixMilli()
+	now := EvaluationTime(ctx)
+	nowMs := now.UnixMilli()
 	if target.ValidFrom != nil && target.ValidFrom.UnixMilli() > nowMs {
 		return RuleRevision{}, fmt.Errorf("%w: rollback target %q is not yet valid at evaluation time", ErrInvalidRuleRevision, targetID)
 	}
@@ -92,11 +94,12 @@ func (r *SQLiteRepository) RollbackRuleRevision(ctx context.Context, input Rollb
 		return RuleRevision{}, fmt.Errorf("%w: rollback target %q is expired at evaluation time", ErrInvalidRuleRevision, targetID)
 	}
 
-	return r.AppendRuleRevision(ctx, AppendRuleRevisionInput{
+	return r.appendRuleRevision(ctx, RuleRevision{
 		RuleKey:              target.RuleKey,
 		SupersedesRevisionID: expectedHead,
 		Kind:                 target.Kind,
 		Content:              target.Content,
+		ContentHash:          target.ContentHash,
 		Scope:                scope,
 		Source:               SourceRef{Type: "rollback", Ref: target.RevisionID, Path: target.Source.Path},
 		Evidence:             slices.Clone(target.Evidence),
@@ -104,7 +107,8 @@ func (r *SQLiteRepository) RollbackRuleRevision(ctx context.Context, input Rollb
 		ValidUntil:           target.ValidUntil,
 		ExpiresAt:            target.ExpiresAt,
 		ReviewStatus:         RuleReviewApproved,
-		ReviewedBy:           reviewedBy,
+		ReviewedBy:           RedactSecrets(reviewedBy),
 		ReviewedAt:           reviewedAt,
+		CreatedAt:            now.UTC().Truncate(time.Millisecond),
 	})
 }

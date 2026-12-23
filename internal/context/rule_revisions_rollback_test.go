@@ -688,3 +688,79 @@ func TestRuleRevisionsCrossProjectIsolationAndProjectionRollback(t *testing.T) {
 		t.Fatalf("proj-b affected by proj-a failure: %+v err=%v", effB, err)
 	}
 }
+
+func TestRuleRevisionsRollbackPreservesRedactedCanonicalFields(t *testing.T) {
+	baseTime := time.Date(2026, 4, 5, 12, 0, 0, 0, time.UTC)
+	ctx := WithEvaluationTime(context.Background(), baseTime)
+	path := filepath.Join(t.TempDir(), "context.sqlite")
+
+	repo, err := OpenSQLite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = repo.Close() }()
+
+	scope := Scope{ProjectID: "proj-rollback-redacted", TeamID: "team-a"}
+	reviewedAt := baseTime.Add(-time.Minute)
+	revA, err := repo.AppendRuleRevision(ctx, AppendRuleRevisionInput{
+		RuleKey:      "rule.redacted",
+		Kind:         ContextConvention,
+		Content:      "Inspect ?session=readonly before running",
+		Scope:        scope,
+		Source:       SourceRef{Type: "review", Ref: "pr-a", Path: "docs/run?session=readonly.md"},
+		Evidence:     []EvidenceRef{{Type: "reference", Ref: "?session=readonly"}},
+		ReviewStatus: RuleReviewApproved,
+		ReviewedBy:   "alice",
+		ReviewedAt:   &reviewedAt,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(revA.Content, "session=readonly") || !strings.Contains(revA.Content, "<REDACTED") {
+		t.Fatalf("test setup did not redact content: %q", revA.Content)
+	}
+	revB, err := repo.AppendRuleRevision(ctx, AppendRuleRevisionInput{
+		RuleKey:              "rule.redacted",
+		SupersedesRevisionID: revA.RevisionID,
+		Kind:                 ContextConvention,
+		Content:              "Version B",
+		Scope:                scope,
+		Source:               SourceRef{Type: "review", Ref: "pr-b"},
+		ReviewStatus:         RuleReviewApproved,
+		ReviewedBy:           "bob",
+		ReviewedAt:           &reviewedAt,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reviewedRollback := baseTime.Add(-30 * time.Second)
+	restored, err := repo.RollbackRuleRevision(ctx, RollbackRuleRevisionInput{
+		RuleKey:                "rule.redacted",
+		Scope:                  scope,
+		ExpectedHeadRevisionID: revB.RevisionID,
+		TargetRevisionID:       revA.RevisionID,
+		ReviewedBy:             "carol",
+		ReviewedAt:             &reviewedRollback,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if restored.Content != revA.Content || restored.ContentHash != revA.ContentHash {
+		t.Fatalf("rollback re-redacted canonical content: got=%q/%s want=%q/%s", restored.Content, restored.ContentHash, revA.Content, revA.ContentHash)
+	}
+	if restored.Source.Path != revA.Source.Path {
+		t.Fatalf("rollback re-redacted canonical source path: got=%q want=%q", restored.Source.Path, revA.Source.Path)
+	}
+	if !slices.Equal(restored.Evidence, revA.Evidence) {
+		t.Fatalf("rollback re-redacted canonical evidence: got=%+v want=%+v", restored.Evidence, revA.Evidence)
+	}
+	stored, err := repo.GetRuleRevisionScoped(ctx, restored.RevisionID, ScopedReadOptions{Scope: scope, IncludeContent: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Content != revA.Content || stored.ContentHash != revA.ContentHash || stored.Source.Path != revA.Source.Path || !slices.Equal(stored.Evidence, revA.Evidence) {
+		t.Fatalf("stored rollback re-redacted canonical fields: got=%+v want=%+v", stored, revA)
+	}
+}

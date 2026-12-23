@@ -302,7 +302,15 @@ func (r *SQLiteRepository) AppendRuleRevision(ctx context.Context, input AppendR
 	if err != nil {
 		return RuleRevision{}, err
 	}
-	err = r.withBusyRetry(ctx, func() error {
+	return r.appendRuleRevision(ctx, rev)
+}
+
+// appendRuleRevision persists an already-normalized revision. Callers must
+// supply canonical fields: re-normalizing stored revisions would redact
+// placeholders a second time and change their content, hash, provenance, or
+// evidence.
+func (r *SQLiteRepository) appendRuleRevision(ctx context.Context, rev RuleRevision) (RuleRevision, error) {
+	err := r.withBusyRetry(ctx, func() error {
 		tx, err := r.db.BeginTx(ctx, nil)
 		if err != nil {
 			return err
