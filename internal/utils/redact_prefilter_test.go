@@ -117,6 +117,8 @@ func TestRedactSecretsKeepsSourceCodeLocationReferences(t *testing.T) {
 		{name: "adjacent ascii punctuation", content: "refs: token_budget.go:108-129. token_budget.go:108; token_budget.go:108: token_budget.go:108, token_budget.go:108? token_budget.go:108!"},
 		{name: "adjacent cjk punctuation", content: "見 token_budget.go:108-129，token_budget.go:108。token_budget.go:108:129、下一個"},
 		{name: "square bracketed range", content: "[internal/team/token_budget.go:108-129]"},
+		{name: "cjk prose glued after parenthesis", content: "（internal/team/token_budget.go:108）的BudgetManager"},
+		{name: "adjacent references", content: "token_budget.go:108)(token_store.go:9)"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -215,6 +217,10 @@ func TestRedactSecretsStillRedactsRealCredentials(t *testing.T) {
 		{name: "qualified php properties semicolon beside reference", content: "token_budget.go:108-129, next\nusername.prod.php:app\npassword.prod.php:2026;SummerDemo!", secret: "SummerDemo"},
 		{name: "qualified php properties range", content: "username.prod.php:app\npassword.prod.php:4839-7251", secret: "4839-7251"},
 		{name: "qualified php properties range beside reference", content: "token_budget.go:108-129, next\nusername.prod.php:app\npassword.prod.php:4839-7251", secret: "4839-7251"},
+		{name: "fenced compound properties semicolon", content: "```properties\nusername_prod.php:app\npassword_prod.php:2026;SummerDemo!\n```", secret: "SummerDemo"},
+		{name: "compound properties semicolon beside reference", content: "token_budget.go:108-129, next\nusername_prod.php:app\npassword_prod.php:2026;SummerDemo!", secret: "SummerDemo"},
+		{name: "compound property eight digits", content: "password_prod.php:75395128!", secret: "75395128"},
+		{name: "glued text after closing paren", content: "token_budget.go:108)SummerDemo99", secret: "SummerDemo99"},
 		{name: "compound credential-named key range", content: "db_password.go:4839-7251", secret: "4839-7251"},
 		{name: "non-file api_token range", content: "api_token:108-129", secret: "108-129"},
 		{name: "dotted token key range", content: "auth.token:4839-7251", secret: "4839-7251"},

@@ -453,7 +453,9 @@ var (
 	// requires a programming-language source extension. A dotted configuration
 	// key such as `auth.token`, `password.db` or `password.sql` has the shape of
 	// a file name, so data, config, query and document extensions do not count.
-	sourceLocationPrefixRe = regexp.MustCompile(`^[A-Za-z0-9_./-]*[A-Za-z0-9_-]\.(?:c|cc|cjs|cpp|cs|go|h|hpp|java|js|jsx|kt|mjs|php|py|rb|rs|scala|swift|ts|tsx):[0-9]+(?::[0-9]+)?(?:-[0-9]+(?::[0-9]+)?)?`)
+	sourceLocationPrefixRe = regexp.MustCompile(`^[A-Za-z0-9_./-]*[A-Za-z0-9_-]\.(?:c|cc|cjs|cpp|cs|go|h|hpp|java|js|jsx|kt|mjs|php|py|rb|rs|scala|swift|ts|tsx):[0-9]{1,6}(?::[0-9]{1,6})?(?:-[0-9]{1,6}(?::[0-9]{1,6})?)?`)
+	// gluedKeyRe matches a credential assignment that starts a string.
+	gluedKeyRe = regexp.MustCompile(`(?i)^[a-z0-9_.-]*(?:password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)[a-z0-9_.-]*\s*[:=]`)
 	// credentialNamedFileRe matches a reference whose name ends in the
 	// credential word itself (`password.go`, `db_password.php`), which is how a
 	// property key is spelled. `token_budget.go` names something else.
@@ -510,21 +512,21 @@ func eachKeyValueMatch(content string, visit func(start, end int)) {
 	}
 }
 
+// isSourceLocationBoundary reports whether rest ends a source reference: it
+// opens with closing or sentence punctuation, and no other ASCII text is glued
+// behind that punctuation (`108;SummerDemo` is one value, not a line number).
+// A following credential assignment is allowed because it is scanned itself.
 func isSourceLocationBoundary(rest string) bool {
 	if rest == "" {
 		return true
 	}
-	r, size := utf8.DecodeRuneInString(rest)
-	switch r {
-	case ')', ']', '}', '>', '`', ',', ';':
-		return true
-	case '.', ':', '*', '?', '!':
-		return isSourceLocationBoundary(rest[size:])
+	first, _ := utf8.DecodeRuneInString(rest)
+	cjkPunct := first > unicode.MaxASCII && unicode.IsPunct(first) && !unicode.Is(unicode.Pd, first)
+	if !cjkPunct && !strings.ContainsRune(")]}>`,;.:*?!", first) {
+		return false
 	}
-	if r > unicode.MaxASCII && unicode.IsPunct(r) && !unicode.Is(unicode.Pd, r) {
-		return true
-	}
-	return false
+	tail := strings.TrimLeft(rest, "([{<)]}>`,;.:*?!")
+	return tail == "" || tail[0] >= utf8.RuneSelf || gluedKeyRe.MatchString(tail)
 }
 
 // isSourceAfterProseLabel recognizes a source token after a weak colon label.

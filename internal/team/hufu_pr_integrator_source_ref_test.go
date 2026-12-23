@@ -99,6 +99,18 @@ func TestHufuPRIntegratorSourceLocationReferencesPersistAndReplay(t *testing.T) 
 			},
 			secret: "SummerDemo",
 		},
+		{
+			name:         "fenced compound properties rejected without leaking",
+			report:       preservedReport + "\n```properties\nusername_prod.php:app\npassword_prod.php:2026;SummerDemo!\n```",
+			impact:       preservedImpact + "\nusername_prod.php:app\npassword_prod.php:2026;SummerDemo!",
+			wantRejected: true,
+			wantToolErrSub: []string{
+				structuredPayloadInvalidCode,
+				"/limitations/0/impact",
+				"/report",
+			},
+			secret: "SummerDemo",
+		},
 	}
 
 	for _, tc := range cases {
