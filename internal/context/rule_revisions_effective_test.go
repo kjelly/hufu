@@ -4,8 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -345,5 +347,311 @@ func TestRuleRevisionsEffectiveVersionAcrossReadsAndConfirmation(t *testing.T) {
 	history, err := ro.ListRuleRevisions(ctx, "rule.test-runner", RuleRevisionHistoryOptions{Scope: scope, IncludeContent: true})
 	if err != nil || len(history) != 6 {
 		t.Fatalf("ListRuleRevisions len=%d err=%v, want 6", len(history), err)
+	}
+}
+
+func TestRuleRevisionsRollbackReopenAndRebuildConsistency(t *testing.T) {
+	baseTime := time.Date(2026, 4, 4, 15, 0, 0, 0, time.UTC)
+	ctx := WithEvaluationTime(context.Background(), baseTime)
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "context.sqlite")
+
+	repo, err := OpenSQLite(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	scope := Scope{ProjectID: "proj-rollback", TeamID: "team-a"}
+	evidenceItem := ContextItem{
+		ID:        "ev-source-item",
+		Kind:      ContextConvention,
+		Content:   "Evidence backing verification baseline",
+		Scope:     scope,
+		Lifecycle: LifecycleConfirmed,
+		Metadata:  map[string]string{"memory_lifetime": "persistent"},
+	}
+	if err := repo.Append(ctx, evidenceItem); err != nil {
+		t.Fatal(err)
+	}
+
+	reviewedAtA := baseTime.Add(-2 * time.Hour)
+	validFrom := baseTime.Add(-3 * time.Hour)
+	validUntil := baseTime.Add(3 * time.Hour)
+	revA, err := repo.AppendRuleRevision(ctx, AppendRuleRevisionInput{
+		RuleKey:      "rule.runner",
+		Kind:         ContextConvention,
+		Content:      "Run verification with alpha_runner",
+		Scope:        scope,
+		Source:       SourceRef{Type: "review", Ref: "pr-a", Path: "docs/runner.md"},
+		Evidence:     []EvidenceRef{{ItemID: evidenceItem.ID, Type: "memory", Ref: "ev-alpha"}},
+		ValidFrom:    &validFrom,
+		ValidUntil:   &validUntil,
+		ReviewStatus: RuleReviewApproved,
+		ReviewedBy:   "alice",
+		ReviewedAt:   &reviewedAtA,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reviewedAtB := baseTime.Add(-time.Hour)
+	revB, err := repo.AppendRuleRevision(ctx, AppendRuleRevisionInput{
+		RuleKey:              "rule.runner",
+		SupersedesRevisionID: revA.RevisionID,
+		Kind:                 ContextConvention,
+		Content:              "Run verification with beta_runner",
+		Scope:                scope,
+		Source:               SourceRef{Type: "review", Ref: "pr-b"},
+		Evidence:             []EvidenceRef{{ItemID: evidenceItem.ID, Type: "memory", Ref: "ev-beta"}},
+		ReviewStatus:         RuleReviewApproved,
+		ReviewedBy:           "bob",
+		ReviewedAt:           &reviewedAtB,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Build semantic projections while revB is active so rollback exercises stale vectors.
+	embedder := newHashEmbedder()
+	builderRetrievable, err := NewSemanticBuilder(repo, embedder, SemanticBuilderOptions{InventoryPolicy: InventoryPolicyRetrievable})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := builderRetrievable.Refresh(ctx, scope.ProjectID); err != nil {
+		t.Fatal(err)
+	}
+	builderAll, err := NewSemanticBuilder(repo, embedder, SemanticBuilderOptions{InventoryPolicy: InventoryPolicyProjectAll})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := builderAll.Refresh(ctx, scope.ProjectID); err != nil {
+		t.Fatal(err)
+	}
+	semRetrievable, err := NewSemanticIndexWithOptions(repo, repo, embedder, SemanticIndexOptions{InventoryPolicy: InventoryPolicyRetrievable})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reviewedAtRollback := baseTime.Add(-10 * time.Minute)
+	restoredA, err := repo.RollbackRuleRevision(ctx, RollbackRuleRevisionInput{
+		RuleKey:                "rule.runner",
+		Scope:                  scope,
+		ExpectedHeadRevisionID: revB.RevisionID,
+		TargetRevisionID:       revA.RevisionID,
+		ReviewedBy:             "carol",
+		ReviewedAt:             &reviewedAtRollback,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if restoredA.RevisionID == revA.RevisionID || restoredA.RevisionID == revB.RevisionID {
+		t.Fatalf("restored revision reused old ID: %s", restoredA.RevisionID)
+	}
+	if restoredA.ContentHash != revA.ContentHash || restoredA.Content != revA.Content || restoredA.Kind != revA.Kind {
+		t.Fatalf("restored content mismatch: got=%+v want=%+v", restoredA, revA)
+	}
+	if restoredA.SupersedesRevisionID != revB.RevisionID || restoredA.Ordinal != revB.Ordinal+1 {
+		t.Fatalf("restored chain link mismatch: %+v", restoredA)
+	}
+	wantSource := SourceRef{Type: "rollback", Ref: revA.RevisionID, Path: revA.Source.Path}
+	if restoredA.Source != wantSource {
+		t.Fatalf("restored source = %+v, want %+v", restoredA.Source, wantSource)
+	}
+	if !slices.Equal(restoredA.Evidence, revA.Evidence) {
+		t.Fatalf("restored evidence = %+v, want %+v", restoredA.Evidence, revA.Evidence)
+	}
+	if restoredA.ReviewedBy != "carol" || restoredA.ReviewedAt == nil || !restoredA.ReviewedAt.Equal(reviewedAtRollback) {
+		t.Fatalf("restored review metadata mismatch: %+v", restoredA)
+	}
+	if restoredA.ValidFrom == nil || !restoredA.ValidFrom.Equal(validFrom) || restoredA.ValidUntil == nil || !restoredA.ValidUntil.Equal(validUntil) {
+		t.Fatalf("restored validity mismatch: %+v", restoredA)
+	}
+
+	// Check effectiveness and stale vector exclusion before reopen/rebuild.
+	for _, tc := range []struct {
+		id   string
+		want bool
+	}{
+		{revA.RevisionID, false},
+		{revB.RevisionID, false},
+		{restoredA.RevisionID, true},
+	} {
+		isRule, effective, err := repo.CheckRuleRevisionEffective(ctx, tc.id)
+		if err != nil || !isRule || effective != tc.want {
+			t.Fatalf("CheckRuleRevisionEffective(%s) = (%v,%v,%v), want (true,%v,nil)", tc.id, isRule, effective, err, tc.want)
+		}
+	}
+	lagRes, _, err := HybridRetrieveWithOptions(ctx, repo, SearchRequest{
+		Query: "Run verification with beta_runner", Scope: scope, Visibility: VisibilitySubtree, Limit: 10,
+	}, HybridRetrievalOptions{Vector: semRetrievable, Mode: RetrievalActive})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, forbidden := range []string{revA.RevisionID, revB.RevisionID} {
+		if slices.Contains(resultIDs(lagRes), forbidden) {
+			t.Fatalf("lagging hybrid retrieve leaked %s: %v", forbidden, resultIDs(lagRes))
+		}
+	}
+
+	if err := repo.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reopen read-only and verify durable history, provenance, evidence, and audit events.
+	ro, err := OpenSQLiteReadOnly(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	effRO, err := ro.EffectiveRuleRevision(ctx, "rule.runner", ScopedReadOptions{Scope: scope, IncludeContent: true})
+	if err != nil || effRO.RevisionID != restoredA.RevisionID || effRO.ContentHash != revA.ContentHash {
+		t.Fatalf("ro EffectiveRuleRevision = %+v err=%v, want %s", effRO, err, restoredA.RevisionID)
+	}
+	headRO, err := ro.HeadRuleRevision(ctx, "rule.runner", ScopedReadOptions{Scope: scope})
+	if err != nil || headRO.RevisionID != restoredA.RevisionID || headRO.Content != "" {
+		t.Fatalf("ro HeadRuleRevision = %+v err=%v, want %s", headRO, err, restoredA.RevisionID)
+	}
+	histRO, err := ro.ListRuleRevisions(ctx, "rule.runner", RuleRevisionHistoryOptions{Scope: scope, IncludeContent: true})
+	if err != nil || len(histRO) != 3 || histRO[0].RevisionID != revA.RevisionID || histRO[1].RevisionID != revB.RevisionID || histRO[2].RevisionID != restoredA.RevisionID {
+		t.Fatalf("ro ListRuleRevisions mismatch: %+v err=%v", histRO, err)
+	}
+	oldAReplay, err := ro.GetRuleRevisionScoped(ctx, revA.RevisionID, ScopedReadOptions{Scope: scope, IncludeContent: true})
+	if err != nil || oldAReplay.Source != revA.Source || !slices.Equal(oldAReplay.Evidence, revA.Evidence) || oldAReplay.ReviewedBy != "alice" {
+		t.Fatalf("ro GetRuleRevisionScoped(revA) mismatch: %+v err=%v", oldAReplay, err)
+	}
+	oldBReplay, err := ro.GetRuleRevisionScoped(ctx, revB.RevisionID, ScopedReadOptions{Scope: scope, IncludeContent: true})
+	if err != nil || oldBReplay.Source != revB.Source || !slices.Equal(oldBReplay.Evidence, revB.Evidence) || oldBReplay.ReviewedBy != "bob" {
+		t.Fatalf("ro GetRuleRevisionScoped(revB) mismatch: %+v err=%v", oldBReplay, err)
+	}
+	if err := ro.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reopen writable and rebuild lexical, both semantic projections, and LTM projection.
+	repo, err = OpenSQLite(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = repo.Close() }()
+
+	if err := repo.RebuildLexical(ctx); err != nil {
+		t.Fatal(err)
+	}
+	builderRetrievable, err = NewSemanticBuilder(repo, embedder, SemanticBuilderOptions{InventoryPolicy: InventoryPolicyRetrievable})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := builderRetrievable.Refresh(ctx, scope.ProjectID); err != nil {
+		t.Fatal(err)
+	}
+	semRetrievable, err = NewSemanticIndexWithOptions(repo, repo, embedder, SemanticIndexOptions{InventoryPolicy: InventoryPolicyRetrievable})
+	if err != nil {
+		t.Fatal(err)
+	}
+	builderAll, err = NewSemanticBuilder(repo, embedder, SemanticBuilderOptions{InventoryPolicy: InventoryPolicyProjectAll})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := builderAll.Refresh(ctx, scope.ProjectID); err != nil {
+		t.Fatal(err)
+	}
+	semAll, err := NewSemanticIndexWithOptions(repo, repo, embedder, SemanticIndexOptions{InventoryPolicy: InventoryPolicyProjectAll})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.RebuildProjection(ctx, scope); err != nil {
+		t.Fatal(err)
+	}
+
+	assertOnlyRestored := func(label string, ids []string) {
+		t.Helper()
+		for _, forbidden := range []string{revA.RevisionID, revB.RevisionID} {
+			if slices.Contains(ids, forbidden) {
+				t.Fatalf("%s leaked %s: got %v", label, forbidden, ids)
+			}
+		}
+		if !slices.Contains(ids, restoredA.RevisionID) {
+			t.Fatalf("%s missing restored revision %s: got %v", label, restoredA.RevisionID, ids)
+		}
+	}
+
+	if eff, err := repo.EffectiveRuleRevision(ctx, "rule.runner", ScopedReadOptions{Scope: scope, IncludeContent: true}); err != nil || eff.RevisionID != restoredA.RevisionID {
+		t.Fatalf("post-rebuild EffectiveRuleRevision = %+v err=%v", eff, err)
+	}
+	if exact, err := repo.SearchExact(ctx, SearchRequest{Query: "alpha_runner", Scope: scope, Visibility: VisibilitySubtree}); err != nil || len(exact) != 1 || exact[0].Item.ID != restoredA.RevisionID {
+		t.Fatalf("post-rebuild SearchExact(alpha_runner) = %+v err=%v", exact, err)
+	}
+	if exactB, err := repo.SearchExact(ctx, SearchRequest{Query: "beta_runner", Scope: scope, Visibility: VisibilitySubtree}); err != nil || len(exactB) != 0 {
+		t.Fatalf("post-rebuild SearchExact(beta_runner) = %+v err=%v", exactB, err)
+	}
+	if lex, err := repo.SearchLexical(ctx, SearchRequest{Query: "alpha_runner", Scope: scope, Visibility: VisibilitySubtree}); err != nil || len(lex) != 1 || lex[0].Item.ID != restoredA.RevisionID {
+		t.Fatalf("post-rebuild SearchLexical(alpha_runner) = %+v err=%v", lex, err)
+	}
+	if lexB, err := repo.SearchLexical(ctx, SearchRequest{Query: "beta_runner", Scope: scope, Visibility: VisibilitySubtree}); err != nil || len(lexB) != 0 {
+		t.Fatalf("post-rebuild SearchLexical(beta_runner) = %+v err=%v", lexB, err)
+	}
+	queried, err := repo.Query(ctx, RepositoryQuery{Scope: scope, Visibility: VisibilitySubtree, IncludeCandidates: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var qIDs []string
+	for _, it := range queried {
+		qIDs = append(qIDs, it.ID)
+	}
+	assertOnlyRestored("Query", qIDs)
+
+	proj, err := repo.QuerySharedPersistentProjection(ctx, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var projIDs []string
+	for _, it := range proj {
+		projIDs = append(projIDs, it.ID)
+	}
+	assertOnlyRestored("QuerySharedPersistentProjection", projIDs)
+
+	for label, idx := range map[string]*SemanticIndex{
+		"semantic retrievable-v1": semRetrievable,
+		"semantic project-all-v0": semAll,
+	} {
+		vecRes, err := idx.SearchVector(ctx, SearchRequest{Query: "Run verification", Scope: scope, Visibility: VisibilitySubtree, Limit: 10})
+		if err != nil {
+			t.Fatalf("%s SearchVector err: %v", label, err)
+		}
+		assertOnlyRestored(label, resultIDs(vecRes))
+		hybRes, _, err := HybridRetrieveWithOptions(ctx, repo, SearchRequest{
+			Query: "Run verification with beta_runner", Scope: scope, Visibility: VisibilitySubtree, Limit: 10,
+		}, HybridRetrievalOptions{Vector: idx, Mode: RetrievalActive})
+		if err != nil {
+			t.Fatalf("%s HybridRetrieve err: %v", label, err)
+		}
+		assertOnlyRestored(label+" hybrid", resultIDs(hybRes))
+	}
+
+	ltmBytes, err := os.ReadFile(filepath.Join(dir, "context-ltm.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ltm := string(ltmBytes)
+	if !strings.Contains(ltm, restoredA.RevisionID) || !strings.Contains(ltm, "alpha_runner") {
+		t.Fatalf("context-ltm.md missing restored revision %s:\n%s", restoredA.RevisionID, ltm)
+	}
+	if strings.Contains(ltm, revA.RevisionID) || strings.Contains(ltm, revB.RevisionID) || strings.Contains(ltm, "beta_runner") {
+		t.Fatalf("context-ltm.md leaked old revision IDs or content:\n%s", ltm)
+	}
+
+	// Audit log preserves all 3 append events in order, and old items/evidence remain readable.
+	var eventCount int
+	if err := repo.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM context_events WHERE event_type='rule_revision_append'`).Scan(&eventCount); err != nil {
+		t.Fatal(err)
+	}
+	if eventCount != 3 {
+		t.Fatalf("rule_revision_append event count = %d, want 3", eventCount)
+	}
+	if oldItemA, err := repo.Get(ctx, revA.RevisionID); err != nil || oldItemA.ContentHash != revA.ContentHash || !slices.Equal(oldItemA.Evidence, revA.Evidence) {
+		t.Fatalf("Get(revA) after rebuild = %+v err=%v", oldItemA, err)
+	}
+	if oldItemB, err := repo.Get(ctx, revB.RevisionID); err != nil || oldItemB.ContentHash != revB.ContentHash || !slices.Equal(oldItemB.Evidence, revB.Evidence) {
+		t.Fatalf("Get(revB) after rebuild = %+v err=%v", oldItemB, err)
 	}
 }
