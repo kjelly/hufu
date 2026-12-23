@@ -105,6 +105,11 @@ func (c *Coordinator) executeTaskWithExtraModels(
 		c.reconcileTaskStatusProjection()
 		c.report(c.newEvent("todos_updated").withTodos(c.taskTracker.TodoList().Items()))
 	}
+	// Bind on the parent before any leaf exists, so every leaf inherits one
+	// rule snapshot and none writes the parent's session state concurrently.
+	if _, err := c.EnsureInvocationRuleSnapshot(parentCtx); err != nil {
+		return "", err
+	}
 	// Retries and resumes pass the recorded topology here and never re-expand
 	// live configuration.
 	if len(models) < 2 {
@@ -446,10 +451,6 @@ func (c *Coordinator) executeSingleAgentWithModel(
 	// Clone Coordinator with isolated session to prevent data race on c.session.Workspace.
 	// Direct mutation of c.session.Workspace is unsafe because multiple goroutines
 	// execute this function concurrently for different models.
-	// Bind on the parent first so every leaf inherits one rule snapshot.
-	if _, err := c.EnsureInvocationRuleSnapshot(parentCtx); err != nil {
-		return "", err
-	}
 	isolatedSession := cloneSession(c.session, subWS)
 	// Keep the frozen parent definitions. The runtime-owned target binding and
 	// executionModelOverride make the leaf singleton without changing policy.
@@ -780,24 +781,24 @@ func cloneCoordinator(orig *Coordinator, newSession *TeamSession) *Coordinator {
 	orig.judgeInitMu.Unlock()
 
 	var sessionDataClone *SessionData
-	if orig.sessionData != nil {
+	orig.viewSessionData(func(sd *SessionData) {
 		var entriesCopy []SessionEntry
-		if orig.sessionData.Entries != nil {
-			entriesCopy = make([]SessionEntry, len(orig.sessionData.Entries))
-			copy(entriesCopy, orig.sessionData.Entries)
+		if sd.Entries != nil {
+			entriesCopy = make([]SessionEntry, len(sd.Entries))
+			copy(entriesCopy, sd.Entries)
 		}
 		sessionDataClone = &SessionData{
-			RuleRevisionSnapshots:       cloneInvocationRuleSnapshots(orig.sessionData.RuleRevisionSnapshots),
-			ActiveRuleSnapshotID:        orig.sessionData.ActiveRuleSnapshotID,
-			CreatedAt:                   orig.sessionData.CreatedAt,
-			UpdatedAt:                   orig.sessionData.UpdatedAt,
-			Rounds:                      orig.sessionData.Rounds,
-			ExecutionPolicySnapshot:     cloneExecutionPolicySnapshot(orig.sessionData.ExecutionPolicySnapshot),
+			RuleRevisionSnapshots:       cloneInvocationRuleSnapshots(sd.RuleRevisionSnapshots),
+			ActiveRuleSnapshotID:        sd.ActiveRuleSnapshotID,
+			CreatedAt:                   sd.CreatedAt,
+			UpdatedAt:                   sd.UpdatedAt,
+			Rounds:                      sd.Rounds,
+			ExecutionPolicySnapshot:     cloneExecutionPolicySnapshot(sd.ExecutionPolicySnapshot),
 			Entries:                     entriesCopy,
-			CoordinatorContextManifests: cloneContextInjectionManifests(orig.sessionData.CoordinatorContextManifests),
-			DecisionPrimitiveResults:    slices.Clone(orig.sessionData.DecisionPrimitiveResults),
+			CoordinatorContextManifests: cloneContextInjectionManifests(sd.CoordinatorContextManifests),
+			DecisionPrimitiveResults:    slices.Clone(sd.DecisionPrimitiveResults),
 		}
-	}
+	})
 
 	var coreToolsClone []fantasy.AgentTool
 	if orig.coreTools != nil {
