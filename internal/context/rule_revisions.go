@@ -540,10 +540,6 @@ func effectiveRuleRevisionSQL(prefix string, nowMs int64, args *[]any) string {
 		" AND newer.ordinal>rr.ordinal)))"
 }
 
-// projectApprovedRuleRevisionTx mirrors an approved rule revision into
-// context_items and FTS in the same transaction, marking any earlier active
-// revisions of the same (project_id, rule_key) superseded without deleting
-// historical rows.
 // RuleRevisionContextItem converts an immutable approved RuleRevision snapshot
 // into its canonical ContextItem representation. SupersededBy is left empty
 // because it represents the snapshot itself, not a mutable context_items row.
@@ -586,6 +582,10 @@ func RuleRevisionContextItem(rev RuleRevision) ContextItem {
 	}
 }
 
+// projectApprovedRuleRevisionTx mirrors an approved rule revision into
+// context_items and FTS in the same transaction, marking any earlier active
+// revisions of the same (project_id, rule_key) superseded without deleting
+// historical rows.
 func projectApprovedRuleRevisionTx(ctx context.Context, tx *sql.Tx, rev RuleRevision) error {
 	rows, err := tx.QueryContext(ctx, `SELECT ci.id, ci.project_id, ci.team_id, ci.session_id, ci.branch_id, ci.agent_id, ci.task_id, ci.attempt_id
 		FROM context_items ci
