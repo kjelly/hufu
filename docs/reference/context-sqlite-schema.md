@@ -33,7 +33,7 @@ an existing store requires a new migration, hufu creates a timestamped
 | 11 | `context_pair_judgments` | Adds model judgments about pairs of existing persistent memories and their human review state (memory conflicts). |
 | 12 | `experience_strong_evidence_recency` | Adds `experience_aggregates.last_strong_evidence_at`, the last time an item received strong evidence; knowledge staleness is measured from it. Earlier rows read 0 (unknown) until rebuilt. |
 | 13 | `semantic_inventory_policy_and_exclusions` | Adds `identity_scheme` and `inventory_policy` to semantic generations, keys the active index by inventory policy, and adds `context_embedding_exclusions`. Earlier generations read as `static-table-v1` / `project-all-v0`. |
-| 14 | `canonical_rule_revisions` | Adds append-only canonical rule revision snapshots with provenance, validity, and review state, plus content-free `rule_revision_append` audit events. Revisions stay inactive until every read path supports them safely. |
+| 14 | `canonical_rule_revisions` | Adds append-only canonical rule revision snapshots with provenance, validity, and review state, plus content-free `rule_revision_append` audit events. Approved revisions are projected into `context_items`/FTS as reserved `rule_revision` rows and filtered by one shared effective-version predicate. |
 
 ## Tables
 
@@ -89,13 +89,27 @@ event carrying the revision ID, rule key, ordinal, predecessor, content hash,
 and review status; it embeds neither rule content nor the source or evidence
 payloads.
 
-Revisions remain inactive. They are not mirrored into `context_items`, FTS,
-retrieval, consolidation, memory learning, or promotion, and this migration
-adds no activation switch or read-path selection. `AppendRuleRevision`,
-`GetRuleRevisionScoped`, and `ListRuleRevisions` are the only writers and
-readers; a read-only store older than migration 14 reports
-`ErrRuleRevisionsUnavailable`. An existing store with applied migrations is
-copied to `context.sqlite.bak-*` before migration 14 is applied.
+Pending and rejected revisions stay solely in `canonical_rule_revisions` and are
+never mirrored into `context_items`, FTS, semantic inventories, or projections.
+Approved revisions are projected in the same transaction into `context_items`
+and `context_items_fts` with reserved source type `rule_revision` (refusing
+generic append, confirm, bind, reject, retire, and supersede mutations). Any
+earlier active revision rows for the same `(project_id, rule_key)` are marked
+`superseded_by` with a `supersedes` edge and never deleted, so historical
+replay via `Get`, `GetScoped`, `GetRuleRevisionScoped`, and `ListRuleRevisions`
+keeps returning the original snapshot.
+
+All runtime read, search, lexical, semantic-inventory, LTM projection, and
+promotion paths share one effective-version predicate (`effectiveRuleRevisionSQL`):
+a rule revision is effective only when it belongs to the same project, has
+`review_status = 'approved'`, has no newer approved revision for the same
+`(project_id, rule_key)`, and lies within its `[valid_from, valid_until)` and
+`expires_at` window at `EvaluationTime(ctx)`. `AppendRuleRevision`,
+`GetRuleRevisionScoped`, `EffectiveRuleRevision`,
+`CheckRuleRevisionEffective`, and `ListRuleRevisions` are the revision API; a
+read-only store older than migration 14 reports `ErrRuleRevisionsUnavailable`
+for revision queries. An existing store with applied migrations is copied to
+`context.sqlite.bak-*` before migration 14 is applied.
 
 ### `context_items_fts`
 

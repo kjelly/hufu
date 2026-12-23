@@ -22,14 +22,19 @@ var (
 	ErrOperatorRejected = errors.New("identical content was rejected by an operator")
 )
 
+// SourceTypeRuleRevision marks canonical context rows mirrored from approved
+// canonical_rule_revisions snapshots. Generic append, confirm, bind, reject,
+// retire, and supersede paths refuse direct mutations on these rows.
+const SourceTypeRuleRevision = "rule_revision"
+
 // IsReservedSourceType reports whether only a dedicated workflow may create or
 // change the lifecycle of items with this source type.
 func IsReservedSourceType(sourceType string) bool {
-	return sourceType == SourceTypeConsolidationProposal
+	return sourceType == SourceTypeConsolidationProposal || sourceType == SourceTypeRuleRevision
 }
 
 func reservedSourceError(id string) error {
-	return fmt.Errorf("%w: context item %q belongs to a consolidation proposal; use hufu context consolidation approve or reject", ErrReservedSourceType, id)
+	return fmt.Errorf("%w: context item %q is owned by a dedicated review workflow", ErrReservedSourceType, id)
 }
 
 func candidateIdentityConflict(existingID, existingSourceType string) error {

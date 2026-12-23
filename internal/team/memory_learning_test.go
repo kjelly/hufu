@@ -306,7 +306,7 @@ func TestNormalizerChecksLegacyMemoryClaimsBeforeAction(t *testing.T) {
 	}
 }
 
-func TestRuleRevisionCannotBeAttributedThroughMemoryLearning(t *testing.T) {
+func TestRuleRevisionMemoryLearningEnforcesEffectiveVersion(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	workspace := t.TempDir()
@@ -341,16 +341,31 @@ func TestRuleRevisionCannotBeAttributedThroughMemoryLearning(t *testing.T) {
 		t.Fatal(err)
 	}
 	reviewedAt := time.Now().UTC()
-	approvedRev, err := repo.AppendRuleRevision(ctx, contextstore.AppendRuleRevisionInput{
+	supersededRev, err := repo.AppendRuleRevision(ctx, contextstore.AppendRuleRevisionInput{
 		RuleKey:              "rule.pending",
 		SupersedesRevisionID: pendingRev.RevisionID,
 		Kind:                 contextstore.ContextConvention,
-		Content:              "approved rule draft",
+		Content:              "superseded approved rule draft",
 		Scope:                scope,
 		Source:               contextstore.SourceRef{Type: "review"},
 		ReviewStatus:         contextstore.RuleReviewApproved,
 		ReviewedBy:           "maintainer",
 		ReviewedAt:           &reviewedAt,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reviewedAt2 := reviewedAt.Add(time.Minute)
+	effectiveRev, err := repo.AppendRuleRevision(ctx, contextstore.AppendRuleRevisionInput{
+		RuleKey:              "rule.pending",
+		SupersedesRevisionID: supersededRev.RevisionID,
+		Kind:                 contextstore.ContextConvention,
+		Content:              "current effective approved rule",
+		Scope:                scope,
+		Source:               contextstore.SourceRef{Type: "review"},
+		ReviewStatus:         contextstore.RuleReviewApproved,
+		ReviewedBy:           "maintainer",
+		ReviewedAt:           &reviewedAt2,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -370,7 +385,8 @@ func TestRuleRevisionCannotBeAttributedThroughMemoryLearning(t *testing.T) {
 			Items: []MemoryInjectionItem{
 				{ContextItemID: storedControl.ID, ContentHash: storedControl.ContentHash},
 				{ContextItemID: pendingRev.RevisionID, ContentHash: pendingRev.ContentHash},
-				{ContextItemID: approvedRev.RevisionID, ContentHash: approvedRev.ContentHash},
+				{ContextItemID: supersededRev.RevisionID, ContentHash: supersededRev.ContentHash},
+				{ContextItemID: effectiveRev.RevisionID, ContentHash: effectiveRev.ContentHash},
 			},
 		}
 		if err := tracker.TodoList().SetMemoryManifest(tasks[0].ID, &manifest); err != nil {
@@ -432,9 +448,12 @@ func TestRuleRevisionCannotBeAttributedThroughMemoryLearning(t *testing.T) {
 				}
 			}
 
-			for _, revID := range []string{pendingRev.RevisionID, approvedRev.RevisionID} {
+			for _, revID := range []string{pendingRev.RevisionID, supersededRev.RevisionID} {
 				check(revID, true, "")
 			}
+
+			// Effective approved revision succeeds with matching hash.
+			check(effectiveRev.RevisionID, false, "")
 
 			// Mismatched hash on the valid control item must also fail closed.
 			badHashManifest := manifest

@@ -49,6 +49,10 @@ func canonicalRecordFilterReason(record contextstore.ContextItem, now time.Time,
 		return ContextOmittedEmptyContent
 	case record.ExpiresAt != nil && !now.Before(*record.ExpiresAt):
 		return ContextOmittedExpired
+	case record.ValidFrom != nil && now.Before(*record.ValidFrom):
+		return ContextOmittedExpired
+	case record.ValidUntil != nil && !now.Before(*record.ValidUntil):
+		return ContextOmittedExpired
 	case workerSTMOnly && record.Kind == contextstore.ContextProgress:
 		return ContextOmittedWorkerSTMOnly
 	}

@@ -76,6 +76,9 @@ func confirmCandidateTx(ctx context.Context, tx *sql.Tx, item ContextItem, bindi
 		if err != nil {
 			return fmt.Errorf("load superseded context item %q: %w", oldID, err)
 		}
+		if IsReservedSourceType(old.Source.Type) {
+			return reservedSourceError(oldID)
+		}
 		if old.Lifecycle != LifecycleConfirmed || old.SupersededBy != "" {
 			return fmt.Errorf("superseded context item %q is not current confirmed knowledge", oldID)
 		}

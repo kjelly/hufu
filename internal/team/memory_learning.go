@@ -163,20 +163,39 @@ func memoryContextItemID(id string) string {
 	return strings.TrimPrefix(strings.TrimSpace(id), "context:")
 }
 
+type ruleRevisionEffectivenessChecker interface {
+	CheckRuleRevisionEffective(context.Context, string) (bool, bool, error)
+}
+
 func (c *Coordinator) validateMemoryUseRecords(ctx context.Context, agentName string, ids []string, allowed map[string]MemoryInjectionItem) error {
-	records, err := c.memoryUseRecords(ctx, agentName, ids)
+	records, checker, closeFn, err := c.memoryUseRecords(ctx, agentName, ids)
 	if err != nil {
 		return fmt.Errorf("validate memory lifecycle: %w", err)
+	}
+	if closeFn != nil {
+		defer closeFn()
 	}
 	byID := make(map[string]contextstore.ContextItem, len(records))
 	for _, record := range records {
 		byID[record.ID] = record
 	}
-	now := time.Now().UTC()
+	now := contextstore.EvaluationTime(ctx)
 	for _, id := range ids {
 		record, ok := byID[id]
-		if !ok || record.Lifecycle != contextstore.LifecycleConfirmed || record.SupersededBy != "" || (record.ExpiresAt != nil && !now.Before(*record.ExpiresAt)) {
+		if !ok || record.Lifecycle != contextstore.LifecycleConfirmed || record.SupersededBy != "" ||
+			(record.ExpiresAt != nil && !now.Before(*record.ExpiresAt)) ||
+			(record.ValidFrom != nil && now.Before(*record.ValidFrom)) ||
+			(record.ValidUntil != nil && !now.Before(*record.ValidUntil)) {
 			return fmt.Errorf("memory context item %q is no longer eligible for attribution", id)
+		}
+		if checker != nil {
+			isRule, effective, checkErr := checker.CheckRuleRevisionEffective(ctx, id)
+			if checkErr != nil {
+				return fmt.Errorf("validate memory rule revision: %w", checkErr)
+			}
+			if isRule && !effective {
+				return fmt.Errorf("memory context item %q is no longer eligible for attribution", id)
+			}
 		}
 		if bound := allowed[id]; bound.ContentHash != "" && record.ContentHash != bound.ContentHash {
 			return fmt.Errorf("memory context item %q revision changed after injection", id)
@@ -185,23 +204,29 @@ func (c *Coordinator) validateMemoryUseRecords(ctx context.Context, agentName st
 	return nil
 }
 
-func (c *Coordinator) memoryUseRecords(ctx context.Context, agentName string, ids []string) ([]contextstore.ContextItem, error) {
+func (c *Coordinator) memoryUseRecords(ctx context.Context, agentName string, ids []string) ([]contextstore.ContextItem, ruleRevisionEffectivenessChecker, func(), error) {
 	if c.contextRepo != nil {
-		return c.contextRepo.GetMany(ctx, ids)
+		checker, _ := c.contextRepo.(ruleRevisionEffectivenessChecker)
+		records, err := c.contextRepo.GetMany(ctx, ids)
+		return records, checker, nil, err
 	}
 	// Recovery dry runs have no writable context repository. Check only the
 	// manifest IDs that the historical worker's scope authorizes.
 	def := c.agentDefByName(agentName)
 	if def == nil {
-		return nil, fmt.Errorf("memory attribution requires the original worker definition")
+		return nil, nil, nil, fmt.Errorf("memory attribution requires the original worker definition")
 	}
 	repo, err := contextstore.OpenSQLiteReadOnly(filepath.Join(c.session.Workspace, "context.sqlite"))
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
-	defer func() { _ = repo.Close() }()
 	scope := resolveWorkerScope(c.contextScope(), def, c.activeBranchID())
-	return repo.Query(ctx, contextstore.RepositoryQuery{Scope: scope, IDs: ids, Limit: len(ids)})
+	records, err := repo.Query(ctx, contextstore.RepositoryQuery{Scope: scope, IDs: ids, Limit: len(ids)})
+	if err != nil {
+		_ = repo.Close()
+		return nil, nil, nil, err
+	}
+	return records, repo, func() { _ = repo.Close() }, nil
 }
 
 func (c *Coordinator) emitMemoryUsageEvents(result *TaskResult) {

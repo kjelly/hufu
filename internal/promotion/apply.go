@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	contextstore "github.com/kjelly/hufu/internal/context"
 	"github.com/kjelly/hufu/internal/skill"
@@ -172,6 +171,10 @@ func (s Service) Apply(ctx context.Context, id, project, teamID string, registry
 }
 
 func (s Service) validateEvidence(ctx context.Context, p Proposal) error {
+	now := contextstore.EvaluationTime(ctx)
+	ruleChecker, hasRuleChecker := s.Repo.(interface {
+		CheckRuleRevisionEffective(context.Context, string) (bool, bool, error)
+	})
 	for _, snap := range p.Sources {
 		item, err := s.Repo.Get(ctx, snap.ContextItemID)
 		if err != nil {
@@ -183,8 +186,19 @@ func (s Service) validateEvidence(ctx context.Context, p Proposal) error {
 		if item.Metadata == nil || (item.Metadata["memory_lifetime"] != "persistent" && item.Metadata["memory_tier"] != "persistent") {
 			return fmt.Errorf("source %s is no longer persistent", snap.ContextItemID)
 		}
-		if item.ExpiresAt != nil && !item.ExpiresAt.After(time.Now().UTC()) {
+		if (item.ExpiresAt != nil && !item.ExpiresAt.After(now)) ||
+			(item.ValidFrom != nil && now.Before(*item.ValidFrom)) ||
+			(item.ValidUntil != nil && !item.ValidUntil.After(now)) {
 			return fmt.Errorf("source %s expired", snap.ContextItemID)
+		}
+		if hasRuleChecker {
+			isRule, effective, checkErr := ruleChecker.CheckRuleRevisionEffective(ctx, snap.ContextItemID)
+			if checkErr != nil {
+				return checkErr
+			}
+			if isRule && !effective {
+				return fmt.Errorf("source %s rule revision is no longer effective", snap.ContextItemID)
+			}
 		}
 		agg, err := s.Repo.ExperienceAggregate(ctx, snap.ContextItemID, p.PolicyVersion)
 		if err != nil || agg.Revision != snap.AggregateRevision {
@@ -192,7 +206,7 @@ func (s Service) validateEvidence(ctx context.Context, p Proposal) error {
 		}
 		// Evidence ages without changing the aggregate, so this is checked
 		// at every review step, not only at analyze.
-		if staleAfter := s.policy().StaleAfter; !contextstore.StrongEvidenceFresh(agg, time.Now().UTC(), staleAfter) {
+		if staleAfter := s.policy().StaleAfter; !contextstore.StrongEvidenceFresh(agg, now, staleAfter) {
 			return fmt.Errorf("source %s has not been verified within %s", snap.ContextItemID, staleAfter)
 		}
 	}

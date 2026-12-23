@@ -129,7 +129,7 @@ func TestApproveWithCurrentEvidenceIsIdempotent(t *testing.T) {
 	}
 }
 
-func TestRuleRevisionCannotBePromotedEvenWithStrongEvidence(t *testing.T) {
+func TestRuleRevisionPromotionEnforcesEffectiveVersion(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "context.sqlite")
 	repo, err := contextstore.OpenSQLite(dbPath)
@@ -165,7 +165,7 @@ func TestRuleRevisionCannotBePromotedEvenWithStrongEvidence(t *testing.T) {
 		RuleKey:              "rule.promote",
 		SupersedesRevisionID: pendingRev.RevisionID,
 		Kind:                 contextstore.ContextPattern,
-		Content:              "Approved rule revision draft",
+		Content:              "Approved rule revision step one then step two",
 		Scope:                scope,
 		Source:               contextstore.SourceRef{Type: "review"},
 		ReviewStatus:         contextstore.RuleReviewApproved,
@@ -176,27 +176,23 @@ func TestRuleRevisionCannotBePromotedEvenWithStrongEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Normal observation ingestion must refuse rule revision IDs because they
-	// do not exist in context_items.
-	for _, rev := range []contextstore.RuleRevision{pendingRev, approvedRev} {
-		if _, err := repo.ApplyExperienceObservation(ctx, contextstore.ExperienceObservation{
-			IdempotencyKey:       rev.RevisionID + "-obs",
-			ContextItemID:        rev.RevisionID,
-			PolicyVersion:        "memory-policy-v1",
-			ProjectID:            "p",
-			TaskID:               "task-1",
-			ObservedAt:           time.Now().UTC(),
-			AppliedDelta:         1,
-			VerifiedSupportDelta: 1,
-			PositiveWeight:       1,
-			StrongEvidence:       true,
-		}); !errors.Is(err, sql.ErrNoRows) {
-			t.Fatalf("ApplyExperienceObservation(%s) err = %v, want sql.ErrNoRows", rev.RevisionID, err)
-		}
+	// Pending revision must refuse observation ingestion because it does not exist in context_items.
+	if _, err := repo.ApplyExperienceObservation(ctx, contextstore.ExperienceObservation{
+		IdempotencyKey:       pendingRev.RevisionID + "-obs",
+		ContextItemID:        pendingRev.RevisionID,
+		PolicyVersion:        "memory-policy-v1",
+		ProjectID:            "p",
+		TaskID:               "task-1",
+		ObservedAt:           time.Now().UTC(),
+		AppliedDelta:         1,
+		VerifiedSupportDelta: 1,
+		PositiveWeight:       1,
+		StrongEvidence:       true,
+	}); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("ApplyExperienceObservation(pending) err = %v, want sql.ErrNoRows", err)
 	}
 
-	// Even if strong experience aggregates already exist in SQLite for both
-	// rule revision IDs, eligibility, analyze, approve, and apply must reject them.
+	// Seed strong experience aggregates for both pending and approved revisions.
 	rawDB, err := sql.Open("sqlite", dbPath)
 	if err != nil {
 		t.Fatal(err)
@@ -212,13 +208,49 @@ func TestRuleRevisionCannotBePromotedEvenWithStrongEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// EligibleSources must only return the confirmed persistent LTM control.
+	// While approvedRev is effective, EligibleSources includes control + approvedRev, NEVER pendingRev.
 	eligible, _, err := EligibleSources(ctx, repo, EligibilityOptions{ProjectID: "p", TeamID: "demo", PolicyVersion: "memory-policy-v1"}, agent.DefaultMemoryLearningPolicy())
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(eligible) != 2 || eligible[0].Item.ID != "pattern" || eligible[1].Item.ID != approvedRev.RevisionID {
+		t.Fatalf("EligibleSources (approved effective) = %+v, want [pattern, %s]", eligible, approvedRev.RevisionID)
+	}
+
+	// Supersede approvedRev with a newer approved revision and simulate mirror lag.
+	reviewedAt2 := reviewedAt.Add(time.Minute)
+	if _, err := repo.AppendRuleRevision(ctx, contextstore.AppendRuleRevisionInput{
+		RuleKey:              "rule.promote",
+		SupersedesRevisionID: approvedRev.RevisionID,
+		Kind:                 contextstore.ContextPattern,
+		Content:              "Replacement approved rule revision",
+		Scope:                scope,
+		Source:               contextstore.SourceRef{Type: "review"},
+		ReviewStatus:         contextstore.RuleReviewApproved,
+		ReviewedBy:           "maintainer",
+		ReviewedAt:           &reviewedAt2,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rawDB, err = sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rawDB.ExecContext(ctx, `UPDATE context_items SET superseded_by=NULL WHERE id=?`, approvedRev.RevisionID); err != nil {
+		_ = rawDB.Close()
+		t.Fatal(err)
+	}
+	if err := rawDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Even with lagged context_items.superseded_by, EligibleSources excludes both pending and superseded revisions.
+	eligible, _, err = EligibleSources(ctx, repo, EligibilityOptions{ProjectID: "p", TeamID: "demo", PolicyVersion: "memory-policy-v1"}, agent.DefaultMemoryLearningPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(eligible) != 1 || eligible[0].Item.ID != "pattern" {
-		t.Fatalf("EligibleSources = %+v, want only pattern control", eligible)
+		t.Fatalf("EligibleSources (after supersede + lag) = %+v, want only pattern control", eligible)
 	}
 
 	// Analyzer must only propose from the confirmed control.
@@ -227,7 +259,7 @@ func TestRuleRevisionCannotBePromotedEvenWithStrongEvidence(t *testing.T) {
 		t.Fatalf("control proposal sources = %+v, want pattern", controlProposal.Sources)
 	}
 
-	// Forge proposals citing rule revision IDs and a mismatched content hash.
+	// Forge proposals citing pending/superseded rule revisions and a mismatched content hash.
 	svc := Service{Repo: repo}
 	registry := team.NewTeamRegistry([]string{search})
 	for _, tc := range []struct {
@@ -238,8 +270,8 @@ func TestRuleRevisionCannotBePromotedEvenWithStrongEvidence(t *testing.T) {
 		status   contextstore.PromotionStatus
 	}{
 		{name: "pending revision proposed", sourceID: pendingRev.RevisionID, hash: pendingRev.ContentHash, skill: "forged-pending", status: contextstore.PromotionStatusProposed},
-		{name: "approved revision proposed", sourceID: approvedRev.RevisionID, hash: approvedRev.ContentHash, skill: "forged-approved", status: contextstore.PromotionStatusProposed},
-		{name: "pending revision approved apply", sourceID: pendingRev.RevisionID, hash: pendingRev.ContentHash, skill: "forged-apply", status: contextstore.PromotionStatusApproved},
+		{name: "superseded revision proposed (lagged mirror)", sourceID: approvedRev.RevisionID, hash: approvedRev.ContentHash, skill: "forged-superseded", status: contextstore.PromotionStatusProposed},
+		{name: "superseded revision approved apply (lagged mirror)", sourceID: approvedRev.RevisionID, hash: approvedRev.ContentHash, skill: "forged-apply", status: contextstore.PromotionStatusApproved},
 		{name: "mismatched hash control", sourceID: "pattern", hash: "wrong-hash", skill: "forged-hash", status: contextstore.PromotionStatusProposed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
