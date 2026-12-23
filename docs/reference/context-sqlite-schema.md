@@ -70,11 +70,12 @@ highest sequence for cache invalidation and observability.
 
 ### `canonical_rule_revisions`
 
-One row per immutable canonical rule snapshot. `revision_id` is a distinct
-identifier derived from the project, rule key, ordinal, predecessor, and
-content hash; it is not a `context_items.id`. Each project-local rule key forms
-a linear chain: `ordinal` starts at 1, `supersedes_revision_id` is null only for
-that first row, a unique index permits at most one successor per revision, and
+One row per immutable canonical rule snapshot. `revision_id` is an opaque
+`rev-` identifier hashed from the project, rule key, ordinal, predecessor,
+content hash, and a random nonce; it is not deterministic and not a
+`context_items.id`. Each project-local rule key forms a linear chain: `ordinal`
+starts at 1, `supersedes_revision_id` is null only for that first row, a unique
+index permits at most one successor per revision, and
 `(project_id, rule_key, ordinal)` is unique.
 
 A row records its scope (`project_id` through `attempt_id`), redacted `content`
@@ -83,17 +84,18 @@ window, and the review state: `review_status` is `pending`, `approved`, or
 `rejected`, with `reviewed_by` and `reviewed_at` present only for a decided
 state. The table has no update path. Triggers reject `UPDATE` and `DELETE`,
 including changes to review state, so a decision is recorded by appending a
-superseding revision. The same transaction writes a content-free
-`rule_revision_append` event carrying IDs, ordinal, content hash, and review
-status; it never carries rule content, secrets, or provenance refs.
+superseding revision. The same transaction writes a `rule_revision_append`
+event carrying the revision ID, rule key, ordinal, predecessor, content hash,
+and review status; it embeds neither rule content nor the source or evidence
+payloads.
 
 Revisions remain inactive. They are not mirrored into `context_items`, FTS,
 retrieval, consolidation, memory learning, or promotion, and this migration
 adds no activation switch or read-path selection. `AppendRuleRevision`,
 `GetRuleRevisionScoped`, and `ListRuleRevisions` are the only writers and
 readers; a read-only store older than migration 14 reports
-`ErrRuleRevisionsUnavailable`. A populated store is copied to
-`context.sqlite.bak-*` before migration 14 is applied.
+`ErrRuleRevisionsUnavailable`. An existing store with applied migrations is
+copied to `context.sqlite.bak-*` before migration 14 is applied.
 
 ### `context_items_fts`
 
