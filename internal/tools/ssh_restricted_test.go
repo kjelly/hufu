@@ -703,6 +703,46 @@ func TestRestrictedSSH_ConcurrentCallsShareOneMutationApproval(t *testing.T) {
 	}
 }
 
+func TestRestrictedSSH_NetworkBlockRefusesBeforeLaunch(t *testing.T) {
+	cases := []struct {
+		name        string
+		option      bool
+		workerBlock bool
+		wantLaunch  int
+	}{
+		{name: "tool option", option: true},
+		{name: "worker context", workerBlock: true},
+		{name: "network allowed", wantLaunch: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRestrictedSSHFixture(t, "")
+			tool := newSshTool(func(ctx context.Context, name string, args ...string) *exec.Cmd {
+				*f.calls = append(*f.calls, append([]string{name}, args...))
+				return exec.CommandContext(ctx, "sh", "-c", `cat >/dev/null; printf '{"ok":true}'`)
+			}, WithRestrictedSSH(f.rt), WithNetworkBlock(tc.option))
+			ctx := f.ctx("task-1", 1)
+			if tc.workerBlock {
+				ctx = context.WithValue(ctx, AgentNetworkBlockKey, true)
+			}
+			resp, err := tool.Run(ctx, fantasy.ToolCall{ID: "call-net", Name: "ssh", Input: `{"target_id":"target-a","operation_id":"read_status"}`})
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if len(*f.calls) != tc.wantLaunch {
+				t.Fatalf("launches = %d, want %d (response %+v)", len(*f.calls), tc.wantLaunch, resp)
+			}
+			if len(*f.records) != 1 {
+				t.Fatalf("decisions = %d, want 1", len(*f.records))
+			}
+			rec := (*f.records)[0]
+			if tc.wantLaunch == 0 && (rec.DenialCategory != sshpolicy.DenialNetworkBlocked || rec.Outcome != sshpolicy.OutcomeNotExecuted) {
+				t.Fatalf("unexpected decision: %+v", rec)
+			}
+		})
+	}
+}
+
 func TestRestrictedSSH_NoLegacyFallbackWhenContextSet(t *testing.T) {
 	f := newRestrictedSSHFixture(t, "")
 	// Even a legacy-constructed tool must NOT fall back to legacy SSH when

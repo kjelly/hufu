@@ -60,7 +60,7 @@ var strippedSSHEnvPrefixes = []string{
 	"SSH_TTY=",
 }
 
-func newRestrictedSshTool(command sshCommandFactory, rt *sshpolicy.Runtime) fantasy.AgentTool {
+func newRestrictedSshTool(command sshCommandFactory, rt *sshpolicy.Runtime, networkBlock bool) fantasy.AgentTool {
 	return &coreTool{
 		workspaceScope: workspaceReadWriteUnsupportedScope(),
 		info: fantasy.ToolInfo{
@@ -83,6 +83,9 @@ func newRestrictedSshTool(command sshCommandFactory, rt *sshpolicy.Runtime) fant
 			Required: []string{"target_id", "operation_id"},
 		},
 		handler: func(ctx context.Context, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+			if networkBlock {
+				ctx = context.WithValue(ctx, AgentNetworkBlockKey, true)
+			}
 			return executeRestrictedSSH(ctx, call, command, rt)
 		},
 	}
@@ -517,6 +520,9 @@ func executeRestrictedSSH(ctx context.Context, call fantasy.ToolCall, command ss
 
 	if fm, ok := ctx.Value(AgentForceMCPKey).(bool); ok && fm {
 		return denyRestrictedSSH(ctx, rt, call, start, rec, sshpolicy.DenialForceMCPBlocked, "ssh tool is blocked by --force-mcp")
+	}
+	if blocked, ok := ctx.Value(AgentNetworkBlockKey).(bool); ok && blocked {
+		return denyRestrictedSSH(ctx, rt, call, start, rec, sshpolicy.DenialNetworkBlocked, "ssh tool is blocked by --no-net")
 	}
 	if rt == nil {
 		return denyRestrictedSSH(ctx, rt, call, start, rec, sshpolicy.DenialNoDowngrade, "restricted SSH runtime is not configured; refusing to fall back to legacy SSH")

@@ -671,6 +671,7 @@ to the inventory cannot silently widen an existing task's scope.
 | `tool_conflict` | Agent or call attempted to use a conflicting tool (e.g. `bash`, `scp`, `sudo`) |
 | `unknown_agent` | The call's agent identity does not resolve to a configured worker, so no role policy can be applied |
 | `mutation_outcome_unknown` | Prior mutating call timed out, cancelled, disconnected, or ended with an ambiguous exit 255 after the client refused the connection; retry forbidden until reconciled |
+| `network_blocked` | `--no-net` or the worker's `no-net` blocked a restricted SSH call before launch |
 | `force_mcp_blocked` | `--force-mcp` blocked the built-in `ssh` tool |
 
 ### Execution Outcomes

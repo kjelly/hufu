@@ -42,8 +42,9 @@ func NewSshTool(opts ...ToolOption) fantasy.AgentTool {
 }
 
 func newSshTool(command sshCommandFactory, opts ...ToolOption) fantasy.AgentTool {
-	if cfg := ApplyOptions(opts); cfg.RestrictedSSH != nil {
-		return newRestrictedSshTool(command, cfg.RestrictedSSH)
+	cfg := ApplyOptions(opts)
+	if cfg.RestrictedSSH != nil {
+		return newRestrictedSshTool(command, cfg.RestrictedSSH, cfg.NetworkBlock)
 	}
 	return &coreTool{
 		workspaceScope: workspaceReadWriteUnsupportedScope(),

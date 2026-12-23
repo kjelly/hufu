@@ -310,7 +310,7 @@ func TestRestrictedSSH_TwoTeamsSharedPolicyAndSnapshotReuse(t *testing.T) {
 		Credentials:   map[string]string{"shared-key": keyPath},
 	}
 
-	cA, err := NewCoordinator(restrictedSSHSession(t, "team-a", "host-a"), "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false,
+	cA, err := NewCoordinator(restrictedSSHSession(t, "team-a", "host-a"), "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", false, false, nil, false, false,
 		WithOperatorSSHPolicy(op),
 		WithSSHApprovedScope(sshpolicy.ApprovedScope{ApprovedTargets: []string{"host-a"}}),
 	)
@@ -332,7 +332,7 @@ func TestRestrictedSSH_TwoTeamsSharedPolicyAndSnapshotReuse(t *testing.T) {
 	}
 
 	// Team B policy allows only host-b; requesting host-a fails snapshot resolution.
-	cB, err := NewCoordinator(restrictedSSHSession(t, "team-b", "host-b"), "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false,
+	cB, err := NewCoordinator(restrictedSSHSession(t, "team-b", "host-b"), "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", false, false, nil, false, false,
 		WithOperatorSSHPolicy(op),
 		WithSSHApprovedScope(sshpolicy.ApprovedScope{ApprovedTargets: []string{"host-a"}}),
 	)
@@ -397,7 +397,7 @@ func TestRestrictedSSH_SnapshotIsScopedToAgentRole(t *testing.T) {
 	if err := session.SetCompatibilityWorkspaceScope(ws); err != nil {
 		t.Fatal(err)
 	}
-	c, err := NewCoordinator(session, "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false,
+	c, err := NewCoordinator(session, "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", false, false, nil, false, false,
 		WithOperatorSSHPolicy(op),
 		WithSSHApprovedScope(sshpolicy.ApprovedScope{ApprovedTargets: []string{"host-a", "host-b"}, MaxTargets: 2}),
 	)
@@ -458,11 +458,13 @@ func TestRestrictedSSH_GateResolvesCallerIdentityCanonically(t *testing.T) {
 		name       string
 		defName    string
 		stamped    string
+		noNet      bool
 		wantDenial sshpolicy.DenialCategory
 	}{
-		{"mixed case display name", "Ops", "Ops", sshpolicy.DenialTargetNotAllowed},
-		{"trailing space in display name", "Ops ", "ops ", sshpolicy.DenialTargetNotAllowed},
-		{"unattributable caller", "Ops", "ghost", sshpolicy.DenialUnknownAgent},
+		{name: "mixed case display name", defName: "Ops", stamped: "Ops", wantDenial: sshpolicy.DenialTargetNotAllowed},
+		{name: "trailing space in display name", defName: "Ops ", stamped: "ops ", wantDenial: sshpolicy.DenialTargetNotAllowed},
+		{name: "unattributable caller", defName: "Ops", stamped: "ghost", wantDenial: sshpolicy.DenialUnknownAgent},
+		{name: "worker no-net", defName: "Ops", stamped: "ops", noNet: true, wantDenial: sshpolicy.DenialNetworkBlocked},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -472,6 +474,7 @@ func TestRestrictedSSH_GateResolvesCallerIdentityCanonically(t *testing.T) {
 				Role:          "worker",
 				Tools:         "ssh",
 				RestrictedSSH: &sshpolicy.RolePolicy{AllowedTargets: []string{"host-b"}},
+				NoNet:         tc.noNet,
 			}
 			session := &TeamSession{
 				Dir:       ws,
@@ -486,7 +489,7 @@ func TestRestrictedSSH_GateResolvesCallerIdentityCanonically(t *testing.T) {
 			if err := session.SetCompatibilityWorkspaceScope(ws); err != nil {
 				t.Fatal(err)
 			}
-			c, err := NewCoordinator(session, "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false,
+			c, err := NewCoordinator(session, "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", false, false, nil, false, false,
 				WithOperatorSSHPolicy(op),
 				WithSSHApprovedScope(sshpolicy.ApprovedScope{ApprovedTargets: []string{"host-a"}}),
 			)
@@ -573,7 +576,7 @@ func TestRestrictedSSH_DeclaredStepAppliesRoleOfPaddedAgentName(t *testing.T) {
 	if err := session.SetCompatibilityWorkspaceScope(ws); err != nil {
 		t.Fatal(err)
 	}
-	c, err := NewCoordinator(session, "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false,
+	c, err := NewCoordinator(session, "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", false, false, nil, false, false,
 		WithOperatorSSHPolicy(op),
 		WithSSHApprovedScope(sshpolicy.ApprovedScope{ApprovedTargets: []string{"host-a"}}),
 	)
@@ -672,7 +675,7 @@ restricted-ssh:
 		t.Run("worker-"+strings.ReplaceAll(stamp, " ", "_"), func(t *testing.T) {
 			session := load(t)
 			def := session.Agents["ops"]
-			c, err := NewCoordinator(session, "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false,
+			c, err := NewCoordinator(session, "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", false, false, nil, false, false,
 				WithOperatorSSHPolicy(op),
 				WithSSHApprovedScope(sshpolicy.ApprovedScope{ApprovedTargets: []string{"host-a"}}),
 			)
@@ -729,7 +732,7 @@ restricted-ssh:
 
 	t.Run("declared-step", func(t *testing.T) {
 		session := load(t)
-		c, err := NewCoordinator(session, "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false,
+		c, err := NewCoordinator(session, "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", false, false, nil, false, false,
 			WithOperatorSSHPolicy(op),
 			WithSSHApprovedScope(sshpolicy.ApprovedScope{ApprovedTargets: []string{"host-a"}}),
 		)
@@ -797,7 +800,7 @@ func TestRestrictedSSH_TaskBindingSurvivesRestartAndRejectsDrift(t *testing.T) {
 	}
 	defaultScope := sshpolicy.ApprovedScope{TaskID: "task-restart", ApprovedTargets: []string{"host-a"}, MaxTargets: 1}
 	open := func(operator *sshpolicy.OperatorPolicy, scope sshpolicy.ApprovedScope) *Coordinator {
-		c, err := NewCoordinator(makeSession(), "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false,
+		c, err := NewCoordinator(makeSession(), "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", false, false, nil, false, false,
 			WithOperatorSSHPolicy(operator),
 			WithSSHApprovedScope(scope),
 		)
@@ -925,7 +928,7 @@ func TestRestrictedSSH_DowngradeAfterRestartIsRefused(t *testing.T) {
 			opts = append(opts, WithOperatorSSHPolicy(op))
 		}
 		opts = append(opts, WithSSHApprovedScope(scope))
-		c, err := NewCoordinator(newSession(), "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false, opts...)
+		c, err := NewCoordinator(newSession(), "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", false, false, nil, false, false, opts...)
 		if err != nil {
 			t.Fatalf("NewCoordinator: %v", err)
 		}
@@ -1014,7 +1017,7 @@ func TestRestrictedSSH_DriftRefusalIsAudited(t *testing.T) {
 	scope := sshpolicy.ApprovedScope{TaskID: "task-restart", ApprovedTargets: []string{"host-a"}, MaxTargets: 1}
 	open := func() *Coordinator {
 		t.Helper()
-		c, err := NewCoordinator(newSession(), "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false,
+		c, err := NewCoordinator(newSession(), "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", false, false, nil, false, false,
 			WithOperatorSSHPolicy(op),
 			WithSSHApprovedScope(scope),
 		)
@@ -1113,7 +1116,7 @@ func TestRestrictedSSH_DeclaredStepDriftRefusalIsAudited(t *testing.T) {
 	scope := sshpolicy.ApprovedScope{TaskID: "task-declared", ApprovedTargets: []string{"host-a"}, MaxTargets: 1}
 	open := func() *Coordinator {
 		t.Helper()
-		c, err := NewCoordinator(newSession(), "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false,
+		c, err := NewCoordinator(newSession(), "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", false, false, nil, false, false,
 			WithOperatorSSHPolicy(op),
 			WithSSHApprovedScope(scope),
 		)
@@ -1206,7 +1209,7 @@ func TestRestrictedSSH_DeclaredNonSSHStepSkipsSSHBinding(t *testing.T) {
 	// Two approved targets exceed the default cap of one, so an ssh call in
 	// this task would be refused with policy_drift.
 	scope := sshpolicy.ApprovedScope{TaskID: "task-math", ApprovedTargets: []string{"host-a", "host-b"}, MaxTargets: 1}
-	c, err := NewCoordinator(session, "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false,
+	c, err := NewCoordinator(session, "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", false, false, nil, false, false,
 		WithOperatorSSHPolicy(op),
 		WithSSHApprovedScope(scope),
 	)
@@ -1269,7 +1272,7 @@ func TestRestrictedSSH_DeclaredDowngradeRefusalIsAuditedOnce(t *testing.T) {
 			opts = append(opts, WithOperatorSSHPolicy(op))
 		}
 		opts = append(opts, WithSSHApprovedScope(scope))
-		c, err := NewCoordinator(newSession(), "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false, opts...)
+		c, err := NewCoordinator(newSession(), "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", false, false, nil, false, false, opts...)
 		if err != nil {
 			t.Fatalf("NewCoordinator: %v", err)
 		}
@@ -1343,7 +1346,7 @@ func TestRestrictedSSH_LeafBindsThroughParentJournal(t *testing.T) {
 	if err := session.SetCompatibilityWorkspaceScope(ws); err != nil {
 		t.Fatal(err)
 	}
-	parent, err := NewCoordinator(session, "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", true, false, nil, false, false,
+	parent, err := NewCoordinator(session, "", "", nil, nil, RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", false, false, nil, false, false,
 		WithOperatorSSHPolicy(op),
 		WithSSHApprovedScope(sshpolicy.ApprovedScope{TaskID: "task-leaf", ApprovedTargets: []string{"host-a"}, MaxTargets: 1}),
 	)

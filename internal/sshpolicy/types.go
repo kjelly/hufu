@@ -38,6 +38,7 @@ const (
 	DenialUnknownAgent          DenialCategory = "unknown_agent"
 	DenialNoDowngrade           DenialCategory = "no_downgrade"
 	DenialMutationOutcomeUnk    DenialCategory = "mutation_outcome_unknown"
+	DenialNetworkBlocked        DenialCategory = "network_blocked"
 	DenialForceMCPBlocked       DenialCategory = "force_mcp_blocked"
 )
 
