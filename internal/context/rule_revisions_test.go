@@ -57,6 +57,9 @@ func TestRuleRevisionsUpgradeAndPersistence(t *testing.T) {
 	if _, err := roOld.GetRuleRevisionScoped(ctx, "rev-missing", ScopedReadOptions{Scope: Scope{ProjectID: "proj-a"}}); !errors.Is(err, ErrRuleRevisionsUnavailable) {
 		t.Fatalf("old store GetRuleRevisionScoped err = %v, want ErrRuleRevisionsUnavailable", err)
 	}
+	if _, err := roOld.HeadRuleRevision(ctx, "rule.tests", ScopedReadOptions{Scope: Scope{ProjectID: "proj-a"}}); !errors.Is(err, ErrRuleRevisionsUnavailable) {
+		t.Fatalf("old store HeadRuleRevision err = %v, want ErrRuleRevisionsUnavailable", err)
+	}
 	if _, err := roOld.EffectiveRuleRevision(ctx, "rule.tests", ScopedReadOptions{Scope: Scope{ProjectID: "proj-a"}}); !errors.Is(err, ErrRuleRevisionsUnavailable) {
 		t.Fatalf("old store EffectiveRuleRevision err = %v, want ErrRuleRevisionsUnavailable", err)
 	}
@@ -72,6 +75,21 @@ func TestRuleRevisionsUpgradeAndPersistence(t *testing.T) {
 	}
 	if !bytes.Equal(beforeBytes, afterOldBytes) || !slices.Equal(beforeNames, directoryNames(t, dir)) {
 		t.Fatal("read-only open of v13 store modified database or directory entries")
+	}
+
+	// Verify RollbackRuleRevision also reports ErrRuleRevisionsUnavailable on pre-v14 schema.
+	// Use a separate read-only *SQLiteRepository handle so the read-only interface stays mutation-free.
+	preV14Repo := &SQLiteRepository{db: nil, schemaVersion: schemaVersionRuleRevisions - 1}
+	oldReviewedAt := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	if _, err := preV14Repo.RollbackRuleRevision(ctx, RollbackRuleRevisionInput{
+		RuleKey:                "rule.tests",
+		Scope:                  Scope{ProjectID: "proj-a"},
+		ExpectedHeadRevisionID: "rev-head",
+		TargetRevisionID:       "rev-target",
+		ReviewedBy:             "reviewer",
+		ReviewedAt:             &oldReviewedAt,
+	}); !errors.Is(err, ErrRuleRevisionsUnavailable) {
+		t.Fatalf("old store RollbackRuleRevision err = %v, want ErrRuleRevisionsUnavailable", err)
 	}
 
 	// Writable open creates a backup and upgrades to v14.

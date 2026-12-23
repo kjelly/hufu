@@ -632,6 +632,44 @@ func projectApprovedRuleRevisionTx(ctx context.Context, tx *sql.Tx, rev RuleRevi
 	return demoteDerivedConsolidationsTx(ctx, tx, oldIDs, ReasonSourceSuperseded)
 }
 
+// HeadRuleRevision returns the highest-ordinal revision snapshot for a
+// (project_id, rule_key) chain within the caller's authorized scope, including
+// pending or rejected tails. Unlike ListRuleRevisions, it is not bounded by the
+// oldest-100 default, and unlike EffectiveRuleRevision it returns the write
+// head required for explicit conflict resubmission.
+func (r *SQLiteRepository) HeadRuleRevision(ctx context.Context, ruleKey string, options ScopedReadOptions) (RuleRevision, error) {
+	if !r.schemaAtLeast(schemaVersionRuleRevisions) {
+		return RuleRevision{}, ErrRuleRevisionsUnavailable
+	}
+	ruleKey = strings.TrimSpace(ruleKey)
+	if ruleKey == "" {
+		return RuleRevision{}, errors.New("rule key is required")
+	}
+	args := []any{ruleKey}
+	scopeWhere, err := ruleRevisionScopePredicates(options.Scope, options.AllAgents, &args)
+	if err != nil {
+		return RuleRevision{}, err
+	}
+	where := append([]string{"rule_key=?"}, scopeWhere...)
+	columns := ruleRevisionColumnsWithoutContent
+	if options.IncludeContent {
+		columns = ruleRevisionColumns
+	}
+	rev, err := scanRuleRevision(r.db.QueryRowContext(ctx, "SELECT "+columns+" FROM canonical_rule_revisions WHERE "+strings.Join(where, " AND ")+" ORDER BY ordinal DESC LIMIT 1", args...))
+	if !errors.Is(err, sql.ErrNoRows) {
+		return rev, err
+	}
+	var exists int
+	existsErr := r.db.QueryRowContext(ctx, "SELECT 1 FROM canonical_rule_revisions WHERE project_id=? AND rule_key=? LIMIT 1", strings.TrimSpace(options.Scope.ProjectID), ruleKey).Scan(&exists)
+	if existsErr == nil {
+		return RuleRevision{}, fmt.Errorf("%w: rule %q is outside the requested scope", ErrReadScopeDenied, ruleKey)
+	}
+	if !errors.Is(existsErr, sql.ErrNoRows) {
+		return RuleRevision{}, existsErr
+	}
+	return RuleRevision{}, sql.ErrNoRows
+}
+
 // EffectiveRuleRevision returns the single effective revision for a
 // (project_id, rule_key) chain at EvaluationTime(ctx) within the caller's
 // authorized scope. It returns ErrRuleRevisionsUnavailable on pre-migration-14

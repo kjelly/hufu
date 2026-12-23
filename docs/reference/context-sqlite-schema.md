@@ -105,10 +105,20 @@ a rule revision is effective only when it belongs to the same project, has
 `review_status = 'approved'`, has no newer approved revision for the same
 `(project_id, rule_key)`, and lies within its `[valid_from, valid_until)` and
 `expires_at` window at `EvaluationTime(ctx)`. `AppendRuleRevision`,
-`GetRuleRevisionScoped`, `EffectiveRuleRevision`,
-`CheckRuleRevisionEffective`, and `ListRuleRevisions` are the revision API; a
-read-only store older than migration 14 reports `ErrRuleRevisionsUnavailable`
-for revision queries. An existing store with applied migrations is copied to
+`GetRuleRevisionScoped`, `HeadRuleRevision`, `EffectiveRuleRevision`,
+`CheckRuleRevisionEffective`, `ListRuleRevisions`, and `RollbackRuleRevision`
+are the revision API; a read-only store older than migration 14 reports
+`ErrRuleRevisionsUnavailable` for revision queries. `HeadRuleRevision` returns
+the scoped highest-ordinal write head (metadata by default, including pending
+or rejected tails and without `ListRuleRevisions`'s oldest-100 cap) so a writer
+that receives `ErrRuleRevisionConflict` can inspect the current head and
+explicitly resubmit without parsing error text or auto-rebasing.
+`RollbackRuleRevision` restores an earlier approved, in-window ancestor by
+appending a new explicitly approved revision on top of the expected head; it
+copies kind, content, evidence, and validity, links the target via
+`SourceRef{Type: "rollback", Ref: target_revision_id}`, assigns a fresh
+`revision_id`, and preserves all earlier rows, provenance, evidence, and audit
+events. An existing store with applied migrations is copied to
 `context.sqlite.bak-*` before migration 14 is applied.
 
 ### `context_items_fts`
