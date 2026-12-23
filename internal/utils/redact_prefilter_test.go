@@ -191,6 +191,8 @@ func TestRedactSecretsStillRedactsRealCredentials(t *testing.T) {
 		{name: "filename line star secret", content: "token_budget.go:108*s3cr3tValue123", secret: "s3cr3tValue123"},
 		{name: "filename quoted range", content: `token_budget.go:"108-129"`, secret: "108-129"},
 		{name: "non-file api_token range", content: "api_token:108-129", secret: "108-129"},
+		{name: "dotted token key range", content: "auth.token:4839-7251", secret: "4839-7251"},
+		{name: "dotted password key punctuation", content: "password.db:75395128!", secret: "75395128"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -273,6 +275,20 @@ func TestRedactSecretsMixedSourceReferenceAndCredential(t *testing.T) {
 			wantPreserved:  `token_budget.go:108;password= `,
 			secretToRedact: "gluedSemi99",
 			wantLearned:    true,
+		},
+		{
+			name:           "dotted token key beside reference",
+			content:        "See token_budget.go:108-129, next\nauth.token:4839-7251",
+			wantPreserved:  "token_budget.go:108-129, next\n",
+			secretToRedact: "4839-7251",
+			wantLearned:    false,
+		},
+		{
+			name:           "dotted password key beside reference",
+			content:        "See token_budget.go:108-129, next\npassword.db:75395128!",
+			wantPreserved:  "token_budget.go:108-129, next\n",
+			secretToRedact: "75395128",
+			wantLearned:    false,
 		},
 		{
 			name:           "inline code ref and trailing dash secret",

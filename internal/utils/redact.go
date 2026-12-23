@@ -446,11 +446,13 @@ func hasSourcePathPrefix(value string) bool {
 var (
 	numericLiteralRe = regexp.MustCompile(`^[0-9][0-9_.,]*$`)
 	// fileReferenceRe is a file name or relative path ending in a short
-	// extension, optionally with a line, column, or line range: `team.yaml`,
-	// `docs/reference/action-providers.md`, `internal/team/runtime.go:42`,
-	// `internal/team/token_budget.go:108-129`.
-	fileReferenceRe        = regexp.MustCompile(`^[A-Za-z0-9_./-]*[A-Za-z0-9_-]\.[a-z][a-z0-9]{0,4}(?::[0-9]+(?::[0-9]+)?(?:-[0-9]+(?::[0-9]+)?)?)?$`)
-	sourceLocationPrefixRe = regexp.MustCompile(`^[A-Za-z0-9_./-]*[A-Za-z0-9_-]\.[a-z][a-z0-9]{0,4}:[0-9]+(?::[0-9]+)?(?:-[0-9]+(?::[0-9]+)?)?`)
+	// extension, optionally with a line and column: `team.yaml`,
+	// `docs/reference/action-providers.md`, `internal/team/runtime.go:42`.
+	fileReferenceRe = regexp.MustCompile(`^[A-Za-z0-9_./-]*[A-Za-z0-9_-]\.[a-z][a-z0-9]{0,4}(?::[0-9]+)*$`)
+	// sourceLocationPrefixRe also accepts line ranges and trailing text, so it
+	// requires a known source or document extension: a dotted configuration key
+	// such as `auth.token` or `password.db` has the shape of a file name.
+	sourceLocationPrefixRe = regexp.MustCompile(`^[A-Za-z0-9_./-]*[A-Za-z0-9_-]\.(?:c|cc|cjs|cpp|cs|go|h|hpp|java|js|json|jsx|kt|md|mjs|php|proto|py|rb|rs|rst|scala|sh|sql|swift|toml|ts|tsx|yaml|yml):[0-9]+(?::[0-9]+)?(?:-[0-9]+(?::[0-9]+)?)?`)
 	// callOrIndexRe is a name followed by a call or an index: `ToSlash(`,
 	// `append(`, `token[`.
 	callOrIndexRe = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*[(\[]`)
@@ -462,7 +464,11 @@ var (
 
 // leadingSourceLocationReference returns the source-location reference that
 // starts a key/value match, when boundary punctuation or nothing follows it.
+// A match that is wholly `name.ext:line[:col]` counts for any short extension.
 func leadingSourceLocationReference(match string) (string, bool) {
+	if fileReferenceRe.MatchString(match) {
+		return match, true
+	}
 	loc := sourceLocationPrefixRe.FindStringIndex(match)
 	if loc == nil || !isSourceLocationBoundary(match[loc[1]:]) {
 		return "", false

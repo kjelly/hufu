@@ -148,6 +148,11 @@ func TestRedactionInstabilityDiagnosticNamesSafeLocation(t *testing.T) {
 				summary: "See token_budget.go:108，api_token: gluedSpaced99",
 				secret:  "gluedSpaced99",
 			},
+			{
+				name:    "dotted configuration key beside reference",
+				summary: "See token_budget.go:108-129, next and auth.token:4839-7251",
+				secret:  "4839-7251",
+			},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
