@@ -141,6 +141,32 @@ func countEventType(t *testing.T, workspace string, eventType EventType) int {
 	return count
 }
 
+func coordinatorManifestByRequestID(t *testing.T, session *SessionData, requestID string) ContextInjectionManifest {
+	t.Helper()
+	if session != nil {
+		for _, manifest := range session.CoordinatorContextManifests {
+			if manifest.RequestID == requestID {
+				return manifest
+			}
+		}
+	}
+	t.Fatalf("context manifest %s not found", requestID)
+	return ContextInjectionManifest{}
+}
+
+func contextManifestIncludes(manifest *ContextInjectionManifest, contextItemID string) bool {
+	if manifest == nil {
+		return false
+	}
+	want := manifestItemID(contextItemID)
+	for _, item := range manifest.Items {
+		if item.ID == want {
+			return true
+		}
+	}
+	return false
+}
+
 func assertRuleRevisionProjectionMatchesEvents(t *testing.T, workspace string, live *SessionData) {
 	t.Helper()
 	es, err := OpenEventStore(workspace)
@@ -293,6 +319,22 @@ func TestRuleRevisionSafeBoundaryRecompileReacceptAndReplay(t *testing.T) {
 	if !slices.Equal(res.RetainedCompletedTaskIDs, []string{taskID}) {
 		t.Fatalf("retained completed tasks = %v, want [%s]", res.RetainedCompletedTaskIDs, taskID)
 	}
+	if res.ContextManifest.RequestID == cm1.RequestID {
+		t.Fatalf("recompile reused consumed request id %s", cm1.RequestID)
+	}
+	if res.ContextManifest.ModelCalled || res.ContextManifest.Outcome != "prepared" {
+		t.Fatalf("recompile manifest = called:%v outcome:%q, want prepared", res.ContextManifest.ModelCalled, res.ContextManifest.Outcome)
+	}
+	original := coordinatorManifestByRequestID(t, c.SessionData(), cm1.RequestID)
+	if !original.ModelCalled || original.Outcome != "model_call" {
+		t.Fatalf("original manifest was replaced: called:%v outcome:%q", original.ModelCalled, original.Outcome)
+	}
+	if !contextManifestIncludes(&original, rev1.RevisionID) || contextManifestIncludes(&original, rev2.RevisionID) {
+		t.Fatalf("original manifest no longer records the consumed rule set")
+	}
+	if !contextManifestIncludes(&res.ContextManifest, rev2.RevisionID) || contextManifestIncludes(&res.ContextManifest, rev1.RevisionID) {
+		t.Fatalf("recompiled manifest does not record the applied rule set")
+	}
 	if item := c.todoItemByID(taskID); item == nil || item.Status != TaskDone {
 		t.Fatalf("completed task was altered: %+v", item)
 	}
@@ -370,6 +412,97 @@ func TestRuleRevisionRestartPointsAndDuplicateNotifications(t *testing.T) {
 		t.Fatalf("second apply after restart = applied=%v err=%v, want false/nil", appliedAgain, err)
 	}
 	assertRuleRevisionProjectionMatchesEvents(t, workspace, c5.SessionData())
+}
+
+func TestRuleRevisionNewInvocationRebindsAfterRuleChange(t *testing.T) {
+	baseTime := time.Date(2026, 4, 3, 14, 0, 0, 0, time.UTC)
+	ctx, workspace, repo, scope, _, rev1 := setupRuleSnapshotFixture(t, baseTime)
+
+	c1 := newRuleSnapshotCoordinator(t, workspace, repo, scope, "run-1", "")
+	_, compiled1, _, _ := compileSnapshotRequest(t, ctx, c1, "run-1", "verification rule tests before commit")
+	if !strings.Contains(compiled1.Prompt, "pytest") {
+		t.Fatalf("initial invocation missing rev1 pytest:\n%s", compiled1.Prompt)
+	}
+	rev2 := appendApprovedRevision(t, ctx, repo, scope, "rule.python-tests", rev1.RevisionID, "verification rule: run tests with unittest before commit", "pr-2", baseTime.Add(-15*time.Minute))
+
+	// A new non-resume invocation in the same workspace must bind the live
+	// effective rules instead of reusing the previous invocation's snapshot.
+	c2 := newRuleSnapshotCoordinator(t, workspace, repo, scope, "run-2", "")
+	_, compiled2, _, mm2 := compileSnapshotRequest(t, ctx, c2, "run-2", "verification rule tests before commit")
+	if !strings.Contains(compiled2.Prompt, "unittest") || strings.Contains(compiled2.Prompt, "pytest") || !manifestHasContextID(mm2, rev2.RevisionID) {
+		t.Fatalf("new invocation reused the prior snapshot:\n%s", compiled2.Prompt)
+	}
+	if snap := c2.ActiveRuleSnapshot(); snap == nil || snap.RunID != "run-2" || snap.Generation != 2 || snap.Bindings[0].RevisionID != rev2.RevisionID {
+		t.Fatalf("new invocation did not bind rev2: %+v", snap)
+	}
+
+	_ = appendApprovedRevision(t, ctx, repo, scope, "rule.python-tests", rev2.RevisionID, "verification rule: run tests with unittest2 before commit", "pr-3", baseTime.Add(-5*time.Minute))
+	c3 := newRuleSnapshotCoordinator(t, workspace, repo, scope, "run-3", "")
+	_, compiled3, _, _ := compileSnapshotRequest(t, WithSessionResume(ctx), c3, "run-3", "verification rule tests before commit")
+	if !strings.Contains(compiled3.Prompt, "unittest before commit") || strings.Contains(compiled3.Prompt, "unittest2") {
+		t.Fatalf("resume did not retain the interrupted invocation's snapshot:\n%s", compiled3.Prompt)
+	}
+}
+
+func TestRuleRevisionRejectedNotificationStaysRejectedAcrossRuns(t *testing.T) {
+	baseTime := time.Date(2026, 4, 3, 15, 0, 0, 0, time.UTC)
+	ctx, workspace, repo, scope, _, rev1 := setupRuleSnapshotFixture(t, baseTime)
+
+	c1 := newRuleSnapshotCoordinator(t, workspace, repo, scope, "run-1", "")
+	_, _, _, _ = compileSnapshotRequest(t, ctx, c1, "run-1", "verification rule tests before commit")
+	_ = appendApprovedRevision(t, ctx, repo, scope, "rule.python-tests", rev1.RevisionID, "verification rule: run tests with unittest before commit", "pr-2", baseTime.Add(-15*time.Minute))
+	notif, created, err := c1.NotifyRuleRevisionMismatch(ctx)
+	if err != nil || !created {
+		t.Fatalf("notify: %+v created=%v err=%v", notif, created, err)
+	}
+	if _, err := c1.RejectRuleRevisionNotification(ctx, notif.NotificationID, "operator", "finish current run first"); err != nil {
+		t.Fatalf("reject: %v", err)
+	}
+
+	c2 := newRuleSnapshotCoordinator(t, workspace, repo, scope, "run-2", "")
+	resumeCtx := WithSessionResume(ctx)
+	_, _, _, _ = compileSnapshotRequest(t, resumeCtx, c2, "run-2", "verification rule tests before commit")
+	dup, createdDup, err := c2.NotifyRuleRevisionMismatch(resumeCtx)
+	if err != nil || createdDup || dup == nil || dup.NotificationID != notif.NotificationID || dup.Status != RuleRevisionNotificationRejected {
+		t.Fatalf("rejected notification was re-notified after resume: %+v created=%v err=%v", dup, createdDup, err)
+	}
+	if got := countEventType(t, workspace, EventRuleRevisionNotified); got != 1 {
+		t.Fatalf("rule_revision_notified event count after resume = %d, want 1", got)
+	}
+
+	c3 := newRuleSnapshotCoordinator(t, workspace, repo, scope, "run-3", "")
+	_, compiled3, _, _ := compileSnapshotRequest(t, ctx, c3, "run-3", "verification rule tests before commit")
+	if !strings.Contains(compiled3.Prompt, "unittest") || strings.Contains(compiled3.Prompt, "pytest") {
+		t.Fatalf("fresh invocation did not bind rev2 after rejection:\n%s", compiled3.Prompt)
+	}
+	if mismatch, _, err := c3.NotifyRuleRevisionMismatch(ctx); err != nil || mismatch != nil {
+		t.Fatalf("fresh invocation reported a stale mismatch: %+v err=%v", mismatch, err)
+	}
+}
+
+func TestRuleRevisionPinnedSnapshotFiltersSessionRuleProjection(t *testing.T) {
+	baseTime := time.Date(2026, 4, 3, 16, 0, 0, 0, time.UTC)
+	ctx, workspace, repo, scope, _, _ := setupRuleSnapshotFixture(t, baseTime)
+
+	c := newRuleSnapshotCoordinator(t, workspace, repo, scope, "run-1", "")
+	if err := c.mutateSessionData(func(*SessionData) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	sessionScope := c.contextScope()
+	revSession := appendApprovedRevision(t, ctx, repo, sessionScope, "rule.session-tests", "", "verification rule: PRIOR_SESSION_RULE_ALPHA before commit", "session-1", baseTime.Add(-45*time.Minute))
+	_, compiled1, _, _ := compileSnapshotRequest(t, ctx, c, "run-1", "session rule checks")
+	if !strings.Contains(compiled1.Prompt, "PRIOR_SESSION_RULE_ALPHA") || strings.Count(compiled1.Prompt, "PRIOR_SESSION_RULE_ALPHA") != 1 {
+		t.Fatalf("pinned session rule was not injected exactly once:\n%s", compiled1.Prompt)
+	}
+
+	_ = appendApprovedRevision(t, ctx, repo, sessionScope, "rule.session-tests", revSession.RevisionID, "verification rule: UNCONFIRMED_SESSION_RULE_BETA before commit", "session-2", baseTime.Add(-5*time.Minute))
+	_, compiled2, _, _ := compileSnapshotRequest(t, ctx, c, "run-1", "session rule checks")
+	if !strings.Contains(compiled2.Prompt, "PRIOR_SESSION_RULE_ALPHA") || strings.Contains(compiled2.Prompt, "UNCONFIRMED_SESSION_RULE_BETA") {
+		t.Fatalf("session projection bypassed the pinned snapshot:\n%s", compiled2.Prompt)
+	}
+	if active := c.ActiveRuleSnapshot(); active == nil || !slices.ContainsFunc(active.Bindings, func(b RuleRevisionBinding) bool { return b.RevisionID == revSession.RevisionID }) {
+		t.Fatalf("session rule was not bound: %+v", active)
+	}
 }
 
 func TestRuleRevisionCrossProjectIsolationAndCycleReset(t *testing.T) {

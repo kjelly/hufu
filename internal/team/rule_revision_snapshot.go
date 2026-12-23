@@ -206,8 +206,8 @@ func buildRuleSnapshotID(runID, projectID string, generation int, digest string)
 	return "rulesnap-" + hex.EncodeToString(sum[:12])
 }
 
-func buildRuleNotificationID(runID, boundSnapshotID, targetDigest string) string {
-	sum := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%s", runID, boundSnapshotID, targetDigest)))
+func buildRuleNotificationID(boundSnapshotID, targetDigest string) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s", boundSnapshotID, targetDigest)))
 	return "rulenotif-" + hex.EncodeToString(sum[:12])
 }
 
@@ -287,14 +287,16 @@ func (c *Coordinator) ActiveRuleSnapshot() *InvocationRuleSnapshot {
 }
 
 // EnsureInvocationRuleSnapshot returns the active invocation's pinned rule
-// snapshot, binding the current effective rule revisions once if none is active.
-// Existing active snapshots are never overwritten on resume or continuation.
+// snapshot. A new invocation binds the current effective rules; recovery or
+// continuation keeps the snapshot that was active when the invocation began.
 func (c *Coordinator) EnsureInvocationRuleSnapshot(ctx context.Context) (*InvocationRuleSnapshot, error) {
 	if c == nil || c.session == nil {
 		return nil, nil
 	}
 	if active := c.ActiveRuleSnapshot(); active != nil {
-		return active, nil
+		if resume, _ := ctx.Value(sessionResumeKey{}).(bool); resume || active.RunID == c.contextRunID() {
+			return active, nil
+		}
 	}
 	lister, ok := c.contextRepo.(ruleRevisionEffectiveLister)
 	if !ok || c.contextRepo == nil {
@@ -415,8 +417,8 @@ func (c *Coordinator) DetectRuleRevisionMismatch(ctx context.Context) (*RuleRevi
 
 // NotifyRuleRevisionMismatch records a durable notification when the active
 // snapshot differs from the live effective rule set. Repeated calls for the
-// same (run, bound snapshot, target digest) return the existing notification
-// with created=false and never alter the active snapshot.
+// same (bound snapshot, target digest) return the existing notification with
+// created=false and never alter the active snapshot.
 func (c *Coordinator) NotifyRuleRevisionMismatch(ctx context.Context) (*RuleRevisionNotification, bool, error) {
 	mismatch, err := c.DetectRuleRevisionMismatch(ctx)
 	if err != nil || mismatch == nil {
@@ -428,7 +430,7 @@ func (c *Coordinator) NotifyRuleRevisionMismatch(ctx context.Context) (*RuleRevi
 	}
 	runID := c.contextRunID()
 	scope := c.contextScope()
-	notifID := buildRuleNotificationID(runID, mismatch.BoundSnapshotID, mismatch.TargetDigest)
+	notifID := buildRuleNotificationID(mismatch.BoundSnapshotID, mismatch.TargetDigest)
 	var existing *RuleRevisionNotification
 	c.viewSessionData(func(sd *SessionData) {
 		for i := range sd.RuleRevisionNotifications {
@@ -693,20 +695,30 @@ func (c *Coordinator) ApplyConfirmedRuleRevisionAtSafeBoundary(ctx context.Conte
 	if err := c.persistRuleSnapshotBound(newSnap); err != nil {
 		return nil, false, err
 	}
-	route, err := c.contextRouter().Route(ctx, request)
+	// The recompile is not another model call: it must not replace the
+	// checkpoint manifest that the model actually consumed. Give it a distinct
+	// request identity and record it as prepared context.
+	recompileRequest := request
+	recompileAction := "rule_revision_recompile:" + confirmed.NotificationID
+	if action := strings.TrimSpace(recompileRequest.ActionType); action != "" {
+		recompileAction = action + "|" + recompileAction
+	}
+	recompileRequest.ActionType = recompileAction
+	recompileRequest.AssignRequestID()
+	route, err := c.contextRouter().Route(ctx, recompileRequest)
 	if err != nil {
 		return nil, false, fmt.Errorf("recompile rule revision route: %w", err)
 	}
 	compiled, err := c.ContextCompiler().CompileCoordinatorContext(ctx, CoordinatorContextInput{
-		Request:         request,
-		Goal:            request.Goal,
+		Request:         recompileRequest,
+		Goal:            recompileRequest.Goal,
 		ModelContext:    ModelContextSpec{ContextWindow: 32000},
 		CanonicalMemory: &route.Bundle,
 	})
 	if err != nil {
 		return nil, false, fmt.Errorf("recompile rule revision context: %w", err)
 	}
-	contextManifest, err := c.buildAndPersistContextManifest(request, compiled, route.Decisions, "coordinator", now, ctx)
+	contextManifest, err := c.buildAndPersistPreparedContextManifest(recompileRequest, compiled, route.Decisions, "coordinator", now, ctx)
 	if err != nil {
 		return nil, false, fmt.Errorf("persist recompiled context manifest: %w", err)
 	}

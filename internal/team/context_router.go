@@ -244,39 +244,48 @@ func itemWithContextActivation(item contextstore.ContextItem, record contextstor
 	return item
 }
 
-func (c *Coordinator) applyPinnedRuleSnapshot(ctx context.Context, scope contextstore.Scope, persistent []contextstore.ContextItem) ([]contextstore.ContextItem, map[string]bool, error) {
+// applyPinnedRuleSnapshot replaces rule revisions in both shared projections
+// with the active snapshot's pinned set. Rule revisions can be mirrored into
+// either projection by scope, so filtering only one would expose an
+// unconfirmed revision next to the approved one.
+func (c *Coordinator) applyPinnedRuleSnapshot(ctx context.Context, scope contextstore.Scope, session, persistent []contextstore.ContextItem) ([]contextstore.ContextItem, []contextstore.ContextItem, map[string]bool, error) {
 	pinnedRuleIDs := make(map[string]bool)
 	snap, err := c.EnsureInvocationRuleSnapshot(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if snap == nil {
-		return persistent, pinnedRuleIDs, nil
+		return session, persistent, pinnedRuleIDs, nil
 	}
 	reader, hasReader := c.contextRepo.(ruleRevisionScopedReader)
 	if !hasReader {
-		return nil, nil, fmt.Errorf("%w: context repository cannot hydrate pinned rule revisions", ErrRuleRevisionScopeViolation)
+		return nil, nil, nil, fmt.Errorf("%w: context repository cannot hydrate pinned rule revisions", ErrRuleRevisionScopeViolation)
 	}
-	filtered := make([]contextstore.ContextItem, 0, len(persistent)+len(snap.Bindings))
-	for _, item := range persistent {
-		if item.Source.Type == contextstore.SourceTypeRuleRevision {
-			continue
+	filter := func(items []contextstore.ContextItem) []contextstore.ContextItem {
+		out := make([]contextstore.ContextItem, 0, len(items)+len(snap.Bindings))
+		for _, item := range items {
+			if item.Source.Type == contextstore.SourceTypeRuleRevision {
+				continue
+			}
+			out = append(out, item)
 		}
-		filtered = append(filtered, item)
+		return out
 	}
+	session = filter(session)
+	persistent = filter(persistent)
 	for _, b := range snap.Bindings {
 		rev, readErr := reader.GetRuleRevisionScoped(ctx, b.RevisionID, contextstore.ScopedReadOptions{Scope: scope, IncludeContent: true})
 		if readErr != nil {
-			return nil, nil, fmt.Errorf("%w: hydrate %s: %v", ErrRuleRevisionScopeViolation, b.RevisionID, readErr)
+			return nil, nil, nil, fmt.Errorf("%w: hydrate %s: %v", ErrRuleRevisionScopeViolation, b.RevisionID, readErr)
 		}
 		if rev.RuleKey != b.RuleKey || rev.Ordinal != b.Ordinal || rev.ContentHash != b.ContentHash {
-			return nil, nil, fmt.Errorf("%w: pinned binding mismatch for %s", ErrRuleRevisionScopeViolation, b.RevisionID)
+			return nil, nil, nil, fmt.Errorf("%w: pinned binding mismatch for %s", ErrRuleRevisionScopeViolation, b.RevisionID)
 		}
 		item := contextstore.RuleRevisionContextItem(rev)
-		filtered = append(filtered, item)
+		persistent = append(persistent, item)
 		pinnedRuleIDs[item.ID] = true
 	}
-	return filtered, pinnedRuleIDs, nil
+	return session, persistent, pinnedRuleIDs, nil
 }
 
 func (router coordinatorContextRouter) Route(ctx context.Context, request ContextRequest) (ContextRoute, error) {
@@ -340,7 +349,7 @@ func (router coordinatorContextRouter) Route(ctx context.Context, request Contex
 	if err != nil {
 		return ContextRoute{}, err
 	}
-	persistent, pinnedRuleIDs, err := c.applyPinnedRuleSnapshot(ctx, scope, persistent)
+	sessionItems, persistent, pinnedRuleIDs, err := c.applyPinnedRuleSnapshot(ctx, scope, sessionItems, persistent)
 	if err != nil {
 		return ContextRoute{}, err
 	}
