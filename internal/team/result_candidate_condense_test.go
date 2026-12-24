@@ -1,0 +1,284 @@
+package team
+
+import (
+	"context"
+	"encoding/json/v2"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+
+	"charm.land/fantasy"
+
+	"github.com/kjelly/hufu/internal/sidecar"
+)
+
+const (
+	condensePath       = "/structured_payload/counter_evidence/0/summary"
+	condenseKeptPath   = "/structured_payload/counter_evidence/1/summary"
+	condensedSummary   = "Disabled jobs never reach the executor on this path, unless force is set. Other entry points are unchecked."
+	reviewerEquivalent = `{"token":"A0"}`
+	reviewerChanged    = `{"token":"A1"}`
+	reviewerUncertain  = `{"token":"A2"}`
+)
+
+// condensationReviewer is the auxiliary model that compares both wordings.
+type condensationReviewer struct {
+	mu      sync.Mutex
+	answer  string
+	onCall  func()
+	prompts []string
+}
+
+func (r *condensationReviewer) Generate(ctx context.Context, call fantasy.AgentCall) (*fantasy.AgentResult, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.prompts = append(r.prompts, call.Prompt)
+	if r.onCall != nil {
+		r.onCall()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return &fantasy.AgentResult{Response: fantasy.Response{Content: fantasy.ResponseContent{fantasy.TextContent{Text: r.answer}}}}, nil
+}
+
+func (r *condensationReviewer) Stream(ctx context.Context, call fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
+	return r.Generate(ctx, fantasy.AgentCall{Prompt: call.Prompt})
+}
+
+// condensationText returns text of exactly length characters that states a
+// judgment, its exception and an unchecked gap.
+func condensationText(length int) string {
+	text := "The caller drops disabled jobs before scheduling, so this path never hands one to the executor unless force is set. Other entry points were not checked. "
+	return text + strings.Repeat("理", length-len([]rune(text)))
+}
+
+type condensationFixture struct {
+	*artifactKeysFixture
+	reviewer *condensationReviewer
+	original *ResultCandidate
+}
+
+// newCondensationFixture rejects two rebuttals under the shipped integration
+// contract, so the runtime preserves the submission for repair.
+func newCondensationFixture(t *testing.T, answer string, summaries ...string) *condensationFixture {
+	t.Helper()
+	schema, err := os.ReadFile(filepath.Join(hufuPRTeamDir(t), "schemas", "integration-v1.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &condensationFixture{artifactKeysFixture: artifactKeysFixtureForSchema(t, string(schema)), reviewer: &condensationReviewer{answer: answer}}
+	f.readSource(t)
+	f.c.decisionPrimitiveGate = make(chan struct{}, 1)
+	if answer != "" {
+		f.c.sidecarModel, f.c.sidecarInit = "reviewer-model", true
+		f.c.sidecarInst = sidecar.NewSidecarForTest("reviewer-model", f.reviewer)
+	}
+	var entries []map[string]any
+	for i, summary := range summaries {
+		entries = append(entries, map[string]any{
+			"candidate": fmt.Sprintf("%d/%d", i+2, i), "summary": summary, "evidence": []string{f.key},
+			"locations": []map[string]any{{"path": "source.go", "side": "new", "line": i + 1}},
+		})
+	}
+	raw, err := json.Marshal(map[string]any{"status": "success", "summary": "Compared the claims.", "structured_payload": map[string]any{
+		"report": "The guard contradicts both claims.", "findings": []any{}, "requests": []any{}, "limitations": []any{}, "counter_evidence": entries}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.original = rejectCandidate(t, f.c, f.item, f.ctx, string(raw))
+	return f
+}
+
+func (f *condensationFixture) patch(t *testing.T, ctx context.Context, edits ...map[string]any) (fantasy.ToolResponse, error) {
+	t.Helper()
+	raw, err := json.Marshal(map[string]any{"edits": edits})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tool := &submitResultTool{coordinator: f.c, todoID: f.item.ID, candidate: cloneResultCandidate(f.c.todoItemByID(f.item.ID).ResultCandidate)}
+	return tool.Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: string(raw)})
+}
+
+func replaceEdit(path, value string) map[string]any {
+	return map[string]any{"operation": "replace", "path": path, "value": value}
+}
+
+func candidateArguments(t *testing.T, c *Coordinator, candidate *ResultCandidate) map[string]any {
+	t.Helper()
+	var stored struct {
+		Arguments map[string]any `json:"arguments"`
+	}
+	if err := json.Unmarshal(readStoredArtifact(t, c.artifactStoreRootPath(), candidate.ArtifactID), &stored); err != nil {
+		t.Fatal(err)
+	}
+	return stored.Arguments
+}
+
+func TestCandidateCondensationChangesOnlyTheRejectedSummary(t *testing.T) {
+	t.Parallel()
+	long, kept := condensationText(415), condensationText(352)
+	f := newCondensationFixture(t, reviewerEquivalent, long, kept)
+	if len(f.original.Issues) != 1 || f.original.Issues[0].Pointer != condensePath || f.original.Prepared {
+		t.Fatalf("candidate = %+v", f.original)
+	}
+
+	prompt, err := f.c.resultCandidateRepairPrompt(f.ctx, "repair")
+	if err != nil {
+		t.Fatalf("a condensable field did not reach repair: %v", err)
+	}
+	encoded, err := json.Marshal(long)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(prompt, "at most 400 characters") || !strings.Contains(prompt, fenceUntrusted("json", string(encoded))) {
+		t.Fatalf("repair prompt lacks the limit or the fenced original:\n%s", prompt)
+	}
+
+	response, err := f.patch(t, f.ctx, replaceEdit(condensePath, condensedSummary))
+	if err != nil || response.IsError {
+		t.Fatalf("condensation was rejected: %s %v", response.Content, err)
+	}
+
+	// Undoing the one edit must give back the submission, so nothing else moved.
+	prepared := f.c.todoItemByID(f.item.ID).ResultCandidate
+	if !prepared.Prepared || prepared.ParentSHA256 != f.original.SHA256 {
+		t.Fatalf("successor does not name its original: %+v", prepared)
+	}
+	before, after := candidateArguments(t, f.c, f.original), candidateArguments(t, f.c, prepared)
+	if err := replaceJSONPointer(after, fixedCollectionPointerTokens(condensePath), long); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(before, after) {
+		t.Fatalf("repair changed another field:\nbefore %v\nafter  %v", before, after)
+	}
+	var stored struct {
+		Entries []prCounterEvidence `json:"counter_evidence"`
+	}
+	if err := json.Unmarshal(f.c.GetTaskResult(f.item.ID).StructuredPayload.Value, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if len(stored.Entries) != 2 || stored.Entries[0].Summary != condensedSummary || stored.Entries[1].Summary != kept ||
+		stored.Entries[0].Candidate != "2/0" || !reflect.DeepEqual(stored.Entries[0].Evidence, []string{f.ref.ID}) {
+		t.Fatalf("accepted entries = %+v", stored.Entries)
+	}
+	if f.c.todoItemByID(f.item.ID).Status == TaskDone {
+		t.Fatal("repair bypassed the ordinary verification")
+	}
+
+	// The durable review request holds both wordings.
+	records, err := f.c.DecisionPrimitiveResults(f.ctx)
+	if err != nil || len(records) != 1 || len(f.reviewer.prompts) != 1 {
+		t.Fatalf("reviews = %+v, calls = %d, err = %v", records, len(f.reviewer.prompts), err)
+	}
+	request := string(readStoredArtifact(t, f.c.artifactStoreRootPath(), "sha256-"+records[0].SnapshotHash))
+	if !strings.Contains(request, long) || !strings.Contains(request, condensedSummary) || strings.Contains(request, condenseKeptPath) {
+		t.Fatalf("review request does not isolate the reworded field: %s", request)
+	}
+}
+
+func TestCandidateCondensationRefusals(t *testing.T) {
+	t.Parallel()
+	long := condensationText(415)
+	good := replaceEdit(condensePath, condensedSummary)
+	for _, tt := range []struct {
+		name, answer string
+		edits        []map[string]any
+		wantReason   RepairFailureReason
+		wantText     string
+		wantReviews  int
+	}{
+		{"meaning changed", reviewerChanged, []map[string]any{good}, RepairFailureContract, "candidate_requires_review", 1},
+		{"meaning not confirmed", reviewerUncertain, []map[string]any{good}, RepairFailureContract, "candidate_requires_review", 1},
+		{"unreadable review", "they look the same", []map[string]any{good}, RepairFailureContract, "did not complete", 1},
+		{"no reviewer available", "", []map[string]any{good}, RepairFailureContract, "did not complete", 0},
+		{"still above the limit", reviewerEquivalent, []map[string]any{replaceEdit(condensePath, "Short: "+condensationText(394))}, RepairFailureInvalidSchema, "401 characters, above the limit of 400", 0},
+		{"leading part of the original", reviewerEquivalent, []map[string]any{replaceEdit(condensePath, string([]rune(long)[:390])+"…")}, RepairFailureInvalidSchema, "truncates", 0},
+		{"blank", reviewerEquivalent, []map[string]any{replaceEdit(condensePath, "  ")}, RepairFailureInvalidSchema, "truncates", 0},
+		{"another summary", reviewerEquivalent, []map[string]any{good, replaceEdit(condenseKeptPath, condensedSummary)}, RepairFailureInvalidSchema, "invalid_patch", 0},
+		{"candidate ID", reviewerEquivalent, []map[string]any{good, replaceEdit("/structured_payload/counter_evidence/0/candidate", "9/9")}, RepairFailureInvalidSchema, "invalid_patch", 0},
+		{"source location", reviewerEquivalent, []map[string]any{good, replaceEdit("/structured_payload/counter_evidence/0/locations/0/path", "other.go")}, RepairFailureInvalidSchema, "invalid_patch", 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := newCondensationFixture(t, tt.answer, long, condensationText(352))
+			response, err := f.patch(t, f.ctx, tt.edits...)
+			if err != nil || !response.IsError || !strings.Contains(response.Content, tt.wantText) {
+				t.Fatalf("response = %s, err = %v", response.Content, err)
+			}
+			if reason := submissionFailureMetadata(response.Metadata); reason != tt.wantReason {
+				t.Fatalf("reason = %s, want %s", reason, tt.wantReason)
+			}
+			if len(f.reviewer.prompts) != tt.wantReviews {
+				t.Fatalf("review calls = %d, want %d", len(f.reviewer.prompts), tt.wantReviews)
+			}
+			current := f.c.todoItemByID(f.item.ID)
+			if current.ResultCandidate.SHA256 != f.original.SHA256 || f.c.GetTaskResult(f.item.ID) != nil {
+				t.Fatal("a refused revision replaced the original")
+			}
+		})
+	}
+}
+
+func TestCandidateCondensationKeepsWhitespaceTrimExact(t *testing.T) {
+	t.Parallel()
+	exact := condensationText(400)
+	f := newCondensationFixture(t, reviewerEquivalent, exact+" ", condensationText(352))
+	response, err := f.patch(t, f.ctx, replaceEdit(condensePath, condensedSummary))
+	if err != nil || !response.IsError {
+		t.Fatalf("reworded a value that only needed trimming: %s %v", response.Content, err)
+	}
+	if response, err = f.patch(t, f.ctx, replaceEdit(condensePath, exact)); err != nil || response.IsError {
+		t.Fatalf("exact trim was rejected: %s %v", response.Content, err)
+	}
+	if len(f.reviewer.prompts) != 0 {
+		t.Fatal("a trim spent a meaning review")
+	}
+}
+
+func TestCandidateCondensationCancelledDuringReview(t *testing.T) {
+	t.Parallel()
+	f := newCondensationFixture(t, reviewerEquivalent, condensationText(415), condensationText(352))
+	ctx, cancel := context.WithCancel(f.ctx)
+	f.reviewer.onCall = cancel
+	if _, err := f.patch(t, ctx, replaceEdit(condensePath, condensedSummary)); err == nil || ctx.Err() == nil {
+		t.Fatalf("cancelled review returned %v", err)
+	}
+	if f.c.todoItemByID(f.item.ID).ResultCandidate.SHA256 != f.original.SHA256 || f.c.GetTaskResult(f.item.ID) != nil {
+		t.Fatal("cancelled review stored a revision")
+	}
+}
+
+func TestCondensableFieldsDeclaration(t *testing.T) {
+	t.Parallel()
+	const schema = `{"type":"object","additionalProperties":false,"x-hufu-pinned-candidate-repair":true,"x-hufu-condensable-fields":["/notes/*/text"],` +
+		`"x-hufu-evidence-keys":{"pointers":["/notes/*/ref"]},"properties":{"notes":{"type":"array","items":{"type":"object","properties":{` +
+		`"text":{"type":"string","maxLength":40},"free":{"type":"string"},"ref":{"type":"string","maxLength":80}}}}}}`
+	for _, tt := range []struct {
+		name, old, new string
+		wantErr        bool
+	}{
+		{"bounded model text", "", "", false},
+		{"no pinned repair", `"x-hufu-pinned-candidate-repair":true,`, "", true},
+		{"no length limit", `["/notes/*/text"]`, `["/notes/*/free"]`, true},
+		{"evidence reference", `["/notes/*/text"]`, `["/notes/*/ref"]`, true},
+		{"undeclared field", `["/notes/*/text"]`, `["/notes/*/other"]`, true},
+		{"not a list", `["/notes/*/text"]`, `"/notes/*/text"`, true},
+		{"empty list", `["/notes/*/text"]`, `[]`, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			compiled, err := CompileResultContractDocument("notes.json", []byte(strings.Replace(schema, tt.old, tt.new, 1)))
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("err = %v, want error %v", err, tt.wantErr)
+			}
+			if err == nil && (!compiled.condensable("/structured_payload/notes/3/text") || compiled.condensable("/structured_payload/notes/3/free") || compiled.condensable("/summary")) {
+				t.Fatal("declaration selects the wrong fields")
+			}
+		})
+	}
+}
