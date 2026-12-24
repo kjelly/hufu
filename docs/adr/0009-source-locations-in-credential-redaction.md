@@ -2,7 +2,7 @@
 
 > Status: proposed
 > Authority: reference
-> Verified-Commit: `619f4912` (failure evidence)
+> Verified-Commit: `81e4d4d2` (failure evidence)
 > Supersedes: —
 > Superseded-By: —
 
@@ -21,6 +21,12 @@ recognized Unicode punctuation but stripped only ASCII punctuation. A
 full-width semicolon therefore qualified the rest of a password as prose.
 The integrator accepted three unsafe synthetic submissions as completed
 tasks because redaction left both model fields unchanged.
+
+At `81e4d4d2`, the scanner read the colon in `username := config.User` as
+a settings delimiter. A citation on the next line was then masked. The
+offline integrator rejected the legal report with `structured_payload_invalid`
+at both model fields. The account controls had tested real pairs without
+a neighboring source declaration.
 
 ## Decision drivers
 
@@ -43,6 +49,14 @@ Examine the suffix after consuming the separator. When another assignment
 follows, process its key and full value independently. Keep the existing
 pre-persistence stability check and result contract intact.
 
+Account detection excludes source operators such as `:=` and `==`. In
+source fences a selector assignment can provide additional code context.
+A complete coordinate such as `user.go:45` can itself be a citation.
+A partial coordinate such as `username.go:45demo` remains a setting.
+A fence label alone cannot override a real pair of settings. When Han text
+touches a separator, require matched citation delimiters or a sequence of
+adjacent citations before preserving that text.
+
 ### Consequences
 
 - Ordinary source citations survive without teaching the learner a line range.
@@ -59,4 +73,5 @@ assignments and numeric ranges. The integrator now rejects all three unsafe
 submissions at `/report` and `/limitations/0/impact` without exposing the
 fixture secrets. For a valid submission it preserves the fields, recomputed
 payload hash and receipt through journal replay and final report rendering.
+The valid report includes plain and fenced Go excerpts.
 The original live review of PR #263 remains outside this offline evidence.

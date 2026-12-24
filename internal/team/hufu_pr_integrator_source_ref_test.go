@@ -25,8 +25,9 @@ func TestHufuPRIntegratorSourceLocationReferencesPersistAndReplay(t *testing.T) 
 	const (
 		primaryModel     = "deepseek-v4.1-flash:cloud"
 		secondaryModel   = "glm-5.3-flash:cloud"
-		preservedReport  = "See token_budget.go:108-129, next and (internal/team/token_budget.go:108) next for the budget check. 見（internal/team/token_budget.go:109-130）說明。"
-		preservedImpact  = "Caller around (internal/team/token_budget.go:108) next and `token_budget.go:108-129` is outside the diff."
+		goExcerpt        = "user.go:45\ntoken_budget.go:108\nusername := config.User\ntoken_budget.go:108-129, next\n```go\nusername = config.User\ntoken_budget.go:108-129, next\n```"
+		preservedReport  = "See token_budget.go:108-129, next and (internal/team/token_budget.go:108) next for the budget check. 見（internal/team/token_budget.go:109-130）說明。\n" + goExcerpt + "\nEnd of excerpt."
+		preservedImpact  = "Caller around (internal/team/token_budget.go:108) next and `token_budget.go:108-129` is outside the diff. username := config.User // token_budget.go:108-129, next"
 		syntheticSecret  = "integratorLeakSecret99"
 		mixedReport      = "See token_budget.go:108-129, next; api_token=" + syntheticSecret
 		mixedImpact      = "Caller at token_budget.go:108-129, next with api_token=" + syntheticSecret
@@ -346,8 +347,9 @@ func TestHufuPRIntegratorSourceLocationReferencesPersistAndReplay(t *testing.T) 
 			if runResult == nil || runResult.Outcome != RunOutcomeCompleted || !runResult.GoalSatisfied {
 				t.Fatalf("final run result not accepted: %+v", runResult)
 			}
+			indentedReport := "    " + strings.ReplaceAll(preservedReport, "\n", "\n    ")
 			escapedImpact := strings.NewReplacer(`_`, `\_`, "`", "\\`").Replace(preservedImpact)
-			for _, want := range []string{preservedReport, escapedImpact} {
+			for _, want := range []string{indentedReport, escapedImpact} {
 				if !strings.Contains(runResult.Response, want) {
 					t.Errorf("final report missing %q:\n%s", want, runResult.Response)
 				}

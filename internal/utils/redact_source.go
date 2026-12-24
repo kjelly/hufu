@@ -23,6 +23,8 @@ type sourceLineContext struct {
 	start, next                  int
 	fence                        string
 	account                      []int
+	sourceFence                  bool
+	lastCitationEnd              int
 	previousAccount, nextAccount bool
 }
 
@@ -31,18 +33,64 @@ func (c *sourceLineContext) advance(content string, start int) {
 		c.start = c.next
 		line, rest, _ := strings.Cut(content[c.start:], "\n")
 		c.next = c.start + len(line) + 1
-		c.previousAccount = c.account != nil
-		c.account = accountAssignmentRe.FindStringIndex(line)
-		next, _, _ := strings.Cut(rest, "\n")
-		c.nextAccount = accountAssignmentRe.MatchString(next)
 		c.updateFence(strings.TrimSpace(line))
+		c.previousAccount = c.account != nil
+		c.account = c.accountAssignment(line)
+		next, _, _ := strings.Cut(rest, "\n")
+		c.nextAccount = c.accountAssignment(next) != nil
 	}
+}
+
+// A Go short declaration or comparison cannot establish a settings pair.
+// Within source fences, also recognize an assignment from a selector such as
+// username = config.User. A fence alone must never exempt an account pair.
+func (c *sourceLineContext) accountAssignment(line string) []int {
+	for offset := 0; offset < len(line); {
+		loc := accountAssignmentRe.FindStringIndex(line[offset:])
+		if loc == nil {
+			return nil
+		}
+		loc[0] += offset
+		loc[1] += offset
+		offset = loc[1]
+		rhs := line[offset:]
+		switch line[offset-1] {
+		case ':':
+			if strings.HasPrefix(rhs, "=") || strings.HasPrefix(rhs, ":") || accountSourceLocation(line[loc[0]:]) {
+				continue
+			}
+		case '=':
+			if strings.HasPrefix(rhs, "=") || strings.HasPrefix(rhs, ">") {
+				continue
+			}
+			if c.sourceFence && selectorChainRe.MatchString(strings.TrimSpace(rhs)) {
+				continue
+			}
+		}
+		return loc
+	}
+	return nil
+}
+
+// user.go:45 can itself be an adjacent citation. Require the complete
+// coordinate to end at a boundary so username.go:45demo stays a setting.
+func accountSourceLocation(text string) bool {
+	ref := sourceLocationPrefixRe.FindString(text)
+	if ref == "" {
+		return false
+	}
+	if len(ref) == len(text) {
+		return true
+	}
+	next, _ := utf8.DecodeRuneInString(text[len(ref):])
+	return unicode.IsSpace(next) || strings.ContainsRune(",)]}>`，。", next)
 }
 
 func (c *sourceLineContext) updateFence(text string) {
 	if c.fence != "" {
 		if strings.HasPrefix(text, c.fence) && strings.Trim(text, c.fence[:1]) == "" {
 			c.fence = ""
+			c.sourceFence = false
 		}
 		return
 	}
@@ -50,20 +98,26 @@ func (c *sourceLineContext) updateFence(text string) {
 		info := strings.TrimLeft(text, text[:1])
 		switch strings.ToLower(strings.TrimSpace(info)) {
 		case "properties", "ini", "env", "dotenv", "yaml", "yml", "toml", "conf", "config":
-			c.fence = text[:len(text)-len(info)]
+			c.sourceFence = false
+		case "go", "golang", "python", "rust", "java", "kotlin", "javascript", "typescript", "c", "cpp", "csharp", "ruby", "php", "swift", "scala":
+			c.sourceFence = true
+		default:
+			return
 		}
+		c.fence = text[:len(text)-len(info)]
 	}
 }
 
 func (c *sourceLineContext) inSettings(content string, start, end int) bool {
 	c.advance(content, start)
-	if c.fence != "" || c.account != nil && c.start+c.account[0] < start {
+	if c.fence != "" && !c.sourceFence {
 		return true
 	}
-	// A citation in surrounding prose can precede or follow an account pair.
-	// A property at the start of a line can also carry a trailing comment.
 	if !c.previousAccount && !c.nextAccount && c.account == nil {
 		return false
+	}
+	if c.account != nil && c.start+c.account[0] < start {
+		return true
 	}
 	if strings.TrimSpace(content[c.start:start]) != "" {
 		return false
@@ -71,8 +125,9 @@ func (c *sourceLineContext) inSettings(content string, start, end int) bool {
 	if c.previousAccount || c.account != nil {
 		return true
 	}
-	after := strings.TrimSpace(content[end : c.next-1])
-	return after == "" || strings.HasPrefix(after, "#")
+	// A citation followed by prose can precede a separate account pair.
+	after := content[end : c.next-1]
+	return !strings.HasPrefix(after, ", ") && !strings.HasPrefix(after, ",\t")
 }
 
 // classify separates a following assignment before deciding whether the first
@@ -97,9 +152,10 @@ func (c *sourceLineContext) classify(content string, start, end int) (next int, 
 		return end, false
 	}
 	before := content[c.start:start]
-	if !sourceNameAndPosition(before, ref, rest) || !sourceLocationBoundary(before, rest, tail) {
+	if !sourceNameAndPosition(before, ref, rest) || !c.sourceLocationBoundary(content, start, rest, tail) {
 		return end, false
 	}
+	c.lastCitationEnd = refEnd
 	return refEnd, true
 }
 
@@ -126,7 +182,7 @@ func sourcePunctuation(r rune) bool {
 
 // Consume the entire separator before examining the suffix. A Unicode byte
 // alone says nothing about whether the rest is prose or a credential value.
-func sourceLocationBoundary(before, rest, tail string) bool {
+func (c *sourceLineContext) sourceLocationBoundary(content string, start int, rest, tail string) bool {
 	if rest == "" {
 		return true
 	}
@@ -141,11 +197,24 @@ func sourceLocationBoundary(before, rest, tail string) bool {
 	if !unicode.Is(unicode.Han, r) {
 		return false
 	}
-	path := before[strings.LastIndexAny(before, " \t")+1:]
-	if first == '）' && strings.HasPrefix(path, "（") || first == ')' && strings.HasPrefix(path, "(") {
-		return true
+	// Han text alone is ambiguous. Require a paired wrapper around the
+	// citation or a list of adjacent citations from this same scan.
+	before := content[c.start:start]
+	wrapper := strings.TrimRightFunc(before, func(r rune) bool {
+		return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' ||
+			strings.ContainsRune("_./-", r)
+	})
+	switch first {
+	case '）':
+		return strings.HasSuffix(wrapper, "（")
+	case ')':
+		return strings.HasSuffix(wrapper, "(")
+	case '`':
+		return strings.HasSuffix(wrapper, "`")
 	}
-	return strings.TrimSpace(before) != "" && strings.TrimFunc(tail, func(r rune) bool {
-		return unicode.Is(unicode.Han, r) || sourcePunctuation(r)
-	}) == ""
+	return c.lastCitationEnd > c.start && c.lastCitationEnd < start &&
+		strings.TrimFunc(content[c.lastCitationEnd:start], sourcePunctuation) == "" &&
+		strings.TrimFunc(tail, func(r rune) bool {
+			return unicode.Is(unicode.Han, r) || sourcePunctuation(r)
+		}) == ""
 }

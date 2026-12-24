@@ -94,6 +94,21 @@ func TestRedactSecretsKeepsSourceCodeLocationReferences(t *testing.T) {
 		{name: "issue 295 line and column", content: "token_budget.go:108:129"},
 		{name: "issue 295 non-keyword filename control", content: "budget_manager.go:108-129, next"},
 
+		// Account identifiers in code do not imply a credential setting.
+		{name: "Go declaration before citation", content: "username := config.User\ntoken_budget.go:108-129, next"},
+		{name: "Go declaration after citation", content: "token_budget.go:108-129\nusername:=config.User"},
+		{name: "Go declaration on same line", content: "username := config.User // token_budget.go:108-129"},
+		{name: "Go comparison before citation", content: "if login == account {\n  token_budget.go:108-129\n}"},
+		{name: "Go fenced declaration", content: "```go\nusername := config.User\ntoken_budget.go:108-129, next\n```"},
+		{name: "Go fenced assignment", content: "~~~go\nusername = config.User\ntoken_budget.go:108-129, next\n~~~"},
+		{name: "Go fenced reverse assignment", content: "```go\ntoken_budget.go:108-129\nusername = config.User\n```"},
+		{name: "two exact locations", content: "user.go:45\ntoken_budget.go:108"},
+		{name: "two exact locations reversed", content: "token_budget.go:108\nlogin.go:45"},
+		{name: "two exact locations inline", content: "user.go:45 token_budget.go:108"},
+		{name: "two exact locations fenced", content: "```go\nuser.go:45\ntoken_budget.go:108\n```"},
+		{name: "source citations on adjacent lines", content: "user.go:45\ntoken_budget.go:108-129, next"},
+		{name: "account and citation in prose", content: "username=demo\nSee token_budget.go:108-129, next"},
+
 		// Existing cases
 		{name: "secrets line", content: "secrets.go:123"},
 		{name: "token store line", content: "token_store.go:45"},
@@ -117,6 +132,8 @@ func TestRedactSecretsKeepsSourceCodeLocationReferences(t *testing.T) {
 		{name: "adjacent ascii punctuation", content: "refs: token_budget.go:108-129. token_budget.go:108; token_budget.go:108: token_budget.go:108, token_budget.go:108? token_budget.go:108!"},
 		{name: "adjacent cjk punctuation", content: "見 token_budget.go:108-129，token_budget.go:108。token_budget.go:108:129、下一個"},
 		{name: "square bracketed range", content: "[internal/team/token_budget.go:108-129]"},
+		{name: "paired CJK after prose", content: "見（internal/team/token_budget.go:108）的BudgetManager"},
+		{name: "inline CJK after prose", content: "見 `token_budget.go:108-129`的說明"},
 		{name: "cjk prose glued after parenthesis", content: "（internal/team/token_budget.go:108）的BudgetManager"},
 		{name: "adjacent references", content: "token_budget.go:108)(token_store.go:9)"},
 	}
@@ -131,6 +148,7 @@ func TestRedactSecretsKeepsSourceCodeLocationReferences(t *testing.T) {
 				t.Errorf("redaction of %q was not idempotent: got %q then %q", tc.content, got, twice)
 			}
 
+			resetLearnedSecrets(t)
 			rawJSON, err := json.Marshal(map[string]any{
 				"report":      tc.content,
 				"limitations": []map[string]string{{"kind": "missing_context", "impact": tc.content}},
@@ -223,10 +241,23 @@ func TestRedactSecretsStillRedactsRealCredentials(t *testing.T) {
 		{name: "unicode sentence separator", content: "token_loader.go:2026。SummerDemo!", secret: "2026。SummerDemo!"},
 		{name: "mixed script after punctuation", content: "token_loader.go:2026;夏日Demo!", secret: "2026;夏日Demo!"},
 		{name: "unicode suffix after mixed separators", content: "password_prod.php:2026；。夏天", secret: "2026；。夏天"},
+		{name: "unframed Han suffix after prose", content: "見 token_loader.go:2026；夏天", secret: "2026；夏天"},
+		{name: "unframed Han after path", content: "src/token_loader.go:2026。夏天", secret: "2026。夏天"},
+		{name: "unpaired closing punctuation", content: "（earlier） token_loader.go:2026）夏日Demo!", secret: "2026）夏日Demo!"},
 		{name: "nonletter unicode suffix", content: "token_loader.go:2026;🔒Demo", secret: "2026;🔒Demo"},
 		{name: "standalone password range", content: "password_prod.php:4839-7251", secret: "4839-7251"},
 		{name: "standalone password with punctuation", content: "password_prod.php:2026!", secret: "2026"},
 		{name: "properties override exact line and column", content: "```properties\nmode=dev\ntoken_loader.go:123:456\n```", secret: "123:456"},
+		{name: "account after Go declaration", content: "user := cfg.User; login=demo token_loader.go:4839-7251", secret: "4839-7251"},
+		{name: "settings after source fence", content: "```go\nusername := config.User\n```\nusername=demo\ntoken_loader.go:4839-7251", secret: "4839-7251"},
+		{name: "equals pair inside source fence", content: "```go\nusername=demo\ntoken_loader.go:4839-7251\n```", secret: "4839-7251"},
+		{name: "same line settings after comparison", content: "login == cfg.User; username=demo token_loader.go:4839-7251", secret: "4839-7251"},
+		{name: "explicit properties in source fence", content: "```go\nusername_prod.php:demo\ntoken_loader.go:4839-7251\n```", secret: "4839-7251"},
+		{name: "account and commented setting", content: "username=demo\ntoken_loader.go:4839-7251 # temporary", secret: "4839-7251"},
+		{name: "source operator inside settings fence", content: "```properties\nusername := demo\ntoken_loader.go:4839-7251\n```", secret: "4839-7251"},
+		{name: "paired settings followed by comma", content: "username=demo\ntoken_loader.go:4839-7251, next", secret: "4839-7251"},
+		{name: "account value with numeric prefix", content: "username.go:45demo\ntoken_loader.go:4839-7251", secret: "4839-7251"},
+		{name: "numeric account inside settings fence", content: "```ini\nuser.go:45\ntoken_loader.go:4839-7251\n```", secret: "4839-7251"},
 		{name: "paired exact line", content: "USER_NAME=demo\r\n  token_loader.go:1234", secret: "1234"},
 		{name: "paired range", content: "username_prod.php:app\npassword_prod.php:4839-7251", secret: "4839-7251"},
 		{name: "reverse paired range", content: "token_loader.go:4839-7251\nusername_prod.php:app", secret: "4839-7251"},
