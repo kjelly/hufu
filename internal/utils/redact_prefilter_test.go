@@ -106,6 +106,7 @@ func TestRedactSecretsKeepsSourceCodeLocationReferences(t *testing.T) {
 		{name: "path account file beside path citation", content: "internal/auth/login.go:45 and internal/auth/token.go:12 disagree."},
 		{name: "path user test before path citation", content: "internal/auth/user_test.go:45 covers internal/auth/token.go:12 only."},
 		{name: "login label before path citation", content: "Login: internal/auth/token.go:12 never checks expiry"},
+		{name: "login label before bare citation on next line", content: "Login: internal/auth/token.go:12 never checks expiry\ntoken_budget.go:108"},
 		{name: "path account file before bare citation", content: "internal/auth/login.go:45呼叫 the check\ntoken_store.go:108"},
 		{name: "two exact locations", content: "`user.go:45`\ntoken_budget.go:108"},
 		{name: "two exact locations reversed", content: "token_budget.go:108\n(login.go:45)"},

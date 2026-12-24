@@ -56,7 +56,7 @@ func (c *sourceLineContext) accountAssignment(line string) []int {
 		rhs := line[offset:]
 		switch line[offset-1] {
 		case ':':
-			if strings.HasPrefix(rhs, "=") || strings.HasPrefix(rhs, ":") || pathCitation(line, loc[0]) {
+			if strings.HasPrefix(rhs, "=") || strings.HasPrefix(rhs, ":") || pathCitation(line, loc[0]) || citesPath(rhs) {
 				continue
 			}
 			if c.accountCitationList(line, loc[0]) {
@@ -87,6 +87,14 @@ func pathCitation(line string, start int) bool {
 	}
 	r, size := utf8.DecodeRuneInString(line[start+len(ref):])
 	return size == 0 || unicode.IsSpace(r) || unicode.Is(unicode.Han, r) || sourcePunctuation(r)
+}
+
+// A label such as "Login:" whose value is a path citation introduces prose.
+func citesPath(value string) bool {
+	value = strings.TrimLeft(value, " \t`(")
+	ref := sourceLocationPrefixRe.FindString(value)
+	slash := strings.LastIndexByte(ref, '/')
+	return slash >= 0 && pathCitation(value, slash+1)
 }
 
 // An unframed pair like username.go:45 token_loader.go:4839-7251
