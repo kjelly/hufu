@@ -81,8 +81,10 @@ See [test layers](test-layers.md) for the partitions and their limits.
 
 ## Format and length faults
 
-Each rejection records its JSON Pointer on the candidate and its repair count
-in the receipt's repair provenance.
+A rejection that keeps a candidate records the JSON Pointer of each issue on
+it. The stringified payload in the first row cannot be parsed and keeps no
+candidate; the receipt's repair provenance states the reason. The workflow
+cases count the repair turns.
 
 | Case | Test | Package |
 | --- | --- | --- |
