@@ -560,7 +560,7 @@ func scanTextCredentialValues(content string, record func(string)) {
 					safeSecretMetadataValue(secretKeyFromPrefix(match[1]), unquoteSecretValue(match[2])) {
 					continue
 				}
-				if re == secretKeyValueRe && isSourceAfterProseLabel(match[1], match[2]) {
+				if re == secretKeyValueRe && (isSourceAfterProseLabel(match[1], match[2]) || isSourceLocation(match[0])) {
 					continue
 				}
 				// Authorization's value group captures the trailing quote
@@ -992,7 +992,7 @@ func redactKeyValue(match string) string {
 	// credential name and a value that is just a line number or
 	// line-and-column. Treating the pair as a credential rewrites evidence a
 	// failed run is read for; let it through unchanged.
-	if fileReferenceRe.MatchString(match) {
+	if isSourceLocation(match) {
 		return match
 	}
 	value := parts[2]

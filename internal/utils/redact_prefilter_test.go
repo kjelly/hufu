@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -123,4 +124,82 @@ func TestRedactSecretsStillRedactsRealCredentials(t *testing.T) {
 			t.Fatalf("redaction of %q was not idempotent: got %q then %q", tc.content, got, twice)
 		}
 	}
+}
+
+// TestRedactSecretsSourceCitations covers issue #295: line ranges and closing
+// punctuation around a citation, and the credential shapes they must not excuse.
+// Text and JSON redaction each start with a fresh learner.
+func TestRedactSecretsSourceCitations(t *testing.T) {
+	kept := []string{
+		"token_budget.go:108-129, next",
+		"(internal/team/token_budget.go:108) next",
+		"token_budget.go:108:4-129:2.",
+		"see `token_budget.go:108-129`; then token_store.go:45:",
+		"（internal/team/token_budget.go:109-130）說明。",
+		"token_budget.go:1080-1290 then count 1080-1290",
+		"internal/auth/login.go:45 calls internal/auth/token_store.go:108 without a check.",
+		"internal/auth/user_test.go:45 covers internal/auth/token.go:12 only.",
+		"Login: internal/auth/token.go:12 never checks expiry",
+		"username := config.User\ntoken_budget.go:108-129, next",
+		"docs/adr/0004-contextual-credential-discovery.md:20 requires consistent discovery.",
+		".agent-teams/security-audit/secret-scanner.md:12",
+		"internal/team/testdata/dependency-result-view/token-measurement.json:3",
+		"config/secrets.yaml:12 infra/secrets.tf:20 api/token.proto:33 scripts/token_test.sh:12",
+	}
+	for _, content := range kept {
+		resetLearnedSecrets(t)
+		if got := RedactSecrets(content); got != content {
+			t.Errorf("RedactSecrets(%q) = %q, want unchanged", content, got)
+		}
+		resetLearnedSecrets(t)
+		if got := redactedJSONString(t, content); got != content {
+			t.Errorf("RedactJSON(%q) = %q, want unchanged", content, got)
+		}
+	}
+
+	masked := []struct{ content, secret string }{
+		{"username.go:app\npassword.go:75395128!", "75395128"},
+		{"username.php:app\npassword.php:2026;SummerDemo!", "SummerDemo"},
+		{"username.prod.go:app\npassword.prod.go:75395128!", "75395128"},
+		{"username.sql:app\npassword.sql:75395128!", "75395128"},
+		{"```properties\nusername_prod.php:app\npassword_prod.php:2026;SummerDemo!\n```", "SummerDemo"},
+		{"password_prod.php:2026；SummerDemo!", "SummerDemo"},
+		{"password_prod.php:4839-7251", "4839-7251"},
+		{"auth.token:4839-7251", "4839-7251"},
+		{"prod.token.go:4839-7251", "4839-7251"},
+		{"password.db:75395128!", "75395128"},
+		{"token_loader.go:2026。夏日Demo!", "夏日Demo"},
+		{"token_budget.go:108-s3cr3tValue123", "s3cr3tValue123"},
+		{"token_budget.go:108)s3cr3tValue123", "s3cr3tValue123"},
+		{"token_budget.go:108;api_token=s3cr3tValue123", "s3cr3tValue123"},
+		{"token_budget.go:108-129, next; api_token=s3cr3tValue123", "s3cr3tValue123"},
+	}
+	for _, tc := range masked {
+		content := "see token_budget.go:108-129, next\n" + tc.content
+		resetLearnedSecrets(t)
+		if got := RedactSecrets(content); strings.Contains(got, tc.secret) {
+			t.Errorf("RedactSecrets(%q) = %q, leaks %q", content, got, tc.secret)
+		}
+		resetLearnedSecrets(t)
+		if got := redactedJSONString(t, content); strings.Contains(got, tc.secret) {
+			t.Errorf("RedactJSON(%q) = %q, leaks %q", content, got, tc.secret)
+		}
+	}
+}
+
+func redactedJSONString(t *testing.T, content string) string {
+	t.Helper()
+	data, err := json.Marshal(content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	redacted, err := RedactJSON(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got string
+	if err := json.Unmarshal(redacted, &got); err != nil {
+		t.Fatal(err)
+	}
+	return got
 }
