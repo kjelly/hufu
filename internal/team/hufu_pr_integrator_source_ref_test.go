@@ -64,6 +64,11 @@ func TestHufuPRIntegratorSourceLocationReferencesPersistAndReplay(t *testing.T) 
 			impact: preservedImpact,
 		},
 		{
+			name:   "path-qualified account file citations persist and replay",
+			report: "internal/auth/login.go:45 calls internal/auth/token_store.go:108 without a check.\ninternal/auth/login.go:45 and internal/auth/token.go:12 disagree.",
+			impact: "internal/auth/user_test.go:45 covers internal/auth/token.go:12 only. Login: internal/auth/token.go:12 never checks expiry",
+		},
+		{
 			name:         "mixed source location and synthetic credential rejected without leaking",
 			report:       mixedReport,
 			impact:       mixedImpact,
@@ -298,11 +303,11 @@ func TestHufuPRIntegratorSourceLocationReferencesPersistAndReplay(t *testing.T) 
 				t.Fatalf("integrate-pr did not complete with typed result and receipt: status=%s", liveItem.Status)
 			}
 			livePayload := decodeIntegrate(t, liveItem.TypedResult.StructuredPayload.Value)
-			if livePayload.Report != preservedReport {
-				t.Errorf("live report = %q, want %q", livePayload.Report, preservedReport)
+			if livePayload.Report != tc.report {
+				t.Errorf("live report = %q, want %q", livePayload.Report, tc.report)
 			}
-			if len(livePayload.Limitations) != 1 || livePayload.Limitations[0].Impact != preservedImpact {
-				t.Errorf("live limitations = %+v, want impact %q", livePayload.Limitations, preservedImpact)
+			if len(livePayload.Limitations) != 1 || livePayload.Limitations[0].Impact != tc.impact {
+				t.Errorf("live limitations = %+v, want impact %q", livePayload.Limitations, tc.impact)
 			}
 			liveHash := sha256HexBytes(liveItem.TypedResult.StructuredPayload.Value)
 			if liveItem.TypedResult.StructuredPayload.SHA256 != liveHash || liveItem.ExecutionReceipt.ResultPayloadSHA256 != liveHash {
@@ -327,11 +332,11 @@ func TestHufuPRIntegratorSourceLocationReferencesPersistAndReplay(t *testing.T) 
 				t.Fatalf("replayed integrate-pr missing accepted result/receipt: %+v", replayed)
 			}
 			replayedPayload := decodeIntegrate(t, replayed.TypedResult.StructuredPayload.Value)
-			if replayedPayload.Report != preservedReport {
-				t.Errorf("replayed report = %q, want %q", replayedPayload.Report, preservedReport)
+			if replayedPayload.Report != tc.report {
+				t.Errorf("replayed report = %q, want %q", replayedPayload.Report, tc.report)
 			}
-			if len(replayedPayload.Limitations) != 1 || replayedPayload.Limitations[0].Impact != preservedImpact {
-				t.Errorf("replayed limitations = %+v, want impact %q", replayedPayload.Limitations, preservedImpact)
+			if len(replayedPayload.Limitations) != 1 || replayedPayload.Limitations[0].Impact != tc.impact {
+				t.Errorf("replayed limitations = %+v, want impact %q", replayedPayload.Limitations, tc.impact)
 			}
 			if sha256HexBytes(replayed.TypedResult.StructuredPayload.Value) != liveHash || replayed.TypedResult.StructuredPayload.SHA256 != liveHash || replayed.ExecutionReceipt.ResultPayloadSHA256 != liveHash {
 				t.Fatalf("replayed hash mismatch: live=%s payload=%s receipt=%s", liveHash, replayed.TypedResult.StructuredPayload.SHA256, replayed.ExecutionReceipt.ResultPayloadSHA256)
@@ -361,8 +366,8 @@ func TestHufuPRIntegratorSourceLocationReferencesPersistAndReplay(t *testing.T) 
 			if runResult == nil || runResult.Outcome != RunOutcomeCompleted || !runResult.GoalSatisfied {
 				t.Fatalf("final run result not accepted: %+v", runResult)
 			}
-			indentedReport := "    " + strings.ReplaceAll(preservedReport, "\n", "\n    ")
-			escapedImpact := strings.NewReplacer(`_`, `\_`, "`", "\\`").Replace(preservedImpact)
+			indentedReport := "    " + strings.ReplaceAll(tc.report, "\n", "\n    ")
+			escapedImpact := strings.NewReplacer(`_`, `\_`, "`", "\\`").Replace(tc.impact)
 			for _, want := range []string{indentedReport, escapedImpact} {
 				if !strings.Contains(runResult.Response, want) {
 					t.Errorf("final report missing %q:\n%s", want, runResult.Response)

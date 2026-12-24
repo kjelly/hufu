@@ -56,7 +56,7 @@ func (c *sourceLineContext) accountAssignment(line string) []int {
 		rhs := line[offset:]
 		switch line[offset-1] {
 		case ':':
-			if strings.HasPrefix(rhs, "=") || strings.HasPrefix(rhs, ":") {
+			if strings.HasPrefix(rhs, "=") || strings.HasPrefix(rhs, ":") || pathCitation(line, loc[0]) {
 				continue
 			}
 			if c.accountCitationList(line, loc[0]) {
@@ -75,13 +75,27 @@ func (c *sourceLineContext) accountAssignment(line string) []int {
 	return nil
 }
 
+// A path with bounded coordinates cites a source file, whatever prose follows
+// it. It cannot be the account half of a settings pair.
+func pathCitation(line string, start int) bool {
+	if !strings.HasSuffix(line[:start], "/") {
+		return false
+	}
+	ref := sourceLocationPrefixRe.FindString(line[start:])
+	if ref == "" {
+		return false
+	}
+	r, size := utf8.DecodeRuneInString(line[start+len(ref):])
+	return size == 0 || unicode.IsSpace(r) || unicode.Is(unicode.Han, r) || sourcePunctuation(r)
+}
+
 // An unframed pair like username.go:45 token_loader.go:4839-7251
 // is also a valid setting. Require evidence on the account citation itself
 // or on every following reference. Check each reference as we go so a third
 // path cannot excuse two bare names. Reject arbitrary trailing text.
 func (c *sourceLineContext) accountCitationList(line string, start int) bool {
 	offset := start
-	accountFramed := c.sourceFence || strings.HasSuffix(line[:start], "/")
+	accountFramed := c.sourceFence
 	for {
 		text := line[offset:]
 		ref := sourceLocationPrefixRe.FindString(text)
@@ -140,6 +154,11 @@ func (c *sourceLineContext) inSettings(content string, start, end int) bool {
 	c.advance(content, start)
 	if c.fence != "" && !c.sourceFence {
 		return true
+	}
+	// A path before the key is evidence of a source file, so neighboring
+	// account text cannot turn it into a property name.
+	if strings.HasSuffix(content[:start], "/") {
+		return false
 	}
 	if !c.previousAccount && !c.nextAccount && c.account == nil {
 		return false

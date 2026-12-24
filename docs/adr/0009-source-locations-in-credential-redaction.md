@@ -55,7 +55,11 @@ An account name can begin a citation list only when the entire remainder
 contains coordinates and separators. At `a82cf2ed`, checking one separator
 misclassified `username.go:45 demo` and `user.go:45;` in opposite directions.
 Bare numeric account pairs remain masked. A citation list needs a source
-fence, a path or matched wrappers. Explicit settings retain priority. When Han
+fence, a path or matched wrappers. Explicit configuration fences retain
+priority. Outside them, a path before the key is evidence of a source file:
+such a citation neither establishes account context nor is masked because of
+it. At `119c0be6`, `internal/auth/login.go:45` followed by prose masked the
+next citation. When Han
 text touches a separator, require matched citation delimiters or a sequence of
 adjacent citations before preserving that text.
 
