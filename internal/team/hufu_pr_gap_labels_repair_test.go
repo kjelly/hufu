@@ -106,6 +106,9 @@ func TestHufuPRMissingGapLabelsFieldRepair(t *testing.T) {
 					if item.ContractID == "integrate-pr" && item.Status == TaskInProgress && item.WorksetBinding != nil && len(item.WorksetBinding.RequiredReads) > 0 &&
 						strings.Contains(string(request.Messages), item.WorksetBinding.RequiredReads[0].ArtifactID) {
 						iturn := int(integrateTurns.Add(1))
+						if iturn == 1 {
+							assertPRIntegratorCounterEvidenceGuidance(t, request.Messages)
+						}
 						if iturn <= len(item.WorksetBinding.RequiredReads) {
 							req := item.WorksetBinding.RequiredReads[iturn-1]
 							args := fmt.Sprintf(`{"artifact_ref":%q,"byte_offset":0,"byte_limit":16384}`, req.ArtifactID)

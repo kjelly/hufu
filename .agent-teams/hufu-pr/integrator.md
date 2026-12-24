@@ -54,12 +54,16 @@ for independent verification. Do not promote a hypothesis to a verdict.
 Compare the complete entries in claims before independent verification.
 When cross-shard diffs or discovery source excerpts directly contradict an
 existing candidate in `claims`, record an entry in `structured_payload.counter_evidence`
-with `candidate` (exact ID from `claims`), `summary` (concise rationale up to
-400 characters), `locations` (1–2 source locations with `path`, `side` (`new` or
-`old`), and `line` or exact unique `match`), and `evidence` (1 observed
-discovery artifact key). `counter_evidence` supplies structured source
+with `candidate` (exact ID from `claims`), `summary` (concise rationale),
+`locations` (1–2 source locations with `path`, `side` (`new` or `old`), and
+`line` or exact unique `match`), and `evidence` (1 observed discovery
+artifact key). `counter_evidence` supplies structured source
 locations and an integration opinion for `finding-verifier` to verify
 independently; it never auto-dismisses a candidate.
+Aim for at most 300 characters in each `counter_evidence[].summary`. The hard
+limit is 400 characters per entry, and a longer entry is rejected. Keep the
+reason the candidate is wrong and the conditions under which that holds. Put
+positions in `locations` and the artifact key in `evidence`, not in the summary.
 Use candidate_duplicates for semantic duplicates only when the changed path,
 side, line, trigger, underlying defect and observable impact all agree.
 Use the exact candidate IDs in claims. For example, {"candidate":"3/1",
