@@ -10,7 +10,7 @@ import (
 var (
 	// A data or configuration suffix is not evidence of a source location.
 	// Match only a bounded line[:column][-line[:column]] after a source name.
-	sourceLocationPrefixRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+\.(?:c|cc|cjs|cpp|cs|go|h|hpp|java|js|jsx|kt|mjs|php|py|rb|rs|scala|swift|ts|tsx):[1-9][0-9]{0,5}(?::[0-9]{1,6})?(?:-[1-9][0-9]{0,5}(?::[0-9]{1,6})?)?`)
+	sourceLocationPrefixRe = regexp.MustCompile(`^/?(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:c|cc|cjs|cpp|cs|go|h|hpp|java|js|jsx|kt|mjs|php|py|rb|rs|scala|swift|ts|tsx):[1-9][0-9]{0,5}(?::[0-9]{1,6})?(?:-[1-9][0-9]{0,5}(?::[0-9]{1,6})?)?`)
 	credentialNamedFileRe  = regexp.MustCompile(`(?i)` + secretNamePattern + `s?[0-9_-]*\.[a-z]+$`)
 	passwordNameRe         = regexp.MustCompile(`(?i)password|passwd`)
 	gluedKeyValueRe        = regexp.MustCompile(`\A` + secretKeyValueRe.String())
@@ -56,8 +56,11 @@ func (c *sourceLineContext) accountAssignment(line string) []int {
 		rhs := line[offset:]
 		switch line[offset-1] {
 		case ':':
-			if strings.HasPrefix(rhs, "=") || strings.HasPrefix(rhs, ":") || accountSourceLocation(line[loc[0]:]) {
+			if strings.HasPrefix(rhs, "=") || strings.HasPrefix(rhs, ":") {
 				continue
+			}
+			if c.accountCitationList(line, loc[0]) {
+				return nil
 			}
 		case '=':
 			if strings.HasPrefix(rhs, "=") || strings.HasPrefix(rhs, ">") {
@@ -72,18 +75,43 @@ func (c *sourceLineContext) accountAssignment(line string) []int {
 	return nil
 }
 
-// user.go:45 can itself be an adjacent citation. Require the complete
-// coordinate to end at a boundary so username.go:45demo stays a setting.
-func accountSourceLocation(text string) bool {
-	ref := sourceLocationPrefixRe.FindString(text)
-	if ref == "" {
-		return false
+// An unframed pair like username.go:45 token_loader.go:4839-7251
+// is also a valid setting. Require evidence on the account citation itself
+// or on every following reference. Check each reference as we go so a third
+// path cannot excuse two bare names. Reject arbitrary trailing text.
+func (c *sourceLineContext) accountCitationList(line string, start int) bool {
+	offset := start
+	accountFramed := c.sourceFence || strings.HasSuffix(line[:start], "/")
+	for {
+		text := line[offset:]
+		ref := sourceLocationPrefixRe.FindString(text)
+		if ref == "" {
+			return false
+		}
+		rest := text[len(ref):]
+		framed := strings.Contains(ref, "/") || pairedCitation(line[:offset], rest)
+		if offset == start {
+			accountFramed = accountFramed || framed
+		} else if !accountFramed && !framed {
+			return false
+		}
+		next := strings.TrimLeftFunc(rest, func(r rune) bool {
+			return unicode.IsSpace(r) || sourcePunctuation(r)
+		})
+		if next == "" {
+			return accountFramed || offset != start
+		}
+		if len(next) == len(rest) {
+			return false
+		}
+		offset = len(line) - len(next)
 	}
-	if len(ref) == len(text) {
-		return true
-	}
-	next, _ := utf8.DecodeRuneInString(text[len(ref):])
-	return unicode.IsSpace(next) || strings.ContainsRune(",)]}>`，。", next)
+}
+
+func pairedCitation(before, after string) bool {
+	return strings.HasSuffix(before, "(") && strings.HasPrefix(after, ")") ||
+		strings.HasSuffix(before, "（") && strings.HasPrefix(after, "）") ||
+		strings.HasSuffix(before, "`") && strings.HasPrefix(after, "`")
 }
 
 func (c *sourceLineContext) updateFence(text string) {
@@ -204,13 +232,8 @@ func (c *sourceLineContext) sourceLocationBoundary(content string, start int, re
 		return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' ||
 			strings.ContainsRune("_./-", r)
 	})
-	switch first {
-	case '）':
-		return strings.HasSuffix(wrapper, "（")
-	case ')':
-		return strings.HasSuffix(wrapper, "(")
-	case '`':
-		return strings.HasSuffix(wrapper, "`")
+	if pairedCitation(wrapper, rest) {
+		return true
 	}
 	return c.lastCitationEnd > c.start && c.lastCitationEnd < start &&
 		strings.TrimFunc(content[c.lastCitationEnd:start], sourcePunctuation) == "" &&

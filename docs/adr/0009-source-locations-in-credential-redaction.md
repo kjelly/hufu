@@ -51,10 +51,12 @@ pre-persistence stability check and result contract intact.
 
 Account detection excludes source operators such as `:=` and `==`. In
 source fences a selector assignment can provide additional code context.
-A complete coordinate such as `user.go:45` can itself be a citation.
-A partial coordinate such as `username.go:45demo` remains a setting.
-A fence label alone cannot override a real pair of settings. When Han text
-touches a separator, require matched citation delimiters or a sequence of
+An account name can begin a citation list only when the entire remainder
+contains coordinates and separators. At `a82cf2ed`, checking one separator
+misclassified `username.go:45 demo` and `user.go:45;` in opposite directions.
+Bare numeric account pairs remain masked. A citation list needs a source
+fence, a path or matched wrappers. Explicit settings retain priority. When Han
+text touches a separator, require matched citation delimiters or a sequence of
 adjacent citations before preserving that text.
 
 ### Consequences
@@ -69,9 +71,8 @@ adjacent citations before preserving that text.
 
 The offline regressions exercise plain text and JSON with independent
 learner state. They cover Unicode punctuation, mixed scripts, adjacent
-assignments and numeric ranges. The integrator now rejects all three unsafe
+assignments and numeric ranges. The integrator rejects all nine unsafe
 submissions at `/report` and `/limitations/0/impact` without exposing the
 fixture secrets. For a valid submission it preserves the fields, recomputed
 payload hash and receipt through journal replay and final report rendering.
-The valid report includes plain and fenced Go excerpts.
 The original live review of PR #263 remains outside this offline evidence.

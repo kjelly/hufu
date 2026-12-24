@@ -25,7 +25,7 @@ func TestHufuPRIntegratorSourceLocationReferencesPersistAndReplay(t *testing.T) 
 	const (
 		primaryModel     = "deepseek-v4.1-flash:cloud"
 		secondaryModel   = "glm-5.3-flash:cloud"
-		goExcerpt        = "user.go:45\ntoken_budget.go:108\nusername := config.User\ntoken_budget.go:108-129, next\n```go\nusername = config.User\ntoken_budget.go:108-129, next\n```"
+		goExcerpt        = "src/user.go:45;\ntoken_budget.go:108\nusername := config.User\ntoken_budget.go:108-129, next\n```go\nusername = config.User\ntoken_budget.go:108-129, next\n```"
 		preservedReport  = "See token_budget.go:108-129, next and (internal/team/token_budget.go:108) next for the budget check. 見（internal/team/token_budget.go:109-130）說明。\n" + goExcerpt + "\nEnd of excerpt."
 		preservedImpact  = "Caller around (internal/team/token_budget.go:108) next and `token_budget.go:108-129` is outside the diff. username := config.User // token_budget.go:108-129, next"
 		syntheticSecret  = "integratorLeakSecret99"
@@ -111,6 +111,20 @@ func TestHufuPRIntegratorSourceLocationReferencesPersistAndReplay(t *testing.T) 
 			impact:       "username.go:app\ntoken_loader.go:4839-7251",
 			wantRejected: true,
 			secret:       "4839-7251",
+		},
+		{
+			name:         "numeric account prefix followed by text keeps settings context",
+			report:       "username.go:45 demo\ntoken_loader.go:5831-7264",
+			impact:       "token_loader.go:5831-7264\nusername.go:45)demo",
+			wantRejected: true,
+			secret:       "5831-7264",
+		},
+		{
+			name:         "unframed numeric account pairs fail closed",
+			report:       "username.go:45 token_loader.go:6451-7582",
+			impact:       "token_loader.go:6451-7582\nusername.go:45",
+			wantRejected: true,
+			secret:       "6451-7582",
 		},
 	}
 
