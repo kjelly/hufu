@@ -25,7 +25,7 @@ func TestHufuPRIntegratorSourceLocationReferencesPersistAndReplay(t *testing.T) 
 	const (
 		primaryModel     = "deepseek-v4.1-flash:cloud"
 		secondaryModel   = "glm-5.3-flash:cloud"
-		preservedReport  = "See token_budget.go:108-129, next and (internal/team/token_budget.go:108) next for the budget check."
+		preservedReport  = "See token_budget.go:108-129, next and (internal/team/token_budget.go:108) next for the budget check. 見（internal/team/token_budget.go:109-130）說明。"
 		preservedImpact  = "Caller around (internal/team/token_budget.go:108) next and `token_budget.go:108-129` is outside the diff."
 		syntheticSecret  = "integratorLeakSecret99"
 		mixedReport      = "See token_budget.go:108-129, next; api_token=" + syntheticSecret
@@ -51,12 +51,11 @@ func TestHufuPRIntegratorSourceLocationReferencesPersistAndReplay(t *testing.T) 
 	}
 
 	cases := []struct {
-		name           string
-		report         string
-		impact         string
-		wantRejected   bool
-		wantToolErrSub []string
-		secret         string
+		name         string
+		report       string
+		impact       string
+		wantRejected bool
+		secret       string
 	}{
 		{
 			name:   "valid source location references persist and replay",
@@ -68,48 +67,49 @@ func TestHufuPRIntegratorSourceLocationReferencesPersistAndReplay(t *testing.T) 
 			report:       mixedReport,
 			impact:       mixedImpact,
 			wantRejected: true,
-			wantToolErrSub: []string{
-				structuredPayloadInvalidCode,
-				"/limitations/0/impact",
-				"/report",
-			},
-			secret: syntheticSecret,
+			secret:       syntheticSecret,
 		},
 		{
 			name:         "paired properties named like source files rejected without leaking",
 			report:       preservedReport + "\nusername.go:app\npassword.go:75395128!",
 			impact:       preservedImpact + "\nusername.php:app\npassword.php:2026;SummerDemo!",
 			wantRejected: true,
-			wantToolErrSub: []string{
-				structuredPayloadInvalidCode,
-				"/limitations/0/impact",
-				"/report",
-			},
-			secret: "SummerDemo",
+			secret:       "SummerDemo",
 		},
 		{
 			name:         "environment-qualified paired properties rejected without leaking",
 			report:       preservedReport + "\nusername.prod.go:app\npassword.prod.go:75395128!",
 			impact:       preservedImpact + "\nusername.prod.php:app\npassword.prod.php:2026;SummerDemo!",
 			wantRejected: true,
-			wantToolErrSub: []string{
-				structuredPayloadInvalidCode,
-				"/limitations/0/impact",
-				"/report",
-			},
-			secret: "SummerDemo",
+			secret:       "SummerDemo",
 		},
 		{
 			name:         "fenced compound properties rejected without leaking",
 			report:       preservedReport + "\n```properties\nusername_prod.php:app\npassword_prod.php:2026;SummerDemo!\n```",
 			impact:       preservedImpact + "\nusername_prod.php:app\npassword_prod.php:2026;SummerDemo!",
 			wantRejected: true,
-			wantToolErrSub: []string{
-				structuredPayloadInvalidCode,
-				"/limitations/0/impact",
-				"/report",
-			},
-			secret: "SummerDemo",
+			secret:       "SummerDemo",
+		},
+		{
+			name:         "fullwidth separator in paired credentials rejected without leaking",
+			report:       "```properties\nusername_prod.php:app\npassword_prod.php:2026；SummerDemo!\n```",
+			impact:       preservedImpact + "\nusername_prod.php:app\npassword_prod.php:2026；SummerDemo!",
+			wantRejected: true,
+			secret:       "SummerDemo",
+		},
+		{
+			name:         "mixed scripts beside citations rejected without leaking",
+			report:       preservedReport + " token_loader.go:2026。夏日Demo!",
+			impact:       preservedImpact + " token_loader.go:2026;夏日Demo!",
+			wantRejected: true,
+			secret:       "夏日Demo",
+		},
+		{
+			name:         "paired numeric ranges override source syntax",
+			report:       preservedReport + "\nusername_prod.php:app\npassword_prod.php:4839-7251",
+			impact:       "username.go:app\ntoken_loader.go:4839-7251",
+			wantRejected: true,
+			secret:       "4839-7251",
 		},
 	}
 
@@ -256,7 +256,7 @@ func TestHufuPRIntegratorSourceLocationReferencesPersistAndReplay(t *testing.T) 
 			}
 
 			if tc.wantRejected {
-				if integrateErr == nil || liveItem.Status == TaskDone {
+				if integrateErr == nil || liveItem.Status == TaskDone || (liveItem.TypedResult != nil && liveItem.TypedResult.StructuredPayload != nil) {
 					t.Fatalf("expected integrate-pr rejection, got err=%v status=%s out=%s", integrateErr, liveItem.Status, integrateOut)
 				}
 				combinedDiag := strings.Join([]string{
@@ -265,7 +265,7 @@ func TestHufuPRIntegratorSourceLocationReferencesPersistAndReplay(t *testing.T) 
 					liveItem.Detail,
 					fmt.Sprint(rejectionSeen.Load()),
 				}, "\n")
-				for _, want := range tc.wantToolErrSub {
+				for _, want := range []string{structuredPayloadInvalidCode, "/limitations/0/impact", "/report"} {
 					if !strings.Contains(combinedDiag, want) {
 						t.Errorf("rejection diagnostic missing %q:\n%s", want, combinedDiag)
 					}
@@ -318,7 +318,7 @@ func TestHufuPRIntegratorSourceLocationReferencesPersistAndReplay(t *testing.T) 
 			if len(replayedPayload.Limitations) != 1 || replayedPayload.Limitations[0].Impact != preservedImpact {
 				t.Errorf("replayed limitations = %+v, want impact %q", replayedPayload.Limitations, preservedImpact)
 			}
-			if replayed.TypedResult.StructuredPayload.SHA256 != liveHash || replayed.ExecutionReceipt.ResultPayloadSHA256 != liveHash {
+			if sha256HexBytes(replayed.TypedResult.StructuredPayload.Value) != liveHash || replayed.TypedResult.StructuredPayload.SHA256 != liveHash || replayed.ExecutionReceipt.ResultPayloadSHA256 != liveHash {
 				t.Fatalf("replayed hash mismatch: live=%s payload=%s receipt=%s", liveHash, replayed.TypedResult.StructuredPayload.SHA256, replayed.ExecutionReceipt.ResultPayloadSHA256)
 			}
 

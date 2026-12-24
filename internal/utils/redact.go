@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync"
 	"unicode"
-	"unicode/utf8"
 )
 
 // SecretRedactor is the process-memory redaction boundary used by
@@ -47,18 +46,19 @@ func RegisterSecretRedactor(redactor SecretRedactor) {
 }
 
 const redactedSecret = "[REDACTED]"
+const secretNamePattern = `(?:password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)`
 
 var (
 	// Matches YAML and JSON key/value pairs for the credential names commonly
 	// passed through agent prompts. The value is deliberately limited to one
 	// line: multiline configuration bodies are not credentials by themselves.
-	secretKeyValueRe      = regexp.MustCompile(`(?im)(\b(?:[a-z0-9_.-]*(?:password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)[a-z0-9_.-]*)\b\s*[:=]\s*)(\\"(?:\\.|[^"\\])*\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,}\]"']+)`)
-	secretJSONRe          = regexp.MustCompile(`(?i)("[a-z0-9_.-]*(?:password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)[a-z0-9_.-]*"\s*:\s*)("(?:\\.|[^"\\])*")`)
+	secretKeyValueRe      = regexp.MustCompile(`(?im)(\b(?:[a-z0-9_.-]*` + secretNamePattern + `[a-z0-9_.-]*)\b\s*[:=]\s*)(\\"(?:\\.|[^"\\])*\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,}\]"']+)`)
+	secretJSONRe          = regexp.MustCompile(`(?i)("[a-z0-9_.-]*` + secretNamePattern + `[a-z0-9_.-]*"\s*:\s*)("(?:\\.|[^"\\])*")`)
 	secretAuthorizationRe = regexp.MustCompile(`(?im)(\bauthorization\s*:\s*(?:bearer|basic)\s+)([^\s]+)`)
 	privateKeyBlockRe     = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
 	// Environment assignments may use all-caps names and optional export.
 	secretEnvRe     = regexp.MustCompile(`(?m)(\b(?:export\s+)?[A-Z][A-Z0-9_]*(?:PASSWORD|PASSWD|SECRET|TOKEN|CREDENTIAL|API_KEY|ACCESS_KEY|PRIVATE_KEY)[A-Z0-9_]*=)([^\s]+)`)
-	secretKeyNameRe = regexp.MustCompile(`(?i)(?:password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)`)
+	secretKeyNameRe = regexp.MustCompile(`(?i)` + secretNamePattern)
 	// Prefix-only credential formats. Each pattern is anchored to a known
 	// vendor prefix and a strict character class so it never matches
 	// ordinary identifiers, git SHAs, UUIDs, or the [REDACTED] marker.
@@ -449,17 +449,6 @@ var (
 	// extension, optionally with a line and column: `team.yaml`,
 	// `docs/reference/action-providers.md`, `internal/team/runtime.go:42`.
 	fileReferenceRe = regexp.MustCompile(`^[A-Za-z0-9_./-]*[A-Za-z0-9_-]\.[a-z][a-z0-9]{0,4}(?::[0-9]+)*$`)
-	// sourceLocationPrefixRe also accepts line ranges and trailing text, so it
-	// requires a programming-language source extension. A dotted configuration
-	// key such as `auth.token`, `password.db` or `password.sql` has the shape of
-	// a file name, so data, config, query and document extensions do not count.
-	sourceLocationPrefixRe = regexp.MustCompile(`^[A-Za-z0-9_./-]*[A-Za-z0-9_-]\.(?:c|cc|cjs|cpp|cs|go|h|hpp|java|js|jsx|kt|mjs|php|py|rb|rs|scala|swift|ts|tsx):[0-9]{1,6}(?::[0-9]{1,6})?(?:-[0-9]{1,6}(?::[0-9]{1,6})?)?`)
-	// gluedKeyRe matches a credential assignment that starts a string.
-	gluedKeyRe = regexp.MustCompile(`(?i)^[a-z0-9_.-]*(?:password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)[a-z0-9_.-]*\s*[:=]`)
-	// credentialNamedFileRe matches a reference whose name ends in the
-	// credential word itself (`password.go`, `db_password.php`), which is how a
-	// property key is spelled. `token_budget.go` names something else.
-	credentialNamedFileRe = regexp.MustCompile(`(?i)(?:password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)s?[0-9_-]*\.[a-z]+:`)
 	// callOrIndexRe is a name followed by a call or an index: `ToSlash(`,
 	// `append(`, `token[`.
 	callOrIndexRe = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*[(\[]`)
@@ -469,64 +458,24 @@ var (
 	selectorChainRe = regexp.MustCompile(`^[A-Za-z_]+(?:\.[A-Za-z_]+)+$`)
 )
 
-// leadingSourceLocationReference returns the source-location reference that
-// starts a key/value match, when boundary punctuation or nothing follows it.
-// A match that is wholly `name.ext:line[:col]` counts for any short extension.
-// before is the content preceding the match. Without a directory there, the
-// name must not be spelled like a property key: no dotted segments
-// (`password.prod.go`) and not ending in the credential word. Otherwise the
-// match stays a property assignment.
-func leadingSourceLocationReference(before, match string) (string, bool) {
-	if fileReferenceRe.MatchString(match) {
-		return match, true
-	}
-	loc := sourceLocationPrefixRe.FindStringIndex(match)
-	if loc == nil || !isSourceLocationBoundary(match[loc[1]:]) {
-		return "", false
-	}
-	ref := match[:loc[1]]
-	name, _, _ := strings.Cut(ref, ":")
-	if !strings.HasSuffix(before, "/") && (strings.Count(name, ".") > 1 || credentialNamedFileRe.MatchString(ref)) {
-		return "", false
-	}
-	return ref, true
-}
-
 // eachKeyValueMatch visits credential key/value matches in order. A leading
 // source-location reference is not visited: the search resumes right after it
 // in the full content, so an assignment glued behind its punctuation is matched
 // together with its whole value, including a spaced or quoted one.
 func eachKeyValueMatch(content string, visit func(start, end int)) {
+	var context sourceLineContext
 	for offset := 0; ; {
 		loc := secretKeyValueRe.FindStringIndex(content[offset:])
 		if loc == nil {
 			return
 		}
 		start, end := offset+loc[0], offset+loc[1]
-		if ref, ok := leadingSourceLocationReference(content[:start], content[start:end]); ok {
-			offset = start + len(ref)
-			continue
+		next, citation := context.classify(content, start, end)
+		if !citation {
+			visit(start, next)
 		}
-		visit(start, end)
-		offset = end
+		offset = next
 	}
-}
-
-// isSourceLocationBoundary reports whether rest ends a source reference: it
-// opens with closing or sentence punctuation, and no other ASCII text is glued
-// behind that punctuation (`108;SummerDemo` is one value, not a line number).
-// A following credential assignment is allowed because it is scanned itself.
-func isSourceLocationBoundary(rest string) bool {
-	if rest == "" {
-		return true
-	}
-	first, _ := utf8.DecodeRuneInString(rest)
-	cjkPunct := first > unicode.MaxASCII && unicode.IsPunct(first) && !unicode.Is(unicode.Pd, first)
-	if !cjkPunct && !strings.ContainsRune(")]}>`,;.:*?!", first) {
-		return false
-	}
-	tail := strings.TrimLeft(rest, "([{<)]}>`,;.:*?!")
-	return tail == "" || tail[0] >= utf8.RuneSelf || gluedKeyRe.MatchString(tail)
 }
 
 // isSourceAfterProseLabel recognizes a source token after a weak colon label.

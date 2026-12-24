@@ -219,6 +219,21 @@ func TestRedactSecretsStillRedactsRealCredentials(t *testing.T) {
 		{name: "qualified php properties range beside reference", content: "token_budget.go:108-129, next\nusername.prod.php:app\npassword.prod.php:4839-7251", secret: "4839-7251"},
 		{name: "fenced compound properties semicolon", content: "```properties\nusername_prod.php:app\npassword_prod.php:2026;SummerDemo!\n```", secret: "SummerDemo"},
 		{name: "compound properties semicolon beside reference", content: "token_budget.go:108-129, next\nusername_prod.php:app\npassword_prod.php:2026;SummerDemo!", secret: "SummerDemo"},
+		{name: "fenced compound properties fullwidth separator", content: "```properties\nusername_prod.php:app\npassword_prod.php:2026；SummerDemo!\n```", secret: "2026；SummerDemo!"},
+		{name: "unicode sentence separator", content: "token_loader.go:2026。SummerDemo!", secret: "2026。SummerDemo!"},
+		{name: "mixed script after punctuation", content: "token_loader.go:2026;夏日Demo!", secret: "2026;夏日Demo!"},
+		{name: "unicode suffix after mixed separators", content: "password_prod.php:2026；。夏天", secret: "2026；。夏天"},
+		{name: "nonletter unicode suffix", content: "token_loader.go:2026;🔒Demo", secret: "2026;🔒Demo"},
+		{name: "standalone password range", content: "password_prod.php:4839-7251", secret: "4839-7251"},
+		{name: "standalone password with punctuation", content: "password_prod.php:2026!", secret: "2026"},
+		{name: "properties override exact line and column", content: "```properties\nmode=dev\ntoken_loader.go:123:456\n```", secret: "123:456"},
+		{name: "paired exact line", content: "USER_NAME=demo\r\n  token_loader.go:1234", secret: "1234"},
+		{name: "paired range", content: "username_prod.php:app\npassword_prod.php:4839-7251", secret: "4839-7251"},
+		{name: "reverse paired range", content: "token_loader.go:4839-7251\nusername_prod.php:app", secret: "4839-7251"},
+		{name: "same line paired range", content: "username_prod.php:app token_loader.go:4839-7251", secret: "4839-7251"},
+		{name: "second assignment after numeric property", content: "```properties\ntoken_loader.go:1234，api_token = secondSecret77\n```", secret: "secondSecret77"},
+		{name: "non-source numeric property", content: "password.db:1234", secret: "1234"},
+		{name: "oversized exact line", content: "token_loader.go:12345678", secret: "12345678"},
 		{name: "compound property eight digits", content: "password_prod.php:75395128!", secret: "75395128"},
 		{name: "glued text after closing paren", content: "token_budget.go:108)SummerDemo99", secret: "SummerDemo99"},
 		{name: "compound credential-named key range", content: "db_password.go:4839-7251", secret: "4839-7251"},
@@ -239,6 +254,7 @@ func TestRedactSecretsStillRedactsRealCredentials(t *testing.T) {
 				t.Fatalf("redaction of %q was not idempotent: got %q then %q", tc.content, got, twice)
 			}
 
+			resetLearnedSecrets(t)
 			rawJSON, err := json.Marshal(map[string]string{"report": tc.content})
 			if err != nil {
 				t.Fatal(err)
@@ -308,6 +324,41 @@ func TestRedactSecretsMixedSourceReferenceAndCredential(t *testing.T) {
 			content:        `token_budget.go:108;password= gluedSemi99`,
 			wantPreserved:  `token_budget.go:108;password= `,
 			secretToRedact: "gluedSemi99",
+			wantLearned:    true,
+		},
+		{
+			name:           "credential with spaces around separator after unicode punctuation",
+			content:        "token_budget.go:108，api_token = quotedDemo55",
+			wantPreserved:  "token_budget.go:108，api_token = ",
+			secretToRedact: "quotedDemo55",
+			wantLearned:    true,
+		},
+		{
+			name:           "configuration fence ends before source reference",
+			content:        "~~~INI\ntoken_loader.go:9182-7654\n~~~\ntoken_loader.go:108-129, next",
+			wantPreserved:  "~~~\ntoken_loader.go:108-129, next",
+			secretToRedact: "9182-7654",
+			wantLearned:    true,
+		},
+		{
+			name:           "source and paired credentials on one line",
+			content:        "See token_budget.go:108-129, next username=demo token_loader.go:4839-7251",
+			wantPreserved:  "See token_budget.go:108-129, next username=demo ",
+			secretToRedact: "4839-7251",
+			wantLearned:    true,
+		},
+		{
+			name:           "source citation before paired numeric properties",
+			content:        "token_budget.go:108-129, next\nusername_prod.php:app\ntoken_loader.go:4839-7251",
+			wantPreserved:  "token_budget.go:108-129, next\nusername_prod.php:app\n",
+			secretToRedact: "4839-7251",
+			wantLearned:    true,
+		},
+		{
+			name:           "source citation before mixed script credential",
+			content:        "見 token_budget.go:108-129，password_prod.php:2026；夏日Demo!",
+			wantPreserved:  "見 token_budget.go:108-129，",
+			secretToRedact: "2026；夏日Demo!",
 			wantLearned:    true,
 		},
 		{
