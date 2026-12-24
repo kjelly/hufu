@@ -101,3 +101,33 @@ with your actual assessment, including every new candidate in findings.
   }
 }
 ```
+
+Example that contradicts an existing candidate. The claim, source and key
+are made up. Suppose `claims` entry `2/0` says that a disabled job reaches
+the executor, and the artifact read with key `ev_0123456789ab` shows
+`enqueueEnabled` dropping disabled jobs before scheduling. The summary gives
+the reason and the scope it covers. `finding-verifier` still decides the
+candidate.
+
+```json
+{
+  "status": "success",
+  "summary": "Compared the claims with the scheduling caller.",
+  "structured_payload": {
+    "findings": [],
+    "counter_evidence": [{
+      "candidate": "2/0",
+      "summary": "The caller drops disabled jobs before scheduling, so this path never hands one to the executor. Other entry points still need a separate check.",
+      "locations": [{"path":"internal/example/queue.go","side":"new","match":"func enqueueEnabled("}],
+      "evidence": ["ev_0123456789ab"]
+    }],
+    "requests": [],
+    "limitations": [],
+    "report": "The scheduling caller contradicts claim 2/0 on this path. The verifier should check the cited guard."
+  }
+}
+```
+
+Never submit these example values. Take the candidate ID from the current
+`claims`, the locations from the source you read, and the evidence key from
+the artifact you read in this task. An unread key is rejected.
