@@ -62,9 +62,10 @@ func TestShardInventoryIsCompleteDisjointAndStable(t *testing.T) {
 
 func TestFourTeamShardsSeparateSlowTests(t *testing.T) {
 	const pkg = "github.com/kjelly/hufu/internal/team"
-	names := []string{"TestHufuPRFindingReview", "TestHufuPRLegacyRuntimeCollection", "TestPinnedCandidateMappingValueLimit"}
+	names := []string{"TestHufuPRFindingReview", "TestHufuPRLegacyRuntimeCollection", "TestPinnedCandidateMappingValueLimit",
+		"TestHufuPRReviewerDescribesMaskedGoAssignment", "TestHufuPRIntegratorSourceLocationReferencesPersistAndReplay"}
 	selected := []suite{{Package: pkg, Short: names}}
-	for index, want := range [][]string{nil, {names[2]}, {names[0]}, {names[1]}} {
+	for index, want := range [][]string{{names[3]}, {names[2], names[4]}, {names[0]}, {names[1]}} {
 		shard := testShard{Index: index, Count: 4}
 		if got := shard.inventory(selected)[0].Short; !slices.Equal(got, want) {
 			t.Fatalf("shard %d inventory = %v, want %v", index, got, want)
