@@ -2,7 +2,7 @@
 
 > Status: proposed
 > Authority: reference
-> Verified-Commit: `81e4d4d2` (failure evidence)
+> Verified-Commit: `277b7803` (failure evidence)
 > Supersedes: —
 > Superseded-By: —
 
@@ -16,67 +16,49 @@ blocked before persistence. The redactor rewrote line ranges and closing
 parentheses in synthetic citations such as `token_budget.go:108-129, next`.
 The original report's exact punctuation is unavailable.
 
-Successive fixes broadened the source exemption. At `619f4912` the scanner
-recognized Unicode punctuation but stripped only ASCII punctuation. A
-full-width semicolon therefore qualified the rest of a password as prose.
-The integrator accepted three unsafe synthetic submissions as completed
-tasks because redaction left both model fields unchanged.
-
-At `81e4d4d2`, the scanner read the colon in `username := config.User` as
-a settings delimiter. A citation on the next line was then masked. The
-offline integrator rejected the legal report with `structured_payload_invalid`
-at both model fields. The account controls had tested real pairs without
-a neighboring source declaration.
+The redactor already kept an exact `path:line` citation of any file with a
+short extension. Earlier revisions of
+[PR #298](https://github.com/kjelly/hufu/pull/298) replaced that rule with a
+scanner that guessed, from surrounding text, whether a match was a setting or a
+citation. It read account pairs, configuration fences and adjacent Han text.
+Successive reviews found passwords it exposed and ordinary review prose it
+masked. At `277b7803` it masked
+`docs/adr/0004-contextual-credential-discovery.md:20`, which the base kept.
 
 ## Decision drivers
 
 - Mask credentials before a model result can be accepted or stored.
-- Preserve valid evidence, payload hashes and replay across agent teams.
+- Never mask a citation that redaction kept before this change.
 - Keep discovery and masking consistent with [ADR 0004](0004-contextual-credential-discovery.md).
 
 ## Considered options
 
-1. Mask every credential-shaped match, including source references.
-2. Extend the existing punctuation and filename exceptions case by case.
-3. Classify settings and source syntax together in the shared text scanner.
+1. Extend the context scanner case by case.
+2. Keep the existing exact-citation rule and add only the forms issue #295 needs.
+3. Carry file identity as structured data instead of redacting free text.
 
 ## Decision outcome
 
-Use the shared scanner. Give recognized configuration fences and paired
-account assignments priority over source syntax, even for exact line numbers.
-Check the source extension, bounded coordinates, name and surrounding text.
-Examine the suffix after consuming the separator. When another assignment
-follows, process its key and full value independently. Keep the existing
-pre-persistence stability check and result contract intact.
-
-Account detection excludes source operators such as `:=` and `==`. In
-source fences a selector assignment can provide additional code context.
-An account name can begin a citation list only when the entire remainder
-contains coordinates and separators. At `a82cf2ed`, checking one separator
-misclassified `username.go:45 demo` and `user.go:45;` in opposite directions.
-Bare numeric account pairs remain masked. A citation list needs a source
-fence, a path or matched wrappers. Explicit configuration fences retain
-priority. Outside them, a path before the key is evidence of a source file:
-such a citation neither establishes account context nor is masked because of
-it. At `119c0be6`, `internal/auth/login.go:45` followed by prose masked the
-next citation. When Han
-text touches a separator, require matched citation delimiters or a sequence of
-adjacent citations before preserving that text.
+Take option 2. A key/value match is a citation when the existing rule accepts
+it, or when the match alone is a line range or a citation followed by closing
+punctuation. The added forms require a source code extension, a file name with
+one dot and no `password` or `passwd` in it, and coordinates of at most six
+digits. Han text may follow only a closing bracket. The surrounding text is not
+inspected. Option 3 would change result contracts and is outside this issue.
 
 ### Consequences
 
-- Ordinary source citations survive without teaching the learner a line range.
-- Ambiguous password-shaped strings can lose a legitimate citation.
-- Plain text carries no verified file identity. A standalone compound key
-  with the same spelling and value as an allowed source reference can still
-  be ambiguous. Structured credential fields retain their own key checks.
+- Redaction keeps everything it kept before this change.
+- A credential whose key looks like a source file, such as `token.go`, and
+  whose value is a numeric range is now kept. The previous exact `path:line`
+  rule already kept such a single number.
+- A range or punctuated citation of a document, configuration file or a file
+  with `password` in its name is still masked, as it was before.
+- Plain text carries no verified file identity.
 
 ### Confirmation
 
-The offline regressions exercise plain text and JSON with independent
-learner state. They cover Unicode punctuation, mixed scripts, adjacent
-assignments and numeric ranges. The integrator rejects all nine unsafe
-submissions at `/report` and `/limitations/0/impact` without exposing the
-fixture secrets. For a valid submission it preserves the fields, recomputed
-payload hash and receipt through journal replay and final report rendering.
-The original live review of PR #263 remains outside this offline evidence.
+Offline regressions run plain text and JSON redaction with fresh learner state.
+The integrator accepts the citations, keeps them through journal replay and
+report rendering, and rejects the unsafe shapes at `/report` and
+`/limitations/0/impact`. The original live review of PR #263 was not rerun.

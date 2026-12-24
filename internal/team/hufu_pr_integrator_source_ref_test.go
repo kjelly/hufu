@@ -25,7 +25,7 @@ func TestHufuPRIntegratorSourceLocationReferencesPersistAndReplay(t *testing.T) 
 	const (
 		primaryModel     = "deepseek-v4.1-flash:cloud"
 		secondaryModel   = "glm-5.3-flash:cloud"
-		pathCitations    = "internal/auth/login.go:45 calls internal/auth/token_store.go:108 without a check.\ninternal/auth/login.go:45 and internal/auth/token.go:12 disagree.\ninternal/auth/user_test.go:45 covers internal/auth/token.go:12 only.\nLogin: internal/auth/token.go:12 never checks expiry"
+		pathCitations    = "internal/auth/login.go:45 calls internal/auth/token_store.go:108 without a check.\ninternal/auth/login.go:45 and internal/auth/token.go:12 disagree.\ninternal/auth/user_test.go:45 covers internal/auth/token.go:12 only.\nLogin: internal/auth/token.go:12 never checks expiry\ndocs/adr/0004-contextual-credential-discovery.md:20 requires consistent discovery.\nconfig/secrets.yaml:12 infra/secrets.tf:20 api/token.proto:33 scripts/token_test.sh:12"
 		goExcerpt        = "src/user.go:45;\ntoken_budget.go:108\nusername := config.User\ntoken_budget.go:108-129, next\n```go\nusername = config.User\ntoken_budget.go:108-129, next\n```"
 		preservedReport  = "See token_budget.go:108-129, next and (internal/team/token_budget.go:108) next for the budget check. 見（internal/team/token_budget.go:109-130）說明。\n" + pathCitations + "\n" + goExcerpt + "\nEnd of excerpt."
 		preservedImpact  = "Caller around (internal/team/token_budget.go:108) next and `token_budget.go:108-129` is outside the diff. username := config.User // token_budget.go:108-129, next. Login: internal/auth/token.go:12"
@@ -345,10 +345,8 @@ func TestHufuPRIntegrationContractRejectsCredentialsBesideSourceReferences(t *te
 		{"fenced compound properties", "```properties\nusername_prod.php:app\npassword_prod.php:2026;SummerDemo!\n```", "SummerDemo"},
 		{"fullwidth separator", "username_prod.php:app\npassword_prod.php:2026；SummerDemo!", "SummerDemo"},
 		{"mixed scripts", "token_loader.go:2026。夏日Demo!", "夏日Demo"},
-		{"paired numeric range", "username.go:app\ntoken_loader.go:4839-7251", "4839-7251"},
-		{"numeric account prefix", "username.go:45 demo\ntoken_loader.go:5831-7264", "5831-7264"},
-		{"account after credential", "token_loader.go:5831-7264\nusername.go:45)demo", "5831-7264"},
-		{"unframed numeric pair", "username.go:45 token_loader.go:6451-7582", "6451-7582"},
+		{"password line range", "password_prod.php:4839-7251", "4839-7251"},
+		{"dotted key range", "auth.token:4839-7251", "4839-7251"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -46,19 +46,18 @@ func RegisterSecretRedactor(redactor SecretRedactor) {
 }
 
 const redactedSecret = "[REDACTED]"
-const secretNamePattern = `(?:password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)`
 
 var (
 	// Matches YAML and JSON key/value pairs for the credential names commonly
 	// passed through agent prompts. The value is deliberately limited to one
 	// line: multiline configuration bodies are not credentials by themselves.
-	secretKeyValueRe      = regexp.MustCompile(`(?im)(\b(?:[a-z0-9_.-]*` + secretNamePattern + `[a-z0-9_.-]*)\b\s*[:=]\s*)(\\"(?:\\.|[^"\\])*\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,}\]"']+)`)
-	secretJSONRe          = regexp.MustCompile(`(?i)("[a-z0-9_.-]*` + secretNamePattern + `[a-z0-9_.-]*"\s*:\s*)("(?:\\.|[^"\\])*")`)
+	secretKeyValueRe      = regexp.MustCompile(`(?im)(\b(?:[a-z0-9_.-]*(?:password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)[a-z0-9_.-]*)\b\s*[:=]\s*)(\\"(?:\\.|[^"\\])*\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,}\]"']+)`)
+	secretJSONRe          = regexp.MustCompile(`(?i)("[a-z0-9_.-]*(?:password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)[a-z0-9_.-]*"\s*:\s*)("(?:\\.|[^"\\])*")`)
 	secretAuthorizationRe = regexp.MustCompile(`(?im)(\bauthorization\s*:\s*(?:bearer|basic)\s+)([^\s]+)`)
 	privateKeyBlockRe     = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
 	// Environment assignments may use all-caps names and optional export.
 	secretEnvRe     = regexp.MustCompile(`(?m)(\b(?:export\s+)?[A-Z][A-Z0-9_]*(?:PASSWORD|PASSWD|SECRET|TOKEN|CREDENTIAL|API_KEY|ACCESS_KEY|PRIVATE_KEY)[A-Z0-9_]*=)([^\s]+)`)
-	secretKeyNameRe = regexp.MustCompile(`(?i)` + secretNamePattern)
+	secretKeyNameRe = regexp.MustCompile(`(?i)(?:password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)`)
 	// Prefix-only credential formats. Each pattern is anchored to a known
 	// vendor prefix and a strict character class so it never matches
 	// ordinary identifiers, git SHAs, UUIDs, or the [REDACTED] marker.
@@ -458,26 +457,6 @@ var (
 	selectorChainRe = regexp.MustCompile(`^[A-Za-z_]+(?:\.[A-Za-z_]+)+$`)
 )
 
-// eachKeyValueMatch visits credential key/value matches in order. A leading
-// source-location reference is not visited: the search resumes right after it
-// in the full content, so an assignment glued behind its punctuation is matched
-// together with its whole value, including a spaced or quoted one.
-func eachKeyValueMatch(content string, visit func(start, end int)) {
-	var context sourceLineContext
-	for offset := 0; ; {
-		loc := secretKeyValueRe.FindStringIndex(content[offset:])
-		if loc == nil {
-			return
-		}
-		start, end := offset+loc[0], offset+loc[1]
-		next, citation := context.classify(content, start, end)
-		if !citation {
-			visit(start, next)
-		}
-		offset = next
-	}
-}
-
 // isSourceAfterProseLabel recognizes a source token after a weak colon label.
 // Markdown code spans are presentation syntax here. Literal quotes and
 // assignments already establish a value boundary for their punctuation.
@@ -575,14 +554,13 @@ func scanTextCredentialValues(content string, record func(string)) {
 		return
 	}
 	for _, re := range []*regexp.Regexp{secretKeyValueRe, secretJSONRe, secretEnvRe, secretAuthorizationRe} {
-		if re == secretKeyValueRe {
-			scanKeyValueCredentialValues(content, record)
-			continue
-		}
 		for _, match := range re.FindAllStringSubmatch(content, -1) {
 			if len(match) == 3 {
-				if re == secretJSONRe &&
+				if (re == secretKeyValueRe || re == secretJSONRe) &&
 					safeSecretMetadataValue(secretKeyFromPrefix(match[1]), unquoteSecretValue(match[2])) {
+					continue
+				}
+				if re == secretKeyValueRe && (isSourceAfterProseLabel(match[1], match[2]) || isSourceLocation(match[0])) {
 					continue
 				}
 				// Authorization's value group captures the trailing quote
@@ -597,41 +575,6 @@ func scanTextCredentialValues(content string, record func(string)) {
 			}
 		}
 	}
-}
-
-func scanKeyValueCredentialValues(content string, record func(string)) {
-	eachKeyValueMatch(content, func(start, end int) {
-		match := secretKeyValueRe.FindStringSubmatch(content[start:end])
-		if len(match) != 3 {
-			return
-		}
-		if safeSecretMetadataValue(secretKeyFromPrefix(match[1]), unquoteSecretValue(match[2])) {
-			return
-		}
-		if isSourceAfterProseLabel(match[1], match[2]) {
-			return
-		}
-		record(match[2])
-	})
-}
-
-// redactKeyValues rewrites credential key/value pairs and leaves source-code
-// location references (`secrets.go:123`,
-// `internal/team/token_budget.go:108-129`) unchanged: their key word is part of
-// a filename and the value is a line number, column, or range.
-func redactKeyValues(content string) string {
-	var out strings.Builder
-	copied := 0
-	eachKeyValueMatch(content, func(start, end int) {
-		out.WriteString(content[copied:start])
-		out.WriteString(redactKeyValue(content[start:end]))
-		copied = end
-	})
-	if copied == 0 {
-		return content
-	}
-	out.WriteString(content[copied:])
-	return out.String()
 }
 
 // redactLearnedSecrets replaces every remembered credential value, wherever it
@@ -738,7 +681,7 @@ func redactSecretsPlainText(content string, learn bool, scope *SecretRedactionSc
 	}
 	if hasKeyName {
 		content = secretJSONRe.ReplaceAllStringFunc(content, redactJSONKeyValue)
-		content = redactKeyValues(content)
+		content = secretKeyValueRe.ReplaceAllStringFunc(content, redactKeyValue)
 		content = secretEnvRe.ReplaceAllString(content, "${1}"+redactedSecret)
 	}
 	content = redactLearnedSecrets(content)
@@ -1042,6 +985,14 @@ func validNumericTelemetryLabel(value any, allowed map[string]struct{}) bool {
 func redactKeyValue(match string) string {
 	parts := secretKeyValueRe.FindStringSubmatch(match)
 	if len(parts) != 3 {
+		return match
+	}
+	// A source-code location reference (`secrets.go:123`,
+	// `internal/team/token_store.go:45:9`) carries a key whose own word is a
+	// credential name and a value that is just a line number or
+	// line-and-column. Treating the pair as a credential rewrites evidence a
+	// failed run is read for; let it through unchanged.
+	if isSourceLocation(match) {
 		return match
 	}
 	value := parts[2]
