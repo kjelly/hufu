@@ -243,8 +243,9 @@ hufu version         # for example: hufu dev+9f53031deb41
 git -C <hufu-checkout> merge-base --is-ancestor 1d5413a9 <revision> && echo supported
 ```
 
-`<revision>` is the part after `+` in the first line of `hufu version`. If the
-check prints nothing, or the line shows no revision, update the checkout,
+`<revision>` is the part after the last `+` in the first line of
+`hufu version`, without any `.dirty` suffix. If the check prints nothing, or
+the line shows no revision, update the checkout,
 rebuild with `mise run build` from its root, and put the new `hufu` where
 `command -v hufu` points. Then start the review again with `--new`. A saved
 run also records the executable in `hufu_build`; `hufu inspect run` shows it.
