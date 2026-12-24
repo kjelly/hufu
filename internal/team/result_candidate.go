@@ -11,6 +11,7 @@ import (
 	"io"
 	"reflect"
 	"slices"
+	"time"
 
 	"github.com/kjelly/hufu/internal/utils"
 )
@@ -77,6 +78,13 @@ func (c *Coordinator) resultCandidateEvidenceHash(ctx context.Context, item *Tod
 	sources, err := c.resultCandidateEvidenceSources(ctx, item)
 	if err != nil {
 		return "", err
+	}
+	// Wall-clock timing is display state that events do not carry. Including it
+	// would make every candidate stale once its run is reopened.
+	for i, source := range sources {
+		stable := *source
+		stable.StartedAt, stable.EndedAt = time.Time{}, time.Time{}
+		sources[i] = &stable
 	}
 	return collectionDigest(sources)
 }

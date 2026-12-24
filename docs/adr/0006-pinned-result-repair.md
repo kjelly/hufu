@@ -60,6 +60,28 @@ overlength claim remains blocked for review rather than being shortened at
 the cost of its meaning. Because no edit can fit such a value, result-only
 repair stops with `candidate_requires_review` before requesting a model turn.
 
+### Amendment: declared fields may be reworded (2026-12-24)
+
+Stopping on every overlength value discarded finished work for a few extra
+characters. In the PR #255 re-review, a 415-character rebuttal with a limit of
+400 ended the whole review. A schema may now list bounded model-authored text
+in `x-hufu-condensable-fields`. The objection to option 1 still holds, because
+schema and evidence checks cannot compare meaning. A reworded value therefore
+needs a separate `runtime_result_condensation` decision that compares it with
+the original. Only `equivalent` admits it. Any other answer, an abstention or a
+failed call stops with `candidate_requires_review` and keeps the original.
+
+The decision runs before the successor is stored, so a prepared candidate never
+contains an unreviewed revision and a restart commits it without a model call.
+The rewording uses the existing result-repair budget. Fields that are not
+listed keep the rule above. The model comparison is a judgment, not a proof:
+later verification and acceptance still apply, and both texts stay in the
+durable decision request.
+
+The candidate's evidence hash no longer covers the start and end times of its
+source tasks. Events do not carry those times, so a reopened run could not
+commit a prepared candidate whose sources had them.
+
 ## Confirmation
 
 Offline tests exercise unrelated and truncated text, invalid collection types,

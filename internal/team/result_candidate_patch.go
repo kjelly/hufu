@@ -157,9 +157,22 @@ func (t *submitResultTool) runPatch(ctx context.Context, call fantasy.ToolCall) 
 	if err := validateCandidateEditSet(patch.Edits); err != nil {
 		return fantasy.NewTextErrorResponse("invalid_patch: " + err.Error()), nil
 	}
+	compiled, err := c.compiledResultContract(item.ResultContract)
+	if err != nil {
+		return submissionFailureResponse(RepairFailureSource, "candidate_unavailable: "+err.Error()), nil
+	}
 	pinnedRepair := c.usesPinnedCandidateRepair(item.ResultContract)
 	schema := submissionSchema(t.candidateValidationInfo())
+	var condensed []resultCondensation
 	for _, edit := range patch.Edits {
+		field, err := condenseCandidateField(value, edit, t.candidate.Issues, schema, compiled)
+		if err != nil {
+			return fantasy.NewTextErrorResponse("invalid_patch: " + err.Error()), nil
+		}
+		if field != nil {
+			condensed = append(condensed, *field)
+			continue
+		}
 		if err := applyResultCandidateEdit(value, edit, t.candidate.Issues, schema, pinnedRepair); err != nil {
 			return fantasy.NewTextErrorResponse("invalid_patch: " + err.Error()), nil
 		}
@@ -171,6 +184,16 @@ func (t *submitResultTool) runPatch(ctx context.Context, call fantasy.ToolCall) 
 	issues, truncated, err := t.candidateIssues(ctx, string(data))
 	if err != nil {
 		return fantasy.ToolResponse{}, err
+	}
+	if len(condensed) > 0 && (len(issues) > 0 || truncated) {
+		// Reworded text is stored only as part of a complete correction.
+		encoded, _ := json.Marshal(issues)
+		return fantasy.NewTextErrorResponse("invalid_schema: condensed fields were not stored; remaining issues: " + string(encoded)), nil
+	}
+	if rejection, err := c.reviewCondensations(ctx, item, t.candidate.Attempt, condensed); err != nil {
+		return fantasy.ToolResponse{}, err
+	} else if rejection != nil {
+		return *rejection, nil
 	}
 	prepared, err := c.saveResultCandidate(ctx, t.todoID, string(data), issues, truncated, t.candidate)
 	if err != nil {

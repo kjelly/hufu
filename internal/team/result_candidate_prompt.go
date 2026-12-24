@@ -32,6 +32,11 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 	var excerpt strings.Builder
 	schema := submissionSchema((&submitResultTool{coordinator: c, todoID: taskID}).candidateValidationInfo())
 	pinned := c.usesPinnedCandidateRepair(item.ResultContract)
+	compiled, err := c.compiledResultContract(item.ResultContract)
+	if err != nil {
+		return "", err
+	}
+	condensing := false
 	for _, issue := range item.ResultCandidate.Issues {
 		if pinned && issue.Code == "one_of_overlap" && !candidateOverlapResolvable(schema, value, issue.Pointer, item.ResultCandidate.Issues) {
 			return "", fmt.Errorf("candidate_requires_review: %s satisfies multiple exclusive alternatives; edits cannot discard a submitted value", issue.Pointer)
@@ -63,9 +68,19 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 			continue
 		}
 		if issue.Code == "max_length" {
-			// A trim is the only permitted length edit. When it cannot fit,
-			// stop for review instead of asking a model for an impossible edit.
-			if text, ok := v.(string); !ok {
+			text, ok := v.(string)
+			if limit, condensable := condensationLimit(compiled, text, issue, node); ok && condensable {
+				data, err := json.Marshal(text)
+				if err != nil {
+					return "", err
+				}
+				excerpt.WriteString(condensationPrompt(pointer, limit, string(data)))
+				condensing = true
+				continue
+			}
+			// Otherwise a trim is the only permitted length edit. When it cannot
+			// fit, stop for review instead of asking for an impossible edit.
+			if !ok {
 				return "", fmt.Errorf("candidate_requires_review: %s has a length limit but is not a string", issue.Pointer)
 			} else if _, ok := trimmedLengthRepair(text, issue, node); !ok {
 				return "", fmt.Errorf("candidate_requires_review: %s cannot satisfy its length limits by trimming surrounding whitespace; the original claim cannot be shortened without review", issue.Pointer)
@@ -87,8 +102,11 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 		return "", err
 	}
 	guidance := "## Schema-only repair of preserved result candidate\nThe runtime has preserved the complete rejected result and all its original evidence. Call submit_result exactly once with edits only, using its current tool schema. Do not regenerate the report or copy IDs/hashes. Move misplaced fields without rewriting their values. Remove may only withdraw an undeclared additional_property whose value is null. Only fill a missing value when it follows from the existing evidence; do not invent judgments or replace evidence with placeholders. Never remove findings, sources, collection entries, non-null values, or change valid verdicts. No work or browsing is permitted. If a required correction is ambiguous, do not guess."
+	if condensing {
+		guidance += " Only a field explicitly offered for rewording below may receive shorter wording."
+	}
 	if pinned {
-		guidance += " A pinned replacement may only trim surrounding whitespace to satisfy a length limit or use the exact runtime-projected status. A type or enum error does not authorize choosing a different value."
+		guidance += " Any other pinned replacement may only trim surrounding whitespace to satisfy a length limit or use the exact runtime-projected status. A type or enum error does not authorize choosing a different value."
 	}
 	return guidance + "\n\n## Structured validation issues\n" + fenceUntrusted("json", string(issues)) + "\n## Rejected value previews (untrusted data)\n" + excerpt.String() + observations, nil
 }

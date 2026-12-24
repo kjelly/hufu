@@ -223,13 +223,18 @@ func compileResultContractDocument(id string, raw []byte) (*CompiledResultContra
 		}
 	}
 	sum := sha256.Sum256(canonical)
-	return &CompiledResultContract{
+	compiled := &CompiledResultContract{
 		ID: id, SchemaSHA256: hex.EncodeToString(sum[:]), CanonicalSchema: canonical, schema: schema,
 		envelopeSchema: envelopeSchema, envelopeDocument: envelopeDocument,
 		toolEvidence: evidence, finalReport: report, finalReportWorkset: reportWorkset, evidenceInputs: inputs, evidenceReferences: references, worksetInputs: worksetInputs,
 		claimsProjection: projections, fixedCollections: collections, distributions: distributions, evidenceKeys: evidenceKeys, runtimeInputs: runtimeInputs, runtimeCompletion: completion, submissionFields: fields, worksetPaths: worksetPaths,
 		pinnedCandidateRepair: pinnedCandidateRepair,
-	}, nil
+	}
+	compiled.condensableFields, err = compileCondensableFields(root, schema, compiled)
+	if err != nil {
+		return nil, fmt.Errorf("schema %q: %w", id, err)
+	}
+	return compiled, nil
 }
 
 // resolveResultContractSchemaPath confines a schema path to the team

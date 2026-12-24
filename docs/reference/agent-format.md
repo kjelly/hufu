@@ -1590,6 +1590,18 @@ SHA-256 為值的物件。每個群組沿用 `max-sources` 上限，同一來源
   缺少的目的 object 容器只可依 schema 與缺欄位診斷建立，不生成任何語意值。
 - `add` 只補診斷指出的缺少欄位。未啟用 pinned repair 的 schema 保留原有的純量型別與 enum 修正。對超過 `maxLength` 的字串，只接受移除原值前後空白後的精確內容，且結果必須符合長度上限。若仍超長，保留原候選並拒絕修改，不自動摘要或刪節。若同一份候選的成功狀態與項目數不符，只接受契約依原陣列推導的狀態值。
 - 使用 `x-hufu-pinned-candidate-repair: true` 的結果 schema：候選一經保存即結束完整交件回合；後續只能提交局部修正，不得以整份報告覆蓋候選。`replace` 僅允許精確移除首尾空白或使用 runtime 推導的狀態，不得依型別或 enum 錯誤猜測其他值。若被拒絕的交件無法保存為候選（例如超過保存上限，或 canonical schema 拒絕但 portable schema 沒有對應診斷），停止修復並保留原始拒絕原因，不重新開放完整交件。未啟用此選項的 schema 保留原有的完整交件修正流程。
+- `x-hufu-condensable-fields`：列出修復時可以改寫成較短文字的模型欄位，例如
+  `["/counter_evidence/*/summary"]`。指標相對於 `structured_payload`，`*` 選擇
+  陣列元素。需同時啟用 `x-hufu-pinned-candidate-repair`，欄位必須是有 `maxLength`
+  的字串，且不能是證據、路徑引用或 runtime-owned 欄位。只移除首尾空白即可達標時
+  仍只接受精確修剪。實質超長時，修復回合可用一筆 `replace` 提交較短版本，並須在
+  同一次提交修正其他診斷。runtime 先檢查長度與完整提交 schema，拒絕空白或只截取
+  原文開頭的內容，再以 `runtime_result_condensation` 決策請另一次模型呼叫比對原文
+  與修訂。只有答覆 `equivalent` 才保存修訂。判斷、否定、條件、範圍、嚴重程度或
+  疑點有變、無法確認，或核對未完成時，回報 `candidate_requires_review`，原候選
+  不變。核對使用 `decision-runtime` 設定的後端或 sidecar 模型；兩者皆未設定時，
+  另行呼叫該修復回合已獲准的模型。原文與修訂同時保存在決策請求 artifact，候選
+  版本鏈也保留原始提交。此選項不增加修復次數。
 - 每回合最多 16 個互不重疊的修改。禁止刪除、重排陣列、重命名集合 key、
   修改有效判定、寫入 runtime-owned 欄位或重交整份報告。
 

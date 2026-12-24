@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"charm.land/fantasy"
 )
@@ -355,5 +356,36 @@ func TestPreparedCandidateInterruptedWorkerDoesNotReplay(t *testing.T) {
 	}
 	if todoByID(t, c, item.ID).Status != TaskDone || worker.Calls() != 0 || repair.Calls() != 0 {
 		t.Fatal("interrupted submission was dispatched as new work")
+	}
+}
+
+// Reopened sources have no wall-clock timing, but the same accepted evidence.
+func TestCandidateEvidenceHashIgnoresOnlySourceTiming(t *testing.T) {
+	t.Parallel()
+	c, item := preparedCandidateFixture(t)
+	hash := func() string {
+		t.Helper()
+		digest, err := c.resultCandidateEvidenceHash(t.Context(), item)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return digest
+	}
+	update := func(change func(*TodoItem)) {
+		t.Helper()
+		source := todoByID(t, c, "4")
+		change(source)
+		if err := c.taskTracker.TodoList().TryApplyProjectedItem(source); err != nil {
+			t.Fatal(err)
+		}
+	}
+	original := hash()
+	update(func(source *TodoItem) { source.StartedAt, source.EndedAt = time.Now(), time.Now().Add(time.Second) })
+	if hash() != original {
+		t.Fatal("source timing changed the evidence identity")
+	}
+	update(func(source *TodoItem) { source.TypedResult.Summary += " changed" })
+	if hash() == original {
+		t.Fatal("changed source result kept the evidence identity")
 	}
 }
