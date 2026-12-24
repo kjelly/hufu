@@ -334,6 +334,121 @@ failed and qualify for CI log collection. The team reports its findings in Hufu.
 GitHub's `HAS_HOOKS` state remains `undetermined` when its other signals pass.
 The read-only assessment cannot establish the outcome of a pre-receive hook.
 
+## Measuring review stability on real pull requests
+
+The probes below measure one tool submission. The `stability` command
+measures whether a read-only review of a real pull request runs from start
+to a valid saved report. Its statistics are computed offline from recorded
+runs. Only `run -live` starts a model.
+
+`stability/samples.json` fixes the targets: 34 merged pull requests in five
+classes (`small`, `large_multi_part`, `cross_file`, `sensitive` and
+`dual_model`) with the base and head SHAs GitHub reported on the selection
+date. Classes are selection hypotheses, not review results. The report puts
+those SHAs next to the SHAs each review froze and marks a difference.
+
+Check the tool without any model, network or credential:
+
+```bash
+mise exec -- go test -p 2 -count=1 ./.agent-teams/hufu-pr/stability
+mise exec -- go run ./.agent-teams/hufu-pr/stability report -samples .agent-teams/hufu-pr/stability/samples.json
+```
+
+The following **opt-in** command starts one real review per target and
+consumes model quota. It refuses to start without `-live`, a token and time
+limit for each review, and a token and time budget for the whole benchmark.
+Run it from the checkout whose team definition is under test, after
+[checking the Hufu executable](#check-the-hufu-executable).
+
+```bash
+mise exec -- go run ./.agent-teams/hufu-pr/stability run -live \
+  -samples .agent-teams/hufu-pr/stability/samples.json -dir <benchmark-dir> \
+  -review-models ollama/<model-a>,ollama/<model-b> \
+  -max-total-tokens 2000000 -max-duration 1800 \
+  -token-budget 68000000 -time-budget 61200
+```
+
+Each review runs as `hufu run --team hufu-pr --new` in its own workspace
+under `<benchmark-dir>/workspaces` with `pr.publish-review=false`,
+`--max-total-tokens` and `--max-duration`. `dual_model` targets also get
+`pr.review-models`; the others use the configured default route. The command
+appends one record per review to `<benchmark-dir>/records.jsonl` and writes
+`settings-<id>.json` with the Hufu version, the team revision, the models,
+the limits, the sample file hash and the start date. A target that already
+has a record for the same settings and team revision is never run again, so
+an interrupted benchmark can be continued and a failed first execution stays
+on record. A review is not started when the remaining budget cannot cover
+its limit; that target is reported as not run. An unmeasured review is
+charged its full token limit.
+
+Read the result at any time:
+
+```bash
+mise exec -- go run ./.agent-teams/hufu-pr/stability report \
+  -samples .agent-teams/hufu-pr/stability/samples.json \
+  -records <benchmark-dir>/records.jsonl -settings <benchmark-dir>/settings-<id>.json \
+  [-annotations annotations.json]
+```
+
+The report states separately that the tool is checked offline, how many
+sample targets have a live first execution, and whether the suggested
+thresholds (direct completion at least 95%, cumulative at least 98%) are
+met. The thresholds are `not evaluable` until every sample target has a live
+first execution.
+
+| Term | Rule |
+| --- | --- |
+| Version | Hufu revision, team revision and settings ID. Runs of different versions are reported in separate sections. |
+| First execution | The earliest record of a target in a version. Only it can count as direct or automatically repaired. |
+| Completed | Run outcome `completed`, acceptance `passed`, and a saved report that reads back with a final response. |
+| `direct` | First execution completed with no automatic repair. |
+| `auto_repaired` | First execution completed after protocol or coordinator-policy repair in the same run. |
+| `completed_after_intervention` | First execution did not complete; a later run did. |
+| `incomplete` | No recorded run completed. |
+| Denominator | Targets with a usable first execution. `not_run`, `first_run_missing` and `not_read_only` targets are excluded and listed under missing data. |
+| Repair success | Of first executions that attempted a repair, those that completed. |
+| Redone work | Tasks an earlier run finished that a follow-up run executed again, by workflow stage and position. |
+
+Every rate is printed with its numerator and denominator, and an empty
+denominator prints `no samples`. A missing duration, token count, retry
+count or repair count is counted as missing, never as zero. The same run
+recorded twice is counted once.
+
+To record a follow-up after a person intervened, save that run's report and
+add it with the intervention that produced it. `-trace` and `-routes` are
+optional; without them the token count and the redone work are missing.
+
+```bash
+hufu results report --team hufu-pr --all-branches --workspace <workspace> --run <run-id> --output json > report.json
+hufu inspect trace <run-id> --workspace <workspace> --output json > trace.json
+hufu inspect routes <run-id> --workspace <workspace> --output json > routes.json
+mise exec -- go run ./.agent-teams/hufu-pr/stability import -records <benchmark-dir>/records.jsonl \
+  -report report.json -trace trace.json -routes routes.json \
+  -intervention manual -team-revision <revision> -settings-id <id>
+```
+
+Use `-intervention new_session` for a review restarted with `--new`. Records
+hold the target, run ID, revisions, routes, outcome, counts and SHAs. They
+hold no prompt, path, account or model text, so the report can be shared and
+each row traced to its run with `hufu inspect run <run-id>`.
+
+An annotation file holds an independent reviewer's judgment of one run's
+report. State what the reviewer examined in `scope`.
+
+```json
+{"annotations": [{"target": "kjelly/hufu#255", "run_id": "<run-id>", "scope": "whole diff, no tests executed",
+  "findings": [{"id": "1", "verdict": "confirmed", "reported_severity": "high", "expected_severity": "medium", "evidence_lost": false}]}]}
+```
+
+`verdict` is `confirmed`, `false_positive`, `missed` or `undetermined`. The
+report counts each verdict, lost evidence and severity changes. An annotated
+run that did not complete is listed as not assessed and adds to no count: a
+blocked review is not evidence of a defect-free pull request.
+
+The tool does not rerun a target, resume a run, extract findings from a
+report or price tokens. It has not been run against the models; see the
+report's status section for what a given result covers.
+
 ## Comparing evidence sizes
 
 The offline test checks synthetic diff sizes and stream classification.

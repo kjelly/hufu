@@ -1,0 +1,355 @@
+{
+  "schema_version": 1,
+  "repository": "kjelly/hufu",
+  "selected_on": "2026-12-24",
+  "selection": "Merged pull requests chosen by hand from the repository's merged list on the selection date, before any benchmark run. Classes are selection hypotheses from the diff size, touched paths and subject; they are not review results. small: at most 3 files and 100 changed lines, expected to fit one part and to yield no finding. large_multi_part: at least 2000 changed lines, expected to split into several parts. cross_file: a change whose behavior spans packages, so integration and counter-evidence are expected. sensitive: a change that handles or tests credential-like text, so masking is expected. dual_model: reviewed with the two models in the benchmark settings.",
+  "targets": [
+    {
+      "number": 38,
+      "classes": [
+        "small",
+        "dual_model"
+      ],
+      "original_base_sha": "193799fadd59bd4497fc26fd2eb8d48a147d2a46",
+      "original_head_sha": "3b8f255ca7a7666d82700f254d90a428ec09bf75",
+      "changed_files": 1,
+      "changed_lines": 1
+    },
+    {
+      "number": 49,
+      "classes": [
+        "large_multi_part"
+      ],
+      "original_base_sha": "070799a17eaf4e9e682059d4ca3749070652d439",
+      "original_head_sha": "ab62f57bf645e04c363951bf8bf00b4ab7bc31b2",
+      "changed_files": 74,
+      "changed_lines": 16602
+    },
+    {
+      "number": 62,
+      "classes": [
+        "large_multi_part",
+        "dual_model"
+      ],
+      "original_base_sha": "b74feba6040b0c5da9a3519c8f56def9e264ceb1",
+      "original_head_sha": "9333edf9293db6ea75a7ec83499f0777c4a3f1df",
+      "changed_files": 162,
+      "changed_lines": 11096
+    },
+    {
+      "number": 66,
+      "classes": [
+        "small"
+      ],
+      "original_base_sha": "b74feba6040b0c5da9a3519c8f56def9e264ceb1",
+      "original_head_sha": "4ac59409b1b71325677b787b59fbffd7e34a4d78",
+      "changed_files": 2,
+      "changed_lines": 40
+    },
+    {
+      "number": 73,
+      "classes": [
+        "large_multi_part"
+      ],
+      "original_base_sha": "1fc242ebe61121b9aa71cf88c18cfcbde8763404",
+      "original_head_sha": "b0e5826a4c592f856223f71e70cc125727838e9e",
+      "changed_files": 28,
+      "changed_lines": 4593
+    },
+    {
+      "number": 79,
+      "classes": [
+        "small"
+      ],
+      "original_base_sha": "6149bdbdc274f9ec0db7ab9cc56577f18b3cad99",
+      "original_head_sha": "db7b7319854afdc5bab884f2111c6689eff689c9",
+      "changed_files": 2,
+      "changed_lines": 22
+    },
+    {
+      "number": 83,
+      "classes": [
+        "dual_model"
+      ],
+      "original_base_sha": "dee901bd552a36a24403c158eab21871c2c66115",
+      "original_head_sha": "9c0a366e3926b5799d24fa69a5812c35f5c121ba",
+      "changed_files": 19,
+      "changed_lines": 521
+    },
+    {
+      "number": 91,
+      "classes": [
+        "large_multi_part"
+      ],
+      "original_base_sha": "e2cb072e370868f07d23135a48324364f06a9bac",
+      "original_head_sha": "e988f1680547c3a1dc5886228bd738035a255b6b",
+      "changed_files": 32,
+      "changed_lines": 4011
+    },
+    {
+      "number": 95,
+      "classes": [
+        "dual_model"
+      ],
+      "original_base_sha": "60463610870b1549830d16c2d37e58707f3c3e59",
+      "original_head_sha": "1cedfa66d9667f5a030e55ecebe654919bf67718",
+      "changed_files": 27,
+      "changed_lines": 1046
+    },
+    {
+      "number": 96,
+      "classes": [
+        "dual_model"
+      ],
+      "original_base_sha": "8e9969b627ca1eff08819dc17b4a698bf8db8293",
+      "original_head_sha": "7eb50bc45f19adb0dc08e6b7612604ff89f39e73",
+      "changed_files": 10,
+      "changed_lines": 321
+    },
+    {
+      "number": 102,
+      "classes": [
+        "small"
+      ],
+      "original_base_sha": "8e9969b627ca1eff08819dc17b4a698bf8db8293",
+      "original_head_sha": "f2e662ecb2ece290a1402ac941d177e46496cc6e",
+      "changed_files": 2,
+      "changed_lines": 16
+    },
+    {
+      "number": 104,
+      "classes": [
+        "large_multi_part"
+      ],
+      "original_base_sha": "d1c66c046f2b65c4a0a790f1b84aed25c63b8f33",
+      "original_head_sha": "107fce198dbf35bfea86b5039a83ac30fd309cd4",
+      "changed_files": 97,
+      "changed_lines": 4561
+    },
+    {
+      "number": 169,
+      "classes": [
+        "small"
+      ],
+      "original_base_sha": "e57ef4d97abd7a18f45f753b52ca9809c6bc7800",
+      "original_head_sha": "1090c0376da63928603b20f2dc6d9e93ed0490fe",
+      "changed_files": 2,
+      "changed_lines": 59
+    },
+    {
+      "number": 177,
+      "classes": [
+        "cross_file"
+      ],
+      "original_base_sha": "b367a7b108b4652d61a6643c23dea65a9e5b3bc8",
+      "original_head_sha": "de8ec100dc5ec5db42bc5cdc1a8c718dcd032850",
+      "changed_files": 18,
+      "changed_lines": 711
+    },
+    {
+      "number": 179,
+      "classes": [
+        "cross_file",
+        "dual_model"
+      ],
+      "original_base_sha": "08af30d1e31a3934ace6f27ac190339c49833cb4",
+      "original_head_sha": "d6b0aba20c246ee338ded89c6e6aa9c2109ef300",
+      "changed_files": 30,
+      "changed_lines": 1747
+    },
+    {
+      "number": 180,
+      "classes": [
+        "sensitive"
+      ],
+      "original_base_sha": "438a5269b53562ad3e3111c37ef45f5c33dc2cf4",
+      "original_head_sha": "5ec6ef7548169e463ed8c0a012ad00aaf3f2b2fd",
+      "changed_files": 15,
+      "changed_lines": 689
+    },
+    {
+      "number": 185,
+      "classes": [
+        "small"
+      ],
+      "original_base_sha": "9009ab73ca5bb6ffe9bb9144853c0dc6d529fac3",
+      "original_head_sha": "b5934190cf5a75e2bedfdfa081b3667a245af15e",
+      "changed_files": 1,
+      "changed_lines": 27
+    },
+    {
+      "number": 188,
+      "classes": [
+        "cross_file"
+      ],
+      "original_base_sha": "2b78df40fe0d8b27688259974f838577eaf500d3",
+      "original_head_sha": "964314823f44a10349850b0776f5ac32a6723e2c",
+      "changed_files": 26,
+      "changed_lines": 1529
+    },
+    {
+      "number": 197,
+      "classes": [
+        "cross_file"
+      ],
+      "original_base_sha": "399a4104161ec21698d7bca270133cb345529506",
+      "original_head_sha": "ebb6f63a99af982d65c2cc8c43cff55795bfed58",
+      "changed_files": 11,
+      "changed_lines": 639
+    },
+    {
+      "number": 210,
+      "classes": [
+        "sensitive"
+      ],
+      "original_base_sha": "9f53031deb411bfb515240ddd63fd472b8b5444f",
+      "original_head_sha": "619d24beb83a1ea6fb4577a9685b088b2b9b7b73",
+      "changed_files": 4,
+      "changed_lines": 127
+    },
+    {
+      "number": 214,
+      "classes": [
+        "sensitive"
+      ],
+      "original_base_sha": "a18a61d764fd90239a0d5795a59ff07094016a36",
+      "original_head_sha": "7b11f764172ca9b1aacf156986a798ac842bf31d",
+      "changed_files": 5,
+      "changed_lines": 449
+    },
+    {
+      "number": 224,
+      "classes": [
+        "small"
+      ],
+      "original_base_sha": "70b8e5fac9620098bfc32427e328c7572a4bf1e1",
+      "original_head_sha": "aab3ef2b25a3e8993bd84a96e7604383df51d0ce",
+      "changed_files": 2,
+      "changed_lines": 62
+    },
+    {
+      "number": 226,
+      "classes": [
+        "sensitive"
+      ],
+      "original_base_sha": "3ffcb710a80824d169d4f4e425fd33b6354c8a37",
+      "original_head_sha": "f0ed6ba1fee323b173d1db0c2437654616e22ee0",
+      "changed_files": 3,
+      "changed_lines": 115
+    },
+    {
+      "number": 239,
+      "classes": [
+        "small"
+      ],
+      "original_base_sha": "0e21dfac03bd91d3ae31add52c1471df225f91cc",
+      "original_head_sha": "650783947f39047ecb1fb37b8b8cae0502d1ca57",
+      "changed_files": 1,
+      "changed_lines": 89
+    },
+    {
+      "number": 240,
+      "classes": [
+        "small"
+      ],
+      "original_base_sha": "4f38959b6dfce5709a9b654d9c3fca419cd9950c",
+      "original_head_sha": "c09bfc40f01c61b9ecd84b09ed466ee80baff053",
+      "changed_files": 1,
+      "changed_lines": 67
+    },
+    {
+      "number": 241,
+      "classes": [
+        "small"
+      ],
+      "original_base_sha": "12b26478d9825910d8e02fed28f68a5e11dafdb3",
+      "original_head_sha": "ee1cd3a26e38a3bfe2289370dda816af53949d63",
+      "changed_files": 2,
+      "changed_lines": 32
+    },
+    {
+      "number": 255,
+      "classes": [
+        "cross_file",
+        "dual_model"
+      ],
+      "original_base_sha": "dd29a11d8624e209ae27e56c65412617a966d20f",
+      "original_head_sha": "859943894e7b1e7bc828948fee8b56640361f2d2",
+      "changed_files": 12,
+      "changed_lines": 1181,
+      "must_report": true
+    },
+    {
+      "number": 262,
+      "classes": [
+        "cross_file"
+      ],
+      "original_base_sha": "d5a1d2fd3aac48c80b1520884de02747c5d4ae79",
+      "original_head_sha": "e3c2ea897f0602a40e8a875a16ad3c4dc9184d3e",
+      "changed_files": 12,
+      "changed_lines": 1748
+    },
+    {
+      "number": 263,
+      "classes": [
+        "cross_file"
+      ],
+      "original_base_sha": "f1bab693470f64f37748752eeb2c78a730935cff",
+      "original_head_sha": "daccfca5b68a0a34c6b5e444f49c1aaa7bdf9d57",
+      "changed_files": 5,
+      "changed_lines": 305,
+      "must_report": true
+    },
+    {
+      "number": 274,
+      "classes": [
+        "cross_file"
+      ],
+      "original_base_sha": "8be034a204dc75dbf010f1f7ccad59c250bbd4d2",
+      "original_head_sha": "a1e6787360aa52878ce601568956cdc62d24dc73",
+      "changed_files": 11,
+      "changed_lines": 335
+    },
+    {
+      "number": 283,
+      "classes": [
+        "large_multi_part"
+      ],
+      "original_base_sha": "d3348a1abf6faa6bbf41919bea68eca6eea1873a",
+      "original_head_sha": "9953c29564846b69a05df4b797928f6e5b7ae296",
+      "changed_files": 26,
+      "changed_lines": 3133
+    },
+    {
+      "number": 290,
+      "classes": [
+        "large_multi_part"
+      ],
+      "original_base_sha": "d3348a1abf6faa6bbf41919bea68eca6eea1873a",
+      "original_head_sha": "932dd4e6663baf8c8e793a4eacf06a3fb1b6076d",
+      "changed_files": 44,
+      "changed_lines": 6654
+    },
+    {
+      "number": 294,
+      "classes": [
+        "large_multi_part"
+      ],
+      "original_base_sha": "ace198c97b2271aa4db07943e835e14b77d0325e",
+      "original_head_sha": "4395e8029b89084c249ca9ffa470f194c6d897ea",
+      "changed_files": 24,
+      "changed_lines": 2450
+    },
+    {
+      "number": 298,
+      "classes": [
+        "sensitive",
+        "dual_model"
+      ],
+      "original_base_sha": "69a775702aacb710836c004246e4226419ca7350",
+      "original_head_sha": "3e2430df49830f2a64415fbbea2bbbab6ab74021",
+      "changed_files": 6,
+      "changed_lines": 610
+    }
+  ]
+}

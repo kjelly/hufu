@@ -51,7 +51,7 @@ class LintTasksTest(unittest.TestCase):
                 "./.agent-teams/hufu-code-review/reviewgate/...",
                 "./.agent-teams/hufu-code-review/reports/review-scope",
             ],
-            "lint-hufu-pr": ["./.agent-teams/hufu-pr/evidence"],
+            "lint-hufu-pr": ["./.agent-teams/hufu-pr/evidence", "./.agent-teams/hufu-pr/stability"],
             "lint-hufu-dev": [
                 "./.agent-teams/hufu-dev/review-repair",
                 "./.agent-teams/hufu-dev/diagnostic-pilot/...",

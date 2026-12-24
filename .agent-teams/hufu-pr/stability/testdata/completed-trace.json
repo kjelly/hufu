@@ -1,0 +1,269 @@
+{
+ "data": {
+  "run_id": "run-20261216T113047.481466177Z-7b225f5fc7da",
+  "entries": [
+   {
+    "kind": "run_started"
+   },
+   {
+    "kind": "provider_invocation_settled",
+    "provider_invocation": {
+     "usage": {
+      "total_tokens": 639
+     }
+    }
+   },
+   {
+    "kind": "provider_invocation_settled",
+    "provider_invocation": {
+     "usage": {
+      "total_tokens": 329
+     }
+    }
+   },
+   {
+    "kind": "provider_invocation_settled",
+    "provider_invocation": {
+     "usage": {
+      "total_tokens": 1422
+     }
+    }
+   },
+   {
+    "kind": "provider_invocation_settled",
+    "provider_invocation": {
+     "usage": {
+      "total_tokens": 1724
+     }
+    }
+   },
+   {
+    "kind": "provider_invocation_settled",
+    "provider_invocation": {
+     "usage": {
+      "total_tokens": 3655
+     }
+    }
+   },
+   {
+    "kind": "provider_invocation_settled",
+    "provider_invocation": {
+     "usage": {
+      "total_tokens": 17101
+     }
+    }
+   },
+   {
+    "kind": "provider_invocation_settled",
+    "provider_invocation": {
+     "usage": {
+      "total_tokens": 13693
+     }
+    }
+   },
+   {
+    "kind": "provider_invocation_settled",
+    "provider_invocation": {
+     "usage": {
+      "total_tokens": 14095
+     }
+    }
+   },
+   {
+    "kind": "provider_invocation_settled",
+    "provider_invocation": {
+     "usage": {
+      "total_tokens": 17114
+     }
+    }
+   },
+   {
+    "kind": "provider_invocation_settled",
+    "provider_invocation": {
+     "usage": {
+      "total_tokens": 10629
+     }
+    }
+   },
+   {
+    "kind": "provider_invocation_settled",
+    "provider_invocation": {
+     "usage": {
+      "total_tokens": 10612
+     }
+    }
+   },
+   {
+    "kind": "provider_invocation_settled",
+    "provider_invocation": {
+     "usage": {
+      "total_tokens": 15247
+     }
+    }
+   },
+   {
+    "kind": "provider_invocation_settled",
+    "provider_invocation": {
+     "usage": {
+      "total_tokens": 15499
+     }
+    }
+   },
+   {
+    "kind": "provider_invocation_settled",
+    "provider_invocation": {
+     "usage": {
+      "total_tokens": 18737
+     }
+    }
+   },
+   {
+    "kind": "provider_invocation_settled",
+    "provider_invocation": {
+     "usage": {
+      "total_tokens": 10903
+     }
+    }
+   },
+   {
+    "kind": "provider_invocation_settled",
+    "provider_invocation": {
+     "usage": {
+      "total_tokens": 21464
+     }
+    }
+   },
+   {
+    "kind": "provider_invocation_settled",
+    "provider_invocation": {
+     "usage": {
+      "total_tokens": 15133
+     }
+    }
+   },
+   {
+    "kind": "provider_invocation_settled",
+    "provider_invocation": {
+     "usage": {
+      "total_tokens": 15511
+     }
+    }
+   },
+   {
+    "kind": "provider_invocation_settled",
+    "provider_invocation": {
+     "usage": {
+      "total_tokens": 17020
+     }
+    }
+   },
+   {
+    "kind": "provider_invocation_settled",
+    "provider_invocation": {
+     "usage": {
+      "total_tokens": 12034
+     }
+    }
+   },
+   {
+    "kind": "provider_invocation_settled",
+    "provider_invocation": {
+     "usage": {
+      "total_tokens": 22217
+     }
+    }
+   },
+   {
+    "kind": "provider_invocation_settled",
+    "provider_invocation": {
+     "usage": {
+      "total_tokens": 44948
+     }
+    }
+   },
+   {
+    "kind": "provider_invocation_settled",
+    "provider_invocation": {
+     "usage": {
+      "total_tokens": 28347
+     }
+    }
+   },
+   {
+    "kind": "provider_invocation_settled",
+    "provider_invocation": {
+     "usage": {
+      "total_tokens": 17241
+     }
+    }
+   },
+   {
+    "kind": "provider_invocation_settled",
+    "provider_invocation": {
+     "usage": {
+      "total_tokens": 17541
+     }
+    }
+   },
+   {
+    "kind": "provider_invocation_settled",
+    "provider_invocation": {
+     "usage": {
+      "total_tokens": 17796
+     }
+    }
+   },
+   {
+    "kind": "provider_invocation_settled",
+    "provider_invocation": {
+     "usage": {
+      "total_tokens": 18012
+     }
+    }
+   },
+   {
+    "kind": "provider_invocation_settled",
+    "provider_invocation": {
+     "usage": {
+      "total_tokens": 18256
+     }
+    }
+   },
+   {
+    "kind": "provider_invocation_settled",
+    "provider_invocation": {
+     "usage": {
+      "total_tokens": 18572
+     }
+    }
+   },
+   {
+    "kind": "provider_invocation_settled",
+    "provider_invocation": {
+     "usage": {
+      "total_tokens": 23292
+     }
+    }
+   },
+   {
+    "kind": "provider_invocation_settled",
+    "provider_invocation": {
+     "usage": {
+      "total_tokens": 22892
+     }
+    }
+   },
+   {
+    "kind": "provider_invocation_settled",
+    "provider_invocation": {
+     "usage": {
+      "total_tokens": 22853
+     }
+    }
+   },
+   {
+    "kind": "run_finished"
+   }
+  ]
+ }
+}
