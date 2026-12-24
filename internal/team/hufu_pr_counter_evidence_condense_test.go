@@ -31,8 +31,12 @@ type condenseWorkflow struct {
 	entries   []prCounterEvidence
 	edits     string       // the repair model's answer
 	work      atomic.Int32 // integrator work turns, across restarts
-	repairs   atomic.Int32
-	reviews   atomic.Int32
+	parts     atomic.Int32 // reviewer part turns, across restarts
+	// analyze, when set, adjusts one reviewer part's payload before submission
+	// and returns the status to declare with it.
+	analyze func(item *TodoItem, payload map[string]any) string
+	repairs atomic.Int32
+	reviews atomic.Int32
 }
 
 func startCondenseWorkflow(t *testing.T) *condenseWorkflow {
@@ -140,10 +144,15 @@ func (w *condenseWorkflow) worker() *scriptedWorker {
 			text.WriteString(observed)
 		}
 		var payload map[string]any
+		status := "success"
 		switch item.ContractID {
 		case "analyze-pr":
 			payload = hufuPRDiscoveryFixture(item, 9, true, false)
 			payload["context_status"], payload["requests"] = "sufficient", []any{}
+			w.parts.Add(1)
+			if w.analyze != nil {
+				status = w.analyze(item, payload)
+			}
 		case "integrate-pr":
 			w.work.Add(1)
 			var err error
@@ -163,7 +172,7 @@ func (w *condenseWorkflow) worker() *scriptedWorker {
 				return nil, err
 			}
 		}
-		report, err := json.Marshal(map[string]any{"status": "success", "summary": "Reviewed evidence", "structured_payload": payload})
+		report, err := json.Marshal(map[string]any{"status": status, "summary": "Reviewed evidence", "structured_payload": payload})
 		if err != nil {
 			return nil, err
 		}
