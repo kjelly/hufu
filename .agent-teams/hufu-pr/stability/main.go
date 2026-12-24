@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -180,9 +181,6 @@ func runLive(ctx context.Context, args []string, stderr io.Writer) error {
 	if err := settings.validate(); err != nil {
 		return err
 	}
-	if err := settings.assignID(); err != nil {
-		return err
-	}
 	if settings.TeamRevision, err = teamRevision(ctx); err != nil {
 		return err
 	}
@@ -191,20 +189,27 @@ func runLive(ctx context.Context, args []string, stderr io.Writer) error {
 		return fmt.Errorf("reading the hufu version: %w", err)
 	}
 	settings.HufuVersion, _, _ = strings.Cut(strings.TrimSpace(string(version)), "\n")
+	if err := settings.assignID(); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(*dir, 0o700); err != nil {
 		return fmt.Errorf("creating the benchmark directory: %w", err)
+	}
+	// One settings file per settings ID keeps earlier benchmarks readable.
+	// A resumed benchmark keeps the date of its first start; its budgets may
+	// have been raised, so the file is rewritten.
+	path := filepath.Join(*dir, "settings-"+settings.ID+".json")
+	if earlier, err := readSettings(path); err == nil {
+		settings.StartedOn = earlier.StartedOn
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 	encoded, err := json.MarshalIndent(settings, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encoding settings: %w", err)
 	}
-	// One settings file per settings ID keeps earlier benchmarks readable.
-	// A resumed benchmark keeps the file, and so the date, of its first start.
-	path := filepath.Join(*dir, "settings-"+settings.ID+".json")
-	if _, err := os.Stat(path); err != nil {
-		if err := os.WriteFile(path, append(encoded, '\n'), 0o600); err != nil {
-			return fmt.Errorf("writing settings: %w", err)
-		}
+	if err := os.WriteFile(path, append(encoded, '\n'), 0o600); err != nil {
+		return fmt.Errorf("writing settings: %w", err)
 	}
 	l := liveRun{hufu: *hufu, dir: filepath.Join(*dir, "workspaces"), records: filepath.Join(*dir, "records.jsonl"),
 		set: set, settings: settings, log: stderr, now: time.Now}

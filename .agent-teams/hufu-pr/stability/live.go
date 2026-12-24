@@ -11,13 +11,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 )
 
 // Settings fixes what a live benchmark runs with. Its ID covers everything
-// that can change a run, so a change starts a separate version.
+// fixed for a run except the whole-benchmark budgets, so a different Hufu, team
+// definition or limit starts a separate version and a budget can be raised.
 type Settings struct {
 	ID            string   `json:"id"`
 	StartedOn     string   `json:"started_on"`
@@ -32,13 +34,25 @@ type Settings struct {
 }
 
 func (s *Settings) assignID() error {
-	key, err := json.Marshal([]any{s.SamplesSHA256, s.ReviewModels, s.RunTokens, s.RunSeconds})
+	key, err := json.Marshal([]any{s.HufuVersion, s.TeamRevision, s.SamplesSHA256, s.ReviewModels, s.RunTokens, s.RunSeconds})
 	if err != nil {
 		return fmt.Errorf("encoding settings: %w", err)
 	}
 	sum := sha256.Sum256(key)
 	s.ID = hex.EncodeToString(sum[:6])
 	return nil
+}
+
+var hufuRevision = regexp.MustCompile(`\+([0-9a-f]{12})(\.dirty)?$`)
+
+// version names the runs of this benchmark. A release build prints no
+// revision and its reports carry none either.
+func (s Settings) version() Version {
+	v := Version{TeamRevision: s.TeamRevision, SettingsID: s.ID}
+	if m := hufuRevision.FindStringSubmatch(s.HufuVersion); m != nil {
+		v.HufuRevision, v.HufuModified = m[1], m[2] != ""
+	}
+	return v
 }
 
 func (s Settings) validate() error {
@@ -83,20 +97,24 @@ func (l liveRun) run(ctx context.Context) error {
 		return err
 	}
 	done := map[string]bool{}
-	for _, r := range existing {
-		if r.Version.SettingsID == l.settings.ID && r.Version.TeamRevision == l.settings.TeamRevision {
-			done[r.Target] = true
-		}
-	}
 	start := l.now()
 	var spent int64
+	priorSeconds := 0
+	// Earlier invocations count against the same whole-benchmark budgets.
+	for _, r := range existing {
+		if r.Source == "live" && r.Version.SettingsID == l.settings.ID {
+			done[r.Target] = true
+			spent += l.tokensCharged(r)
+			priorSeconds += l.secondsCharged(r)
+		}
+	}
 	for _, s := range l.set.Targets {
 		target := l.set.target(s.Number)
 		if done[target] {
 			l.note("%s: already recorded, not run again\n", target)
 			continue
 		}
-		elapsed := int(l.now().Sub(start).Seconds())
+		elapsed := priorSeconds + int(l.now().Sub(start).Seconds())
 		if spent+l.settings.RunTokens > l.settings.TokenBudget || elapsed+l.settings.RunSeconds > l.settings.SecondsBudget {
 			l.note("%s: not started, the remaining budget cannot cover one run (tokens %d, seconds %d used)\n", target, spent, elapsed)
 			continue
@@ -105,18 +123,28 @@ func (l liveRun) run(ctx context.Context) error {
 		if err := appendRecord(l.records, rec); err != nil {
 			return err
 		}
-		// An unmeasured run is charged its full limit.
-		if rec.TotalTokens != nil {
-			spent += *rec.TotalTokens
-		} else {
-			spent += l.settings.RunTokens
-		}
+		spent += l.tokensCharged(rec)
 		l.note("%s: run %s, outcome %s\n", target, rec.RunID, orUnknown(rec.Outcome))
 		if ctx.Err() != nil {
 			return fmt.Errorf("stopping the benchmark: %w", ctx.Err())
 		}
 	}
 	return nil
+}
+
+// tokensCharged and secondsCharged charge an unmeasured run its full limit.
+func (l liveRun) tokensCharged(r Record) int64 {
+	if r.TotalTokens == nil {
+		return l.settings.RunTokens
+	}
+	return *r.TotalTokens
+}
+
+func (l liveRun) secondsCharged(r Record) int {
+	if r.DurationMS == nil {
+		return l.settings.RunSeconds
+	}
+	return int((*r.DurationMS + 999) / 1000)
 }
 
 // note reports progress; a failed progress line must not stop a benchmark.
@@ -126,12 +154,12 @@ func (l liveRun) note(format string, args ...any) {
 
 func (l liveRun) review(ctx context.Context, s Sample) Record {
 	target := l.set.target(s.Number)
-	workspace := filepath.Join(l.dir, strconv.Itoa(s.Number))
+	workspace := filepath.Join(l.dir, l.settings.ID, strconv.Itoa(s.Number))
 	started := l.now()
 	fallback := Record{
 		Target: target, Source: "live", StartedAt: started,
 		RunID:   fmt.Sprintf("unrecorded-%d-%d", s.Number, started.Unix()),
-		Version: Version{TeamRevision: l.settings.TeamRevision, SettingsID: l.settings.ID},
+		Version: l.settings.version(),
 	}
 	pr, err := json.Marshal(map[string]any{"action": "review", "repository": l.set.Repository, "number": s.Number})
 	if err != nil {
@@ -148,10 +176,18 @@ func (l liveRun) review(ctx context.Context, s Sample) Record {
 		args = append(args, "--input", "pr.review-models="+string(models))
 	}
 	args = append(args, "Review "+target)
-	// The run's exit code is not a result: the saved outcome is.
-	runCtx, cancel := context.WithTimeout(ctx, time.Duration(l.settings.RunSeconds+120)*time.Second)
-	_, _ = l.hufuOutput(runCtx, args...)
-	cancel()
+	// A workspace without a record is a first execution whose record was lost
+	// when an earlier benchmark stopped. Read it back; running the target
+	// again would replace that execution.
+	if _, err := os.Stat(workspace); errors.Is(err, os.ErrNotExist) {
+		// The run's exit code is not a result: the saved outcome is.
+		runCtx, cancel := context.WithTimeout(ctx, time.Duration(l.settings.RunSeconds+120)*time.Second)
+		_, _ = l.hufuOutput(runCtx, args...)
+		cancel()
+	}
+	// An interrupted run is still the first execution, so read what it saved.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
+	defer cancel()
 
 	report, err := l.hufuOutput(ctx, "results", "report", "--team", "hufu-pr", "--all-branches", "--workspace", workspace, "--output", "json")
 	if err != nil {
@@ -178,7 +214,7 @@ func (l liveRun) review(ctx context.Context, s Sample) Record {
 		return fallback
 	}
 	rec.Target, rec.Source = target, "live"
-	rec.Version.TeamRevision, rec.Version.SettingsID = l.settings.TeamRevision, l.settings.ID
+	rec.Version = l.settings.version()
 	if rec.StartedAt.IsZero() {
 		rec.StartedAt = started
 	}
@@ -187,7 +223,9 @@ func (l liveRun) review(ctx context.Context, s Sample) Record {
 
 func (l liveRun) hufuOutput(ctx context.Context, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, l.hufu, args...)
-	cmd.Stdin = nil
+	// Let hufu save its outcome when a run is stopped, then force it.
+	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
+	cmd.WaitDelay = time.Minute
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("running hufu %s: %w", args[0], err)

@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"strings"
 )
 
@@ -55,6 +57,16 @@ func writeGroup(b *strings.Builder, g Group) {
 	fmt.Fprintf(b, "- First execution duration (ms): %s\n", g.Duration)
 	fmt.Fprintf(b, "- First execution tokens: %s\n", g.Tokens)
 	fmt.Fprintf(b, "- First execution task retries: %s\n\n", g.Retries)
+
+	routes := map[string]bool{}
+	for _, t := range g.Targets {
+		if t.First != nil {
+			for _, m := range t.First.Models {
+				routes[m] = true
+			}
+		}
+	}
+	fmt.Fprintf(b, "Routes used by first executions: %s\n\n", orUnknown(strings.Join(slices.Sorted(maps.Keys(routes)), ", ")))
 
 	b.WriteString("| Category | Targets |\n|---|---:|\n")
 	for _, cat := range []string{catDirect, catAutoRepaired, catRepairUnknown, catCompletedLater, catIncomplete, catUndetermined, catFirstMissing, catNotReadOnly, catNotRun} {

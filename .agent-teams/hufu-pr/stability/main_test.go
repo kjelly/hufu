@@ -40,7 +40,8 @@ func TestImportedRunsProduceATraceableReportWithoutLocalDetails(t *testing.T) {
 	report := out.String()
 	for _, want := range []string{
 		"run-20261216T113047.481466177Z-7b225f5fc7da",
-		"hufu 9009ab73ca5bb6ffe9bb9144853c0dc6d529fac3+modified, team team1, settings s1",
+		"Routes used by first executions: ollama/glm-5.3-flash:cloud",
+		"hufu 9009ab73ca5b+modified, team team1, settings s1",
 		"Direct completion on the first execution: 0/1 (0.0%)",
 		"Cumulative completion including automatic repair in the same run: 1/1 (100.0%)",
 		"Success of first executions that entered automatic repair: 1/1 (100.0%)",
@@ -134,22 +135,28 @@ func TestLiveRunExecutesEachTargetOnceWithinTheBudget(t *testing.T) {
 	l := liveRun{hufu: hufu, dir: filepath.Join(dir, "ws"), records: filepath.Join(dir, "records.jsonl"), set: set, log: io.Discard,
 		now: func() time.Time { return clock },
 		// Each fixture run reports 504528 tokens, so the budget covers two runs.
-		settings: Settings{ID: "s1", TeamRevision: "team1", ReviewModels: []string{"ollama/a", "ollama/b"}, RunTokens: 600000, RunSeconds: 60, TokenBudget: 1200000, SecondsBudget: 600}}
-	for pass := 0; pass < 2; pass++ {
+		settings: Settings{ID: "s1", HufuVersion: "hufu dev+0123456789ab.dirty", TeamRevision: "team1", ReviewModels: []string{"ollama/a", "ollama/b"}, RunTokens: 600000, RunSeconds: 60, TokenBudget: 1200000, SecondsBudget: 6000}}
+	// Continuing with the same budget starts nothing: the first pass spent it.
+	for pass, want := range []int{2, 2, 3} {
+		if pass == 2 {
+			l.settings.TokenBudget += 600000
+		}
 		if err := l.run(context.Background()); err != nil {
 			t.Fatal(err)
+		}
+		if got, _, err := readRecordFile(l.records); err != nil || len(got) != want {
+			t.Fatalf("pass %d: %d records, want %d (%v)", pass+1, len(got), want, err)
 		}
 	}
 	records, duplicates, err := readRecordFile(l.records)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The second pass has a fresh budget and runs only the target left over.
 	if len(records) != 3 || duplicates != 0 {
 		t.Fatalf("records %d, duplicates %d", len(records), duplicates)
 	}
 	for _, r := range records {
-		if r.Source != "live" || r.Version.SettingsID != "s1" || r.Version.TeamRevision != "team1" || !r.complete() || r.Tasks[0].Changed != nil {
+		if r.Source != "live" || r.Version != (Version{HufuRevision: "0123456789ab", HufuModified: true, TeamRevision: "team1", SettingsID: "s1"}) || !r.complete() || r.Tasks[0].Changed != nil {
 			t.Fatalf("record = %+v", r)
 		}
 	}
@@ -178,14 +185,18 @@ func TestLiveRunExecutesEachTargetOnceWithinTheBudget(t *testing.T) {
 	}
 }
 
-func TestLiveRunRecordsAnUnreadableRunAsUndetermined(t *testing.T) {
+// An unreadable first execution must stay in the denominator of the version
+// it ran with, next to the runs whose reports were saved.
+func TestLiveRunKeepsAnUnreadableRunInItsVersion(t *testing.T) {
+	fake, _ := fakeHufu(t)
 	dir := t.TempDir()
 	hufu := filepath.Join(dir, "hufu")
-	if err := os.WriteFile(hufu, []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+	script := "#!/bin/sh\ncase \"$*\" in *ws/s1/2*) exit 1 ;; esac\nexec '" + fake + "' \"$@\"\n"
+	if err := os.WriteFile(hufu, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	l := liveRun{hufu: hufu, dir: filepath.Join(dir, "ws"), records: filepath.Join(dir, "records.jsonl"), set: testSet(1), log: io.Discard, now: time.Now,
-		settings: Settings{ID: "s1", TeamRevision: "team1", RunTokens: 10, RunSeconds: 10, TokenBudget: 100, SecondsBudget: 100}}
+	l := liveRun{hufu: hufu, dir: filepath.Join(dir, "ws"), records: filepath.Join(dir, "records.jsonl"), set: testSet(2), log: io.Discard, now: time.Now,
+		settings: Settings{ID: "s1", HufuVersion: "hufu dev+0123456789ab", TeamRevision: "team1", RunTokens: 600000, RunSeconds: 600, TokenBudget: 1200000, SecondsBudget: 6000}}
 	if err := l.run(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -193,8 +204,97 @@ func TestLiveRunRecordsAnUnreadableRunAsUndetermined(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g := summarize(l.set, records, 0).Groups[0]
-	if g.Targets[0].Category != catUndetermined || g.Cumulative != (Rate{0, 1}) {
-		t.Fatalf("category %s, cumulative %v", g.Targets[0].Category, g.Cumulative)
+	sum := summarize(l.set, records, 0)
+	if len(sum.Groups) != 1 {
+		t.Fatalf("groups = %d, want one version", len(sum.Groups))
+	}
+	if g := sum.Groups[0]; g.Targets[1].Category != catUndetermined || g.Cumulative != (Rate{1, 2}) {
+		t.Fatalf("category %s, cumulative %v", g.Targets[1].Category, g.Cumulative)
+	}
+}
+
+func TestLiveRunReadsBackAnExecutionWhoseRecordWasLost(t *testing.T) {
+	hufu, log := fakeHufu(t)
+	dir := t.TempDir()
+	l := liveRun{hufu: hufu, dir: filepath.Join(dir, "ws"), records: filepath.Join(dir, "records.jsonl"), set: testSet(1), log: io.Discard, now: time.Now,
+		settings: Settings{ID: "s1", TeamRevision: "team1", RunTokens: 10, RunSeconds: 10, TokenBudget: 100, SecondsBudget: 100}}
+	if err := os.MkdirAll(filepath.Join(l.dir, "s1", "1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	records, _, err := readRecordFile(l.records)
+	if err != nil || len(records) != 1 || records[0].RunID != "run-target-1" {
+		t.Fatalf("records = %+v, err = %v", records, err)
+	}
+	calls, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(calls), "run --team") {
+		t.Fatalf("the target was run again:\n%s", calls)
+	}
+}
+
+func TestSettingsIDSeparatesVersionsButNotBudgets(t *testing.T) {
+	base := Settings{HufuVersion: "hufu dev+0123456789ab", TeamRevision: "team1", RunTokens: 10, RunSeconds: 10, TokenBudget: 100, SecondsBudget: 100}
+	cases := []struct {
+		name string
+		edit func(*Settings)
+		same bool
+	}{
+		{"other hufu", func(s *Settings) { s.HufuVersion = "hufu dev+ba9876543210" }, false},
+		{"other team definition", func(s *Settings) { s.TeamRevision = "team2" }, false},
+		{"other run limit", func(s *Settings) { s.RunTokens = 20 }, false},
+		{"raised budget", func(s *Settings) { s.TokenBudget = 200 }, true},
+	}
+	if err := base.assignID(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range cases {
+		changed := base
+		tc.edit(&changed)
+		if err := changed.assignID(); err != nil {
+			t.Fatal(err)
+		}
+		if (changed.ID == base.ID) != tc.same {
+			t.Errorf("%s: same ID = %v, want %v", tc.name, changed.ID == base.ID, tc.same)
+		}
+	}
+}
+
+func TestInterruptedLiveRunRecordsWhatTheRunSaved(t *testing.T) {
+	fake, _ := fakeHufu(t)
+	dir := t.TempDir()
+	hufu, started, saved := filepath.Join(dir, "hufu"), filepath.Join(dir, "started"), filepath.Join(dir, "saved")
+	script := `#!/bin/sh
+case "$1" in
+  run) trap 'touch "` + saved + `"; exit 130' INT; touch "` + started + `"; while :; do sleep 0.05; done ;;
+  results) [ -e "` + saved + `" ] || exit 2 ;;
+esac
+exec "` + fake + `" "$@"
+`
+	if err := os.WriteFile(hufu, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	l := liveRun{hufu: hufu, dir: filepath.Join(dir, "ws"), records: filepath.Join(dir, "records.jsonl"), set: testSet(2), log: io.Discard, now: time.Now,
+		settings: Settings{ID: "s1", TeamRevision: "team1", RunTokens: 10, RunSeconds: 60, TokenBudget: 1000, SecondsBudget: 6000}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		for ctx.Err() == nil {
+			if _, err := os.Stat(started); err == nil {
+				cancel()
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+	if err := l.run(ctx); err == nil {
+		t.Fatal("an interrupted benchmark reported success")
+	}
+	records, _, err := readRecordFile(l.records)
+	if err != nil || len(records) != 1 || records[0].RunID != "run-target-1" {
+		t.Fatalf("records = %+v, err = %v", records, err)
 	}
 }

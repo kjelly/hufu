@@ -369,17 +369,22 @@ mise exec -- go run ./.agent-teams/hufu-pr/stability run -live \
 ```
 
 Each review runs as `hufu run --team hufu-pr --new` in its own workspace
-under `<benchmark-dir>/workspaces` with `pr.publish-review=false`,
+under `<benchmark-dir>/workspaces/<settings-id>` with `pr.publish-review=false`,
 `--max-total-tokens` and `--max-duration`. `dual_model` targets also get
 `pr.review-models`; the others use the configured default route. The command
 appends one record per review to `<benchmark-dir>/records.jsonl` and writes
 `settings-<id>.json` with the Hufu version, the team revision, the models,
-the limits, the sample file hash and the start date. A target that already
-has a record for the same settings and team revision is never run again, so
-an interrupted benchmark can be continued and a failed first execution stays
-on record. A review is not started when the remaining budget cannot cover
+the limits, the sample file hash and the start date. The settings ID covers
+all of these except the start date and the two whole-benchmark budgets. A
+target that already has a live record or a workspace for the same settings ID
+is never run again, so an interrupted benchmark can be continued and a failed
+or interrupted first execution stays on record. Earlier reviews count against
+the budgets when it continues; raise a budget to run the remaining targets.
+The default route comes from the local Hufu configuration and is not part of
+the ID, so keep it unchanged during a benchmark. The report lists the routes
+the reviews used. A review is not started when the remaining budget cannot cover
 its limit; that target is reported as not run. An unmeasured review is
-charged its full token limit.
+charged its full limit.
 
 Read the result at any time:
 
@@ -398,7 +403,7 @@ first execution.
 
 | Term | Rule |
 | --- | --- |
-| Version | Hufu revision, team revision and settings ID. Runs of different versions are reported in separate sections. |
+| Version | Hufu revision (12 characters), team revision and settings ID. Runs of different versions are reported in separate sections. |
 | First execution | The earliest record of a target in a version. Only it can count as direct or automatically repaired. |
 | Completed | Run outcome `completed`, acceptance `passed`, and a saved report that reads back with a final response. |
 | `direct` | First execution completed with no automatic repair. |

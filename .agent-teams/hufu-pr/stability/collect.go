@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -96,7 +98,7 @@ func recordFromReport(report, trace, routes []byte) (Record, error) {
 		StartedAt:  rep.StartedAt,
 		Outcome:    rep.Result.Outcome,
 		StopReason: rep.Result.StopReason,
-		Version:    Version{HufuRevision: rep.HufuBuild.Revision, HufuModified: rep.HufuBuild.Modified},
+		Version:    Version{HufuRevision: shortSHA(rep.HufuBuild.Revision), HufuModified: rep.HufuBuild.Modified},
 	}
 	readable := saved.ReportMarkdown != "" && rep.Result.Response != ""
 	rec.ReportReadable = &readable
@@ -110,7 +112,8 @@ func recordFromReport(report, trace, routes []byte) (Record, error) {
 	if m := rep.Result.Metrics; m != nil {
 		attempted, succeeded := m.ProtocolAttempted+m.PolicyAttempted, m.ProtocolSucceeded+m.PolicySucceeded
 		rec.RepairsAttempted, rec.RepairsSucceeded = &attempted, &succeeded
-		for reason := range m.RepairFailures {
+		// Sorted, so that equal causes always share one label.
+		for _, reason := range slices.Sorted(maps.Keys(m.RepairFailures)) {
 			rec.BlockedReason = appendReason(rec.BlockedReason, reason)
 		}
 	}

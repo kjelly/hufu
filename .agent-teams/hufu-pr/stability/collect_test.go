@@ -31,7 +31,7 @@ func TestRecordFromSavedRun(t *testing.T) {
 		{"completed target", completed.Target, "kjelly/hufu#180"},
 		{"completed run", completed.RunID, "run-20261216T113047.481466177Z-7b225f5fc7da"},
 		{"completed is complete", completed.complete(), true},
-		{"completed hufu revision", completed.Version, Version{HufuRevision: "9009ab73ca5bb6ffe9bb9144853c0dc6d529fac3", HufuModified: true}},
+		{"completed hufu revision", completed.Version, Version{HufuRevision: "9009ab73ca5b", HufuModified: true}},
 		{"completed repairs attempted", *completed.RepairsAttempted, 3},
 		{"completed repairs succeeded", *completed.RepairsSucceeded, 3},
 		{"completed tokens", *completed.TotalTokens, int64(504528)},
@@ -73,6 +73,19 @@ func TestRecordFromSavedRunRejectsUnusableInput(t *testing.T) {
 	for _, tc := range cases {
 		if _, err := recordFromReport(tc.report, tc.trace, tc.routes); err == nil {
 			t.Errorf("%s: accepted", tc.name)
+		}
+	}
+}
+
+func TestBlockedReasonDoesNotDependOnMapOrder(t *testing.T) {
+	report := []byte(`{"report":{"run_id":"r","result":{"outcome":"blocked","stop_reason":"stop","metrics":{"protocol_repair_failures_by_reason":{"c":1,"a":1,"d":1,"b":1}}}}}`)
+	for range 20 {
+		rec, err := recordFromReport(report, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rec.BlockedReason != "stop/a/b/c/d" {
+			t.Fatalf("blocked reason = %q", rec.BlockedReason)
 		}
 	}
 }

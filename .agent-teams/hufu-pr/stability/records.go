@@ -89,6 +89,8 @@ func (s SampleSet) validate() error {
 // Version identifies the software and settings a run used. Runs with
 // different versions are never pooled.
 type Version struct {
+	// HufuRevision is the 12-character form `hufu version` prints, so that
+	// a run without a saved report still names the version it used.
 	HufuRevision string `json:"hufu_revision"`
 	HufuModified bool   `json:"hufu_modified,omitempty"`
 	TeamRevision string `json:"team_revision"`
