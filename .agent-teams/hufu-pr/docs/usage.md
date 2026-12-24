@@ -4,6 +4,9 @@
 configured model and a recent `gh` on PATH with access to the target
 repository. Reviews use `gh pr view --json baseRefOid` and `gh api --slurp`.
 The target can be outside the project where Hufu is running.
+The team definition and the `hufu` executable on PATH must come from
+compatible revisions; see [Check the Hufu executable](#check-the-hufu-executable)
+before a review.
 
 ```bash
 hufu run --team hufu-pr --new "Summarize kjelly/hufu#51"
@@ -215,6 +218,41 @@ verification results in the session. If the coordinator is interrupted after
 the workflow has verified the parts, finding review, and publication status,
 resume delivers those results without contacting a model provider.
 Use `hufu results final --team hufu-pr --all-branches` to read saved final reports.
+
+### Check the Hufu executable
+
+The integration result contract (`schemas/integration-v1.json`) declares an
+evidence selector on `counter_evidence`, which the integrator may omit. Only
+a Hufu executable built from revision `1d5413a9` (#255, 2026-12-19) or later
+accepts that. The `v2.1.0` release predates it. An older executable running
+this team definition rejects a valid integrator result that omits the field.
+`submit_result` reports `source_invalid` with:
+
+```text
+/structured_payload/counter_evidence: observed evidence selector requires an array
+```
+
+The run then ends as `blocked` / `policy_violation` with exit code 7. This is
+an outdated executable. The model did not make a mistake, and the outcome
+says nothing about the PR under review. Hufu does not compare the two
+revisions for you, so check before the review:
+
+```bash
+command -v hufu      # the executable the run will use
+hufu version         # for example: hufu dev+9f53031deb41
+git -C <hufu-checkout> merge-base --is-ancestor 1d5413a9 <revision> && echo supported
+```
+
+`<revision>` is the part after the last `+` in the first line of
+`hufu version`, without any `.dirty` suffix. If the check prints nothing, or
+the line shows no revision, update the checkout,
+rebuild with `mise run build` from its root, and put the new `hufu` where
+`command -v hufu` points. Then start the review again with `--new`. A saved
+run also records the executable in `hufu_build`; `hufu inspect run` shows it.
+
+With a supported executable the integrator may omit `counter_evidence` or
+submit `[]`. `null`, a value that is not an array, and an entry citing an
+evidence key the task did not read are still rejected.
 
 ### Publish a code review
 
