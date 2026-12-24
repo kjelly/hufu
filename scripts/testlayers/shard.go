@@ -21,17 +21,21 @@ func (shard testShard) validate() error {
 }
 
 // Assign each package/name pair once, independently of discovery order or
-// unrelated test additions. The two exceptions below are fixed for reproducible local runs.
+// unrelated test additions. The exceptions below are fixed for reproducible local runs.
 func (shard testShard) contains(pkg, name string) bool {
 	// In run 49464785590 the three slowest ordinary team tests all hash
 	// to shard 2 at count 4. Leave FindingReview there and move the next
 	// two to the lightest remaining shards (docs/reference/test-layers.md).
+	// Run 51645062836 timed out shard 2 twice, so its next two slowest serial
+	// tests move to shards 0 and 1.
 	if shard.Count == 4 && pkg == "github.com/kjelly/hufu/internal/team" {
 		switch name {
+		case "TestHufuPRReviewerDescribesMaskedGoAssignment":
+			return shard.Index == 0
+		case "TestPinnedCandidateMappingValueLimit", "TestHufuPRIntegratorSourceLocationReferencesPersistAndReplay":
+			return shard.Index == 1
 		case "TestHufuPRLegacyRuntimeCollection":
 			return shard.Index == 3
-		case "TestPinnedCandidateMappingValueLimit":
-			return shard.Index == 1
 		}
 	}
 	hash := fnv.New64a()

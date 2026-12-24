@@ -238,8 +238,15 @@ For four shards, the three slowest ordinary `internal/team` tests in
 [run 49464785590](https://github.com/kjelly/hufu/actions/runs/49464785590)
 all hash to shard 2. Keep `TestHufuPRFindingReview` (361 s) there and assign
 `TestHufuPRLegacyRuntimeCollection` (248 s) to shard 3 and
-`TestPinnedCandidateMappingValueLimit` (209 s) to shard 1. These two fixed
-exceptions keep discovery and execution reproducible without downloading logs.
+`TestPinnedCandidateMappingValueLimit` (209 s) to shard 1.
+
+[Run 51645062836](https://github.com/kjelly/hufu/actions/runs/51645062836)
+reached the 30-minute deadline on shard 2 in both attempts with no failed test.
+Its next two slowest serial tests move to the lightest shards:
+`TestHufuPRReviewerDescribesMaskedGoAssignment` (159 s) to shard 0 and
+`TestHufuPRIntegratorSourceLocationReferencesPersistAndReplay` (106 s) to shard 1.
+These four fixed exceptions keep discovery and execution reproducible without
+downloading logs.
 
 To recalibrate, sum the top-level test pass events' `Elapsed` values from
 the ordinary team JSONL artifacts by their four-way hash, excluding the three
