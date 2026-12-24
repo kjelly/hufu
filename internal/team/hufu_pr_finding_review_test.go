@@ -233,6 +233,12 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 					payload["findings"] = []map[string]any{{"path": "source.go", "line": 1, "side": "new", "severity": "warning", "summary": "An empty quote can match", "detail": "Empty quote may match", "evidence": []string{item.WorksetBinding.Inputs[0].ID}}}
 					payload["candidate_duplicates"] = []map[string]string{{"candidate": "new/0", "same_as": id}}
 				}
+				if wantCount == 9 {
+					var err error
+					if payload, err = prCounterEvidencePayload(c, artifactText.String()); err != nil {
+						return nil, err
+					}
+				}
 				break
 			}
 			if !strings.Contains(artifactText.String(), "subprocess()") || !strings.Contains(artifactText.String(), " report") {
@@ -261,23 +267,8 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 		}
 		submit := c.gatePolicyTools([]fantasy.AgentTool{&submitResultTool{coordinator: c, todoID: id}})[0]
 		if item.ContractID == "integrate-pr" || item.ContractID == "integrate-followup" {
-			prompt := c.session.Agents["integrator"].System
-			_, rest, _ := strings.Cut(prompt, "```json")
-			example, _, closed := strings.Cut(rest, "```")
-			if !closed || validateToolArguments(example, submit.Info()) != nil {
-				return nil, fmt.Errorf("integrator example violates %s submission contract", item.ContractID)
-			}
-			contract := c.session.ResultContracts["schemas/integration-v1.json"]
-			checkReport := func(size int) error {
-				raw := fmt.Sprintf(`{"report":"%s","findings":[],"limitations":[]}`, strings.Repeat("x", size))
-				return contract.ValidateStructuredPayload([]byte(raw))
-			}
-			if !strings.Contains(prompt, "4000 characters") || checkReport(4000) != nil || checkReport(4815) == nil {
-				return nil, fmt.Errorf("%s must advertise and enforce the integration report limit", item.ContractID)
-			}
-			misplaced := strings.Replace(example, `"structured_payload": {`, `"findings": [], "structured_payload": {`, 1)
-			if validateToolArguments(misplaced, submit.Info()) == nil {
-				return nil, fmt.Errorf("%s accepted findings outside structured_payload", item.ContractID)
+			if err := checkPRIntegratorSubmissionContract(c, item, submit.Info()); err != nil {
+				return nil, err
 			}
 		}
 		res, err := submit.Run(ctx, fantasy.ToolCall{ID: "submit-" + id, Name: submitResultToolName, Input: string(report)})
@@ -375,6 +366,9 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 		}
 		if output, err := dispatch(ctx, "verify-findings"); err != nil {
 			t.Fatalf("verify-findings: %v (%s)", err, output)
+		}
+		if wantCount == 9 {
+			assertPRCounterEvidenceHandoff(t, c)
 		}
 		if wantCount == 7 {
 			for _, contract := range []string{"collect-more-1", "recheck-1", "collect-more-2", "recheck-2"} {
