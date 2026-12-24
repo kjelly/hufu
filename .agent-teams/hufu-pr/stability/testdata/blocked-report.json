@@ -1,0 +1,123 @@
+{
+ "report_markdown": "# Synthetic report\n",
+ "report": {
+  "hufu_build": {
+   "revision": "87e7ae872ea2e9b0bfc6f84947f16558bfb825e3",
+   "modified": false
+  },
+  "run_id": "run-20261216T010339.000522599Z-ddb837552334",
+  "started_at": "2026-12-16T01:03:39.421195011Z",
+  "completed_at": "2026-12-16T01:06:17.855459781Z",
+  "original_prompt": "Review from /home/operator/private-checkout",
+  "result": {
+   "outcome": "blocked",
+   "stop_reason": "policy_violation",
+   "response": "Synthetic final report.",
+   "metrics": {
+    "protocol_repairs_attempted": 3,
+    "protocol_repairs_succeeded": 2,
+    "coordinator_policy_repairs_attempted": 1,
+    "coordinator_policy_repairs_succeeded": 1,
+    "protocol_repair_failures_by_reason": {
+     "preparation_failed": 1
+    },
+    "schema_repair_denials": 0
+   },
+   "run_inputs": {
+    "inputs": [
+     {
+      "name": "pr.publish-review",
+      "value": false
+     },
+     {
+      "name": "pr.review-models",
+      "value": []
+     },
+     {
+      "name": "pr.target",
+      "value": {
+       "action": "review",
+       "number": 175,
+       "repository": "kjelly/hufu"
+      }
+     },
+     {
+      "name": "pr.target-language",
+      "value": "en"
+     },
+     {
+      "name": "pr.verifier-model",
+      "value": ""
+     }
+    ]
+   }
+  },
+  "tasks": [
+   {
+    "ID": "1",
+    "plan_task_id": "fetch-pr",
+    "Agent": "reviewer",
+    "Status": "done",
+    "Retries": 0,
+    "Output": "{\"outputs\": {\"scope\": {\"base_sha\": \"b367a7b108b4652d61a6643c23dea65a9e5b3bc8\", \"head_sha\": \"c556dc3c2b2e39f17b46b251897c4e30450cc3be\"}}}",
+    "Desc": "synthetic description",
+    "execution_target": {
+     "backend": "ollama",
+     "model": "glm-5.3-flash:cloud"
+    }
+   },
+   {
+    "ID": "2",
+    "plan_task_id": "analyze-pr",
+    "Agent": "reviewer",
+    "Status": "done",
+    "Retries": 0,
+    "Output": "",
+    "Desc": "synthetic description",
+    "execution_target": {
+     "backend": "ollama",
+     "model": "glm-5.3-flash:cloud"
+    }
+   },
+   {
+    "ID": "3",
+    "plan_task_id": "analyze-pr",
+    "Agent": "reviewer",
+    "Status": "done",
+    "Retries": 0,
+    "Output": "",
+    "Desc": "synthetic description",
+    "execution_target": {
+     "backend": "ollama",
+     "model": "glm-5.3-flash:cloud"
+    }
+   },
+   {
+    "ID": "4",
+    "plan_task_id": "prepare-discovery",
+    "Agent": "reviewer",
+    "Status": "done",
+    "Retries": 0,
+    "Output": "",
+    "Desc": "synthetic description",
+    "execution_target": {
+     "backend": "ollama",
+     "model": "glm-5.3-flash:cloud"
+    }
+   },
+   {
+    "ID": "5",
+    "plan_task_id": "integrate-pr",
+    "Agent": "integrator",
+    "Status": "blocked",
+    "Retries": 0,
+    "Output": "",
+    "Desc": "synthetic description",
+    "execution_target": {
+     "backend": "ollama",
+     "model": "glm-5.3-flash:cloud"
+    }
+   }
+  ]
+ }
+}

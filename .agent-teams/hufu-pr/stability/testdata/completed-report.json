@@ -1,0 +1,219 @@
+{
+ "report_markdown": "# Synthetic report\n",
+ "report": {
+  "hufu_build": {
+   "revision": "9009ab73ca5bb6ffe9bb9144853c0dc6d529fac3",
+   "modified": true
+  },
+  "run_id": "run-20261216T113047.481466177Z-7b225f5fc7da",
+  "started_at": "2026-12-16T11:30:48.042187975Z",
+  "completed_at": "2026-12-16T11:37:24.317148401Z",
+  "original_prompt": "Review from /home/operator/private-checkout",
+  "result": {
+   "outcome": "completed",
+   "stop_reason": "completed",
+   "response": "Synthetic final report.",
+   "metrics": {
+    "protocol_repairs_attempted": 2,
+    "protocol_repairs_succeeded": 2,
+    "coordinator_policy_repairs_attempted": 1,
+    "coordinator_policy_repairs_succeeded": 1,
+    "schema_repair_denials": 0
+   },
+   "run_inputs": {
+    "inputs": [
+     {
+      "name": "pr.publish-review",
+      "value": false
+     },
+     {
+      "name": "pr.review-models",
+      "value": []
+     },
+     {
+      "name": "pr.target",
+      "value": {
+       "action": "review",
+       "number": 180,
+       "repository": "kjelly/hufu"
+      }
+     },
+     {
+      "name": "pr.target-language",
+      "value": "en"
+     },
+     {
+      "name": "pr.verifier-model",
+      "value": ""
+     }
+    ]
+   },
+   "acceptance": {
+    "state": "passed",
+    "verification_evidence": [
+     {
+      "work_dir": "/home/operator/private-checkout"
+     }
+    ]
+   }
+  },
+  "tasks": [
+   {
+    "ID": "1",
+    "plan_task_id": "fetch-pr",
+    "Agent": "reviewer",
+    "Status": "done",
+    "Retries": 0,
+    "Output": "{\"outputs\": {\"scope\": {\"base_sha\": \"438a5269b53562ad3e3111c37ef45f5c33dc2cf4\", \"head_sha\": \"5ec6ef7548169e463ed8c0a012ad00aaf3f2b2fd\"}}}",
+    "Desc": "synthetic description",
+    "execution_target": {
+     "backend": "ollama",
+     "model": "glm-5.3-flash:cloud"
+    }
+   },
+   {
+    "ID": "2",
+    "plan_task_id": "analyze-pr",
+    "Agent": "reviewer",
+    "Status": "done",
+    "Retries": 0,
+    "Output": "",
+    "Desc": "synthetic description",
+    "execution_target": {
+     "backend": "ollama",
+     "model": "glm-5.3-flash:cloud"
+    }
+   },
+   {
+    "ID": "3",
+    "plan_task_id": "analyze-pr",
+    "Agent": "reviewer",
+    "Status": "done",
+    "Retries": 0,
+    "Output": "",
+    "Desc": "synthetic description",
+    "execution_target": {
+     "backend": "ollama",
+     "model": "glm-5.3-flash:cloud"
+    }
+   },
+   {
+    "ID": "4",
+    "plan_task_id": "prepare-discovery",
+    "Agent": "reviewer",
+    "Status": "done",
+    "Retries": 0,
+    "Output": "",
+    "Desc": "synthetic description",
+    "execution_target": {
+     "backend": "ollama",
+     "model": "glm-5.3-flash:cloud"
+    }
+   },
+   {
+    "ID": "5",
+    "plan_task_id": "integrate-pr",
+    "Agent": "integrator",
+    "Status": "done",
+    "Retries": 0,
+    "Output": "",
+    "Desc": "synthetic description",
+    "execution_target": {
+     "backend": "ollama",
+     "model": "glm-5.3-flash:cloud"
+    }
+   },
+   {
+    "ID": "6",
+    "plan_task_id": "prepare-followup",
+    "Agent": "reviewer",
+    "Status": "done",
+    "Retries": 0,
+    "Output": "",
+    "Desc": "synthetic description",
+    "execution_target": {
+     "backend": "ollama",
+     "model": "glm-5.3-flash:cloud"
+    }
+   },
+   {
+    "ID": "7",
+    "plan_task_id": "collect-finding-context",
+    "Agent": "reviewer",
+    "Status": "done",
+    "Retries": 0,
+    "Output": "",
+    "Desc": "synthetic description",
+    "execution_target": {
+     "backend": "ollama",
+     "model": "glm-5.3-flash:cloud"
+    }
+   },
+   {
+    "ID": "8",
+    "plan_task_id": "collect-more-1",
+    "Agent": "reviewer",
+    "Status": "done",
+    "Retries": 0,
+    "Output": "",
+    "Desc": "synthetic description",
+    "execution_target": {
+     "backend": "ollama",
+     "model": "glm-5.3-flash:cloud"
+    }
+   },
+   {
+    "ID": "9",
+    "plan_task_id": "collect-more-2",
+    "Agent": "reviewer",
+    "Status": "done",
+    "Retries": 0,
+    "Output": "",
+    "Desc": "synthetic description",
+    "execution_target": {
+     "backend": "ollama",
+     "model": "glm-5.3-flash:cloud"
+    }
+   },
+   {
+    "ID": "10",
+    "plan_task_id": "finish-finding-review",
+    "Agent": "reviewer",
+    "Status": "done",
+    "Retries": 0,
+    "Output": "",
+    "Desc": "synthetic description",
+    "execution_target": {
+     "backend": "ollama",
+     "model": "glm-5.3-flash:cloud"
+    }
+   },
+   {
+    "ID": "11",
+    "plan_task_id": "publish-pr-review",
+    "Agent": "reviewer",
+    "Status": "done",
+    "Retries": 0,
+    "Output": "",
+    "Desc": "synthetic description",
+    "execution_target": {
+     "backend": "ollama",
+     "model": "glm-5.3-flash:cloud"
+    }
+   },
+   {
+    "ID": "12",
+    "plan_task_id": "verify-pr-publication",
+    "Agent": "reviewer",
+    "Status": "done",
+    "Retries": 0,
+    "Output": "",
+    "Desc": "synthetic description",
+    "execution_target": {
+     "backend": "ollama",
+     "model": "glm-5.3-flash:cloud"
+    }
+   }
+  ]
+ }
+}

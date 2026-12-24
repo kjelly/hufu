@@ -57,7 +57,7 @@ while IFS= read -r pkg; do
     other+=("$pkg")
   fi
 done <<< "$packages"
-go test -p 2 -timeout 30m "${other[@]}" ./.agent-teams/hufu-code-review/reviewprep/... ./.agent-teams/hufu-code-review/reviewgate/... ./.agent-teams/hufu-code-review/reports/review-scope ./.agent-teams/hufu-pr/evidence ./.agent-teams/hufu-dev/review-repair ./.agent-teams/hufu-dev/diagnostic-pilot/... ./.agent-teams/web-research/tests ./.agent-teams/taiex-forecast/tests ./.agent-teams/taiex-forecast/cutoff "$@"
+go test -p 2 -timeout 30m "${other[@]}" ./.agent-teams/hufu-code-review/reviewprep/... ./.agent-teams/hufu-code-review/reviewgate/... ./.agent-teams/hufu-code-review/reports/review-scope ./.agent-teams/hufu-pr/evidence ./.agent-teams/hufu-pr/stability ./.agent-teams/hufu-dev/review-repair ./.agent-teams/hufu-dev/diagnostic-pilot/... ./.agent-teams/web-research/tests ./.agent-teams/taiex-forecast/tests ./.agent-teams/taiex-forecast/cutoff "$@"
 
 # Disjoint top-level filters. The complement includes examples and fuzz seeds.
 multipart='^TestHufuPRReviewsBoundedPartsForEveryModel$'
@@ -70,7 +70,7 @@ go test -p 2 -timeout 30m -run "$multipart" ./internal/team "$@"
 
 [tasks.vet]
 description = "Run Go static analysis"
-run = "go vet -p 2 ./... ./.agent-teams/hufu-code-review/reviewprep/... ./.agent-teams/hufu-code-review/reviewgate/... ./.agent-teams/hufu-code-review/reports/review-scope ./.agent-teams/hufu-pr/evidence ./.agent-teams/hufu-dev/review-repair ./.agent-teams/hufu-dev/diagnostic-pilot/... ./.agent-teams/web-research/tests ./.agent-teams/taiex-forecast/tests ./.agent-teams/taiex-forecast/cutoff"
+run = "go vet -p 2 ./... ./.agent-teams/hufu-code-review/reviewprep/... ./.agent-teams/hufu-code-review/reviewgate/... ./.agent-teams/hufu-code-review/reports/review-scope ./.agent-teams/hufu-pr/evidence ./.agent-teams/hufu-pr/stability ./.agent-teams/hufu-dev/review-repair ./.agent-teams/hufu-dev/diagnostic-pilot/... ./.agent-teams/web-research/tests ./.agent-teams/taiex-forecast/tests ./.agent-teams/taiex-forecast/cutoff"
 
 [tasks.lint]
 description = "Lint the core and each agent team sequentially"
@@ -93,7 +93,7 @@ run = "{{vars.lint_command}} ./.agent-teams/hufu-code-review/reviewprep/... ./.a
 
 [tasks.lint-hufu-pr]
 description = "Lint hufu-pr"
-run = "{{vars.lint_command}} ./.agent-teams/hufu-pr/evidence"
+run = "{{vars.lint_command}} ./.agent-teams/hufu-pr/evidence ./.agent-teams/hufu-pr/stability"
 
 [tasks.lint-hufu-dev]
 description = "Lint hufu-dev"
