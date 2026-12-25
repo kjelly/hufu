@@ -32,8 +32,8 @@ func (shard testShard) contains(pkg, name string) bool {
 }
 
 // inventory selects this shard's tests. Tests with a recorded weight are
-// balanced by duration (see balance), separately for the short and the
-// integration layer so that each layer, and therefore the full layer, is
+// balanced by predicted wall time (see balance), separately for the short and
+// the integration layer so that each layer, and therefore the full layer, is
 // balanced. The remaining tests keep their hashed shard.
 func (shard testShard) inventory(selected []suite) []suite {
 	if shard.Count == 1 {
