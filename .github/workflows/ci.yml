@@ -56,6 +56,7 @@ jobs:
     timeout-minutes: 20
     env:
       GOTOOLCHAIN: local
+      GO_CACHE_NAME: checks
     steps:
       - name: Checkout
         id: checkout
@@ -70,7 +71,22 @@ jobs:
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: ${{ env.GO_VERSION }}
-          cache: true
+          cache: false
+
+      # setup-go keys its cache on go.sum alone and never refreshes it, so every
+      # job recompiled the tree. Restore the newest archive saved on main.
+      - name: Restore Go caches
+        id: go-cache
+        if: always() && steps.setup-go.outcome == 'success'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ env.GO_CACHE_NAME }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ env.GO_CACHE_NAME }}-${{ hashFiles('go.sum') }}-
+            go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ env.GO_CACHE_NAME }}-
 
       - name: go mod tidy -diff
         if: always() && steps.setup-go.outcome == 'success'
@@ -111,6 +127,16 @@ jobs:
             cat "eval-reports/${name}.json"
           done
           exit "$status"
+
+      # Only main pushes save, so pull requests restore without spending quota.
+      - name: Save Go caches
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outcome == 'success' && steps.go-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
       - name: Upload eval reports
         if: always() && steps.build.outcome == 'success'
@@ -214,6 +240,7 @@ jobs:
       # All team jobs compile the same race binary. Share one archive across
       # their isolated runners, keeping other package groups and modes separate.
       GOCACHE: ${{ github.workspace }}/.cache/go-race-${{ (matrix.scope == 'team' || matrix.scope == 'team-bounded-parts') && 'team' || matrix.partition }}
+      GO_CACHE_NAME: race-${{ (matrix.scope == 'team' || matrix.scope == 'team-bounded-parts') && 'team' || matrix.partition }}
     steps:
       - name: Checkout
         uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
@@ -223,7 +250,25 @@ jobs:
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: ${{ env.GO_VERSION }}
-          cache: true
+          cache: false
+
+      # setup-go keys its cache on go.sum alone and never refreshes it, so every
+      # job recompiled the tree. Restore the newest archive saved on main.
+      - name: Restore Go caches
+        id: go-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ${{ env.GOCACHE }}
+            ~/go/pkg/mod
+          key: go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ env.GO_CACHE_NAME }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ env.GO_CACHE_NAME }}-${{ hashFiles('go.sum') }}-
+            go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ env.GO_CACHE_NAME }}-
+
+      # The evidence steps measure this directory before the first build creates it.
+      - name: Create Go build cache directory
+        run: mkdir -p "$(go env GOCACHE)"
 
       - name: Check measurement tooling
         if: matrix.scope == 'other'
@@ -276,6 +321,17 @@ jobs:
               'all(.[]; .Package != $package or .Test != $test)' work/ci-tests/tests.jsonl
           fi
 
+      # Only main pushes save, so pull requests restore without spending quota.
+      # The nine team jobs share one archive; team-0 alone uploads it.
+      - name: Save Go caches
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outcome == 'success' && steps.go-cache.outputs.cache-hit != 'true' && ((matrix.scope != 'team' && matrix.scope != 'team-bounded-parts') || matrix.partition == 'team-0') }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ${{ env.GOCACHE }}
+            ~/go/pkg/mod
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
+
       - name: Record timing and cache cost
         if: always()
         run: |
@@ -298,7 +354,7 @@ jobs:
       - name: Report package timeout budget
         if: always()
         env:
-          GO_CACHE_HIT: ${{ steps.setup-go.outputs.cache-hit }}
+          GO_CACHE_RESTORED_KEY: ${{ steps.go-cache.outputs.cache-matched-key }}
         run: |
           python3 scripts/test-package-budget.py --timeout "$PACKAGE_TIMEOUT" \
             --evidence work/ci-tests --summary "$GITHUB_STEP_SUMMARY"
@@ -326,6 +382,7 @@ jobs:
       TEST_SHARD_INDEX: ${{ matrix.shard-index }}
       TEST_SHARD_COUNT: "3"
       GOCACHE: ${{ github.workspace }}/.cache/go-race-integration-${{ matrix.shard-index }}
+      GO_CACHE_NAME: race-integration-${{ matrix.shard-index }}
     steps:
       - name: Checkout
         uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
@@ -335,7 +392,25 @@ jobs:
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: ${{ env.GO_VERSION }}
-          cache: true
+          cache: false
+
+      # setup-go keys its cache on go.sum alone and never refreshes it, so every
+      # job recompiled the tree. Restore the newest archive saved on main.
+      - name: Restore Go caches
+        id: go-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ${{ env.GOCACHE }}
+            ~/go/pkg/mod
+          key: go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ env.GO_CACHE_NAME }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ env.GO_CACHE_NAME }}-${{ hashFiles('go.sum') }}-
+            go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ env.GO_CACHE_NAME }}-
+
+      # The evidence steps measure this directory before the first build creates it.
+      - name: Create Go build cache directory
+        run: mkdir -p "$(go env GOCACHE)"
 
       - name: Run integration tests
         run: |
@@ -347,6 +422,16 @@ jobs:
           go run ./scripts/testlayers -shard-index "$TEST_SHARD_INDEX" -shard-count "$TEST_SHARD_COUNT" -list > work/ci-tests/shard-inventory.json
           "${timer[@]}" go run ./scripts/testlayers -layer integration -shard-index "$TEST_SHARD_INDEX" -shard-count "$TEST_SHARD_COUNT" -- -race -json -timeout "$PACKAGE_TIMEOUT" \
             | tee work/ci-tests/tests.jsonl
+
+      # Only main pushes save, so pull requests restore without spending quota.
+      - name: Save Go caches
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outcome == 'success' && steps.go-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ${{ env.GOCACHE }}
+            ~/go/pkg/mod
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
       - name: Record timing and cache cost
         if: always()
@@ -370,7 +455,7 @@ jobs:
       - name: Report package timeout budget
         if: always()
         env:
-          GO_CACHE_HIT: ${{ steps.setup-go.outputs.cache-hit }}
+          GO_CACHE_RESTORED_KEY: ${{ steps.go-cache.outputs.cache-matched-key }}
         run: |
           python3 scripts/test-package-budget.py --timeout "$PACKAGE_TIMEOUT" \
             --evidence work/ci-tests --summary "$GITHUB_STEP_SUMMARY"
@@ -404,6 +489,7 @@ jobs:
       GOTOOLCHAIN: local
       GOMAXPROCS: "4"
       GOCACHE: ${{ github.workspace }}/.cache/go-cgo-free-${{ matrix.shard-index }}
+      GO_CACHE_NAME: cgo-free-${{ matrix.shard-index }}
     steps:
       - name: Checkout
         uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
@@ -412,7 +498,21 @@ jobs:
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: ${{ env.GO_VERSION }}
-          cache: true
+          cache: false
+
+      # setup-go keys its cache on go.sum alone and never refreshes it, so every
+      # job recompiled the tree. Restore the newest archive saved on main.
+      - name: Restore Go caches
+        id: go-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ${{ env.GOCACHE }}
+            ~/go/pkg/mod
+          key: go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ env.GO_CACHE_NAME }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ env.GO_CACHE_NAME }}-${{ hashFiles('go.sum') }}-
+            go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ env.GO_CACHE_NAME }}-
 
       - name: CGO_ENABLED=0 build
         if: matrix.shard-index == 0
@@ -420,6 +520,16 @@ jobs:
 
       - name: CGO_ENABLED=0 test
         run: CGO_ENABLED=0 go run ./scripts/testlayers -layer full -shard-index ${{ matrix.shard-index }} -shard-count 2 -- -timeout 20m
+
+      # Only main pushes save, so pull requests restore without spending quota.
+      - name: Save Go caches
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outcome == 'success' && steps.go-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ${{ env.GOCACHE }}
+            ~/go/pkg/mod
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
   # Aggregate gate. Required by branch protection so PRs cannot merge with
   # any of the five parallel job groups red.
