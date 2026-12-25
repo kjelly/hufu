@@ -265,11 +265,11 @@ jobs:
                      | length > 0 and all(.[]; . == ["pass", "run"]))
             ' work/ci-tests/tests.jsonl
           else
-            go run ./scripts/testlayers -scope "$TEST_SCOPE" -shard-index "$TEST_SHARD_INDEX" -shard-count "$TEST_SHARD_COUNT" -list \
-              | jq --arg package "$package" --arg test "$BOUNDED_PARTS_CASE" '
-                  map(if .package == $package and .short != null then .short -= [$test] else . end)
-                ' > work/ci-tests/shard-inventory.json
-            "${timer[@]}" go run ./scripts/testlayers -layer short -scope "$TEST_SCOPE" -shard-index "$TEST_SHARD_INDEX" -shard-count "$TEST_SHARD_COUNT" -- -race -json -timeout "$PACKAGE_TIMEOUT" -skip "$selector" \
+            # Exclude the dedicated test before sharding so that its recorded
+            # duration does not occupy an ordinary partition.
+            go run ./scripts/testlayers -scope "$TEST_SCOPE" -shard-index "$TEST_SHARD_INDEX" -shard-count "$TEST_SHARD_COUNT" -exclude-test "$BOUNDED_PARTS_CASE" -list \
+              > work/ci-tests/shard-inventory.json
+            "${timer[@]}" go run ./scripts/testlayers -layer short -scope "$TEST_SCOPE" -shard-index "$TEST_SHARD_INDEX" -shard-count "$TEST_SHARD_COUNT" -exclude-test "$BOUNDED_PARTS_CASE" -- -race -json -timeout "$PACKAGE_TIMEOUT" -skip "$selector" \
               | tee work/ci-tests/tests.jsonl
             # An ordinary partition must not execute the dedicated test.
             jq -es --arg package "$package" --arg test "$BOUNDED_PARTS_CASE" \
