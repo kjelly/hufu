@@ -93,8 +93,8 @@ A push is *landed* when it adds exactly one commit to the previous branch tip,
 that commit is the merge commit of one merged pull request into the pushed
 branch, and every `ci-success` check run recorded for that pull request's head
 passed. That pull request's run already executed the plain suite, so the push
-does not repeat it; the race matrices still execute every test on the new
-commit. The `plan` job reads the pull request and its check runs with a
+does not repeat it; for a source change the race matrices still execute every
+test on the new commit. The `plan` job reads the pull request and its check runs with a
 read-only token. A direct push, a rebase merge, several commits pushed
 together, a failed, cancelled or pending gate, or an API failure leaves the
 plain suite selected.
@@ -127,6 +127,11 @@ the checkout is not that merge commit, the previous tip is missing or cannot be
 fetched, or the event is of another type, the script selects every group.
 Renames are counted as a deletion and an addition, so moving source into
 `docs/` selects every group.
+
+A newer commit in a pull request cancels the older run, because its change set
+covers the whole pull request. Each push to `main` keeps its own run. A push is
+compared only with the previous tip, so a documentation push that cancelled the
+source push before it would leave that source without lint and race results.
 
 `ci-success` compares each result with the plan. A selected group must report
 `success`, an unselected one must report `skipped`, and a failed plan job fails
@@ -390,7 +395,8 @@ mise exec -- go run ./scripts/testlayers -list > work/test-inventory.json
 The four short package scopes cover `cmd/hufu`, `internal/team`,
 `internal/improver`, and all other packages. `ci-success` requires every job
 group the plan selected: `lint`, `checks` (`docs`, `vet`, `build`, `eval-core`,
-tooling tests), `cgo-free`, and on a push every short and integration partition.
+tooling tests), `cgo-free`, and, on a source push or a manual run, every short
+and integration partition.
 Race is preserved across both layers. CGO-free still executes the original
 full release acceptance suite; compile-only checks do not replace it.
 

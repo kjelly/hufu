@@ -353,6 +353,16 @@ func printResultRecoveryAssessment(cmd *cobra.Command, a *team.ResultCollectionR
 	}
 	turns := "unknown (no verified collection checkpoint)"
 	if a.Disposition == team.RecoveryRepairSubmission {
+		if len(a.RestatableFields) > 0 {
+			for _, check := range a.Checks {
+				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Original rejection (%s): %s\n", a.OriginalReason, check.Diagnostic); err != nil {
+					return err
+				}
+			}
+			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Only these fields may be restated: %s\n", strings.Join(a.RestatableFields, ", ")); err != nil {
+				return err
+			}
+		}
 		_, err := fmt.Fprintf(cmd.OutOrStdout(), "Task: %s; branch: %s; source run: %s\nRecovery: %s\nAccepted tasks retained: %s\nDirect submission attempts used: %d; additional maximum: %d. Worker tools will not be replayed.\n%s\n", a.TaskID, a.BranchID, a.SourceRunID, a.Disposition, count, a.TurnsUsed, a.AdditionalTurns, continuation)
 		return err
 	}

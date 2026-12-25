@@ -28,12 +28,13 @@ const (
 		"Choose changed when any revision drops, weakens, strengthens or contradicts one of these. Choose uncertain when you cannot confirm the meaning is the same."
 )
 
-// resultCondensation is one overlength field and the model's shorter wording.
+// resultCondensation is one rejected field and the model's new wording. A
+// masked field has no length limit here, and its original holds the marks.
 // The meaning review receives exactly these values, and its durable request
 // keeps both texts traceable even when the revision is refused.
 type resultCondensation struct {
 	Field     string `json:"field"`
-	MaxLength int    `json:"max_length"`
+	MaxLength int    `json:"max_length,omitzero"`
 	Original  string `json:"original"`
 	Revised   string `json:"revised"`
 }
@@ -42,6 +43,21 @@ type resultCondensation struct {
 // a pinned repair may shorten. Pointers use the x-hufu-evidence-keys form.
 func compileCondensableFields(root map[string]any, schema *jsonschema.Schema, compiled *CompiledResultContract) ([]string, error) {
 	const extension = "x-hufu-condensable-fields"
+	pointers, err := compileRewordableFields(root, schema, compiled, extension)
+	if err != nil {
+		return nil, err
+	}
+	for _, pointer := range pointers {
+		if resultReferenceSchemaAt(schema, fixedCollectionPointerTokens(pointer), 0).MaxLength == nil {
+			return nil, fmt.Errorf("%s: %q has no maxLength", extension, pointer)
+		}
+	}
+	return pointers, nil
+}
+
+// compileRewordableFields reads a list of model text that a pinned repair may
+// reword. References and runtime-owned values never qualify.
+func compileRewordableFields(root map[string]any, schema *jsonschema.Schema, compiled *CompiledResultContract, extension string) ([]string, error) {
 	raw, present := root[extension]
 	if !present {
 		return nil, nil
@@ -65,9 +81,6 @@ func compileCondensableFields(root map[string]any, schema *jsonschema.Schema, co
 		references = append(references, binding.Target)
 	}
 	for _, pointer := range spec.Pointers {
-		if resultReferenceSchemaAt(schema, fixedCollectionPointerTokens(pointer), 0).MaxLength == nil {
-			return nil, fmt.Errorf("%s: %q has no maxLength", extension, pointer)
-		}
 		if compiled.evidenceInputs.ownsTarget(pointer) || slices.ContainsFunc(references, func(other string) bool {
 			return resultPointersOverlap(pointer, other)
 		}) {
@@ -78,12 +91,18 @@ func compileCondensableFields(root map[string]any, schema *jsonschema.Schema, co
 }
 
 func (compiled *CompiledResultContract) condensable(pointer string) bool {
+	return compiled != nil && selectsPayloadField(compiled.condensableFields, pointer)
+}
+
+// selectsPayloadField reports whether a declared field selects pointer, which
+// is relative to the complete submit_result arguments.
+func selectsPayloadField(fields []string, pointer string) bool {
 	payloadPointer, inPayload := strings.CutPrefix(pointer, "/structured_payload/")
-	if compiled == nil || !inPayload {
+	if !inPayload {
 		return false
 	}
 	tokens := fixedCollectionPointerTokens("/" + payloadPointer)
-	return slices.ContainsFunc(compiled.condensableFields, func(field string) bool {
+	return slices.ContainsFunc(fields, func(field string) bool {
 		return slices.EqualFunc(fixedCollectionPointerTokens(field), tokens, func(want, got string) bool {
 			return want == "*" || want == got
 		})
@@ -136,15 +155,20 @@ func condenseCandidateField(document map[string]any, edit resultCandidateEdit, i
 	if length := utf8.RuneCountInString(revised); length > limit {
 		return nil, fmt.Errorf("condensed value at %s has %d characters, above the limit of %d", edit.Path, length, limit)
 	}
-	// A leading part of the original is a cut, whatever punctuation closes it.
-	kept := strings.TrimRight(strings.TrimSpace(revised), " .…。")
-	if kept == "" || strings.HasPrefix(strings.TrimSpace(original), kept) {
+	if truncatesText(original, revised) {
 		return nil, fmt.Errorf("condensed value at %s truncates the original text", edit.Path)
 	}
 	if err := replaceJSONPointer(document, fixedCollectionPointerTokens(edit.Path), revised); err != nil {
 		return nil, err
 	}
 	return &resultCondensation{Field: edit.Path, MaxLength: limit, Original: original, Revised: revised}, nil
+}
+
+// truncatesText reports whether revised is blank or only a leading part of
+// original. That is a cut, whatever punctuation closes it.
+func truncatesText(original, revised string) bool {
+	kept := strings.TrimRight(strings.TrimSpace(revised), " .…。")
+	return kept == "" || strings.HasPrefix(strings.TrimSpace(original), kept)
 }
 
 // reviewCondensations asks a separate model call whether every revision keeps
@@ -166,17 +190,25 @@ func (c *Coordinator) reviewCondensations(ctx context.Context, item *TodoItem, a
 	if err != nil {
 		reason = "the meaning review did not complete: " + err.Error()
 	}
+	wording := "shorter wording"
+	if fields[0].MaxLength == 0 {
+		wording = "restated wording"
+	}
 	pointers := make([]string, len(fields))
 	for i, field := range fields {
 		pointers[i] = field.Field
 	}
-	response := submissionFailureResponse(RepairFailureContract, fmt.Sprintf("%sshorter wording for %s was not accepted; %s", candidateReviewMarker, strings.Join(pointers, ", "), reason))
+	response := submissionFailureResponse(RepairFailureContract, fmt.Sprintf("%s%s for %s was not accepted; %s", candidateReviewMarker, wording, strings.Join(pointers, ", "), reason))
 	return &response, nil
 }
 
 func (c *Coordinator) condensationVerdict(ctx context.Context, item *TodoItem, attempt int, fields []resultCondensation) (string, error) {
 	// This is the runtime's own admission check, not a decision requested by
 	// the repair model, so it carries its own purpose instead of the repair's.
+	name, question := condensationReviewName, condensationReviewQuestion
+	if fields[0].MaxLength == 0 {
+		name, question = maskedTextReviewName, maskedTextReviewQuestion
+	}
 	metadata, _ := invocationMetadataFromContext(ctx)
 	metadata.TaskID, metadata.AgentName, metadata.Attempt = item.ID, item.Agent, attempt
 	metadata.Purpose = decisionPrimitivePurpose
@@ -191,12 +223,12 @@ func (c *Coordinator) condensationVerdict(ctx context.Context, item *TodoItem, a
 			model = item.ExecutionTarget.String()
 		}
 		var err error
-		if reviewer, err = c.decisionSidecarForModel(condensationReviewName, nil, model); err != nil {
+		if reviewer, err = c.decisionSidecarForModel(name, nil, model); err != nil {
 			return "", err
 		}
 	}
 	result, err := c.runRuntimeChoice(ctx, reviewer, sidecar.DecisionInvocation{
-		Name: condensationReviewName, Question: condensationReviewQuestion, Input: fields, MaxCalls: condensationReviewMaxCalls,
+		Name: name, Question: question, Input: fields, MaxCalls: condensationReviewMaxCalls,
 		Options: []catalog.Option{{ID: condensationMeaningKept}, {ID: condensationMeaningChanged}, {ID: condensationMeaningUnclear}},
 	})
 	if err != nil {

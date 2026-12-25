@@ -42,6 +42,11 @@ type condenseWorkflow struct {
 	verify    func(ctx context.Context, item *TodoItem) (map[string]any, error)
 	repairs atomic.Int32
 	reviews atomic.Int32
+	// What the repair turn must be told, the revision that the meaning review
+	// must receive, and the review's answer.
+	repairPrompt, revision, verdict string
+	// requests holds every provider request body in order.
+	requests []string
 }
 
 func startCondenseWorkflow(t *testing.T) *condenseWorkflow {
@@ -49,7 +54,7 @@ func startCondenseWorkflow(t *testing.T) *condenseWorkflow {
 	if runtime.GOOS == "windows" {
 		t.Skip("fixture GitHub CLI uses a POSIX shell")
 	}
-	w := &condenseWorkflow{edits: condenseEdits(condensedSummary)}
+	w := &condenseWorkflow{edits: condenseEdits(condensedSummary), repairPrompt: "at most 400 characters", revision: condensedSummary, verdict: reviewerEquivalent}
 	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/chat/completions" {
 			_, _ = fmt.Fprint(rw, `{"parameters":"num_ctx 131072","capabilities":["completion","tools"]}`)
@@ -72,21 +77,22 @@ func startCondenseWorkflow(t *testing.T) *condenseWorkflow {
 			t.Error(err)
 			return
 		}
+		w.requests = append(w.requests, string(body))
 		if len(request.Tools) == 0 {
 			w.reviews.Add(1)
 			rw.Header().Set("Content-Type", "application/json")
-			if !strings.Contains(string(body), condensedSummary) {
+			if !strings.Contains(string(body), w.revision) {
 				t.Errorf("meaning review lacks the revision: %s", body)
 			}
 			if err := json.NewEncoder(rw).Encode(map[string]any{"id": "review", "object": "chat.completion", "created": 1, "model": request.Model,
-				"choices": []any{map[string]any{"index": 0, "finish_reason": "stop", "message": map[string]any{"role": "assistant", "content": reviewerEquivalent}}},
+				"choices": []any{map[string]any{"index": 0, "finish_reason": "stop", "message": map[string]any{"role": "assistant", "content": w.verdict}}},
 				"usage":   map[string]any{"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}}); err != nil {
 				t.Error(err)
 			}
 			return
 		}
 		w.repairs.Add(1)
-		if len(request.Tools) != 1 || request.Tools[0].Function.Name != submitResultToolName || !strings.Contains(string(body), "at most 400 characters") {
+		if len(request.Tools) != 1 || request.Tools[0].Function.Name != submitResultToolName || !strings.Contains(string(body), w.repairPrompt) {
 			t.Errorf("repair turn offered more than the edit: %s", body)
 		}
 		writePRCoordinatorTool(t, rw, request.Model, submitResultToolName, w.edits, 1)
@@ -194,6 +200,13 @@ func (w *condenseWorkflow) worker() *scriptedWorker {
 			return nil, err
 		}
 		submit := w.c.gatePolicyTools([]fantasy.AgentTool{&submitResultTool{coordinator: w.c, todoID: id}})[0]
+		// A model submits in a later step than its reads. The runtime prepares
+		// that step and only then accepts the reads as complete.
+		if call.PrepareStep != nil {
+			if ctx, _, err = call.PrepareStep(ctx, fantasy.PrepareStepFunctionOptions{Steps: steps, StepNumber: len(steps), Model: new(rejectedResultStreamModel), Messages: call.Messages}); err != nil {
+				return nil, err
+			}
+		}
 		submitted, err := runScriptedCall(ctx, call, submit, "submit", string(report))
 		return &fantasy.AgentResult{Steps: append(steps, submitted)}, err
 	}})

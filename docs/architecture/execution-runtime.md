@@ -1321,6 +1321,15 @@ after the repaired task is accepted, when it is the only unresolved task of
 that phase. A continuation that stops again leaves the correction spent, and
 the preview says so. Reopening the workspace, an ordinary resume and the
 preview start nothing: the cancellation stands until the operator asks.
+
+A direct submission refused only because redaction would rewrite text that its
+schema lists in `x-hufu-restatable-fields` can use the same command, also
+without `--repair-model`. The stored failure class does not qualify it. The
+runtime needs the redacted candidate that it preserved at the rejection, the
+matching rejected call and receipt, and valid sources. The grant adds one turn
+that may restate only the listed fields. A turn that is refused or cancelled
+stays spent.
+
 For runtime result collection on shared local workspaces, the same explicit
 repair command first reassesses the sealed work and original claims. The old
 failure reason, including a historical `source_invalid` misclassification, is

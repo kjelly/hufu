@@ -2,6 +2,7 @@ package team
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -316,5 +317,50 @@ func TestCoordinatorPreflightRefreshesWorkflowRoster(t *testing.T) {
 	}
 	if p.fullSystem != original {
 		t.Fatal("phase projection mutated frozen base prompt")
+	}
+}
+
+// A contract of a later phase can be named like the current phase. The first
+// request has no agent tool result, so its system prompt must already say
+// which contract the phase owns.
+func TestCoordinatorPreflightNamesTheDueContractInTheFirstRequest(t *testing.T) {
+	session := workflowTestSession(t)
+	session.ContractTasks = append(session.ContractTasks, TaskDef{ID: "prepare-report", Agent: "executor", Phase: PhaseExecute, Optional: true})
+	workflow, err := newRuntimeWorkflow(session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &Coordinator{session: session, phaseWorkflow: workflow, taskTracker: NewTaskTracker(), sessionTime: time.Now()}
+	beforeStart := c.BuildOrchestratorPrompt()
+	if err := workflow.Start(); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		contract, agent string
+		phase           Phase
+	}{
+		{"prepare", "preparer", PhasePrepare},
+		{"audit", "auditor", PhaseAudit},
+	} {
+		for name, prompt := range map[string]string{
+			"built":     c.BuildOrchestratorPrompt(),
+			"refreshed": c.refreshWorkflowPrompt(beforeStart),
+			"compacted": compactCoordinatorSystemPrompt(c.refreshWorkflowPrompt(beforeStart), true),
+		} {
+			want := fmt.Sprintf("Current phase %s. Dispatch candidates based on completed tasks (subject to admission checks):\nRequired batch together: contract_id=%q agent=%q", step.phase, step.contract, step.agent)
+			if !strings.Contains(prompt, want) || strings.Count(prompt, "contract_id=") != 1 {
+				t.Fatalf("%s prompt in %s does not name only %s: %s", name, step.phase, step.contract, prompt)
+			}
+		}
+		item := c.taskTracker.TodoList().AddBatch([]TodoSpec{{Agent: step.agent, ContractID: step.contract, Phase: step.phase, Desc: step.contract}})[0]
+		if err := c.taskTracker.TodoList().SetTypedResult(item.ID, &TaskResult{Status: TaskResultStatusSuccess}); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.taskTracker.TodoList().TryUpdateStatusAndOutput(item.ID, TaskDone, "done", "result"); err != nil {
+			t.Fatal(err)
+		}
+		if err := workflow.observe(c.taskTracker.TodoList().Items()); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

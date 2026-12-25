@@ -86,6 +86,10 @@ func (c *Coordinator) previewDirectRepair(ctx context.Context, source *ResumeSou
 	}
 	a.Disposition = RecoveryRepairSubmission
 	a.TurnsUsed, a.AdditionalTurns = grant.AfterAttempts, grant.AdditionalAttempts
+	a.RestatableFields = maskedTextFields(item)
+	if maskedTextRepairTarget(item) {
+		a.Checks = []ResultCollectionRecoveryCheck{{Code: "submission", Passed: true, Diagnostic: schemaRepairDiagnostic(item.ExecutionReceipt.RepairProvenance.Error)}}
+	}
 	a.AcceptedTasks = new(int)
 	a.ContinuesWorkflow = true
 	for _, peer := range source.Session.Tasks {
