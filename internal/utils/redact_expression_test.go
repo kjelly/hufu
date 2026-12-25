@@ -182,24 +182,41 @@ func TestRedactionMasksCredentialKeyLabels(t *testing.T) {
 }
 
 func TestRedactionMasksOverlappingCredentialValues(t *testing.T) {
-	for _, text := range []string{
-		"tokens==api_token: SECRET",
-		"password: =Synth3ticFixture-9d41/api_token=other",
-		"password==Synth3ticFixture-9d41/api_token=other",
-		"password = =Synth3ticFixture-9d41/api_token=other",
-		"password==Synth3ticFixture-9d41/api_token: other",
+	for _, tc := range []struct{ text, want string }{
+		{"tokens==api_token: SECRET", "tokens=[REDACTED]"},
+		{"password: =Synth3ticFixture-9d41/api_token=other", "password: [REDACTED]"},
+		{"password==Synth3ticFixture-9d41/api_token=other", "password=[REDACTED]"},
+		{"password = =Synth3ticFixture-9d41/api_token=other", "password = [REDACTED]"},
+		{"password==Synth3ticFixture-9d41/api_token: other", "password=[REDACTED]"},
 	} {
-		t.Run(text, func(t *testing.T) {
+		t.Run(tc.text, func(t *testing.T) {
 			resetLearnedSecrets(t)
-			text += " next"
+			text, want := tc.text+" next", tc.want+" next"
 			report, impact := redactedReportFields(t, text)
 			resetLearnedSecrets(t)
 			plain := RedactSecrets(text)
 			for _, got := range []string{plain, RedactSecrets(plain), report, impact} {
-				if !strings.HasSuffix(got, "[REDACTED] next") || strings.Contains(got, "Synth3ticFixture") {
+				if got != want {
 					t.Errorf("incomplete outer mask: %q", got)
 				}
 			}
 		})
+	}
+}
+
+func TestRedactionSkipsIntermediateTightComparisons(t *testing.T) {
+	resetLearnedSecrets(t)
+	const secret = "Synth3ticFixture-9d41"
+	text := strings.Repeat("token==", 1024) + "api_token: " + secret + " next"
+	// Each complete match consumes the remaining unquoted operand. Retaining
+	// a full match per intermediate key would scan quadratically many bytes.
+	if matches := secretKeyValueMatches(text); len(matches) != 2 {
+		t.Fatalf("got %d matches, want only the outer comparison and final pair", len(matches))
+	}
+	if got := RedactSecrets(text); got != "token=[REDACTED] next" {
+		t.Errorf("unexpected chain redaction: %q", got)
+	}
+	if got := RedactSecrets("echo " + secret); got != "echo [REDACTED]" {
+		t.Errorf("nested value not learned: %q", got)
 	}
 }

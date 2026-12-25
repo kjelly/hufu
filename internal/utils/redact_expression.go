@@ -7,6 +7,8 @@ import (
 )
 
 var (
+	secretKeyPrefixRe = regexp.MustCompile(secretKeyPrefixPattern)
+
 	// credentialKeyTailRe matches a key whose last word is a credential name,
 	// such as `api_token`, `clientSecret` or `u.TotalTokens`. What follows such
 	// a key may be the credential itself.
@@ -44,9 +46,28 @@ func secretKeyValueMatches(content string) [][]int {
 			offset = m[4]
 		} else if strings.HasSuffix(prefix, "=") && content[m[4]] == '=' {
 			// The single '=' separator left the second '=' in the value.
-			offset = m[4] + 1
+			offset = skipTightComparisons(content, m[4]+1, m[1])
 		}
 	}
+}
+
+// skipTightComparisons walks only the prefixes inside an already masked
+// operand. Matching each intermediate value in token==token==... would
+// repeatedly consume the entire remaining line. Leave the final pair for
+// the full matcher so discovery sees its actual value, including quotes.
+func skipTightComparisons(content string, start, end int) int {
+	for start < end {
+		pair := secretKeyPrefixRe.FindStringIndex(content[start:end])
+		if pair == nil {
+			break
+		}
+		sep := start + pair[1]
+		if sep+1 >= end || content[sep-1:sep+1] != "==" {
+			break
+		}
+		start = sep + 1
+	}
+	return start
 }
 
 // redactKeyValues applies redactKeyValue to every key/value match. It walks
