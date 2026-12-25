@@ -478,7 +478,7 @@ func assertPRReviewerPrompt(t *testing.T, messages jsontext.Value, info fantasy.
 		"Required submit_result fields for this task: `" + strings.Join(required, "`, `") + "`.",
 		"Legal top-level submit_result fields for this task: `" + strings.Join(properties, "`, `") + "`.",
 		"`evidence` is not a legal field for this task at the top level.",
-		jsonStringContent(`use status "success" when the array at canonical result path "/structured_payload/value/limitations" is empty and "completed_with_gaps" when it has items`),
+		jsonStringContent(`use status "completed_with_gaps" when the array at "/structured_payload/limitations" has any item and "success" when it is empty`),
 		"Pass `structured_payload` as a JSON object.",
 		jsonStringContent("Inside `structured_payload.report` (and other string fields), escape literal double quotes as `\\\"` (for example, `case \\\"$*\\\" in`) rather than quoting `structured_payload` as a string."),
 		jsonStringContent("Keep each limitation to\none concise sentence."),

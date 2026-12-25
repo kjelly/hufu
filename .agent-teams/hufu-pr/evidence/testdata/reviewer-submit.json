@@ -6,7 +6,7 @@
     "parameters": {
       "properties": {
         "status": {
-          "description": "Terminal outcome of the assigned goal",
+          "description": "Terminal outcome of the assigned goal. For completed work, use status \"completed_with_gaps\" when the array at \"/structured_payload/limitations\" has any item and \"success\" when it is empty. Decide the array first and preserve every item in it.",
           "enum": [
             "success",
             "completed_with_gaps",
