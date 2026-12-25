@@ -91,7 +91,7 @@ ws=""; prev=""
 for a in "$@"; do [ "$prev" = "--workspace" ] && ws=$(basename "$a"); prev="$a"; done
 case "$1 $2" in
   "results report") sed "s/run-20261216T113047.481466177Z-7b225f5fc7da/run-target-$ws/" "` + abs + `/completed-report.json" ;;
-  "inspect trace") cat "` + abs + `/completed-trace.json" ;;
+  "inspect trace") sed "s/run-20261216T113047.481466177Z-7b225f5fc7da/$3/" "` + abs + `/completed-trace.json" ;;
   "inspect routes") exit 1 ;;
   "run --team") exit 7 ;;
 esac
@@ -296,5 +296,19 @@ exec "` + fake + `" "$@"
 	records, _, err := readRecordFile(l.records)
 	if err != nil || len(records) != 1 || records[0].RunID != "run-target-1" {
 		t.Fatalf("records = %+v, err = %v", records, err)
+	}
+	// Continuing does not run the interrupted target again.
+	if err := os.Remove(started); err != nil {
+		t.Fatal(err)
+	}
+	l.set = testSet(1)
+	if err := l.run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(started); !os.IsNotExist(err) {
+		t.Fatalf("the interrupted target was run again: %v", err)
+	}
+	if records, duplicates, err := readRecordFile(l.records); err != nil || len(records) != 1 || duplicates != 0 {
+		t.Fatalf("records = %+v, duplicates = %d, err = %v", records, duplicates, err)
 	}
 }

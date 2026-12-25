@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"reflect"
+	"slices"
 )
 
 // Verdicts an independent annotator can give one finding.
@@ -39,10 +41,13 @@ type AnnotationSet struct {
 
 // Quality totals the annotated runs. A run that did not complete is listed
 // under NotAssessed and contributes to no count: an unfinished review says
-// nothing about defects.
+// nothing about defects. A run annotated twice with the same content counts
+// once; annotations of one run that disagree are listed under NotAssessed
+// and none of them is counted.
 type Quality struct {
 	Assessed                                                  []Annotation
 	NotAssessed                                               []string
+	Duplicates                                                int
 	Confirmed, FalsePositives, Missed, Undetermined           int
 	EvidenceLost, SeverityChanged, SeverityUnknown, ZeroFound int
 }
@@ -77,17 +82,35 @@ func assess(set AnnotationSet, records []Record) Quality {
 		byRun[r.RunID] = r
 	}
 	var q Quality
+	// distinct holds the different annotations of each run, in file order.
+	distinct := map[string][]Annotation{}
+	var order []string
 	for _, a := range set.Annotations {
-		rec, ok := byRun[a.RunID]
+		earlier := distinct[a.RunID]
+		if slices.ContainsFunc(earlier, func(e Annotation) bool { return reflect.DeepEqual(e, a) }) {
+			q.Duplicates++
+			continue
+		}
+		if len(earlier) == 0 {
+			order = append(order, a.RunID)
+		}
+		distinct[a.RunID] = append(earlier, a)
+	}
+	for _, runID := range order {
+		a := distinct[runID][0]
+		rec, ok := byRun[runID]
 		switch {
+		case len(distinct[runID]) > 1:
+			q.NotAssessed = append(q.NotAssessed, fmt.Sprintf("%s run %s: %d annotations with different content; none counted until they are reconciled", a.Target, runID, len(distinct[runID])))
+			continue
 		case !ok:
-			q.NotAssessed = append(q.NotAssessed, fmt.Sprintf("%s run %s: no such recorded run", a.Target, a.RunID))
+			q.NotAssessed = append(q.NotAssessed, fmt.Sprintf("%s run %s: no such recorded run", a.Target, runID))
 			continue
 		case rec.Target != a.Target:
-			q.NotAssessed = append(q.NotAssessed, fmt.Sprintf("%s run %s: the run reviewed %s", a.Target, a.RunID, rec.Target))
+			q.NotAssessed = append(q.NotAssessed, fmt.Sprintf("%s run %s: the run reviewed %s", a.Target, runID, rec.Target))
 			continue
 		case !rec.complete():
-			q.NotAssessed = append(q.NotAssessed, fmt.Sprintf("%s run %s: review did not complete (%s); not counted as defect-free", a.Target, a.RunID, orUnknown(rec.Outcome)))
+			q.NotAssessed = append(q.NotAssessed, fmt.Sprintf("%s run %s: review did not complete (%s); not counted as defect-free", a.Target, runID, orUnknown(rec.Outcome)))
 			continue
 		}
 		q.Assessed = append(q.Assessed, a)
