@@ -16,9 +16,9 @@ promise that every short test is a pure unit test.
 
 | Entry | Local command | Required CI coverage |
 | --- | --- | --- |
-| Short, including pure unit tests | `mise run test-short` | Four race package groups: cli, team (six ordinary and three bounded-parts lifecycle shards), improver, other |
-| Reviewed process/PTY, persistence, architecture/generator cases | `mise run test-integration` | Three ordinary shards with race and no short flag |
-| Complete offline regression | `mise exec -- go run ./scripts/testlayers -layer full` | Two `cgo-free` shards execute all tests with `CGO_ENABLED=0`, a 20-minute package deadline, and no short flag |
+| Short, including pure unit tests | `mise run test-short` | Four race package groups: cli, team (six ordinary and three bounded-parts lifecycle shards), improver, other. Pushes to `main` and manual runs only |
+| Reviewed process/PTY, persistence, architecture/generator cases | `mise run test-integration` | Three ordinary shards with race and no short flag. Pushes to `main` and manual runs only |
+| Complete offline regression | `mise exec -- go run ./scripts/testlayers -layer full` | Four `cgo-free` shards execute all tests with `CGO_ENABLED=0`, a 20-minute package deadline, and no short flag. This is the test execution of a pull request |
 | Active test inventory | `mise run test-inventory` | Every short/integration invocation validates the same discovered sources |
 | Codex App Server integration | Partially active | Hermetic JSON-RPC transport tests run with a fake server; backend integration and live tests remain paused while the backend is temporarily unsupported |
 
@@ -81,10 +81,24 @@ The `plan` job runs `scripts/ci-plan.py` before the other jobs and selects the
 job groups for the event. `lint`, `checks`, the race matrices (`test` and
 `integration`) and the plain suite (`cgo-free`) each run only when selected.
 
-| Change set | `lint` | `checks` | `test`, `integration` | `cgo-free` |
-| --- | --- | --- | --- | --- |
-| Known, and limited to documentation | skipped | runs | skipped | runs |
-| Anything else, or not established | runs | runs | runs | runs |
+| Event | Change set | `lint` | `checks` | `test`, `integration` | `cgo-free` |
+| --- | --- | --- | --- | --- | --- |
+| Pull request | Known, and limited to documentation | skipped | runs | skipped | runs |
+| Pull request | Anything else, or not established | runs | runs | skipped | runs |
+| Push | Known, and limited to documentation | skipped | runs | skipped | runs |
+| Push | Anything else, or not established | runs | runs | runs | runs |
+| Manual run | Not established | runs | runs | runs | runs |
+
+A pull request runs every test once, without the race detector, in the four
+`cgo-free` shards. The race matrices run on the push that lands the change on
+`main`. To run them on a branch before merging, start the workflow manually:
+
+```bash
+gh workflow run CI --ref <branch>
+```
+
+A manual run and a push on the same ref do not cancel each other. See
+[ADR 0010](../adr/0010-race-detection-after-merge.md) for the trade-off.
 
 Documentation means the files exempt from a fix-evidence declaration: root
 `AGENTS.md`, `README.md`, `CONTRIBUTING.md`, and Markdown or reStructuredText
@@ -104,6 +118,8 @@ Renames are counted as a deletion and an addition, so moving source into
 `success`, an unselected one must report `skipped`, and a failed plan job fails
 the gate. Its summary lists `skipped` for a group that did not run. A skipped
 group is accepted only when the plan did not select it.
+
+The Python tests under `scripts/` run in `checks`, which every event selects.
 
 ## Stable CI shards
 
@@ -140,9 +156,11 @@ The full-scale review child previously ran in its own dedicated race job
 grouped review fixture uses a bounded batch limit (`primaryCount=2`, `batchLimit=3`)
 with opt-in full-scale execution via `HUFU_FULL_SCALE_REVIEW=1`, so all three
 subtests run in their ordinary integration shard with the 30-minute package and
-40-minute job limits. `cgo-free` is partitioned into two full non-`-short`
-shards via `scripts/testlayers -layer full`, preserving complete `CGO_ENABLED=0`
-coverage across all tests, examples, and fuzz seeds.
+40-minute job limits. `cgo-free` is partitioned into full non-`-short` shards
+via `scripts/testlayers -layer full`, preserving complete `CGO_ENABLED=0`
+coverage across all tests, examples, and fuzz seeds. ADR 0007 used two shards;
+[ADR 0010](../adr/0010-race-detection-after-merge.md) raised the count to four
+when this suite became the pull request's only test execution.
 
 `scripts/testlayers` keeps each `-run` filter at or below 96 KiB, under the
 Linux 128 KiB per-argument limit. When a combined filter would exceed it, the
@@ -356,9 +374,9 @@ mise exec -- go run ./scripts/testlayers -list > work/test-inventory.json
 ```
 
 The four short package scopes cover `cmd/hufu`, `internal/team`,
-`internal/improver`, and all other packages. `ci-success` requires every short
-and integration partition, as well as `lint`, `checks` (`docs`, `vet`, `build`,
-`eval-core`), and `cgo-free`.
+`internal/improver`, and all other packages. `ci-success` requires every job
+group the plan selected: `lint`, `checks` (`docs`, `vet`, `build`, `eval-core`,
+tooling tests), `cgo-free`, and on a push every short and integration partition.
 Race is preserved across both layers. CGO-free still executes the original
 full release acceptance suite; compile-only checks do not replace it.
 

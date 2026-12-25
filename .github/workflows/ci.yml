@@ -5,10 +5,14 @@ on:
     branches: [ main, master ]
   pull_request:
     branches: [ main, master ]
+  # Runs every job group on the chosen ref, including the race matrices that
+  # pull requests leave to the push on main.
+  workflow_dispatch:
 
-# Cancel in-flight runs of the same branch / PR.
+# Cancel in-flight runs of the same branch / PR. A manual run and a push on
+# the same branch do not cancel each other.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 # Restrict default token: CI only needs read.
@@ -21,7 +25,8 @@ env:
   GOLANGCI_LINT_VERSION: "v2.14.0"
 
 jobs:
-  # Select the job groups this event needs. A change set that is known to touch
+  # Select the job groups this event needs. A pull request leaves the race
+  # matrices to the push on main (ADR 0010). A change set that is known to touch
   # only documentation skips lint and the race matrices; an unknown change set
   # selects every group. ci-success checks each result against this plan.
   plan:
@@ -98,6 +103,11 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
+
+      # Runs here because pull requests skip the race matrices.
+      - name: Check CI and measurement tooling
+        if: always() && steps.setup-go.outcome == 'success'
+        run: python3 -m unittest discover -s scripts -p '*_test.py'
 
       - name: go mod tidy -diff
         if: always() && steps.setup-go.outcome == 'success'
@@ -253,10 +263,6 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
-
-      - name: Check measurement tooling
-        if: matrix.scope == 'other'
-        run: python3 -m unittest discover -s scripts -p '*_test.py'
 
       - name: Run tests
         env:
@@ -418,10 +424,11 @@ jobs:
   # ships with CGO_ENABLED=0 (modernc.org/sqlite is pure Go), and the `checks`
   # job above only cross-compiles/compiles a Darwin *test binary* without
   # executing it, so this matrix runs the complete package suite under the real
-  # release build constraint (no -short per ADR-0007), sharded in two via
+  # release build constraint (no -short per ADR-0007), sharded in four via
   # scripts/testlayers -layer full. -race is deliberately not used here: it
   # requires cgo on Linux and would silently reintroduce a C toolchain
-  # dependency into this gate.
+  # dependency into this gate. This is the only test execution on a pull
+  # request (ADR 0010), so its shard count sets the pull request critical path.
   cgo-free:
     name: cgo-free-${{ matrix.shard-index }} (CGO_ENABLED=0 go build/test)
     needs: plan
@@ -431,7 +438,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard-index: [0, 1]
+        shard-index: [0, 1, 2, 3]
     env:
       CGO_ENABLED: "0"
       GOTOOLCHAIN: local
@@ -452,7 +459,7 @@ jobs:
         run: CGO_ENABLED=0 go build -v ./cmd/hufu
 
       - name: CGO_ENABLED=0 test
-        run: CGO_ENABLED=0 go run ./scripts/testlayers -layer full -shard-index ${{ matrix.shard-index }} -shard-count 2 -- -timeout 20m
+        run: CGO_ENABLED=0 go run ./scripts/testlayers -layer full -shard-index ${{ matrix.shard-index }} -shard-count 4 -- -timeout 20m
 
   # Aggregate gate. Required by branch protection so PRs cannot merge with
   # any of the five parallel job groups red.

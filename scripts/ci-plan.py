@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Select the CI job groups a workflow event needs.
 
-Every group runs unless the changed paths are known and prove it unnecessary.
-An unknown or unreadable change set selects everything.
+A pull request leaves the race matrices to the push on its base branch. Apart
+from that, every group runs unless the changed paths are known and prove it
+unnecessary. An unknown or unreadable change set selects everything else.
 """
 
 import importlib.util
@@ -65,15 +66,23 @@ def changed_paths(event_name, event, root):
 def select(event_name, paths):
     """Return {group: bool} and the reason for the selection."""
     groups = dict.fromkeys(GROUPS, True)
+    notes = []
+    if event_name == 'pull_request':
+        # The plain suite executes every test on the pull request. The race
+        # matrices run on the push that lands it, and on a manual run.
+        groups['race'] = False
+        notes.append('pull request: race runs on the push to the base branch')
     if not paths:
-        return groups, 'change set unavailable: every group runs'
-    if _evidence.documentation_only(paths):
+        notes.append('change set unavailable: no group skipped for its paths')
+    elif _evidence.documentation_only(paths):
         # Go tests read some documentation files, so the plain suite and the
         # documentation checks still run. Lint and the race detector observe
         # only Go code, which this change set does not touch.
         groups['lint'] = groups['race'] = False
-        return groups, f'documentation-only change ({len(paths)} paths): lint and race skipped'
-    return groups, f'source change ({len(paths)} paths): every group runs'
+        notes.append(f'documentation-only change ({len(paths)} paths): lint and race skipped')
+    else:
+        notes.append(f'source change ({len(paths)} paths): no group skipped for its paths')
+    return groups, '; '.join(notes)
 
 
 def main():

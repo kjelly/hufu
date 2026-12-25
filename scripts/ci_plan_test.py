@@ -53,6 +53,14 @@ class Repository:
 
 
 class SelectTests(unittest.TestCase):
+    def test_pull_request_leaves_race_to_the_push(self):
+        without_race = {**EVERYTHING, 'race': False}
+        for paths in (['internal/team/a.go'], ['.github/workflows/ci.yml'], [], None):
+            with self.subTest(paths=paths):
+                self.assertEqual(ci_plan.select('pull_request', paths)[0], without_race)
+                for event in ('push', 'workflow_dispatch', 'schedule', ''):
+                    self.assertEqual(ci_plan.select(event, paths)[0], EVERYTHING)
+
     def test_only_a_known_documentation_change_skips_lint_and_race(self):
         docs = {**EVERYTHING, 'lint': False, 'race': False}
         cases = [
@@ -66,7 +74,7 @@ class SelectTests(unittest.TestCase):
             ([], EVERYTHING),
             (None, EVERYTHING),
         ]
-        for event in ('pull_request', 'push', 'workflow_dispatch'):
+        for event in ('push', 'workflow_dispatch'):
             for paths, expected in cases:
                 with self.subTest(event=event, paths=paths):
                     groups, reason = ci_plan.select(event, paths)
@@ -161,9 +169,11 @@ class CommandTests(unittest.TestCase):
 
     def test_command_writes_every_group_and_fails_open(self):
         everything = {group: 'true' for group in ci_plan.GROUPS}
-        for event_name, event in [('pull_request', {}), ('push', 'not json'), ('schedule', []), ('', {})]:
+        for event_name, event in [('push', 'not json'), ('schedule', []), ('', {})]:
             with self.subTest(event_name=event_name), tempfile.TemporaryDirectory() as directory:
                 self.assertEqual(self.run_plan(directory, event_name, event), everything)
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertEqual(self.run_plan(directory, 'pull_request', {}), {**everything, 'race': 'false'})
 
     def test_command_skips_lint_and_race_for_a_documentation_push(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -195,6 +205,19 @@ class WorkflowTests(unittest.TestCase):
                 self.assertIn('    needs: plan\n', head)
                 self.assertIn(f"    if: needs.plan.outputs.{group} == 'true'\n", head)
 
+    def test_pull_request_jobs_cover_tooling_and_the_whole_plain_suite(self):
+        # Pull requests skip the race matrices, so nothing they need may live there.
+        self.assertIn("run: python3 -m unittest discover -s scripts -p '*_test.py'", self.job('checks'))
+        for name in ('test', 'integration'):
+            self.assertNotIn('unittest', self.job(name))
+        plain = self.job('cgo-free')
+        self.assertIn('shard-index: [0, 1, 2, 3]', plain)
+        self.assertIn('-layer full -shard-index ${{ matrix.shard-index }} -shard-count 4 ', plain)
+        self.assertNotIn('-short', plain)
+        triggers = self.workflow.split('\nconcurrency:', 1)[0]
+        self.assertIn('  workflow_dispatch:\n', triggers)
+        self.assertIn('group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}', self.workflow)
+
     def test_gate_requires_every_selected_group_to_succeed(self):
         aggregate = self.workflow.split('  ci-success:\n', 1)[1]
         self.assertIn('needs: [plan, lint, checks, test, integration, cgo-free]', aggregate)
@@ -219,6 +242,8 @@ class WorkflowTests(unittest.TestCase):
         cases = [
             ('all selected groups passed', passed, 0),
             ('documentation plan skips lint and race', docs, 0),
+            ('pull request plan skips race', {**passed, 'PLAN_RACE': 'false', 'RES_TEST': 'skipped',
+                                             'RES_INTEGRATION': 'skipped'}, 0),
             ('selected lint was skipped', {**passed, 'RES_LINT': 'skipped'}, 1),
             ('selected race shard was skipped', {**passed, 'RES_TEST': 'skipped'}, 1),
             ('selected integration was skipped', {**passed, 'RES_INTEGRATION': 'skipped'}, 1),

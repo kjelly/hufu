@@ -77,7 +77,8 @@ Keep **author declarations (claims)** and **CI receipts** distinct:
 - **CI receipts**: The actual GitHub Actions run/job outcomes, run URL, head
   SHA, and exit statuses produced by the `CI` workflow (`lint`, `checks`,
   `test`, `integration`, `cgo-free`, aggregated by `CI / ci-success` and
-  summarized in the `ci-success` job summary).
+  summarized in the `ci-success` job summary). A pull request run has no
+  `test` or `integration` receipt: the race matrices run on the push to `main`.
 
 For changes under `cmd/` or `internal/`, explain in the PR how another
 agent team can use the changed behavior. Keep policies specific to code
@@ -136,7 +137,11 @@ A green `CI / ci-success` establishes two distinct things:
    `ci-success` job summary. The groups are `lint`, `checks`, `test`,
    `integration` and `cgo-free`. A group the plan did not select reports
    `skipped` in that summary and has no receipt; see
-   [selected job groups](test-layers.md#selected-job-groups).
+   [selected job groups](test-layers.md#selected-job-groups). On a pull
+   request the plan never selects `test` or `integration`, so a green gate
+   there carries no race-detector receipt for the head. The `CI` run of the
+   push that lands the change on `main` provides it, as does a manual run of
+   the workflow on the branch.
 2. **Declaration format lint**: `scripts/check-fix-evidence.py --refresh-pr`
    read the current PR description via a read-only token (keeping source diff
    selection bound to the event's base/head SHAs; read failures fail closed
