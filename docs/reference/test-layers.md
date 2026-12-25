@@ -100,6 +100,11 @@ fetched, or the event is of another type, the script selects every group.
 Renames are counted as a deletion and an addition, so moving source into
 `docs/` selects every group.
 
+A newer commit in a pull request cancels the older run, because its change set
+covers the whole pull request. Each push to `main` keeps its own run. A push is
+compared only with the previous tip, so a documentation push that cancelled the
+source push before it would leave that source without lint and race results.
+
 `ci-success` compares each result with the plan. A selected group must report
 `success`, an unselected one must report `skipped`, and a failed plan job fails
 the gate. Its summary lists `skipped` for a group that did not run. A skipped
@@ -356,9 +361,9 @@ mise exec -- go run ./scripts/testlayers -list > work/test-inventory.json
 ```
 
 The four short package scopes cover `cmd/hufu`, `internal/team`,
-`internal/improver`, and all other packages. `ci-success` requires every short
-and integration partition, as well as `lint`, `checks` (`docs`, `vet`, `build`,
-`eval-core`), and `cgo-free`.
+`internal/improver`, and all other packages. For a source change, `ci-success`
+requires every short and integration partition, as well as `lint`, `checks`
+(`docs`, `vet`, `build`, `eval-core`), and `cgo-free`.
 Race is preserved across both layers. CGO-free still executes the original
 full release acceptance suite; compile-only checks do not replace it.
 
