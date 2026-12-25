@@ -50,8 +50,10 @@ Option 2 keeps the expensive execution on the path people wait for.
   event. `ci-success` accepts their `skipped` result only for that plan.
 - `cgo-free` executes every test, example and fuzz seed on the pull request. It
   uses four shards instead of two because it is now the critical path.
-- A push to `main` selects every group, so each change that lands runs the full
-  race matrices.
+- A push to `main` selects the race matrices, so each change that lands runs
+  them in full. It does not repeat the plain suite when it lands one merged
+  pull request whose head passed `ci-success`; see
+  [selected job groups](../reference/test-layers.md#selected-job-groups).
 - `workflow_dispatch` runs every group on a chosen ref. Use it before merging a
   change to concurrency, locking, process lifecycle or shared state.
 - The Python tooling tests move from the `other` race partition to `checks`.

@@ -1,17 +1,23 @@
 #!/usr/bin/env python3
 """Select the CI job groups a workflow event needs.
 
-A pull request leaves the race matrices to the push on its base branch. Apart
-from that, every group runs unless the changed paths are known and prove it
-unnecessary. An unknown or unreadable change set selects everything else.
+A pull request leaves the race matrices to the push on its base branch. A push
+that lands one merged pull request whose head passed `ci-success` does not
+repeat the plain suite that run executed. Apart from that, every group runs
+unless the changed paths are known and prove it unnecessary. An unknown or
+unreadable change set, or an unverifiable receipt, selects everything else.
 """
 
+import http.client
 import importlib.util
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import urllib.error
+import urllib.parse
+import urllib.request
 
 
 # lint: golangci-lint. checks: docs, vet, build and eval suites.
@@ -63,8 +69,63 @@ def changed_paths(event_name, event, root):
     return None
 
 
-def select(event_name, paths):
-    """Return {group: bool} and the reason for the selection."""
+def landed_pull_request(event, root, get):
+    """Return the number of the merged pull request this push lands, if its
+    head has a passing `ci-success` receipt; otherwise None.
+
+    `get(path)` returns decoded JSON from the GitHub API for the repository.
+    """
+    try:
+        before, after, ref = event['before'], event['after'], event['ref']
+        if not (commit_sha(before) and commit_sha(after) and isinstance(ref, str)):
+            return None
+        # One new commit on top of the previous tip: a squash or merge commit.
+        # A rebase merge or a direct multi-commit push has no single receipt.
+        parents = git(root, 'rev-list', '--parents', '-n', '1', 'HEAD').decode().split()
+        if len(parents) < 2 or parents[0] != after or parents[1] != before:
+            return None
+        landed = [pull for pull in get(f'/commits/{after}/pulls?per_page=100')
+                  if pull['merge_commit_sha'] == after]
+        if len(landed) != 1:
+            return None
+        pull = landed[0]
+        head = pull['head']['sha']
+        if not pull['merged_at'] or ref != 'refs/heads/' + pull['base']['ref'] or not commit_sha(head):
+            return None
+        number = pull['number']
+        if type(number) is not int or number < 1:
+            return None
+        runs = get(f'/commits/{head}/check-runs?check_name=ci-success&filter=all&per_page=100')
+        gates = [run for run in runs['check_runs']
+                 if run['name'] == 'ci-success' and run['app']['slug'] == 'github-actions']
+        # Every gate recorded for the head must have passed, including reruns
+        # and manual runs. A pending, failed or cancelled one is no receipt.
+        if not gates or runs['total_count'] != len(runs['check_runs']):
+            return None
+        if any(run['status'] != 'completed' or run['conclusion'] != 'success' for run in gates):
+            return None
+        return number
+    except (KeyError, TypeError, ValueError, AttributeError, OSError, subprocess.CalledProcessError,
+            http.client.HTTPException):
+        return None
+
+
+def api_getter(base, token, repository):
+    def get(path):
+        request = urllib.request.Request(
+            f'{base}/repos/{urllib.parse.quote(repository, safe="/")}{path}',
+            headers={'Authorization': 'Bearer ' + token, 'Accept': 'application/vnd.github+json',
+                     'X-GitHub-Api-Version': '2022-11-28'})
+        with urllib.request.urlopen(request, timeout=15) as response:
+            return json.load(response)
+    return get
+
+
+def select(event_name, paths, landed=None):
+    """Return {group: bool} and the reason for the selection.
+
+    `landed` is the merged pull request a push lands with a passing receipt.
+    """
     groups = dict.fromkeys(GROUPS, True)
     notes = []
     if event_name == 'pull_request':
@@ -72,6 +133,11 @@ def select(event_name, paths):
         # matrices run on the push that lands it, and on a manual run.
         groups['race'] = False
         notes.append('pull request: race runs on the push to the base branch')
+    if event_name == 'push' and landed:
+        # That pull request's run executed every test without the race
+        # detector. The race matrices below execute them again on this commit.
+        groups['plain'] = False
+        notes.append(f'lands pull request #{landed} with a passing ci-success: plain suite not repeated')
     if not paths:
         notes.append('change set unavailable: no group skipped for its paths')
     elif _evidence.documentation_only(paths):
@@ -92,7 +158,16 @@ def main():
     except (KeyError, OSError, ValueError):
         event = {}
     paths = changed_paths(event_name, event, Path.cwd()) if isinstance(event, dict) else None
-    groups, reason = select(event_name, paths)
+    landed = None
+    if event_name == 'push' and isinstance(event, dict):
+        try:
+            get = api_getter(os.environ['GITHUB_API_URL'], os.environ['GH_TOKEN'],
+                             os.environ['GITHUB_REPOSITORY'])
+        except KeyError:
+            get = None
+        if get is not None:
+            landed = landed_pull_request(event, Path.cwd(), get)
+    groups, reason = select(event_name, paths, landed)
     lines = [f'{group}={"true" if groups[group] else "false"}' for group in GROUPS]
     print(f'CI plan for {event_name or "unknown event"}: {reason}')
     print('\n'.join(lines))
