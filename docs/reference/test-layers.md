@@ -16,7 +16,7 @@ promise that every short test is a pure unit test.
 
 | Entry | Local command | Required CI coverage |
 | --- | --- | --- |
-| Short, including pure unit tests | `mise run test-short` | Four race package groups: cli, team (four ordinary and three bounded-parts lifecycle shards), improver, other |
+| Short, including pure unit tests | `mise run test-short` | Four race package groups: cli, team (six ordinary and three bounded-parts lifecycle shards), improver, other |
 | Reviewed process/PTY, persistence, architecture/generator cases | `mise run test-integration` | Three ordinary shards with race and no short flag |
 | Complete offline regression | `mise exec -- go run ./scripts/testlayers -layer full` | Two `cgo-free` shards execute all tests with `CGO_ENABLED=0`, a 20-minute package deadline, and no short flag |
 | Active test inventory | `mise run test-inventory` | Every short/integration invocation validates the same discovered sources |
@@ -82,7 +82,18 @@ The team short/race job exceeded its 30-minute package deadline in
 The timeout occurred during a newly started recovery subtest after many earlier
 cases had completed. It did not identify that recovery subtest as a hang.
 
-CI now uses four ordinary team partitions, with indices 0 through 3. Each keeps
+CI split the ordinary team tests into three and later four partitions. They
+grew until shard 3 reached the deadline on four of eight consecutive `main`
+pushes, each time in a different test (for example
+[run 51659754544](https://github.com/kjelly/hufu/actions/runs/51659754544)).
+No test failed or stalled. The shard needed 21 to 23 minutes on an ordinary
+runner. On the runs that timed out, the tests that completed in both took 1.4
+to 1.5 times as long. Balancing alone could not restore headroom: the four
+shards together carried about 6,100 s of top-level test time, roughly 1,500 s
+each, and the timed-out runs had completed about 2,300 s when the deadline
+fired.
+
+CI now uses six ordinary team partitions, with indices 0 through 5. Each keeps
 the 30-minute package and 40-minute job limits. Other package groups use one
 partition. Every matrix partition must pass for the existing `ci-success` gate.
 No test or integration guard was removed, and no timeout was increased.
@@ -234,30 +245,37 @@ filters fall back to separate package commands when a name could select a test
 assigned to another layer or shard. Tests verify disjoint/complete assignment
 and run a real Go fixture to check example and fuzz-seed execution.
 
-For four shards, the three slowest ordinary `internal/team` tests in
-[run 49464785590](https://github.com/kjelly/hufu/actions/runs/49464785590)
-all hash to shard 2. Keep `TestHufuPRFindingReview` (361 s) there and assign
-`TestHufuPRLegacyRuntimeCollection` (248 s) to shard 3 and
-`TestPinnedCandidateMappingValueLimit` (209 s) to shard 1.
+For six shards, the two slowest ordinary `internal/team` tests are
+`TestHufuPRFindingReview` (416 to 520 s) and
+`TestHufuPRLegacyRuntimeCollection` (408 to 459 s on an ordinary runner, 585 s
+on a slow one). The first hashes to shard 2 and stays there. The second hashes
+to shard 0, which would then be among the heaviest, so one fixed exception
+assigns it to shard 1, the lightest. Replaying the per-test times of three successful
+`main` runs (51626642207, 51639684901 and 51671070733) through this allocation
+gives 719 to 1,232 s of top-level test time per shard, against 1,615 to 1,761 s
+on the former shard 3. The exception lowers the heaviest shard in one of the
+three runs and leaves it unchanged in the others. Projected from those runs, a
+shard needs 14 to 16 minutes on an ordinary runner and up to about 24 minutes,
+80% of the deadline, on a runner 1.5 times slower.
 
-[Run 51645062836](https://github.com/kjelly/hufu/actions/runs/51645062836)
-reached the 30-minute deadline on shard 2 in both attempts with no failed test.
-Its next two slowest serial tests move to the lightest shards:
-`TestHufuPRReviewerDescribesMaskedGoAssignment` (159 s) to shard 0 and
-`TestHufuPRIntegratorSourceLocationReferencesPersistAndReplay` (106 s) to shard 1.
-These four fixed exceptions keep discovery and execution reproducible without
-downloading logs.
+Each short and integration job prints a `::warning::` annotation and a summary
+row when a package uses more than 75% of its deadline. Treat that warning on a
+team shard on an ordinary runner as the signal to recalibrate. It stays
+non-blocking because runner speed alone moves a shard by 40 to 50%, so a slow
+runner can still raise it under the six-shard allocation.
 
-To recalibrate, sum the top-level test pass events' `Elapsed` values from
-the ordinary team JSONL artifacts by their four-way hash, excluding the three
-slowest tests. Place those three in descending order on the lightest shard
-at each step. Parallel tests overlap, so compare actual job times and total
-runner minutes before adopting a new allocation.
+To recalibrate, sum the top-level test pass events' `Elapsed` values from the
+ordinary team JSONL artifacts by shard, using `scripts/testlayers -list` with
+the candidate count for the assignment. Parallel tests overlap, so these sums
+exceed the package's elapsed time; compare allocations with each other and
+with the sum a timed-out run had completed. Add shards when the mean per shard
+is the problem, and add a fixed exception only when one or two tests make a
+single shard an outlier.
 
 For example, execute the second ordinary team partition from the repository root:
 
 ```bash
-mise exec -- go run ./scripts/testlayers -layer short -scope team -shard-index 1 -shard-count 4 -- -race -timeout 30m -skip '^TestHufuPRReviewsBoundedPartsForEveryModel$'
+mise exec -- go run ./scripts/testlayers -layer short -scope team -shard-index 1 -shard-count 6 -- -race -timeout 30m -skip '^TestHufuPRReviewsBoundedPartsForEveryModel$'
 ```
 
 Each CI partition uploads the complete `inventory.json` plus its selected

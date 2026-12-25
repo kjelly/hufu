@@ -140,25 +140,37 @@ jobs:
             job-timeout: 40
             partition: team-0
             shard-index: 0
-            shard-count: 4
+            shard-count: 6
           - scope: team
             package-timeout: 30m
             job-timeout: 40
             partition: team-1
             shard-index: 1
-            shard-count: 4
+            shard-count: 6
           - scope: team
             package-timeout: 30m
             job-timeout: 40
             partition: team-2
             shard-index: 2
-            shard-count: 4
+            shard-count: 6
           - scope: team
             package-timeout: 30m
             job-timeout: 40
             partition: team-3
             shard-index: 3
-            shard-count: 4
+            shard-count: 6
+          - scope: team
+            package-timeout: 30m
+            job-timeout: 40
+            partition: team-4
+            shard-index: 4
+            shard-count: 6
+          - scope: team
+            package-timeout: 30m
+            job-timeout: 40
+            partition: team-5
+            shard-index: 5
+            shard-count: 6
           # The bounded review lifecycle runs multiple offline coordinator
           # lifecycles. Under race it exhausted a shared team shard in
           # https://github.com/kjelly/hufu/actions/runs/47650438058 and later
