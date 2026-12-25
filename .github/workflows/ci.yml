@@ -28,10 +28,10 @@ env:
 jobs:
   # Select the job groups this event needs. A pull request leaves the race
   # matrices to the push on main (ADR 0010). A push that lands one merged pull
-  # request with a passing ci-success does not repeat the plain suite. A change
-  # set that is known to touch only documentation skips lint and the race
-  # matrices; an unknown change set or an unverifiable receipt selects every
-  # group. ci-success checks each result against this plan.
+  # request with a passing ci-success does not repeat lint, the checks or the
+  # plain suite. A change set that is known to touch only documentation skips
+  # lint and the race matrices; an unknown change set or an unverifiable receipt
+  # deselects nothing. ci-success checks each result against this plan.
   plan:
     name: plan (select job groups)
     runs-on: ubuntu-latest

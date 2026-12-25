@@ -52,8 +52,8 @@ Option 2 keeps the expensive execution on the path people wait for.
   uses four shards instead of two because it is now the critical path.
 - A push to `main` selects the race matrices unless it is known to touch only
   documentation, so each source change that lands runs them in full. It does not
-  repeat the plain suite when it lands one merged pull request whose head passed
-  `ci-success`; see
+  repeat lint, the checks or the plain suite when it lands one merged pull
+  request whose head passed `ci-success`; see
   [selected job groups](../reference/test-layers.md#selected-job-groups).
 - `workflow_dispatch` runs every group on a chosen ref. Use it before merging a
   change to concurrency, locking, process lifecycle or shared state.
@@ -69,6 +69,9 @@ Option 2 keeps the expensive execution on the path people wait for.
 - Each push to `main` keeps its own run, so a race failure is attributed to the
   push that introduced it. Pushes in quick succession run their race matrices at
   the same time and can queue behind each other.
+- Landed pushes do not save the Go build caches of `lint`, `checks` and
+  `cgo-free` on `main`. After `go.sum` or the Go version changes, each pull
+  request starts those jobs cold until a manual run on `main` saves them.
 - A green `ci-success` on a pull request no longer implies a race-detector
   receipt. [Fix evidence](../reference/fix-evidence.md) records this.
 - Tests guarded by `testing.Short()` still run on the pull request, because the

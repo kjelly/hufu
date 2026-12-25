@@ -3,9 +3,10 @@
 
 A pull request leaves the race matrices to the push on its base branch. A push
 that lands one merged pull request whose head passed `ci-success` does not
-repeat the plain suite that run executed. Apart from that, every group runs
-unless the changed paths are known and prove it unnecessary. An unknown or
-unreadable change set, or an unverifiable receipt, selects everything else.
+repeat the lint, checks and plain suite of that run. Apart from that, every
+group runs unless the changed paths are known and prove it unnecessary. An
+unknown or unreadable change set, or an unverifiable receipt, selects
+everything else.
 """
 
 import http.client
@@ -134,10 +135,11 @@ def select(event_name, paths, landed=None):
         groups['race'] = False
         notes.append('pull request: race runs on the push to the base branch')
     if event_name == 'push' and landed:
-        # That pull request's run executed every test without the race
-        # detector. The race matrices below execute them again on this commit.
-        groups['plain'] = False
-        notes.append(f'lands pull request #{landed} with a passing ci-success: plain suite not repeated')
+        # That pull request's run executed lint, the checks and every test
+        # without the race detector. Only the race matrices have no receipt.
+        groups['lint'] = groups['checks'] = groups['plain'] = False
+        notes.append(f'lands pull request #{landed} with a passing ci-success: '
+                     'lint, checks and plain suite not repeated')
     if not paths:
         notes.append('change set unavailable: no group skipped for its paths')
     elif _evidence.documentation_only(paths):
