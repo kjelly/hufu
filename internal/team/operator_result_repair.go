@@ -252,6 +252,9 @@ func (c *Coordinator) directRepairGrant(ctx context.Context, item *TodoItem) (*R
 		}
 		grant.AdditionalAttempts = 0
 	} else if HasCancelledResultRepair(item) {
+		if model, _ := ctx.Value(resultRepairModelKey{}).(string); model != "" {
+			return nil, fmt.Errorf("task %q: continuing a cancelled correction must retain its original target", taskID)
+		}
 		// The preserved submission is the only input of the continued turn.
 		if _, err := c.loadResultCandidate(ctx, item, item.ResultCandidate); err != nil {
 			return nil, fmt.Errorf("task %q rejected submission: %w", taskID, err)

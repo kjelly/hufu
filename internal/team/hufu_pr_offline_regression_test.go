@@ -380,6 +380,15 @@ func TestHufuPRCancelledCounterEvidenceRepairStaysBlockedWithoutProof(t *testing
 		t.Fatalf("a refused preview started work: model=%d counts=%v", forbidden.Calls(), w.counts())
 	}
 
+	// Another submission model, although admitted, is refused instead of ignored.
+	if resumed, err := w.c.ResumeInterruptedTasks(WithResultRepairModel(WithResultOnlyRepair(w.ctx, id), "ollama/secondary")); err == nil ||
+		!strings.Contains(err.Error(), "must retain its original target") || resumed != 0 {
+		t.Fatalf("repair model selection: resumed=%d err=%v", resumed, err)
+	}
+	if item := w.item("integrate-pr"); item.Status != TaskError || len(item.ExecutionReceipt.RepairProvenance.OperatorGrants) != 0 || forbidden.Calls() != 0 {
+		t.Fatalf("refused repair model left %s with %d model calls", item.Status, forbidden.Calls())
+	}
+
 	// The continuation is granted once and cancelled again before an answer.
 	run := w.ctx
 	cancelled, cancel := context.WithCancel(run)

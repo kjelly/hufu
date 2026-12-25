@@ -1309,7 +1309,9 @@ It cannot replay the worker or recover an isolated workspace. Completed
 dependencies are handed off through their existing `evidence_from` IDs.
 
 A direct submission whose schema correction was cancelled can use the same
-command. The correction is reserved before its generation, so a cancellation
+command, without `--repair-model`. The task must have no side effects, and its
+result contract must cite tool evidence or its submission must follow required
+reads; any other task stays blocked. The correction is reserved before its generation, so a cancellation
 normally leaves it spent. It is issued again only when the receipt records no
 generation step and no tool call for the cancelled turn and the rejected
 submission is preserved.

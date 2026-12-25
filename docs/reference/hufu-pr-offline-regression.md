@@ -115,6 +115,7 @@ cases count the repair turns.
 | Cancelled during the repair turn: nothing downstream is dispatched and the rejected submission is kept whole. Reopening, an ordinary resume and the preview repeat no part, no model call and no GitHub call; the preview reports the retained tasks and one remaining repair turn | `TestHufuPRCancelledCounterEvidenceRepairKeepsCompletedParts` | `internal/team` |
 | The explicit continuation of that turn changes only the first summary. The second summary, the candidate IDs, the evidence and the hashes of both parts and their receipts are unchanged, with one repair call, one meaning review and no repeated part or integration. The review passes the independent verification and the final acceptance, and the stored report, the cancelled turn, the revision and the grant replay | `TestHufuPRCancelledCounterEvidenceRepairKeepsCompletedParts` | `internal/team` |
 | A missing or mismatched receipt, a changed input snapshot, a changed execution authorization and a replaced submission keep the preview blocked, each with its failed check and no call | `TestHufuPRCancelledCounterEvidenceRepairStaysBlockedWithoutProof/receipt missing`, `TestHufuPRCancelledCounterEvidenceRepairStaysBlockedWithoutProof/receipt of another transcript`, `TestHufuPRCancelledCounterEvidenceRepairStaysBlockedWithoutProof/input snapshot changed`, `TestHufuPRCancelledCounterEvidenceRepairStaysBlockedWithoutProof/execution authorization changed`, `TestHufuPRCancelledCounterEvidenceRepairStaysBlockedWithoutProof/rejected submission replaced` | `internal/team` |
+| Selecting another submission model with `--repair-model` is refused before a grant, with no model call | `TestHufuPRCancelledCounterEvidenceRepairStaysBlockedWithoutProof` | `internal/team` |
 | A continuation cancelled again has spent the correction: the preview and the resume entry point refuse, the history keeps both turns and the grant, and nothing is repeated | `TestHufuPRCancelledCounterEvidenceRepairStaysBlockedWithoutProof` | `internal/team` |
 | Without a team: which cancelled corrections may continue, that the grant adds one turn only, and that a cancelled phase is attributed to its single repair | `TestCancelledResultRepairTarget`, `TestCancelledResultRepairBudget`, `TestCancelledPhaseIsAttributedToItsSingleRepair` | `internal/team` |
 | Cancelled during the meaning review | `TestCandidateCondensationCancelledDuringReview` | `internal/team` |
@@ -159,7 +160,9 @@ closed by the cancellation had no task to attribute it to.
 
 - The continuation covers a schema correction that was cancelled before the
   repair model answered, with the rejected submission preserved, on a shared
-  workspace. It is granted once. A turn cancelled after an answer, a second
+  workspace. The task must have no side effects and a contract that cites tool
+  evidence or a submission that follows required reads. The original target is
+  kept: `--repair-model` is refused. It is granted once. A turn cancelled after an answer, a second
   cancellation, a cancelled task without a rejected submission and an isolated
   workspace stay blocked and need a new run.
 - The receipt records no step both for a turn cancelled before the answer and
