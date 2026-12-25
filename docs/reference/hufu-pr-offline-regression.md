@@ -69,7 +69,9 @@ See [test layers](test-layers.md) for the partitions and their limits.
 
 | Case | Test | Package |
 | --- | --- | --- |
-| #276: a limitation naming the file, function and unchecked behaviour of a masked Go assignment is stored, and reaches the delivered report | `TestHufuPRReviewerDescribesMaskedGoAssignment/file, function and unchecked behaviour are stored` | `internal/team` |
+| #276: the first rewrite of a Go short variable declaration named like a credential key happens when the review evidence is prepared; a real key and value beside it stay masked and the patch keeps its line ranges | `TestReviewEvidenceMasksGoShortDeclarationBeforeTheReviewerReadsIt` | `.agent-teams/hufu-pr/evidence` |
+| #276: the example limitation in the reviewer guidance, naming the file, function and unchecked behaviour of a masked Go assignment, is stored with a matching receipt hash and reaches the delivered report | `TestHufuPRReviewerDescribesMaskedGoAssignment/file, function and unchecked behaviour are stored` | `internal/team` |
+| #276: a limitation that writes the declaration back with its operator is refused at its field; the other model's part stays accepted and no repair starts | `TestHufuPRReviewerDescribesMaskedGoAssignment/declaration written back with its operator is rejected at its field` | `internal/team` |
 | #276: a credential next to the assignment is refused at its field, without its value in the diagnostic or the events; the other model's part stays accepted | `TestHufuPRReviewerDescribesMaskedGoAssignment/credential beside the assignment is rejected without leaking` | `internal/team` |
 | #295: line ranges and parenthesized references persist, replay and reach the report with matching hashes | `TestHufuPRIntegratorSourceLocationReferencesPersistAndReplay/valid source location references persist and replay` | `internal/team` |
 | #295: a credential in the same sentence as a reference is refused without leaking | `TestHufuPRIntegratorSourceLocationReferencesPersistAndReplay/mixed source location and synthetic credential rejected without leaking` | `internal/team` |
@@ -126,9 +128,15 @@ cases count the repair turns.
   workset leaf. `AssessResultCollectionRecovery` answers `blocked`, and the
   test above holds that answer together with the preserved parts. Continuing
   such a review needs a new run.
-- Quoting a masked assignment such as `token := …` in a limitation is still
-  refused. #276 tracks that behaviour; the test here covers the description
-  that the reviewer guidance asks for, and the refusal of a real credential.
+- Masking still rewrites a Go short variable declaration whose name contains a
+  credential word, such as `token := …`, in the review evidence, and a
+  limitation that quotes it is still refused without a repair turn. The
+  reviewer guidance asks for the file, the function and the unchecked
+  behaviour instead; the tests here hold that description, the refusal and
+  the stage of the first rewrite. The redaction rule itself is unchanged.
+- A limitation that copies the `[REDACTED]` marker of such a line is stored,
+  but the delivered report shows the marker with a doubled closing bracket.
+  The reviewer guidance forbids copying the marker; no test covers that input.
 - Redaction rules are unit-tested in `internal/utils`, which runs in the short
   layer and not in `mise run test-contracts`.
 - The cases use the two-file and three-file fixtures. They make no claim about

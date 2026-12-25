@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -95,6 +97,65 @@ func TestMaskedSourceExcerptScope(t *testing.T) {
 				if got := strings.Split(e.Text, "\n")[n-e.First]; got != "// [REDACTED]" {
 					t.Fatalf("line %d = %q, want the redaction marker", n, got)
 				}
+			}
+		})
+	}
+}
+
+// Issue #276: the first rewrite of a Go short variable declaration happens
+// when the reviewer evidence is prepared, before any model reads it. The
+// declaration is named like a credential key, so masking replaces its `=` and
+// the reviewer never sees the original statement. A real key and value next to
+// it stay masked, and the patch keeps its line ranges.
+func TestReviewEvidenceMasksGoShortDeclarationBeforeTheReviewerReadsIt(t *testing.T) {
+	const (
+		secret      = "synthetic-private-value-4321"
+		declaration = "token := strings.ReplaceAll(strings.ReplaceAll(part, \"~\", \"~0\"), \"/\", \"~1\")"
+		delivered   = "token :[REDACTED] strings.ReplaceAll(strings.ReplaceAll(part, \"~\", \"~0\"), \"/\", \"~1\")"
+	)
+	tests := []struct {
+		name        string
+		lines       []string
+		wantLines   []string
+		wantPatches int
+	}{
+		{name: "declaration alone", lines: []string{"func escapePointer(part string) string {", "\t" + declaration, "\treturn token", "}"},
+			wantLines: []string{"+func escapePointer(part string) string {", "+\t" + delivered, "+\treturn token", "+}"}, wantPatches: 1},
+		{name: "declaration beside a real key and value",
+			lines:     []string{"func escapePointer(part string) string {", "\t" + declaration, "\tapi_token = \"" + secret + "\"", "\treturn token", "}"},
+			wantLines: []string{"+func escapePointer(part string) string {", "+\t" + delivered, "+\tapi_token = \"[REDACTED]\"", "+\treturn token", "+}"}, wantPatches: 1},
+		{name: "neighbouring code without a credential name is delivered as written",
+			lines:     []string{"func escapePointer(part string) string {", "\tescaped := strings.ReplaceAll(part, \"~\", \"~0\")", "\treturn escaped", "}"},
+			wantLines: []string{"+func escapePointer(part string) string {", "+\tescaped := strings.ReplaceAll(part, \"~\", \"~0\")", "+\treturn escaped", "+}"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			patch := fmt.Sprintf("@@ -0,0 +1,%d @@\n+%s", len(tc.lines), strings.Join(tc.lines, "\n+"))
+			scope := prScope{Requested: target{Action: operationReview}, ChangedFiles: 1, ResponseLanguage: "en"}
+			_, files, _, err := prepareReviewEvidence(&scope, pullRequest{}, [][]changedFile{{
+				{Path: "internal/team/accepted_result_repair.go", Status: "added", Additions: len(tc.lines), Patch: patch},
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(files) != 1 || len(scope.UnavailableFiles) != 0 {
+				t.Fatalf("patch was withheld: %d files, unavailable %v", len(files), scope.UnavailableFiles)
+			}
+			if strings.Contains(files[0].patch, secret) {
+				t.Fatalf("delivered patch keeps the synthetic credential: %q", files[0].patch)
+			}
+			got := strings.Split(strings.TrimSuffix(files[0].patch, "\n"), "\n")
+			if len(got) != len(tc.wantLines)+1 || !slices.Equal(got[1:], tc.wantLines) {
+				t.Fatalf("delivered patch = %q, want lines %q", got, tc.wantLines)
+			}
+			if tc.wantPatches == 0 {
+				if len(scope.GapFacts) != 0 {
+					t.Fatalf("unmasked patch recorded gaps %+v", scope.GapFacts)
+				}
+				return
+			}
+			if len(scope.GapFacts) != 1 || scope.GapFacts[0].Kind != gapPatchRedaction || !slices.Equal(scope.GapFacts[0].Counts, []int{tc.wantPatches, 0}) {
+				t.Fatalf("gap facts = %+v, want one %s for %d patches with intact line ranges", scope.GapFacts, gapPatchRedaction, tc.wantPatches)
 			}
 		})
 	}
