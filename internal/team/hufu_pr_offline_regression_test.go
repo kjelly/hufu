@@ -3,6 +3,7 @@ package team
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -148,15 +149,14 @@ func TestHufuPRBlockedIntegrationIsNotReportedAsDefectFree(t *testing.T) {
 	}
 }
 
-// A cancellation during the repair turn keeps the accepted parts, dispatches
-// nothing downstream, and a reopened workspace repeats no completed work.
-func TestHufuPRCancelledCounterEvidenceRepairKeepsCompletedParts(t *testing.T) {
-	w := startCondenseWorkflow(t)
-	w.dispatchUntilIntegration(t)
-	parts := w.acceptedParts(t)
+// cancelCounterEvidenceRepair stops the review in its repair turn: the first
+// rebuttal is over the limit, the repair model is cancelled before it answers,
+// and the run ends there. It returns the stopped integration.
+func (w *condenseWorkflow) cancelCounterEvidenceRepair(t *testing.T) *TodoItem {
+	t.Helper()
 	run := w.ctx
 	cancelled, cancel := context.WithCancel(run)
-	defer cancel()
+	t.Cleanup(cancel)
 	repair := scriptWorker(scriptedTurn{stream: func(context.Context, fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
 		cancel()
 		return nil, context.Canceled
@@ -170,8 +170,58 @@ func TestHufuPRCancelledCounterEvidenceRepairKeepsCompletedParts(t *testing.T) {
 	if err := w.dispatch("integrate-pr"); err == nil || !strings.Contains(err.Error(), context.Canceled.Error()) {
 		t.Fatalf("cancelled repair returned %v", err)
 	}
-	stopped := w.item("integrate-pr")
-	if stopped.Status == TaskDone || stopped.TypedResult != nil && stopped.TypedResult.StructuredPayload != nil ||
+	w.ctx = run
+	if repair.Calls() != 1 {
+		t.Fatalf("repair turns = %d, want the cancelled one", repair.Calls())
+	}
+	return w.item("integrate-pr")
+}
+
+// previewRepair assesses a continuation the way `resume --dry-run` does: from
+// the stored branch, on a coordinator that owns no journal and no provider.
+func (w *condenseWorkflow) previewRepair(t *testing.T, taskID string, concurrency int, change func(*ResumeSource)) (*ResultCollectionRecoveryAssessment, error) {
+	t.Helper()
+	workspace := w.c.session.Workspace
+	source, err := ReadResumeSource(workspace, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := source.eventHead
+	if change != nil {
+		change(source)
+	}
+	preview, err := NewDryRunCoordinator(DryRunCoordinatorParams{Session: cloneSession(w.c.session, workspace), Profile: w.c.ExecutionProfile(), DefaultProviderURL: w.serverURL + "/v1", MaxConcurrent: concurrency, NoNet: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview.projectDir = w.c.projectDir
+	assessment, assessErr := preview.AssessResumeResultCollection(t.Context(), source, taskID)
+	after, err := ReadResumeSource(workspace, "", "")
+	if err != nil || after.eventHead != head || preview.eventStore != nil {
+		t.Fatalf("preview changed the stored branch: %v", err)
+	}
+	return assessment, assessErr
+}
+
+// continueRepair asks for the continuation through the resume entry point.
+func (w *condenseWorkflow) continueRepair(taskID string) (int, error) {
+	return w.c.ResumeInterruptedTasks(WithResultOnlyRepair(w.ctx, taskID))
+}
+
+func (w *condenseWorkflow) counts() [4]int32 {
+	return [4]int32{w.parts.Load(), w.work.Load(), w.repairs.Load(), w.reviews.Load()}
+}
+
+// A cancellation during the repair turn keeps the accepted parts and dispatches
+// nothing downstream. Reopening and previewing start no work. The explicit
+// continuation repairs only the rejected summary and the review then reaches
+// its acceptance without repeating a part, the integration or a submission.
+func TestHufuPRCancelledCounterEvidenceRepairKeepsCompletedParts(t *testing.T) {
+	w := startCondenseWorkflow(t)
+	w.dispatchUntilIntegration(t)
+	parts := w.acceptedParts(t)
+	stopped := w.cancelCounterEvidenceRepair(t)
+	if stopped.Status != TaskError || stopped.TypedResult != nil && stopped.TypedResult.StructuredPayload != nil ||
 		stopped.FailureEvent == nil || stopped.FailureEvent.FailureClass != FailureCancelled {
 		t.Fatalf("cancelled integration = %s (%+v)", stopped.Status, stopped.FailureEvent)
 	}
@@ -186,12 +236,10 @@ func TestHufuPRCancelledCounterEvidenceRepairKeepsCompletedParts(t *testing.T) {
 			t.Fatalf("%s = %v (%v), want the submitted text", pointer, got, err)
 		}
 	}
+	// The run context is still live: the refusal is the workflow's own.
 	w.assertNoDownstream(t)
-	// The run context is still live: the refusal above is the workflow's own.
-	w.ctx = run
-	w.assertNoDownstream(t)
-	if repair.Calls() != 1 || w.parts.Load() != 2 || w.work.Load() != 1 || w.repairs.Load() != 0 || w.reviews.Load() != 0 {
-		t.Fatalf("repair turns=%d parts=%d work=%d provider repairs=%d reviews=%d", repair.Calls(), w.parts.Load(), w.work.Load(), w.repairs.Load(), w.reviews.Load())
+	if got, want := w.counts(), [4]int32{2, 1, 0, 0}; got != want {
+		t.Fatalf("parts, work, provider repairs, reviews = %v, want %v", got, want)
 	}
 	receipt, calls := stopped.ExecutionReceipt, githubCalls(t, w.logPath)
 
@@ -202,26 +250,182 @@ func TestHufuPRCancelledCounterEvidenceRepairKeepsCompletedParts(t *testing.T) {
 		t.Fatalf("reopened parts = %v, want %v", reopened, parts)
 	}
 	reopened := w.item("integrate-pr")
-	if reopened.Status == TaskDone || reopened.ExecutionReceipt == nil || reopened.ExecutionReceipt.RunID != receipt.RunID ||
+	if reopened.Status != TaskError || reopened.ExecutionReceipt == nil || reopened.ExecutionReceipt.RunID != receipt.RunID ||
 		reopened.ExecutionReceipt.TranscriptRef != receipt.TranscriptRef || reopened.ResultCandidate == nil ||
 		reopened.ResultCandidate.SHA256 != stopped.ResultCandidate.SHA256 {
 		t.Fatalf("reopened integration = %s, receipt %+v", reopened.Status, reopened.ExecutionReceipt)
 	}
-	// The runtime offers no result-only continuation for a cancelled repair of
-	// a workset leaf. It says so instead of resuming or redoing the parts.
-	assessment, err := w.c.AssessResultCollectionRecovery(w.ctx, reopened.ID)
-	if err != nil || assessment == nil || assessment.Disposition != RecoveryBlocked {
-		t.Fatalf("recovery assessment = %+v (%v), want an explicit refusal", assessment, err)
-	}
+	// Reopening keeps the cancellation: an ordinary resume starts nothing.
 	if resumed, err := w.c.ResumeInterruptedTasks(w.ctx); err != nil || resumed != 0 {
 		t.Fatalf("resume ran %d tasks (%v)", resumed, err)
 	}
 	w.assertNoDownstream(t)
-	if forbidden.Calls() != 0 || w.parts.Load() != 2 || w.work.Load() != 1 || w.repairs.Load() != 0 || w.reviews.Load() != 0 {
-		t.Fatalf("reopening repeated work: model=%d parts=%d work=%d", forbidden.Calls(), w.parts.Load(), w.work.Load())
+	// The preview names the continuation, the retained work and the one turn
+	// that the cancelled correction left unused.
+	assessment, err := w.previewRepair(t, reopened.ID, w.c.maxConcurrent, nil)
+	if err != nil || assessment.Disposition != RecoveryRepairSubmission || assessment.TurnsUsed != 1 || assessment.AdditionalTurns != 1 ||
+		assessment.AcceptedTasks == nil || *assessment.AcceptedTasks < len(parts) || !assessment.ContinuesWorkflow {
+		t.Fatalf("preview = %+v (%v), want one remaining repair turn", assessment, err)
 	}
-	if githubCalls(t, w.logPath) != calls {
-		t.Error("reopening the workspace called GitHub")
+	if forbidden.Calls() != 0 || w.counts() != [4]int32{2, 1, 0, 0} || githubCalls(t, w.logPath) != calls {
+		t.Fatalf("reopening or previewing repeated work: model=%d counts=%v", forbidden.Calls(), w.counts())
+	}
+	if w.item("integrate-pr").Status != TaskError {
+		t.Fatal("the preview changed the cancelled task")
+	}
+
+	// The operator asks for the continuation. Only the repair model answers.
+	w.c.repairAgentOverride = nil
+	if resumed, err := w.continueRepair(reopened.ID); err != nil || resumed != 1 {
+		t.Fatalf("continuation ran %d tasks: %v (%s)", resumed, err, w.item("integrate-pr").Detail)
+	}
+	repaired := w.item("integrate-pr")
+	if repaired.Status != TaskDone || !isVerifySuccess(repaired.VerifyResult) {
+		t.Fatalf("continued integration = %s (%s)", repaired.Status, repaired.Detail)
+	}
+	if forbidden.Calls() != 0 || w.counts() != [4]int32{2, 1, 1, 1} {
+		t.Fatalf("continuation repeated work: worker=%d counts=%v, want one repair and one review", forbidden.Calls(), w.counts())
+	}
+	if repaired.ExecutionReceipt.RunID != receipt.RunID || repaired.ExecutionReceipt.TranscriptRef != receipt.TranscriptRef {
+		t.Fatal("continuation replaced the original work receipt")
+	}
+	if continued := w.acceptedParts(t); !maps.Equal(continued, parts) {
+		t.Fatalf("parts after the continuation = %v, want %v", continued, parts)
+	}
+	// Only the first summary changed; the rejected original stays reachable.
+	assertCondensationTrace(t, w)
+	history := repaired.ExecutionReceipt.RepairProvenance
+	if len(history.History) != 2 || history.History[0].FailureReason != repairFailurePreparation || history.History[0].InvocationRunID != receipt.RunID ||
+		!history.History[1].Success || len(history.OperatorGrants) != 1 || history.OperatorGrants[0].AdditionalAttempts != 1 {
+		t.Fatalf("repair history lost the cancelled turn or its grant: %+v", history)
+	}
+
+	w.c.workerAgentOverride = w.worker()
+	w.finish(t)
+	if w.counts() != [4]int32{2, 1, 1, 1} {
+		t.Fatalf("acceptance repeated completed work: %v", w.counts())
+	}
+	assertPRPublicationCalls(t, w.logPath, false)
+	report, calls := w.c.LastRunResult().Response, githubCalls(t, w.logPath)
+
+	// The stored review replays with the cancelled turn, the revision and the
+	// grant, and offers no further repair.
+	w.restart(t)
+	assertCondensationTrace(t, w)
+	replayed := w.item("integrate-pr")
+	if !sameCanonicalEvidence(replayed.ExecutionReceipt.RepairProvenance, history) {
+		t.Fatal("replay changed the repair history")
+	}
+	if replayed := w.acceptedParts(t); !maps.Equal(replayed, parts) {
+		t.Fatalf("replayed parts = %v, want %v", replayed, parts)
+	}
+	source, err := ReadResumeSource(w.c.session.Workspace, "", "")
+	if err != nil || source.Session.RunResult == nil || source.Session.RunResult.Response != report || source.Session.RunResult.Outcome != RunOutcomeCompleted {
+		t.Fatalf("stored report differs from the delivered one: %v", err)
+	}
+	if _, err := w.continueRepair(replayed.ID); err == nil {
+		t.Fatal("a finished integration accepted another repair grant")
+	}
+	if w.counts() != [4]int32{2, 1, 1, 1} || githubCalls(t, w.logPath) != calls {
+		t.Fatalf("replay repeated completed work: %v", w.counts())
+	}
+}
+
+// A continuation needs proof of the cancelled turn. Without it the preview and
+// the resume entry point both refuse, name the failed check, and start no
+// model, no worker tool and no GitHub call. A continuation that is cancelled
+// again has spent the correction: the budget does not come back.
+func TestHufuPRCancelledCounterEvidenceRepairStaysBlockedWithoutProof(t *testing.T) {
+	w := startCondenseWorkflow(t)
+	w.dispatchUntilIntegration(t)
+	parts := w.acceptedParts(t)
+	stopped := w.cancelCounterEvidenceRepair(t)
+	w.restart(t)
+	forbidden := scriptWorker(failTurn(fmt.Errorf("model forbidden")))
+	w.c.workerAgentOverride, w.c.repairAgentOverride = forbidden, forbidden
+	id, calls := stopped.ID, githubCalls(t, w.logPath)
+	task := func(source *ResumeSource) *TodoItem { return todoItemByID(source.Session.Tasks, id) }
+	for _, tc := range []struct {
+		name, check string
+		concurrency int
+		change      func(*ResumeSource)
+	}{
+		{name: "execution authorization changed", check: "policy", concurrency: w.c.maxConcurrent + 1},
+		{name: "receipt missing", check: "target", change: func(source *ResumeSource) { task(source).ExecutionReceipt = nil }},
+		{name: "receipt of another transcript", check: "sources", change: func(source *ResumeSource) {
+			task(source).ExecutionReceipt.TranscriptRef = todoItemByID(source.Session.Tasks, "2").ExecutionReceipt.TranscriptRef
+		}},
+		{name: "input snapshot changed", check: "sources", change: func(source *ResumeSource) {
+			source.Session.RunInputSnapshots[0].SnapshotHash = "sha256:" + strings.Repeat("0", 64)
+		}},
+		{name: "rejected submission replaced", check: "sources", change: func(source *ResumeSource) {
+			task(source).ResultCandidate.SHA256 = strings.Repeat("0", 64)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			concurrency := tc.concurrency
+			if concurrency == 0 {
+				concurrency = w.c.maxConcurrent
+			}
+			assessment, err := w.previewRepair(t, id, concurrency, tc.change)
+			if err != nil || assessment.Disposition != RecoveryBlocked || assessment.AdditionalTurns != 0 || assessment.ContinuesWorkflow ||
+				!slices.ContainsFunc(assessment.Checks, func(check ResultCollectionRecoveryCheck) bool {
+					return check.Code == tc.check && !check.Passed && check.Diagnostic != ""
+				}) {
+				t.Fatalf("preview = %+v (%v), want a refusal by the %s check", assessment, err, tc.check)
+			}
+		})
+	}
+	if forbidden.Calls() != 0 || w.counts() != [4]int32{2, 1, 0, 0} || githubCalls(t, w.logPath) != calls {
+		t.Fatalf("a refused preview started work: model=%d counts=%v", forbidden.Calls(), w.counts())
+	}
+
+	// The continuation is granted once and cancelled again before an answer.
+	run := w.ctx
+	cancelled, cancel := context.WithCancel(run)
+	defer cancel()
+	again := scriptWorker(scriptedTurn{stream: func(context.Context, fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
+		cancel()
+		return nil, context.Canceled
+	}})
+	w.c.repairAgentOverride = again
+	if err := w.c.startProviderExecutionBoundary(run); err != nil {
+		t.Fatal(err)
+	}
+	w.ctx = withTestProtocolRepairInvocationContext(cancelled)
+	resumed, err := w.continueRepair(id)
+	w.ctx = run
+	second := w.item("integrate-pr")
+	if err == nil || again.Calls() != 1 || second.Status == TaskDone {
+		t.Fatalf("second cancellation: resumed=%d err=%v status=%s", resumed, err, second.Status)
+	}
+	w.assertNoDownstream(t)
+
+	w.restart(t)
+	w.c.workerAgentOverride, w.c.repairAgentOverride = forbidden, forbidden
+	spent := w.item("integrate-pr")
+	proof := spent.ExecutionReceipt.RepairProvenance
+	if spent.Status == TaskDone || spent.ResultCandidate == nil || spent.ResultCandidate.SHA256 != stopped.ResultCandidate.SHA256 ||
+		proof.RepairAttempts != 2 || len(proof.History) != 2 || len(proof.OperatorGrants) != 1 {
+		t.Fatalf("second cancellation lost the submission or its history: %s %+v", spent.Status, proof)
+	}
+	assessment, err := w.previewRepair(t, id, w.c.maxConcurrent, nil)
+	if err != nil || assessment.Disposition != RecoveryBlocked || len(assessment.Checks) != 1 ||
+		!strings.Contains(assessment.Checks[0].Diagnostic, errCancelledRepairSpent.Error()) {
+		t.Fatalf("preview = %+v (%v), want the spent correction named", assessment, err)
+	}
+	if resumed, err := w.continueRepair(id); !errors.Is(err, errCancelledRepairSpent) || resumed != 0 {
+		t.Fatalf("a spent correction was continued: resumed=%d err=%v", resumed, err)
+	}
+	if resumed, err := w.c.ResumeInterruptedTasks(w.ctx); resumed != 0 {
+		t.Fatalf("ordinary resume ran %d tasks (%v)", resumed, err)
+	}
+	w.assertNoDownstream(t)
+	if reopened := w.acceptedParts(t); !maps.Equal(reopened, parts) {
+		t.Fatalf("parts after the refusals = %v, want %v", reopened, parts)
+	}
+	if forbidden.Calls() != 0 || w.counts() != [4]int32{2, 1, 0, 0} || githubCalls(t, w.logPath) != calls {
+		t.Fatalf("a refusal started work: model=%d counts=%v", forbidden.Calls(), w.counts())
 	}
 	assertPRPublicationCalls(t, w.logPath, false)
 }

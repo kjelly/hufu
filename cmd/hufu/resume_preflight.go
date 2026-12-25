@@ -35,13 +35,16 @@ func validateResumeRepairTarget(source *team.ResumeSource, taskID string) error 
 			}
 			return nil
 		}
+		if item != nil && item.ID == taskID && team.HasCancelledResultRepair(item) {
+			return nil
+		}
 		if item != nil && item.ID == taskID && item.FailureEvent != nil &&
 			((item.Status == team.TaskBlocked && item.FailureEvent.FailureClass == team.FailureProtocol) ||
 				(item.Status == team.TaskError && item.FailureEvent.FailureClass == team.FailureCancelled && item.ExecutionReceipt != nil && item.ExecutionReceipt.ResultCollection != nil)) {
 			return nil
 		}
 	}
-	return fmt.Errorf("branch %q has no blocked protocol task or cancelled collection %q", source.BranchID, taskID)
+	return fmt.Errorf("branch %q has no blocked protocol task, cancelled collection or cancelled result repair %q", source.BranchID, taskID)
 }
 
 func runResumeSourcePreflight(cmd *cobra.Command, session *team.TeamSession, coordinator *team.Coordinator, source *team.ResumeSource) error {

@@ -49,7 +49,7 @@ func (c *Coordinator) directRepairPhase(session *SessionData, id string) (Phase,
 			failed = append(failed, peer)
 		}
 	}
-	if !collectionFailuresMatchTasks(session.PhaseResults[item.Phase], item.Phase, failed) {
+	if !directFailuresMatchTasks(session.PhaseResults[item.Phase], item.Phase, failed) {
 		return "", fmt.Errorf("workflow failure is not attributable to its direct submissions")
 	}
 	return item.Phase, nil
@@ -193,7 +193,7 @@ func (c *Coordinator) completedDirectWorkflowProof(ctx context.Context, current 
 		completed = append(completed, item)
 		proof = &collectionWorkflowProof{taskID: item.ID, phase: phase, results: source.PhaseResults}
 	}
-	if proof == nil || !collectionFailuresMatchTasks(current.PhaseResults[proof.phase], proof.phase, completed) {
+	if proof == nil || !directFailuresMatchTasks(current.PhaseResults[proof.phase], proof.phase, completed) {
 		return nil, nil
 	}
 	for _, item := range completed {
