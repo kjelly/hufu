@@ -98,6 +98,8 @@ The same projection without a team is held by
 | #295: line ranges and parenthesized references persist, replay and reach the report with matching hashes | `TestHufuPRIntegratorSourceLocationReferencesPersistAndReplay/valid source location references persist and replay` | `internal/team` |
 | #295: a credential in the same sentence as a reference is refused without leaking | `TestHufuPRIntegratorSourceLocationReferencesPersistAndReplay/mixed source location and synthetic credential rejected without leaking` | `internal/team` |
 | #295: credential shapes that resemble source references | `TestHufuPRIntegrationContractRejectsCredentialsBesideSourceReferences` | `internal/team` |
+| #327: a spaced `==` comparison and a sentence after an identifier and a colon persist, replay and reach the report with matching hashes | `TestHufuPRIntegratorSourceLocationReferencesPersistAndReplay/valid comparison and identifier prose persist and replay` | `internal/team` |
+| #327: a credential beside such a comparison or sentence is refused without leaking | `TestHufuPRIntegratorSourceLocationReferencesPersistAndReplay/mixed comparison and synthetic credential rejected without leaking` | `internal/team` |
 | Omitted and empty `counter_evidence` pass | `TestHufuPRIntegrationOptionalCounterEvidence/omitted`, `TestHufuPRIntegrationOptionalCounterEvidence/empty array` | `internal/team` |
 | `null`, a wrong type and unread evidence are refused | `TestHufuPRIntegrationOptionalCounterEvidence/null`, `TestHufuPRIntegrationOptionalCounterEvidence/string instead of an array`, `TestHufuPRIntegrationOptionalCounterEvidence/entry citing evidence that was not read` | `internal/team` |
 | The prompt example passes only with an evidence key issued in the task | `TestHufuPRIntegratorCounterEvidenceExample` | `internal/team` |
@@ -196,6 +198,13 @@ closed by the cancellation had no task to attribute it to.
   reviewer guidance asks for the file, the function and the unchecked
   behaviour instead; the tests here hold that description, the refusal and
   the stage of the first rewrite. The redaction rule itself is unchanged.
+- Since #327 a spaced `==` comparison whose right operand is a number, a name,
+  a call or an empty string is kept, and so is a lowercase sentence of three
+  or more words after `identifier: ` when the identifier does not end in a
+  credential word. Still masked: `:=`, `===`, a hexadecimal or quoted operand,
+  a label ending in a credential word such as `u.TotalTokens: the sum …`, and
+  a sentence that is shorter, capitalized or not in ASCII letters. A sentence
+  after a label such as `passwordHint:` shows its first word.
 - A limitation that copies the `[REDACTED]` marker of such a line is stored,
   but the delivered report shows the marker with a doubled closing bracket.
   The reviewer guidance forbids copying the marker; no test covers that input.

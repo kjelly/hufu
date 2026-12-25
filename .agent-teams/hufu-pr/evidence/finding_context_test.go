@@ -717,7 +717,7 @@ func TestFindingReviewCapsMultiPartCandidatesAboveBatchLimit(t *testing.T) {
 func TestMaskedSourcePreservesIndependentFunctions(t *testing.T) {
 	const path = "source.go"
 	const secret = "synthetic-private-value-4321"
-	source := "package test\nfunc usage(){\n if s.tokens == 0 {\n return\n }\n}\n" +
+	source := "package test\nfunc usage(){\n if s.tokens = n; ok {\n return\n }\n}\n" +
 		"func setup(){ install() }\nfunc stream(){ setup() }\nfunc TestCaller(){ stream() }\n" +
 		"var x = cfg{MaxOutputTokens: obj.MaxOutputTokens}\nvar password = \"" + secret + "\"\n// " + secret + "\n"
 	key := contextFileKey{path: path, sha: fixtureHead}

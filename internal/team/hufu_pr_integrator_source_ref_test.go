@@ -23,15 +23,21 @@ func TestHufuPRIntegratorSourceLocationReferencesPersistAndReplay(t *testing.T) 
 		t.Skip("fixture GitHub CLI uses a POSIX shell")
 	}
 	const (
-		primaryModel     = "deepseek-v4.1-flash:cloud"
-		secondaryModel   = "glm-5.3-flash:cloud"
-		pathCitations    = "internal/auth/login.go:45 calls internal/auth/token_store.go:108 without a check.\ninternal/auth/login.go:45 and internal/auth/token.go:12 disagree.\ninternal/auth/user_test.go:45 covers internal/auth/token.go:12 only.\nLogin: internal/auth/token.go:12 never checks expiry\ndocs/adr/0004-contextual-credential-discovery.md:20 requires consistent discovery.\nconfig/secrets.yaml:12 infra/secrets.tf:20 api/token.proto:33 scripts/token_test.sh:12"
-		goExcerpt        = "src/user.go:45;\ntoken_budget.go:108\nusername := config.User\ntoken_budget.go:108-129, next\n```go\nusername = config.User\ntoken_budget.go:108-129, next\n```"
-		preservedReport  = "See token_budget.go:108-129, next and (internal/team/token_budget.go:108) next for the budget check. 見（internal/team/token_budget.go:109-130）說明。\n" + pathCitations + "\n" + goExcerpt + "\nEnd of excerpt."
-		preservedImpact  = "Caller around (internal/team/token_budget.go:108) next and `token_budget.go:108-129` is outside the diff. username := config.User // token_budget.go:108-129, next. Login: internal/auth/token.go:12"
-		syntheticSecret  = "integratorLeakSecret99"
-		mixedReport      = "See token_budget.go:108-129, next; api_token=" + syntheticSecret
-		mixedImpact      = "Caller at token_budget.go:108-129, next with api_token=" + syntheticSecret
+		primaryModel    = "deepseek-v4.1-flash:cloud"
+		secondaryModel  = "glm-5.3-flash:cloud"
+		pathCitations   = "internal/auth/login.go:45 calls internal/auth/token_store.go:108 without a check.\ninternal/auth/login.go:45 and internal/auth/token.go:12 disagree.\ninternal/auth/user_test.go:45 covers internal/auth/token.go:12 only.\nLogin: internal/auth/token.go:12 never checks expiry\ndocs/adr/0004-contextual-credential-discovery.md:20 requires consistent discovery.\nconfig/secrets.yaml:12 infra/secrets.tf:20 api/token.proto:33 scripts/token_test.sh:12"
+		goExcerpt       = "src/user.go:45;\ntoken_budget.go:108\nusername := config.User\ntoken_budget.go:108-129, next\n```go\nusername = config.User\ntoken_budget.go:108-129, next\n```"
+		preservedReport = "See token_budget.go:108-129, next and (internal/team/token_budget.go:108) next for the budget check. 見（internal/team/token_budget.go:109-130）說明。\n" + pathCitations + "\n" + goExcerpt + "\nEnd of excerpt."
+		preservedImpact = "Caller around (internal/team/token_budget.go:108) next and `token_budget.go:108-129` is outside the diff. username := config.User // token_budget.go:108-129, next. Login: internal/auth/token.go:12"
+		syntheticSecret = "integratorLeakSecret99"
+		mixedReport     = "See token_budget.go:108-129, next; api_token=" + syntheticSecret
+		mixedImpact     = "Caller at token_budget.go:108-129, next with api_token=" + syntheticSecret
+		// Issue #327: a comparison and a sentence after an identifier and a colon.
+		expressionReport = "The u.TotalTokens == 0 comparison guards the budget.\n\tif s.finish == \"\" || s.tokens == 0 {\nThe run uses tokenStepAdmission: the next stage checks usage."
+		expressionImpact = "The u.TotalTokens == 0 comparison could not be traced. The run uses tokenStepAdmission: the next stage checks usage."
+		operandSecret    = "integratorOperandSecret77"
+		operandReport    = "The u.TotalTokens == 0 comparison precedes token == \"" + operandSecret + "\"."
+		operandImpact    = "The run uses tokenStepAdmission: the next stage reads api_token=" + operandSecret
 		validAnalyzeJSON = `{"status":"completed_with_gaps","summary":"Reviewed evidence","structured_payload":{"context_status":"unlocatable","requests":[],"report":"No issues found.","findings":[],"limitations":[{"kind":"missing_context","impact":"Caller outside diff."}]}}`
 	)
 
@@ -71,10 +77,23 @@ func TestHufuPRIntegratorSourceLocationReferencesPersistAndReplay(t *testing.T) 
 			wantRejected: true,
 			secret:       syntheticSecret,
 		},
+		{
+			name:   "valid comparison and identifier prose persist and replay",
+			report: expressionReport,
+			impact: expressionImpact,
+		},
+		{
+			name:         "mixed comparison and synthetic credential rejected without leaking",
+			report:       operandReport,
+			impact:       operandImpact,
+			wantRejected: true,
+			secret:       operandSecret,
+		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			preservedReport, preservedImpact := tc.report, tc.impact
 			checkout, logPath := fakePRLookupCheckout(t, nil)
 			pagesPath := filepath.Join(t.TempDir(), "files.json")
 			if err := os.WriteFile(pagesPath, []byte(`[[{"filename":"source.go","status":"modified","additions":1,"patch":"@@ -1,1 +1,1 @@\n-old\n+new"}]]`), 0o600); err != nil {
