@@ -113,6 +113,12 @@ Each limitation is an object with `kind` and `impact`. Use `patch_redaction`
 for masked code, `evidence_redaction` for masked metadata, `missing_context`
 for unavailable source, and `other` for other gaps. Give only the distinct
 effect in impact. Omit generic masking notices and part boundaries entirely.
+For masked code, name the file, the function and the behaviour that could not
+be checked, for example `In internal/team/accepted_result_repair.go the
+function escapePointer assigns a local variable that the runtime masked, so the
+JSON Pointer escaping order could not be checked.` Never copy the masked line
+or its `[REDACTED]` marker into any field, and never write the statement back
+from memory: the tool rejects a field whose text would be masked again.
 
 Use this argument shape for an English review with complete evidence and zero
 findings; omit any field that does not apply instead of sending a `null`

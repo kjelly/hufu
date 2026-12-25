@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -225,20 +226,35 @@ func TestHufuPRCancelledCounterEvidenceRepairKeepsCompletedParts(t *testing.T) {
 	assertPRPublicationCalls(t, w.logPath, false)
 }
 
-// Issue #276: a reviewer describes source that the runtime masked. Naming the
-// file, the function and the unchecked behaviour is stored as written. Copying
-// a credential next to the assignment is refused without repeating its value.
+// Issue #276: a reviewer describes source that the runtime masked. The evidence
+// already shows the masked statement, so the submission is where a description
+// can be rewritten a second time. Naming the file, the function and the
+// unchecked behaviour is stored as written. Writing the declaration back with
+// its operator is refused at the field, and so is a credential next to it,
+// without repeating its value. The stored description is the example that the
+// reviewer guidance gives, read from the prompt.
 func TestHufuPRReviewerDescribesMaskedGoAssignment(t *testing.T) {
 	const (
-		secret      = "reviewerLeakSecret276"
-		description = "In internal/team/accepted_result_repair.go the function escapePointer assigns a local variable that the runtime masked, so the JSON Pointer escaping order could not be checked."
-		unsafe      = "token := strings.ReplaceAll(token, \"~\", \"~0\") follows api_token=" + secret
+		secret   = "reviewerLeakSecret276"
+		restored = "token := strings.ReplaceAll(part, \"~\", \"~0\") in escapePointer was masked, so the escaping order could not be checked."
+		unsafe   = "token := strings.ReplaceAll(token, \"~\", \"~0\") follows api_token=" + secret
 	)
+	prompt, err := os.ReadFile(filepath.Join("..", "..", ".agent-teams", "hufu-pr", "reviewer.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	guidance := strings.Join(strings.Fields(string(prompt)), " ")
+	_, example, found := strings.Cut(guidance, "For masked code, name the file, the function and the behaviour that could not be checked, for example `")
+	description, rule, closed := strings.Cut(example, "`")
+	if !found || !closed || description == "" || !strings.HasPrefix(rule, " Never copy the masked line or its `[REDACTED]` marker into any field, and never write the statement back from memory") {
+		t.Fatal("reviewer.md lacks the masked code guidance and its example")
+	}
 	for _, tc := range []struct {
 		name, impact string
 		rejected     bool
 	}{
 		{"file, function and unchecked behaviour are stored", description, false},
+		{"declaration written back with its operator is rejected at its field", restored, true},
 		{"credential beside the assignment is rejected without leaking", unsafe, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
