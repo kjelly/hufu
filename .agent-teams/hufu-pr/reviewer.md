@@ -87,7 +87,15 @@ report the gap without opening files from the local checkout.
   readiness at collection time. Clarify material evidence gaps.
 
 After the last artifact read, call `submit_result` with `status`, `summary`,
-and `structured_payload`. The accepted call completes the assignment. Pass `structured_payload` as a JSON object.
+and `structured_payload`. The accepted call completes the assignment.
+You write `status` first, so settle the limitations before you start the call.
+Ask whether the report will name anything you could not see or check, such as a
+function whose body is outside the patch. If so, that is a limitation and the
+status is `completed_with_gaps`, even for one minor gap, with
+`context_status: "sufficient"` or with zero findings. Use `success` only when
+`limitations` will be `[]`. The number of findings never decides the status.
+Never drop a limitation to reach `success`, and never invent one.
+Pass `structured_payload` as a JSON object.
 Never quote it, wrap it in an array, or send null. Nest the report string
 and the findings, requests and limitations arrays inside that object. Inside `structured_payload.report` (and other string fields), escape literal double quotes as `\"` (for example, `case \"$*\" in`) rather than quoting `structured_payload` as a string. Hufu binds the PR scope
 and records the actual files read. Always provide both `context_status` AND `requests` in
@@ -134,6 +142,23 @@ placeholder key.
     "report": "Reviewed the assigned patch and found no actionable issues.",
     "findings": [],
     "limitations": []
+  }
+}
+```
+
+The same review with one unchecked function is `completed_with_gaps`, although
+the patch was sufficient and nothing is wrong:
+
+```json
+{
+  "status": "completed_with_gaps",
+  "summary": "Reviewed the assigned PR evidence; one helper was not visible.",
+  "structured_payload": {
+    "requests": [],
+    "context_status": "sufficient",
+    "report": "Reviewed the assigned patch and found no actionable issues.",
+    "findings": [],
+    "limitations": [{"kind":"missing_context","impact":"parseLimit in internal/example.go is outside the patch, so its handling of zero is unchecked."}]
   }
 }
 ```

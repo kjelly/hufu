@@ -6388,13 +6388,8 @@ func resultProtocolInstructionsForSubmission(task TaskDef, granted map[string]bo
 	}
 	contract := taskResultSubmissionContractForTask(task)
 	if !hasRuntimeCompletion(compiled) {
-		for _, assertion := range contract.SubmissionTaskResultAssertions {
-			if assertion.Pointer != "/status" || assertion.Op != "equals_by_items" {
-				continue
-			}
-			if projection, err := decodeTaskResultItemsProjection(assertion.Value); err == nil {
-				fmt.Fprintf(b, "- For completed work, use status %q when the array at canonical result path %q is empty and %q when it has items. Preserve every item in the array.\n", *projection.Empty, projection.Pointer, *projection.NonEmpty)
-			}
+		for _, rule := range contract.statusItemsGuidance() {
+			fmt.Fprintf(b, "- %s\n", rule)
 		}
 	}
 	fields := slices.Sorted(maps.Keys(info.Parameters))

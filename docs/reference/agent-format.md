@@ -417,6 +417,8 @@ verify-spec:
 `value` 只接受 `pointer`、`empty`、`non_empty`；兩個標籤都必須明示為字串。
 Reference pointer 必須是非空 JSON Pointer，且實際指向有界陣列；缺值、null 或其他
 型別一律失敗，不視為空陣列。規則只比較，不自動改寫 status 或移除陣列內容。
+`/status` 的規則會寫進任務提示與 `submit_result` 的 `status` 說明，路徑採模型實際填寫的
+位置，例如 `/structured_payload/record/gaps`。說明不取代驗證，矛盾的結果仍會被拒收。
 
 Collection 中，只有 `/status` 從 `structured_payload` 陣列推導、且兩個標籤都屬
 `success`／`completed_with_gaps` 的一致性失敗，能沿用既有有界格式修復回合。

@@ -484,6 +484,12 @@ func submitResultToolInfo(contract taskResultSubmissionContract) fantasy.ToolInf
 		},
 		Required: []string{"status", "summary"},
 	}
+	// A provider turn that offers only this tool must still show which outcome
+	// the contract accepts for the submitted payload.
+	if rules := contract.statusItemsGuidance(); len(rules) > 0 && !contract.runtimeCompletion {
+		status := info.Parameters["status"].(map[string]any)
+		status["description"] = strings.Join(append([]string{"Terminal outcome of the assigned goal."}, rules...), " ")
+	}
 	if !contract.AllowEvidence {
 		delete(info.Parameters, "evidence")
 	}
