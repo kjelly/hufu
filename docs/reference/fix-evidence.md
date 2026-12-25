@@ -131,9 +131,12 @@ without deduplication workarounds.
 
 A green `CI / ci-success` establishes two distinct things:
 
-1. **CI receipts**: All five required CI job groups (`lint`, `checks`,
-   `test`, `integration`, `cgo-free`) executed and succeeded on this head SHA,
-   as recorded in the `ci-success` job summary.
+1. **CI receipts**: Every CI job group the `plan` job selected for this change
+   set executed and succeeded on this head SHA, as recorded in the
+   `ci-success` job summary. The groups are `lint`, `checks`, `test`,
+   `integration` and `cgo-free`. A group the plan did not select reports
+   `skipped` in that summary and has no receipt; see
+   [selected job groups](test-layers.md#selected-job-groups).
 2. **Declaration format lint**: `scripts/check-fix-evidence.py --refresh-pr`
    read the current PR description via a read-only token (keeping source diff
    selection bound to the event's base/head SHAs; read failures fail closed

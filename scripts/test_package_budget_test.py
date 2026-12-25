@@ -75,7 +75,7 @@ class PackageBudgetTests(unittest.TestCase):
         self.assertIn('shard-index: [0, 1]', cgo_free)
         self.assertIn('.cache/go-cgo-free-${{ matrix.shard-index }}', cgo_free)
         self.assertIn('CGO_ENABLED=0 go run ./scripts/testlayers -layer full -shard-index ${{ matrix.shard-index }} -shard-count 2 -- -timeout 20m', cgo_free)
-        self.assertIn('needs: [lint, checks, test, integration, cgo-free]', workflow)
+        self.assertIn('needs: [plan, lint, checks, test, integration, cgo-free]', workflow)
 
     def test_package_elapsed_not_sum_of_test_or_command_elapsed(self):
         events = [

@@ -75,6 +75,36 @@ their databases with memory would remove the behavior being tested. Optional
 on-disk profiling fixtures also retain their storage semantics. Test layering and
 required CI gates are unchanged by the backend switch.
 
+## Selected job groups
+
+The `plan` job runs `scripts/ci-plan.py` before the other jobs and selects the
+job groups for the event. `lint`, `checks`, the race matrices (`test` and
+`integration`) and the plain suite (`cgo-free`) each run only when selected.
+
+| Change set | `lint` | `checks` | `test`, `integration` | `cgo-free` |
+| --- | --- | --- | --- | --- |
+| Known, and limited to documentation | skipped | runs | skipped | runs |
+| Anything else, or not established | runs | runs | runs | runs |
+
+Documentation means the files exempt from a fix-evidence declaration: root
+`AGENTS.md`, `README.md`, `CONTRIBUTING.md`, and Markdown or reStructuredText
+under `docs/`. Both scripts share one definition. Some Go tests read those
+files, for example the operator command reference, so the plain suite and the
+documentation checks still run. Lint and the race detector observe Go code,
+which such a change set does not touch.
+
+For a pull request the change set is GitHub's test merge commit against its
+first parent. For a push it is the previous branch tip against the new one. If
+the checkout is not that merge commit, the previous tip is missing or cannot be
+fetched, or the event is of another type, the script selects every group.
+Renames are counted as a deletion and an addition, so moving source into
+`docs/` selects every group.
+
+`ci-success` compares each result with the plan. A selected group must report
+`success`, an unselected one must report `skipped`, and a failed plan job fails
+the gate. Its summary lists `skipped` for a group that did not run. A skipped
+group is accepted only when the plan did not select it.
+
 ## Stable CI shards
 
 The team short/race job exceeded its 30-minute package deadline in
