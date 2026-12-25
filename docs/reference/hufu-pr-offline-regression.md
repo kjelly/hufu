@@ -54,7 +54,9 @@ package in backticks.
 | CI `test`, scope `other` | `.agent-teams/hufu-pr/evidence` and the redaction unit tests in `internal/utils`. |
 | CI `cgo-free` | All of the above without `-short`, with `CGO_ENABLED=0`. |
 
-See [test layers](test-layers.md) for the partitions and their limits.
+The `test` rows run on source pushes to `main` and on manual runs. A pull request
+runs these cases in `cgo-free`. See [test layers](test-layers.md) for the
+partitions and their limits.
 
 ## Completion and multi-part review
 
