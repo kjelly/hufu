@@ -302,11 +302,32 @@ mise exec -- go test -p 2 ./internal/team -run '^(TestHufuPRFindingReview|TestPi
 
 ### Running shards locally
 
-`-shard-index` and `-shard-count` also work locally. By default the runner assigns each
-package/test-name pair using FNV-1a 64-bit modulo the shard count. Assignment is
-independent of discovery order and unrelated test additions. Changing the count
-can repartition tests. Default count 1 preserves the original unfiltered
-short/full commands and integration selection.
+`-shard-index` and `-shard-count` also work locally. Default count 1 preserves
+the original unfiltered short/full commands and integration selection. With
+more shards the runner assigns each package/test-name pair in one of two ways.
+
+- A test recorded in `scripts/testlayers/weights.json` is placed by predicted
+  wall time. The file holds, for every top-level test predicted to add at
+  least 1 s, the seconds it adds to its package's wall time (see the model
+  below). The runner takes packages heaviest first and, within a package,
+  tests heaviest first. Each test goes to the shard that so far holds the
+  least of that package, then the least in total, then the lowest index.
+  `go test` runs a shard's packages concurrently, so every package is spread
+  evenly, not only the shard totals. Short and integration tests are balanced
+  separately, so each layer is balanced by itself.
+- Any other test uses FNV-1a 64-bit modulo the shard count.
+
+For one checkout, shard count and scope the assignment is reproducible and
+independent of discovery order. Adding or removing a test without a recorded
+weight moves no other test. Changing the count, the scope, the weights file or
+the set of recorded tests present can repartition the recorded tests.
+
+`-exclude-test <name>` removes a top-level test from the inventory before
+sharding, and may be repeated. The ordinary team partitions pass the bounded
+review lifecycle test, which the `team-bounded-parts-*` jobs own, so its
+duration does not occupy an ordinary partition. The flag does not filter an
+unsharded short or full run, which has no name filter; pair it with
+`go test -skip` there.
 
 Sharded commands use exact test-name filters. Examples and fuzz seeds run only
 on shard zero for short/full layers, including packages with no assigned `Test`
@@ -315,18 +336,55 @@ filters fall back to separate package commands when a name could select a test
 assigned to another layer or shard. Tests verify disjoint/complete assignment
 and run a real Go fixture to check example and fuzz-seed execution.
 
-For six shards, the two slowest ordinary `internal/team` tests are
-`TestHufuPRFindingReview` (416 to 520 s) and
-`TestHufuPRLegacyRuntimeCollection` (408 to 459 s on an ordinary runner, 585 s
-on a slow one). The first hashes to shard 2 and stays there. The second hashes
-to shard 0, which would then be among the heaviest, so one fixed exception
-assigns it to shard 1, the lightest. Replaying the per-test times of three successful
-`main` runs (51626642207, 51639684901 and 51671070733) through this allocation
-gives 719 to 1,232 s of top-level test time per shard, against 1,615 to 1,761 s
-on the former shard 3. The exception lowers the heaviest shard in one of the
-three runs and leaves it unchanged in the others. Projected from those runs, a
-shard needs 14 to 16 minutes on an ordinary runner and up to about 24 minutes,
-80% of the deadline, on a runner 1.5 times slower.
+#### Wall-time model
+
+Summed elapsed time does not predict a shard's duration. Elapsed times of
+tests that call `t.Parallel()` overlap, and a parent's elapsed time excludes
+its parallel subtests. `internal/team` has both in quantity, so a first
+allocation that balanced summed top-level elapsed time left the shards as
+uneven as before: in [run 51778365895](https://github.com/kjelly/hufu/actions/runs/51778365895)
+the six ordinary team packages took 624 to 1,066 s.
+
+The weights therefore use this prediction of a package's elapsed time:
+
+```text
+package seconds = Σ elapsed(sequential top-level tests)
+                + Σ elapsed(parallel tests and parallel subtests) / 3.0
+```
+
+A test or subtest is parallel when `go test -json` reports a `pause` event for
+it. A sequential top-level test counts in full, including its sequential
+subtests. The divisor is fitted to four race runs (51756880390, 51763989360,
+51767650328 and 51778365895) on four-CPU runners with `-parallel 4`. Over the
+97 package results of at least 30 s in their short and integration artifacts,
+the mean absolute error is 1.7%. The 24 ordinary team packages are within
+3.6%. The largest error is 13.8%, on an integration team package of about
+240 s, where a few long parallel tests bound the wall time. Fitting on three
+runs and predicting the fourth gives a divisor of 2.94 to 3.02 and a largest
+error of 15.2%. Summing elapsed time without the divisor overestimates the
+same team packages by up to 48%.
+
+Replaying the four runs through the model gives these predicted package
+seconds for the heaviest shard, as a range over the runs:
+
+| Allocation | Hashed | Summed elapsed (first version) | Wall-time weights |
+| --- | --- | --- | --- |
+| Six ordinary team shards | 1,029 to 1,143 | 855 to 1,058 | 810 to 936 |
+| Three integration shards | 489 to 580 | 519 to 575 | 339 to 374 |
+| Two full shards | 6,186 to 6,458 | 4,434 to 4,730 | 4,278 to 4,538 |
+| Four full shards | 4,932 to 5,264 | 3,136 to 3,440 | 3,074 to 3,399 |
+
+For a shard with several packages the figure is the larger of its largest
+package and half the sum of its packages, because the runner passes `-p 2`.
+The weights were fitted to the same four runs, so these figures show the fit,
+not a measurement of a later run. Runner speed alone moves a shard by 40 to
+50%, so a single run cannot confirm or refute the balance. The full-layer
+figures use race timings; `cgo-free` runs without the race detector and
+publishes no per-test artifact. `TestHufuPRReviewsBoundedPartsForEveryModel`
+alone is recorded at about 2,770 s, about a quarter of the full layer, so with
+four full shards its shard stays the heaviest. Tests below the 1 s
+threshold stay hashed; they add 85 to 126 predicted seconds to each ordinary
+team shard.
 
 Each short and integration job prints a `::warning::` annotation and a summary
 row when a package uses more than 75% of its deadline. Treat that warning on a
@@ -334,18 +392,34 @@ team shard on an ordinary runner as the signal to recalibrate. It stays
 non-blocking because runner speed alone moves a shard by 40 to 50%, so a slow
 runner can still raise it under the six-shard allocation.
 
-To recalibrate, sum the top-level test pass events' `Elapsed` values from the
-ordinary team JSONL artifacts by shard, using `scripts/testlayers -list` with
-the candidate count for the assignment. Parallel tests overlap, so these sums
-exceed the package's elapsed time; compare allocations with each other and
-with the sum a timed-out run had completed. Add shards when the mean per shard
-is the problem, and add a fixed exception only when one or two tests make a
-single shard an outlier.
+To recalibrate, download the `short-*` and `integration-*` artifacts of a few
+recent successful runs into one directory per run and regenerate the weights:
+
+```bash
+gh run download <run-id> -R kjelly/hufu -D work/weights/<run-id> -p 'short-*' -p 'integration-*'
+mise exec -- go run ./scripts/testlayers -write-weights scripts/testlayers/weights.json work/weights/<run-id>...
+```
+
+Each argument is one run. Within a run the command applies the wall-time model
+to every passing top-level test across all `tests.jsonl` files, so a test
+split over several jobs counts with its total. It then averages over the runs
+that executed the test and keeps those of at least 1 s, rounded to 0.1 s. A
+stale entry for a removed or renamed test is ignored, and a new slow test is
+hashed until the file is regenerated. Refit the divisor, `parallelSpeedup` in
+`scripts/testlayers/weights.go`, if the runner CPU count or `-parallel`
+changes: compare each package's elapsed time (the `pass` event without a
+test name) with the prediction above.
+
+To compare allocations, apply the model per shard using
+`scripts/testlayers -list` with the candidate count, and compare the predicted
+package seconds with each other and with the package elapsed time of a
+timed-out run. Regenerate the weights when one shard has become an outlier on
+ordinary runners, and add shards when the mean per shard is the problem.
 
 For example, execute the second ordinary team partition from the repository root:
 
 ```bash
-mise exec -- go run ./scripts/testlayers -layer short -scope team -shard-index 1 -shard-count 6 -- -race -timeout 30m -skip '^TestHufuPRReviewsBoundedPartsForEveryModel$'
+mise exec -- go run ./scripts/testlayers -layer short -scope team -shard-index 1 -shard-count 6 -exclude-test TestHufuPRReviewsBoundedPartsForEveryModel -- -race -timeout 30m -skip '^TestHufuPRReviewsBoundedPartsForEveryModel$'
 ```
 
 Each CI partition uploads the complete `inventory.json` plus its selected

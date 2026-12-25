@@ -11,6 +11,8 @@ import (
 type testShard struct {
 	Index int
 	Count int
+	// Weights overrides the recorded test durations; nil uses weights.json.
+	Weights map[string]float64
 }
 
 func (shard testShard) validate() error {
@@ -20,39 +22,51 @@ func (shard testShard) validate() error {
 	return nil
 }
 
-// Assign each package/name pair once, independently of discovery order or
-// unrelated test additions. The exceptions below are fixed for reproducible local runs.
+// contains reports the hashed shard of a package/name pair. It applies to
+// every test without a recorded weight and is independent of discovery order
+// and of unrelated test additions.
 func (shard testShard) contains(pkg, name string) bool {
-	// Four ordinary team shards left too little headroom under the 30-minute
-	// package deadline on a slow runner, so CI uses six
-	// (docs/reference/test-layers.md). At count 6 the second slowest test
-	// hashes to shard 0, among the heaviest once it is added. Move it to the lightest
-	// shard; TestHufuPRFindingReview, the slowest, stays on its hashed shard 2.
-	if shard.Count == 6 && pkg == "github.com/kjelly/hufu/internal/team" &&
-		name == "TestHufuPRLegacyRuntimeCollection" {
-		return shard.Index == 1
-	}
 	hash := fnv.New64a()
 	_, _ = hash.Write([]byte(pkg + "/" + name))
 	return hash.Sum64()%uint64(shard.Count) == uint64(shard.Index)
 }
 
+// inventory selects this shard's tests. Tests with a recorded weight are
+// balanced by predicted wall time (see balance), separately for the short and
+// the integration layer so that each layer, and therefore the full layer, is
+// balanced. The remaining tests keep their hashed shard.
 func (shard testShard) inventory(selected []suite) []suite {
 	if shard.Count == 1 {
 		return selected
 	}
+	weights := shard.Weights
+	if weights == nil {
+		weights = recordedWeights
+	}
+	keys := func(names func(suite) []string) []string {
+		var all []string
+		for _, entry := range selected {
+			for _, name := range names(entry) {
+				all = append(all, entry.Package+"/"+name)
+			}
+		}
+		return all
+	}
+	short := balance(shard.Count, weights, keys(func(entry suite) []string { return entry.Short }))
+	integration := balance(shard.Count, weights, keys(func(entry suite) []string { return entry.Integration }))
 	filtered := make([]suite, 0, len(selected))
 	for _, entry := range selected {
-		pick := func(names []string) []string {
+		pick := func(names []string, balanced map[string]int) []string {
 			var chosen []string
 			for _, name := range names {
-				if shard.contains(entry.Package, name) {
+				index, weighted := balanced[entry.Package+"/"+name]
+				if weighted && index == shard.Index || !weighted && shard.contains(entry.Package, name) {
 					chosen = append(chosen, name)
 				}
 			}
 			return chosen
 		}
-		filtered = append(filtered, suite{Package: entry.Package, Short: pick(entry.Short), Integration: pick(entry.Integration)})
+		filtered = append(filtered, suite{Package: entry.Package, Short: pick(entry.Short, short), Integration: pick(entry.Integration, integration)})
 	}
 	return filtered
 }

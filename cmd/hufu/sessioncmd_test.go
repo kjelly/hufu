@@ -10,7 +10,23 @@ import (
 	"github.com/kjelly/hufu/internal/team"
 )
 
+// isolateSessionCLIGlobals clears the session command's package-level flag
+// values and restores them afterwards. A flag an earlier test passed, such as
+// fork's --new-task, otherwise stays set for commands run directly here.
+func isolateSessionCLIGlobals(t *testing.T) {
+	t.Helper()
+	workspace, jsonOutput, forkName := sessionWorkspace, sessionJSON, sessionForkName
+	metadataOnly, newTask := sessionMetadataOnly, sessionNewTask
+	sessionWorkspace, sessionJSON, sessionForkName = "", false, ""
+	sessionMetadataOnly, sessionNewTask = false, false
+	t.Cleanup(func() {
+		sessionWorkspace, sessionJSON, sessionForkName = workspace, jsonOutput, forkName
+		sessionMetadataOnly, sessionNewTask = metadataOnly, newTask
+	})
+}
+
 func TestCLISession_Subcommands(t *testing.T) {
+	isolateSessionCLIGlobals(t)
 	tempDir := t.TempDir()
 
 	// Initialize session tree and event store in temp workspace
@@ -97,6 +113,7 @@ func containsString(s, substr string) bool {
 // the session checkpoint from the branch's event lineage so the next run
 // resumes the checked-out branch's tasks.
 func TestCLISession_CheckoutRebuildsSession(t *testing.T) {
+	isolateSessionCLIGlobals(t)
 	tempDir := t.TempDir()
 
 	// Create main branch with 1 user message + 2 completed tasks via event store.
