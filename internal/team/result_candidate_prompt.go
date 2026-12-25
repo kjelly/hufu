@@ -36,7 +36,7 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 	if err != nil {
 		return "", err
 	}
-	condensing := false
+	condensing, restating := false, false
 	for _, issue := range item.ResultCandidate.Issues {
 		if pinned && issue.Code == "one_of_overlap" && !candidateOverlapResolvable(schema, value, issue.Pointer, item.ResultCandidate.Issues) {
 			return "", fmt.Errorf("candidate_requires_review: %s satisfies multiple exclusive alternatives; edits cannot discard a submitted value", issue.Pointer)
@@ -65,6 +65,15 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 			v, err = resolveJSONPointer(value, pointer)
 		}
 		if err != nil {
+			continue
+		}
+		if isMaskedTextIssue(issue) {
+			data, err := json.Marshal(v)
+			if err != nil {
+				return "", err
+			}
+			excerpt.WriteString(maskedTextPrompt(pointer, string(data)))
+			restating = true
 			continue
 		}
 		if issue.Code == "max_length" {
@@ -104,6 +113,9 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 	guidance := "## Schema-only repair of preserved result candidate\nThe runtime has preserved the complete rejected result and all its original evidence. Call submit_result exactly once with edits only, using its current tool schema. Do not regenerate the report or copy IDs/hashes. Move misplaced fields without rewriting their values. Remove may only withdraw an undeclared additional_property whose value is null. Only fill a missing value when it follows from the existing evidence; do not invent judgments or replace evidence with placeholders. Never remove findings, sources, collection entries, non-null values, or change valid verdicts. No work or browsing is permitted. If a required correction is ambiguous, do not guess."
 	if condensing {
 		guidance += " Only a field explicitly offered for rewording below may receive shorter wording."
+	}
+	if restating {
+		guidance += " Only a field explicitly offered for restating below may receive new wording."
 	}
 	if pinned {
 		guidance += " Any other pinned replacement may only trim surrounding whitespace to satisfy a length limit or use the exact runtime-projected status. A type or enum error does not authorize choosing a different value."

@@ -56,7 +56,9 @@ func validateCancelledResultRepair(item *TodoItem) error {
 }
 
 func cancelledRepairContinuationGrant(grant ResultRepairGrant) bool {
-	return grant.Recovery == nil && grant.RunID != "" && grant.SplitPayloadSHA256 == "" && grant.Model == "" &&
+	// A first correction is granted after no attempt; only a cancelled one
+	// was already reserved.
+	return grant.Recovery == nil && grant.RunID != "" && grant.SplitPayloadSHA256 == "" && grant.Model == "" && grant.AfterAttempts > 0 &&
 		grant.AdditionalAttempts == cancelledRepairContinuationTurns
 }
 

@@ -661,7 +661,7 @@ func (t *submitResultTool) runFull(ctx context.Context, call fantasy.ToolCall) (
 				return submissionFailureResponse(RepairFailureInvalidSchema, err.Error()+"\n"+buildToolSchemaValidationPrompt(submitResultToolName, violation, info)), nil
 			}
 		}
-		return submissionRejectionResponse(err), nil
+		return submissionRejectionResponse(t.preserveMaskedText(ctx, original, call.Input, contract, err)), nil
 	}
 	return fantasy.NewTextResponse(submitResultSuccessText), nil
 }

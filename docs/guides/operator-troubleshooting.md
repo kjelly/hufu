@@ -181,3 +181,9 @@ reservation cannot be retried automatically. A fallback can only submit a
 result under the existing contract and gets no extra schema correction.
 For a blocked task, preview `hufu resume --repair-result TASK_ID --dry-run`
 with the original workspace and branch before granting further attempts.
+
+If a submission was refused because redaction would rewrite its text, the
+preview lists the fields that one repair turn may restate under
+`restatable_fields`, with the original rejection. A blocked preview means that
+the runtime could not prove that only declared text is at fault. Runs that
+stopped before this repair existed kept no submission and need a new run.

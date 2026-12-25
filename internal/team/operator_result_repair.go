@@ -46,7 +46,7 @@ func validateResultRepairTarget(item *TodoItem) error {
 	if item.WorkerWorkspace.isolated() {
 		return fmt.Errorf("operator result-only repair requires a sealed submission for isolated workspaces")
 	}
-	if splitSubmissionTarget(item) {
+	if repairableSourceSubmission(item) {
 		return nil
 	}
 	if err := validateRepairProvenancePresent(item.ExecutionReceipt); err != nil {
@@ -260,6 +260,11 @@ func (c *Coordinator) directRepairGrant(ctx context.Context, item *TodoItem) (*R
 			return nil, fmt.Errorf("task %q rejected submission: %w", taskID, err)
 		}
 		grant.AdditionalAttempts = cancelledRepairContinuationTurns
+	} else if maskedTextRepairTarget(item) {
+		if err := c.verifyMaskedTextSubmission(ctx, item, transcript); err != nil {
+			return nil, fmt.Errorf("task %q: %w", taskID, err)
+		}
+		grant.AdditionalAttempts = maskedTextRepairTurns
 	} else if item.ResultCandidate != nil && item.ResultCandidate.Prepared {
 		if _, err := c.loadResultCandidate(ctx, item, item.ResultCandidate); err != nil {
 			return nil, err
@@ -273,7 +278,7 @@ func (c *Coordinator) directRepairGrant(ctx context.Context, item *TodoItem) (*R
 		}
 		grant.Model = model
 	}
-	if grant.AdditionalAttempts > 0 && item.ExecutionReceipt.RepairProvenance.FailureReason != RepairFailureInvalidSchema &&
+	if grant.AdditionalAttempts > 0 && !maskedTextRepairTarget(item) && item.ExecutionReceipt.RepairProvenance.FailureReason != RepairFailureInvalidSchema &&
 		!c.protocolRepairCanRetryFinalization(taskDefFromTodoItem(item), item.ID, item.ExecutionReceipt.RepairProvenance.FailureReason) {
 		return nil, fmt.Errorf("task %q cannot repeat submission without a read-only evidence contract", item.ID)
 	}
@@ -340,7 +345,11 @@ func (c *Coordinator) validateDirectRepairGrant(ctx context.Context, item *TodoI
 		}
 		return nil
 	}
-	if HasCancelledResultRepair(item) {
+	if maskedTextRepairTarget(item) {
+		if grant.AdditionalAttempts == maskedTextRepairTurns && grant.Model == "" {
+			return nil
+		}
+	} else if HasCancelledResultRepair(item) {
 		if cancelledRepairContinuationGrant(*grant) {
 			return nil
 		}

@@ -5,10 +5,15 @@ on:
     branches: [ main, master ]
   pull_request:
     branches: [ main, master ]
+  # Runs every job group on the chosen ref, including the race matrices that
+  # pull requests leave to the push on main.
+  workflow_dispatch:
 
-# Cancel in-flight runs of the same branch / PR.
+# Cancel in-flight runs of the same PR. Each push keeps its own run: the plan
+# compares a push only with the previous tip, so a documentation push must not
+# cancel the lint and race jobs of the source push before it.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: true
 
 # Restrict default token: CI only needs read.
@@ -21,6 +26,39 @@ env:
   GOLANGCI_LINT_VERSION: "v2.14.0"
 
 jobs:
+  # Select the job groups this event needs. A pull request leaves the race
+  # matrices to the push on main (ADR 0010). A push that lands one merged pull
+  # request with a passing ci-success does not repeat lint, the checks or the
+  # plain suite. A change set that is known to touch only documentation skips
+  # lint and the race matrices; an unknown change set or an unverifiable receipt
+  # deselects nothing. ci-success checks each result against this plan.
+  plan:
+    name: plan (select job groups)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Reads the merged pull request and its ci-success check runs for a push.
+    permissions:
+      checks: read
+      contents: read
+      pull-requests: read
+    outputs:
+      lint: ${{ steps.plan.outputs.lint }}
+      checks: ${{ steps.plan.outputs.checks }}
+      race: ${{ steps.plan.outputs.race }}
+      plain: ${{ steps.plan.outputs.plain }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+        with:
+          # A pull request's test merge commit needs both of its parents.
+          fetch-depth: 2
+
+      - name: Select job groups
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci-plan.py
+
   # Parallel jobs: each gates independently, so a lint config bug no longer
   # hides test or build results, and the merge gate is the aggregate of five
   # independent required job groups.
@@ -28,6 +66,8 @@ jobs:
     # NOTE: jobs.<id>.name cannot reference the env context (workflow-level
     # parse error); the pinned version lives in env.GOLANGCI_LINT_VERSION.
     name: lint (golangci-lint)
+    needs: plan
+    if: needs.plan.outputs.lint == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -52,6 +92,8 @@ jobs:
 
   checks:
     name: checks (docs, vet, build, eval-core)
+    needs: plan
+    if: needs.plan.outputs.checks == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -71,6 +113,11 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
+
+      # Runs here because pull requests skip the race matrices.
+      - name: Check CI and measurement tooling
+        if: always() && steps.setup-go.outcome == 'success'
+        run: python3 -m unittest discover -s scripts -p '*_test.py'
 
       - name: go mod tidy -diff
         if: always() && steps.setup-go.outcome == 'success'
@@ -122,6 +169,8 @@ jobs:
 
   test:
     name: test (${{ matrix.partition }}; race, short, timeout ${{ matrix.package-timeout }})
+    needs: plan
+    if: needs.plan.outputs.race == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: ${{ matrix.job-timeout }}
     strategy:
@@ -225,10 +274,6 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           cache: true
 
-      - name: Check measurement tooling
-        if: matrix.scope == 'other'
-        run: python3 -m unittest discover -s scripts -p '*_test.py'
-
       - name: Run tests
         env:
           TEST_SCOPE: ${{ matrix.scope }}
@@ -313,6 +358,8 @@ jobs:
 
   integration:
     name: integration-${{ matrix.shard-index }} (race, process/PTY, persistence, architecture)
+    needs: plan
+    if: needs.plan.outputs.race == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     strategy:
@@ -387,18 +434,21 @@ jobs:
   # ships with CGO_ENABLED=0 (modernc.org/sqlite is pure Go), and the `checks`
   # job above only cross-compiles/compiles a Darwin *test binary* without
   # executing it, so this matrix runs the complete package suite under the real
-  # release build constraint (no -short per ADR-0007), sharded in two via
+  # release build constraint (no -short per ADR-0007), sharded in four via
   # scripts/testlayers -layer full. -race is deliberately not used here: it
   # requires cgo on Linux and would silently reintroduce a C toolchain
-  # dependency into this gate.
+  # dependency into this gate. This is the only test execution on a pull
+  # request (ADR 0010), so its shard count sets the pull request critical path.
   cgo-free:
     name: cgo-free-${{ matrix.shard-index }} (CGO_ENABLED=0 go build/test)
+    needs: plan
+    if: needs.plan.outputs.plain == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        shard-index: [0, 1]
+        shard-index: [0, 1, 2, 3]
     env:
       CGO_ENABLED: "0"
       GOTOOLCHAIN: local
@@ -419,7 +469,7 @@ jobs:
         run: CGO_ENABLED=0 go build -v ./cmd/hufu
 
       - name: CGO_ENABLED=0 test
-        run: CGO_ENABLED=0 go run ./scripts/testlayers -layer full -shard-index ${{ matrix.shard-index }} -shard-count 2 -- -timeout 20m
+        run: CGO_ENABLED=0 go run ./scripts/testlayers -layer full -shard-index ${{ matrix.shard-index }} -shard-count 4 -- -timeout 20m
 
   # Aggregate gate. Required by branch protection so PRs cannot merge with
   # any of the five parallel job groups red.
@@ -430,7 +480,7 @@ jobs:
       contents: read
       pull-requests: read
     runs-on: ubuntu-latest
-    needs: [lint, checks, test, integration, cgo-free]
+    needs: [plan, lint, checks, test, integration, cgo-free]
     if: always()
     steps:
       - name: Checkout
@@ -446,12 +496,42 @@ jobs:
         run: python3 scripts/check-fix-evidence.py --refresh-pr
 
       - name: Fail if any required check failed
+        env:
+          PLAN_LINT: ${{ needs.plan.outputs.lint }}
+          PLAN_CHECKS: ${{ needs.plan.outputs.checks }}
+          PLAN_RACE: ${{ needs.plan.outputs.race }}
+          PLAN_PLAIN: ${{ needs.plan.outputs.plain }}
+          RES_PLAN: ${{ needs.plan.result }}
+          RES_LINT: ${{ needs.lint.result }}
+          RES_CHECKS: ${{ needs.checks.result }}
+          RES_TEST: ${{ needs.test.result }}
+          RES_INTEGRATION: ${{ needs.integration.result }}
+          RES_CGO_FREE: ${{ needs.cgo-free.result }}
         run: |
           if [[ "${{ contains(needs.*.result, 'failure') }}" == "true" ]] || \
              [[ "${{ contains(needs.*.result, 'cancelled') }}" == "true" ]]; then
             echo "One or more required checks failed."
             exit 1
           fi
+          if [[ "$RES_PLAN" != "success" ]]; then
+            echo "The plan job did not succeed: ${RES_PLAN:-missing}."
+            exit 1
+          fi
+          # A selected group must succeed. Only the plan may skip a group.
+          require() {
+            local job="$1" selected="$2" result="$3"
+            case "$selected" in
+              true) [[ "$result" == "success" ]] && return 0 ;;
+              false) [[ "$result" == "skipped" ]] && return 0 ;;
+            esac
+            echo "$job: plan selected '${selected:-missing}', result '${result:-missing}'."
+            exit 1
+          }
+          require lint "$PLAN_LINT" "$RES_LINT"
+          require checks "$PLAN_CHECKS" "$RES_CHECKS"
+          require test "$PLAN_RACE" "$RES_TEST"
+          require integration "$PLAN_RACE" "$RES_INTEGRATION"
+          require cgo-free "$PLAN_PLAIN" "$RES_CGO_FREE"
 
       - name: Report workflow and runner cost
         if: always()
@@ -470,6 +550,7 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           EVIDENCE_LINT_OUTCOME: ${{ steps.evidence-lint.outcome }}
+          RES_PLAN: ${{ needs.plan.result }}
           RES_LINT: ${{ needs.lint.result }}
           RES_CHECKS: ${{ needs.checks.result }}
           RES_TEST: ${{ needs.test.result }}
@@ -487,11 +568,14 @@ jobs:
             echo ""
             echo "| Required Job | CI Receipt |"
             echo "| --- | --- |"
+            echo "| \`plan\` | \`${RES_PLAN}\` |"
             echo "| \`lint\` | \`${RES_LINT}\` |"
             echo "| \`checks\` | \`${RES_CHECKS}\` |"
             echo "| \`test\` | \`${RES_TEST}\` |"
             echo "| \`integration\` | \`${RES_INTEGRATION}\` |"
             echo "| \`cgo-free\` | \`${RES_CGO_FREE}\` |"
+            echo ""
+            echo "A \`skipped\` receipt means the \`plan\` job did not select that group for this change set; the group did not run."
             if [[ "${EVENT_NAME}" == "pull_request" ]]; then
               echo ""
               echo "- Fix-evidence declaration lint (\`scripts/check-fix-evidence.py --refresh-pr\`): \`${EVIDENCE_LINT_OUTCOME}\` — format and consistency lint of author-declared claims only; it does not execute or verify self-reported checks or root-cause truth."

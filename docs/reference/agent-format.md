@@ -1602,6 +1602,17 @@ SHA-256 為值的物件。每個群組沿用 `max-sources` 上限，同一來源
   不變。核對使用 `decision-runtime` 設定的後端或 sidecar 模型；兩者皆未設定時，
   另行呼叫該修復回合已獲准的模型。原文與修訂同時保存在決策請求 artifact，候選
   版本鏈也保留原始提交。此選項不增加修復次數。
+- `x-hufu-restatable-fields`：列出文字因觸發遮蔽而被拒收時，可由操作者授權重述的
+  模型欄位，例如 `["/report","/limitations/*/impact"]`。寫法、pinned repair 需求及
+  排除的欄位與上一項相同，但不要求 `maxLength`，也不能是 `enum` 或 `const`。拒收仍
+  為 `source_invalid`，不會自動修復。只有在遮蔽只改到這些欄位（最多 16 個）、每個
+  欄位仍有可讀文字，且遮蔽後的整份提交通過其餘 schema、來源與語意檢查時，runtime
+  才保存遮蔽後的候選。操作者以 `hufu resume --repair-result <task-id> --dry-run`
+  查看 `restatable_fields`、剩餘額度與原拒收原因，再移除 `--dry-run` 授權一回合。
+  修復模型只看到遮蔽後的文字，須在同一次提交以 `replace` 重述所有列出的欄位。
+  空白、截取開頭、照抄 `[REDACTED` 或再次觸發遮蔽的內容會被拒絕。之後由
+  `runtime_result_restatement` 決策核對語意，規則與上一項相同。額度沿用既有的一次
+  結構修正，用完或取消後不重置，也不接受 `--repair-model`。
 - 每回合最多 16 個互不重疊的修改。禁止刪除、重排陣列、重命名集合 key、
   修改有效判定、寫入 runtime-owned 欄位或重交整份報告。
 
