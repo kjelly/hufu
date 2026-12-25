@@ -297,6 +297,99 @@ func TestFinalReportKeepsGapCountsOnTheGapBullet(t *testing.T) {
 	}
 }
 
+// A long impact must not hide the ones after it: the summary counts what it
+// leaves out and the detail record lists every distinct impact in full.
+func TestMergedImpactsStayReadable(t *testing.T) {
+	t.Parallel()
+	const kind = "patch_redaction"
+	prepareStep := "PrepareStep 的部分欄位被遮蔽，無法確認准入與結算是否使用相同估算值。"
+	long := "測試數值被遮蔽：" + strings.Repeat("無法核對預算上限與預期用量，", 20) + "測試結論未經驗證。"
+	longEnglish := "Test values are masked: " + strings.Repeat("the expected usage cannot be compared, ", 15) + "so the assertions are unverified."
+	tests := []struct {
+		name     string
+		language string
+		label    string
+		impacts  []string
+		want     []string // distinct impacts in the detail record
+		hidden   int
+	}{
+		{name: "short impacts", language: "zh-TW", impacts: []string{"測試數值被遮蔽。", prepareStep}, want: []string{"測試數值被遮蔽。", prepareStep}},
+		{name: "long multibyte impact first", language: "zh-TW", impacts: []string{long, prepareStep}, want: []string{long, prepareStep}, hidden: 2},
+		{name: "long impact last", language: "zh-TW", impacts: []string{prepareStep, long}, want: []string{prepareStep, long}, hidden: 1},
+		{name: "repeated impacts", language: "zh-TW", impacts: []string{long, prepareStep, long, " " + prepareStep + "\n"}, want: []string{long, prepareStep}, hidden: 2},
+		{name: "repeated short impact", language: "zh-TW", impacts: []string{prepareStep, prepareStep}, want: []string{prepareStep}},
+		{name: "long label", language: "zh-TW", label: strings.Repeat("缺", 228), impacts: []string{"測試數值被遮蔽。", long}, want: []string{"測試數值被遮蔽。", long}, hidden: 1},
+		{name: "English long impact first", language: "en", impacts: []string{longEnglish, "Fields in PrepareStep are masked."}, want: []string{longEnglish, "Fields in PrepareStep are masked."}, hidden: 2},
+		{name: "English short impacts", language: "en", impacts: []string{"Test values are masked.", "Fields in PrepareStep are masked."}, want: []string{"Test values are masked.", "Fields in PrepareStep are masked."}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			scope := prScope{Requested: target{Action: operationReview, Repository: "kjelly/hufu", Number: 263}, URL: "https://github.com/kjelly/hufu/pull/263",
+				HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40), ResponseLanguage: tt.language}
+			addEvidenceGap(&scope, kind, "Recognizable credentials were masked in 2 patches.", 2, 0)
+			label := tt.label
+			if label == "" {
+				label = "部分修補檔已遮蔽"
+			}
+			discovery := discoveryResults{Labels: map[string]string{}, GapLabels: map[string]string{kind: label}}
+			for name, text := range reviewLabels {
+				discovery.Labels[name] = text
+			}
+			var notes []reviewLimitation
+			for _, impact := range tt.impacts {
+				notes = append(notes, reviewLimitation{Kind: kind, Impact: impact})
+			}
+			discovery.addLimitations(scope, notes)
+
+			report, err := renderFindingReviewForRun(scope, discovery, map[string]findingDecision{}, "run-263")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, limits, _ := strings.Cut(report, "## Evidence limitations\n\n")
+			lines := strings.Split(strings.TrimSpace(limits), "\n")
+			if encoded := jsonString(strings.TrimPrefix(lines[0], "- ")); len(encoded) > maxLimitationLineBytes {
+				t.Errorf("summary line is %d bytes encoded, want at most %d", len(encoded), maxLimitationLineBytes)
+			}
+			wantLines := 1
+			if tt.hidden > 0 {
+				wantLines = 2
+				want := "  - Impacts not shown in full: " + strconv.Itoa(tt.hidden) + " of " + strconv.Itoa(len(tt.want)) +
+					" · `hufu results report --team hufu-pr --all-branches --run run-263`"
+				if len(lines) < 2 || lines[1] != want {
+					t.Errorf("summary lacks %q:\n%s", want, limits)
+				}
+			}
+			if len(lines) != wantLines {
+				t.Errorf("summary has %d limitation lines, want %d:\n%s", len(lines), wantLines, limits)
+			}
+			visible := 0
+			for _, impact := range tt.want {
+				if strings.Contains(lines[0], impact) {
+					visible++
+				}
+			}
+			if visible != len(tt.want)-tt.hidden {
+				t.Errorf("summary shows %d impacts in full, want %d:\n%s", visible, len(tt.want)-tt.hidden, limits)
+			}
+
+			detail, err := renderFindingReviewDetail(scope, discovery, map[string]findingDecision{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var rows []string
+			for _, line := range strings.Split(detail, "\n") {
+				if row, found := strings.CutPrefix(line, "  - "); found {
+					rows = append(rows, row)
+				}
+			}
+			if !slices.Equal(rows, tt.want) {
+				t.Errorf("detail impacts = %q, want %q", rows, tt.want)
+			}
+		})
+	}
+}
+
 func TestReviewReasonUsesCharactersAndSeparatesUnconfirmedDetails(t *testing.T) {
 	scope := prScope{Requested: target{Action: operationReview}}
 	discovery := discoveryResults{Candidates: []reviewCandidate{{ID: "1", Model: "m", Item: finding{Summary: "unconfirmed claim"}}}}
