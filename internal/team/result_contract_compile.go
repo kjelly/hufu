@@ -230,8 +230,7 @@ func compileResultContractDocument(id string, raw []byte) (*CompiledResultContra
 		claimsProjection: projections, fixedCollections: collections, distributions: distributions, evidenceKeys: evidenceKeys, runtimeInputs: runtimeInputs, runtimeCompletion: completion, submissionFields: fields, worksetPaths: worksetPaths,
 		pinnedCandidateRepair: pinnedCandidateRepair,
 	}
-	compiled.condensableFields, err = compileCondensableFields(root, schema, compiled)
-	if err != nil {
+	if err := compileRewordings(root, schema, compiled); err != nil {
 		return nil, fmt.Errorf("schema %q: %w", id, err)
 	}
 	return compiled, nil

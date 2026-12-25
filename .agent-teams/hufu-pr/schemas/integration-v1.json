@@ -128,6 +128,7 @@
   },
   "x-hufu-pinned-candidate-repair": true,
   "x-hufu-condensable-fields": ["/counter_evidence/*/summary"],
+  "x-hufu-restatable-fields": ["/report", "/limitations/*/impact"],
   "x-hufu-submission-fields": ["status", "summary", "structured_payload"],
   "x-hufu-evidence-keys": {
     "runtime_owned_files_read": true,

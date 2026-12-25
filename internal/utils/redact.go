@@ -47,13 +47,15 @@ func RegisterSecretRedactor(redactor SecretRedactor) {
 
 const redactedSecret = "[REDACTED]"
 
+const secretKeyPrefixPattern = `(?im)(\b(?:[a-z0-9_.-]*(?:password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)[a-z0-9_.-]*)\b\s*(?:==\s+|[:=]\s*))`
+
 var (
 	// Matches YAML and JSON key/value pairs for the credential names commonly
 	// passed through agent prompts. The value is deliberately limited to one
 	// line: multiline configuration bodies are not credentials by themselves.
 	// A spaced `==` is taken whole as the separator, so the value is the right
 	// operand and not the operator's second character.
-	secretKeyValueRe      = regexp.MustCompile(`(?im)(\b(?:[a-z0-9_.-]*(?:password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)[a-z0-9_.-]*)\b\s*(?:==\s+|[:=]\s*))(\\"(?:\\.|[^"\\])*\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,}\]"']+)`)
+	secretKeyValueRe      = regexp.MustCompile(secretKeyPrefixPattern + `(\\"(?:\\.|[^"\\])*\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,}\]"']+)`)
 	secretJSONRe          = regexp.MustCompile(`(?i)("[a-z0-9_.-]*(?:password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)[a-z0-9_.-]*"\s*:\s*)("(?:\\.|[^"\\])*")`)
 	secretAuthorizationRe = regexp.MustCompile(`(?im)(\bauthorization\s*:\s*(?:bearer|basic)\s+)([^\s]+)`)
 	privateKeyBlockRe     = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)

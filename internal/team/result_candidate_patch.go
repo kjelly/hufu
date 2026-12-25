@@ -165,7 +165,10 @@ func (t *submitResultTool) runPatch(ctx context.Context, call fantasy.ToolCall) 
 	schema := submissionSchema(t.candidateValidationInfo())
 	var condensed []resultCondensation
 	for _, edit := range patch.Edits {
-		field, err := condenseCandidateField(value, edit, t.candidate.Issues, schema, compiled)
+		field, err := restateMaskedField(value, edit, t.candidate.Issues)
+		if err == nil && field == nil {
+			field, err = condenseCandidateField(value, edit, t.candidate.Issues, schema, compiled)
+		}
 		if err != nil {
 			return fantasy.NewTextErrorResponse("invalid_patch: " + err.Error()), nil
 		}
@@ -180,6 +183,9 @@ func (t *submitResultTool) runPatch(ctx context.Context, call fantasy.ToolCall) 
 	data, err := json.Marshal(value, json.Deterministic(true))
 	if err != nil {
 		return fantasy.ToolResponse{}, err
+	}
+	if err := checkRewordings(t.candidate.Issues, condensed, string(data)); err != nil {
+		return fantasy.NewTextErrorResponse("invalid_patch: " + err.Error()), nil
 	}
 	issues, truncated, err := t.candidateIssues(ctx, string(data))
 	if err != nil {
@@ -404,7 +410,7 @@ func candidateMoveSourceAllowed(pointer string, issues []ResultSubmissionIssue) 
 	}
 	for _, issue := range issues {
 		switch issue.Code {
-		case "missing_property", "max_length", "projected_status", "one_of_overlap":
+		case "missing_property", "max_length", "projected_status", "one_of_overlap", maskedTextIssue:
 			continue
 		}
 		if issue.Pointer == pointer || strings.HasPrefix(issue.Pointer, pointer+"/") {

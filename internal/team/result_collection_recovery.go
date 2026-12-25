@@ -63,6 +63,7 @@ type ResultCollectionRecoveryAssessment struct {
 	ReferenceChoices      []AcceptedReferenceChoice           `json:"reference_choices,omitempty"`
 	ReferenceClaimsSHA256 string                              `json:"reference_claims_sha256,omitempty"`
 	ArrayRestoration      *ResultCollectionArrayRestoration   `json:"array_restoration,omitempty"`
+	RestatableFields      []string                            `json:"restatable_fields,omitempty"`
 	OutputLimit           *collectionOutputLimitProof         `json:"output_limit,omitempty"`
 	Fingerprint           string                              `json:"fingerprint"`
 	// Preview-only progress for a previously issued grant. The saved

@@ -1,0 +1,268 @@
+package team
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"charm.land/fantasy"
+)
+
+const (
+	prMaskedSecret  = "integratorLeak330"
+	prMaskedReport  = "/structured_payload/report"
+	prMaskedImpact  = "/structured_payload/limitations/0/impact"
+	prRestatedNote  = "The usage comparison in admitStep is masked, so whether a step without usage passes is unconfirmed."
+	prMaskedMessage = "[REDACTED] marks what it removed"
+)
+
+// startMaskedTextStop runs a review whose integration quotes a masked value in
+// its report and its limitation, as in the review that issue #330 reports. It
+// returns the stopped integration.
+func startMaskedTextStop(t *testing.T) (*maskedEvidenceReview, *TodoItem) {
+	t.Helper()
+	r := startMaskedEvidenceReview(t, true)
+	r.alterIntegration = func(payload map[string]any) {
+		payload["report"] = "Compared api_token=" + prMaskedSecret + " first. " + r.report
+		payload["limitations"] = []map[string]string{{"kind": "patch_redaction", "impact": "Read api_token=" + prMaskedSecret + " first. " + r.impact}}
+	}
+	raw, err := json.Marshal(map[string]any{"edits": []map[string]any{replaceEdit(prMaskedReport, prRestatedNote), replaceEdit(prMaskedImpact, prRestatedNote)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.edits, r.repairPrompt, r.revision = string(raw), prMaskedMessage, prRestatedNote
+	r.dispatchUntilIntegration(t)
+	if err := r.dispatch("integrate-pr"); err == nil {
+		t.Fatal("a masked submission completed the integration")
+	}
+	stopped := r.item("integrate-pr")
+	proof := stopped.ExecutionReceipt.RepairProvenance
+	if stopped.Status != TaskBlocked || proof.Attempted || proof.FailureReason != RepairFailureSource || !strings.Contains(proof.Error, "attribution="+redactionModelField) ||
+		r.counts() != [4]int32{2, 1, 0, 0} {
+		t.Fatalf("stop = %s %+v counts=%v, want source_invalid without a repair", stopped.Status, proof, r.counts())
+	}
+	r.alterIntegration = nil
+	return r, stopped
+}
+
+// assertNoMaskedSecret searches every provider request and every stored file.
+func (r *maskedEvidenceReview) assertNoMaskedSecret(t *testing.T) {
+	t.Helper()
+	if strings.Contains(strings.Join(r.requests, "\n"), prMaskedSecret) {
+		t.Fatal("a model request holds the masked value")
+	}
+	if err := filepath.WalkDir(r.c.session.Workspace, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || !entry.Type().IsRegular() {
+			return err
+		}
+		content, err := os.ReadFile(path)
+		if err == nil && strings.Contains(string(content), prMaskedSecret) {
+			t.Errorf("%s holds the masked value", path)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The operator's repair restates only the two masked texts. The parts, the
+// work receipt and the other fields stay, and the review still passes its
+// follow-up, independent verification and final acceptance.
+func TestHufuPRMaskedTextRepairKeepsCompletedWork(t *testing.T) {
+	r, stopped := startMaskedTextStop(t)
+	parts, receipt, calls := r.acceptedParts(t), stopped.ExecutionReceipt, githubCalls(t, r.logPath)
+	r.restart(t)
+	if resumed, _ := r.c.ResumeInterruptedTasks(r.ctx); resumed != 0 {
+		t.Fatalf("ordinary resume ran %d tasks", resumed)
+	}
+	preview, err := r.previewRepair(t, stopped.ID, r.c.maxConcurrent, nil)
+	if err != nil || preview.Disposition != RecoveryRepairSubmission || preview.OriginalReason != RepairFailureSource || preview.TurnsUsed != 0 || preview.AdditionalTurns != 1 ||
+		preview.AcceptedTasks == nil || *preview.AcceptedTasks < len(parts) || !preview.ContinuesWorkflow || len(preview.Checks) != 1 || !strings.Contains(preview.Checks[0].Diagnostic, "locations=/") {
+		t.Fatalf("preview = %+v (%v)", preview, err)
+	}
+	if fields := slices.Sorted(slices.Values(preview.RestatableFields)); !slices.Equal(fields, []string{prMaskedImpact, prMaskedReport}) {
+		t.Fatalf("restatable fields = %v", fields)
+	}
+	if r.counts() != [4]int32{2, 1, 0, 0} || githubCalls(t, r.logPath) != calls || r.item("integrate-pr").Status != TaskBlocked {
+		t.Fatalf("reopening or previewing started work: %v", r.counts())
+	}
+
+	if resumed, err := r.continueRepair(stopped.ID); err != nil || resumed != 1 {
+		t.Fatalf("repair ran %d tasks: %v (%s)", resumed, err, r.item("integrate-pr").Detail)
+	}
+	repaired := r.item("integrate-pr")
+	if repaired.Status != TaskDone || !isVerifySuccess(repaired.VerifyResult) || r.counts() != [4]int32{2, 1, 1, 1} || githubCalls(t, r.logPath) != calls {
+		t.Fatalf("repaired integration = %s (%s), counts = %v", repaired.Status, repaired.Detail, r.counts())
+	}
+	if repaired.ExecutionReceipt.RunID != receipt.RunID || repaired.ExecutionReceipt.TranscriptRef != receipt.TranscriptRef ||
+		repaired.ExecutionReceipt.WorkSubmissionRejection != receipt.WorkSubmissionRejection || receipt.WorkSubmissionRejection.ReceiptID == "" || !maps.Equal(r.acceptedParts(t), parts) {
+		t.Fatal("repair changed the work receipt, its rejection or an accepted part")
+	}
+	before, after := candidateArguments(t, r.c, stopped.ResultCandidate), candidateArguments(t, r.c, repaired.ResultCandidate)
+	for _, path := range []string{prMaskedReport, prMaskedImpact} {
+		masked, err := resolveJSONPointer(before, path)
+		if err != nil || !strings.Contains(fmt.Sprint(masked), "[REDACTED]") || replaceJSONPointer(after, fixedCollectionPointerTokens(path), masked) != nil {
+			t.Fatalf("%s = %v (%v)", path, masked, err)
+		}
+	}
+	if repaired.ResultCandidate.ParentSHA256 != stopped.ResultCandidate.SHA256 || !reflect.DeepEqual(before, after) {
+		t.Fatal("repair changed another field or lost the rejected submission")
+	}
+
+	r.dispatchAll(t, "prepare-followup", "integrate-followup")
+	r.finishAfter(t, "collect-finding-context", "verify-findings")
+	if r.counts() != [4]int32{2, 2, 1, 1} || !maps.Equal(r.acceptedParts(t), parts) {
+		t.Fatalf("acceptance repeated completed work: %v", r.counts())
+	}
+	assertPRPublicationCalls(t, r.logPath, false)
+	history := repaired.ExecutionReceipt.RepairProvenance
+
+	// Replay keeps the grant and the revision, and the journal still holds the
+	// original refusal as it was written.
+	r.restart(t)
+	replayed := r.item("integrate-pr")
+	if !sameCanonicalEvidence(replayed.ExecutionReceipt.RepairProvenance, history) || len(history.OperatorGrants) != 1 || len(history.History) != 1 || !history.History[0].Success {
+		t.Fatalf("replayed repair history = %+v", replayed.ExecutionReceipt.RepairProvenance)
+	}
+	events, err := r.c.EventStore().ReadEvents()
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant := slices.IndexFunc(events, func(event RunEvent) bool {
+		return event.TaskID == stopped.ID && strings.Contains(string(event.Payload), `"result_repair_grant"`)
+	})
+	if grant < 0 {
+		t.Fatal("the grant was not recorded")
+	}
+	original := todoItemByID(ReduceToSessionData(events[:grant]).Tasks, stopped.ID)
+	if original.Status != TaskBlocked || !sameCanonicalEvidence(original.ExecutionReceipt, receipt) {
+		t.Fatal("the original refusal was rewritten")
+	}
+	if _, err := r.continueRepair(stopped.ID); err == nil || r.counts() != [4]int32{2, 2, 1, 1} {
+		t.Fatalf("a finished integration was repaired again: %v", err)
+	}
+	r.assertNoMaskedSecret(t)
+}
+
+// Without authentic evidence the preview names the failed check, and no model,
+// tool or GitHub call starts.
+func TestHufuPRMaskedTextRepairNeedsAuthenticEvidence(t *testing.T) {
+	r, stopped := startMaskedTextStop(t)
+	r.restart(t)
+	calls := githubCalls(t, r.logPath)
+	task := func(source *ResumeSource) *TodoItem { return todoItemByID(source.Session.Tasks, stopped.ID) }
+	for _, tc := range []struct {
+		name, check string
+		concurrency int
+		change      func(*ResumeSource)
+	}{
+		{name: "execution authorization changed", check: "policy", concurrency: r.c.maxConcurrent + 1},
+		{name: "forged rejection receipt", check: "sources", change: func(source *ResumeSource) {
+			task(source).ExecutionReceipt.RepairProvenance.SubmissionReceiptID = "receipt-0000000000000000"
+			task(source).FailureEvent.ReceiptID = "receipt-0000000000000000"
+		}},
+		{name: "receipt of another transcript", check: "sources", change: func(source *ResumeSource) {
+			task(source).ExecutionReceipt.TranscriptRef = todoItemByID(source.Session.Tasks, "2").ExecutionReceipt.TranscriptRef
+		}},
+		{name: "input snapshot changed", check: "sources", change: func(source *ResumeSource) {
+			source.Session.RunInputSnapshots[0].SnapshotHash = "sha256:" + strings.Repeat("0", 64)
+		}},
+		{name: "preserved submission replaced", check: "sources", change: func(source *ResumeSource) {
+			task(source).ResultCandidate.SHA256 = strings.Repeat("0", 64)
+		}},
+		{name: "preserved submission missing", check: "sources", change: func(source *ResumeSource) { task(source).ResultCandidate = nil }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			preview, err := r.previewRepair(t, stopped.ID, max(tc.concurrency, r.c.maxConcurrent), tc.change)
+			if err != nil || preview.Disposition != RecoveryBlocked || preview.AdditionalTurns != 0 || preview.ContinuesWorkflow || len(preview.RestatableFields) != 0 ||
+				len(preview.Checks) != 1 || preview.Checks[0].Code != tc.check || preview.Checks[0].Passed || preview.Checks[0].Diagnostic == "" {
+				t.Fatalf("preview = %+v (%v), want a refusal by the %s check", preview, err, tc.check)
+			}
+		})
+	}
+	if resumed, err := r.c.ResumeInterruptedTasks(WithResultRepairModel(WithResultOnlyRepair(r.ctx, stopped.ID), "ollama/secondary")); err == nil || resumed != 0 ||
+		!strings.Contains(err.Error(), "must retain its original target") {
+		t.Fatalf("repair model selection: resumed=%d err=%v", resumed, err)
+	}
+	if r.counts() != [4]int32{2, 1, 0, 0} || githubCalls(t, r.logPath) != calls {
+		t.Fatalf("a refusal started work: %v", r.counts())
+	}
+	r.assertNoMaskedSecret(t)
+}
+
+// A refused revision and a cancelled turn both spend the granted correction.
+// Reopening does not return it, and nothing completed is repeated.
+func TestHufuPRMaskedTextRepairBudgetIsNotReset(t *testing.T) {
+	copied, err := json.Marshal(map[string]any{"edits": []map[string]any{replaceEdit(prMaskedReport, "Compared api_token=[REDACTED] only."), replaceEdit(prMaskedImpact, prRestatedNote)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name      string
+		edits     string
+		verdict   string
+		cancelled bool
+		reviews   int32
+	}{
+		{name: "revision rejected again", edits: string(copied)},
+		{name: "meaning changed", verdict: reviewerChanged, reviews: 1},
+		{name: "cancelled before an answer", cancelled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, stopped := startMaskedTextStop(t)
+			parts := r.acceptedParts(t)
+			r.restart(t)
+			if tc.edits != "" {
+				r.edits = tc.edits
+			}
+			if tc.verdict != "" {
+				r.verdict = tc.verdict
+			}
+			run, repairs := r.ctx, int32(1)
+			if tc.cancelled {
+				repairs = 0
+				cancelled, cancel := context.WithCancel(run)
+				t.Cleanup(cancel)
+				r.c.repairAgentOverride = scriptWorker(scriptedTurn{stream: func(context.Context, fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
+					cancel()
+					return nil, context.Canceled
+				}})
+				if err := r.c.startProviderExecutionBoundary(run); err != nil {
+					t.Fatal(err)
+				}
+				r.ctx = withTestProtocolRepairInvocationContext(cancelled)
+			}
+			if _, err := r.continueRepair(stopped.ID); err == nil {
+				t.Fatal("the stopped repair completed the integration")
+			}
+			r.ctx = run
+			r.restart(t)
+			if resumed, _ := r.c.ResumeInterruptedTasks(r.ctx); resumed != 0 {
+				t.Fatalf("ordinary resume ran %d tasks", resumed)
+			}
+			spent := r.item("integrate-pr")
+			proof := spent.ExecutionReceipt.RepairProvenance
+			if spent.Status == TaskDone || spent.ResultCandidate.SHA256 != stopped.ResultCandidate.SHA256 || proof.RepairAttempts != 1 || len(proof.OperatorGrants) != 1 ||
+				r.counts() != [4]int32{2, 1, repairs, tc.reviews} || !maps.Equal(r.acceptedParts(t), parts) {
+				t.Fatalf("after the stop: %s %+v counts=%v", spent.Status, proof, r.counts())
+			}
+			r.assertNoDownstream(t)
+			preview, err := r.previewRepair(t, stopped.ID, r.c.maxConcurrent, nil)
+			if err != nil || preview.Disposition != RecoveryBlocked || preview.AdditionalTurns != 0 {
+				t.Fatalf("preview = %+v (%v)", preview, err)
+			}
+			if resumed, err := r.continueRepair(stopped.ID); err == nil || resumed != 0 || r.counts() != [4]int32{2, 1, repairs, tc.reviews} {
+				t.Fatalf("a spent repair ran again: resumed=%d err=%v counts=%v", resumed, err, r.counts())
+			}
+			r.assertNoMaskedSecret(t)
+		})
+	}
+}
