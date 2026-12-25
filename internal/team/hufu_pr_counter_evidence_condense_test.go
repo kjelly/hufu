@@ -142,17 +142,19 @@ func (w *condenseWorkflow) worker() *scriptedWorker {
 		view := w.c.gatePolicyTools([]fantasy.AgentTool{tools.NewArtifactViewTool(tools.WithArtifactOpener(w.c.openArtifactRef))})[0]
 		var text strings.Builder
 		var steps []fantasy.StepResult
-		for i, ref := range item.WorksetBinding.Inputs {
-			read, err := runScriptedCall(ctx, call, view, fmt.Sprint("read-", i), fmt.Sprintf(`{"artifact_ref":%q,"byte_offset":0,"byte_limit":16384}`, ref.ID))
-			if err != nil {
-				return nil, err
+		for _, ref := range item.WorksetBinding.Inputs {
+			for offset := int64(0); offset == 0 || offset < ref.Bytes; offset += 16384 {
+				read, err := runScriptedCall(ctx, call, view, fmt.Sprint("read-", len(steps)), fmt.Sprintf(`{"artifact_ref":%q,"byte_offset":%d,"byte_limit":16384}`, ref.ID, offset))
+				if err != nil {
+					return nil, err
+				}
+				steps = append(steps, read)
+				observed, isError := toolResultOutputText(read.Content.ToolResults()[0].Result)
+				if isError {
+					return nil, fmt.Errorf("read PR artifact: %s", observed)
+				}
+				text.WriteString(observed)
 			}
-			steps = append(steps, read)
-			observed, isError := toolResultOutputText(read.Content.ToolResults()[0].Result)
-			if isError {
-				return nil, fmt.Errorf("read PR artifact: %s", observed)
-			}
-			text.WriteString(observed)
 		}
 		var payload map[string]any
 		status := "success"

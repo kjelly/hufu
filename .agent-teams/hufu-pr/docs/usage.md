@@ -321,8 +321,10 @@ verified result from every model assigned to each part or batch.
 `ollama/deepseek-v4.1-flash:cloud` uses `reasoning-effort: none` by default. Its
 reasoning stream can otherwise exhaust the output budget before it submits a
 report. `ollama/glm-5.3-flash:cloud` and other reviewer targets use `low`.
-`--var PR_REVIEW_DISABLE_THINKING=true` requests `none` for all selected reviewer
-models. Ollama translates this to disabled thinking on supported models.
+The `integrator` follows the same settings. Without them either model could
+spend its whole 16,384-token budget on reasoning after the last read.
+`--var PR_REVIEW_DISABLE_THINKING=true` requests `none` for every reviewer and
+integrator model. Ollama translates this to disabled thinking on supported models.
 Inspect the run trace for `provider_invocation_settled` events to see the
 finish reason and token usage when the provider reports them.
 
