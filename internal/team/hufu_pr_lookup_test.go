@@ -198,6 +198,10 @@ case "$*" in
   'api --hostname github.com --method GET --include repos/kjelly/hufu/contents/source.go?ref=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')
     printf '%s\n' '{"type":"file","path":"source.go","encoding":"base64","size":24,"content":"c3VicHJvY2VzcygpCnByZXNlcnZlKCkK"}'
     ;;
+  'api --hostname github.com --method GET --include repos/kjelly/hufu/contents/internal/team/token_budget.go?ref=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')
+    # PR_LOOKUP_SOURCE_FILE holds this file at the head revision.
+    printf '{"type":"file","path":"internal/team/token_budget.go","encoding":"base64","size":%d,"content":"%s"}\n' "$(wc -c < "$PR_LOOKUP_SOURCE_FILE")" "$(base64 < "$PR_LOOKUP_SOURCE_FILE" | tr -d '\n')"
+    ;;
   'api --hostname github.com --method GET --include repos/kjelly/hufu/contents/mismatch.go?ref=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')
     printf '%s\n' '{"type":"file","path":"mismatch.go","encoding":"base64","size":13,"content":"c3VicHJvY2VzcygpCg=="}'
     ;;

@@ -35,6 +35,11 @@ type condenseWorkflow struct {
 	// analyze, when set, adjusts one reviewer part's payload before submission
 	// and returns the status to declare with it.
 	analyze func(item *TodoItem, payload map[string]any) string
+	// integrate and verify, when set, replace the scripted integration and
+	// verification. integrate receives what the task read and also returns
+	// the status to declare.
+	integrate func(item *TodoItem, read string) (map[string]any, string, error)
+	verify    func(ctx context.Context, item *TodoItem) (map[string]any, error)
 	repairs atomic.Int32
 	reviews atomic.Int32
 }
@@ -109,7 +114,7 @@ func (w *condenseWorkflow) item(contract string) *TodoItem {
 }
 
 func (w *condenseWorkflow) dispatch(id string) error {
-	agents := map[string]string{"integrate-pr": "integrator", "verify-findings": "finding-verifier"}
+	agents := map[string]string{"integrate-pr": "integrator", "integrate-followup": "integrator", "verify-findings": "finding-verifier"}
 	name := agents[id]
 	if name == "" {
 		name = "reviewer"
@@ -153,9 +158,15 @@ func (w *condenseWorkflow) worker() *scriptedWorker {
 			if w.analyze != nil {
 				status = w.analyze(item, payload)
 			}
-		case "integrate-pr":
+		case "integrate-pr", "integrate-followup":
 			w.work.Add(1)
 			var err error
+			if w.integrate != nil {
+				if payload, status, err = w.integrate(item, text.String()); err != nil {
+					return nil, err
+				}
+				break
+			}
 			if payload, err = prCounterEvidencePayload(w.c, text.String()); err != nil {
 				return nil, err
 			}
@@ -167,8 +178,14 @@ func (w *condenseWorkflow) worker() *scriptedWorker {
 			w.entries = []prCounterEvidence{first, second}
 			payload["counter_evidence"] = w.entries
 		default:
+			verify := w.verify
+			if verify == nil {
+				verify = func(ctx context.Context, item *TodoItem) (map[string]any, error) {
+					return hufuPRVerificationFixture(ctx, w.c, item, false)
+				}
+			}
 			var err error
-			if payload, err = hufuPRVerificationFixture(ctx, w.c, item, false); err != nil {
+			if payload, err = verify(ctx, item); err != nil {
 				return nil, err
 			}
 		}
@@ -244,7 +261,14 @@ func (w *condenseWorkflow) restart(t *testing.T) {
 // acceptance on the accepted integration result.
 func (w *condenseWorkflow) finish(t *testing.T) {
 	t.Helper()
-	for _, step := range []string{"prepare-followup", "collect-finding-context", "verify-findings", "collect-more-1", "collect-more-2", "finish-finding-review", "publish-pr-review", "verify-pr-publication"} {
+	w.finishAfter(t, "prepare-followup", "collect-finding-context", "verify-findings")
+}
+
+// finishAfter runs steps, then the report, the publication check and the
+// final acceptance.
+func (w *condenseWorkflow) finishAfter(t *testing.T, steps ...string) {
+	t.Helper()
+	for _, step := range append(steps, "collect-more-1", "collect-more-2", "finish-finding-review", "publish-pr-review", "verify-pr-publication") {
 		if err := w.dispatch(step); err != nil {
 			t.Fatal(err)
 		}
