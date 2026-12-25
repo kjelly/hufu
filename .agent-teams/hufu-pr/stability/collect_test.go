@@ -91,7 +91,7 @@ func TestBlockedReasonDoesNotDependOnMapOrder(t *testing.T) {
 }
 
 func TestTraceWithoutUsageLeavesTokensMissing(t *testing.T) {
-	tokens, err := traceTokens([]byte(`{"data":{"entries":[{"kind":"provider_invocation_settled","provider_invocation":{}},{"kind":"run_finished"}]}}`))
+	tokens, err := traceTokens([]byte(`{"data":{"run_id":"r","entries":[{"kind":"provider_invocation_settled","provider_invocation":{}},{"kind":"run_finished"}]}}`), "r")
 	if err != nil || tokens != nil {
 		t.Fatalf("tokens = %v, err = %v", tokens, err)
 	}

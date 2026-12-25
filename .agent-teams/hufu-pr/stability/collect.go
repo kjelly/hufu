@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -61,6 +62,7 @@ type savedReport struct {
 
 type savedTrace struct {
 	Data struct {
+		RunID   string `json:"run_id"`
 		Entries []struct {
 			Kind       string `json:"kind"`
 			Invocation *struct {
@@ -83,7 +85,8 @@ type savedRoutes struct {
 
 // recordFromReport builds a record from the saved report of one run. The
 // trace supplies token usage and the routes say which tasks the run
-// executed; either may be nil, which leaves those measurements missing.
+// executed; either may be nil, which leaves those measurements missing. A
+// trace that does not name the report's run is rejected.
 func recordFromReport(report, trace, routes []byte) (Record, error) {
 	var saved savedReport
 	if err := json.Unmarshal(report, &saved); err != nil {
@@ -138,6 +141,7 @@ func recordFromReport(report, trace, routes []byte) (Record, error) {
 	retries := 0
 	models := map[string]bool{}
 	ordinal := map[string]int{}
+	blocking := map[string]bool{}
 	for _, t := range rep.Tasks {
 		stage := t.PlanTaskID
 		if stage == "" {
@@ -153,8 +157,8 @@ func recordFromReport(report, trace, routes []byte) (Record, error) {
 		if t.Target != nil && t.Target.Model != "" {
 			models[t.Target.Backend+"/"+t.Target.Model] = true
 		}
-		if t.Status != "done" && rec.BlockedStage == "" {
-			rec.BlockedStage = stage
+		if blocksRun(t.Status) {
+			blocking[stage] = true
 		}
 		if stage == "fetch-pr" {
 			rec.BaseSHA, rec.HeadSHA = frozenSHAs(t.Output)
@@ -167,18 +171,36 @@ func recordFromReport(report, trace, routes []byte) (Record, error) {
 	sort.Strings(rec.Models)
 	if rec.Outcome != "completed" {
 		rec.BlockedReason = appendReason(rec.StopReason, rec.BlockedReason)
+		// Two stopped stages do not say which one stopped the run, so the
+		// stage stays unknown.
+		if len(blocking) == 1 {
+			for stage := range blocking {
+				rec.BlockedStage = stage
+			}
+		}
 	} else {
-		rec.BlockedStage, rec.BlockedReason = "", ""
+		rec.BlockedReason = ""
 	}
 
 	if trace != nil {
-		tokens, err := traceTokens(trace)
+		tokens, err := traceTokens(trace, rep.RunID)
 		if err != nil {
 			return Record{}, err
 		}
 		rec.TotalTokens = tokens
 	}
 	return rec, nil
+}
+
+// blocksRun reports whether a task status means the task itself stopped. A
+// skipped task, or one that never ran or was still running, was stopped by
+// something else.
+func blocksRun(status string) bool {
+	switch status {
+	case "blocked", "error", "protocol_incomplete":
+		return true
+	}
+	return false
 }
 
 func appendReason(reason, more string) string {
@@ -215,7 +237,10 @@ func bindInput(rec *Record, name string, value json.RawMessage) error {
 	return nil
 }
 
-// frozenSHAs reads the base and head the review actually froze.
+var fullSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// frozenSHAs reads the base and head the review actually froze. Each is
+// checked on its own, and one that is not a full lowercase SHA stays empty.
 func frozenSHAs(output string) (base, head string) {
 	var out struct {
 		Outputs struct {
@@ -228,15 +253,28 @@ func frozenSHAs(output string) (base, head string) {
 	if json.Unmarshal([]byte(strings.TrimSpace(output)), &out) != nil {
 		return "", ""
 	}
-	return out.Outputs.Scope.BaseSHA, out.Outputs.Scope.HeadSHA
+	if fullSHA.MatchString(out.Outputs.Scope.BaseSHA) {
+		base = out.Outputs.Scope.BaseSHA
+	}
+	if fullSHA.MatchString(out.Outputs.Scope.HeadSHA) {
+		head = out.Outputs.Scope.HeadSHA
+	}
+	return base, head
 }
 
-// traceTokens sums provider usage. It returns nil when no settled
-// invocation reported usage, because that is unknown rather than zero.
-func traceTokens(trace []byte) (*int64, error) {
+// traceTokens sums the provider usage of the trace of run runID. It returns
+// nil when no settled invocation reported usage, because that is unknown
+// rather than zero.
+func traceTokens(trace []byte, runID string) (*int64, error) {
 	var t savedTrace
 	if err := json.Unmarshal(trace, &t); err != nil {
 		return nil, fmt.Errorf("decoding trace: %w", err)
+	}
+	if t.Data.RunID == "" {
+		return nil, fmt.Errorf("the trace names no run, so it cannot be matched to run %s", runID)
+	}
+	if t.Data.RunID != runID {
+		return nil, fmt.Errorf("the trace belongs to run %s, not to run %s of the report", t.Data.RunID, runID)
 	}
 	var total int64
 	found := false

@@ -101,7 +101,8 @@ func writeGroup(b *strings.Builder, g Group) {
 		reviewed, run, outcome, repairs := "not run", "", "", ""
 		if f := t.First; f != nil {
 			reviewed = shaPair(f.BaseSHA, f.HeadSHA)
-			if f.BaseSHA != "" && (f.BaseSHA != t.Sample.OriginalBaseSHA || f.HeadSHA != t.Sample.OriginalHeadSHA) {
+			// A SHA the review did not record is unknown, not different.
+			if (f.BaseSHA != "" && f.BaseSHA != t.Sample.OriginalBaseSHA) || (f.HeadSHA != "" && f.HeadSHA != t.Sample.OriginalHeadSHA) {
 				reviewed += " (differs)"
 			}
 			run, outcome = f.RunID, orUnknown(f.Outcome)
@@ -142,6 +143,7 @@ func writeQuality(b *strings.Builder, q *Quality) {
 	}
 	fmt.Fprintf(b, "- Annotated runs assessed: %d (of which the annotator and the review both found nothing: %d)\n", len(q.Assessed), q.ZeroFound)
 	fmt.Fprintf(b, "- Confirmed findings: %d. False positives: %d. Missed findings: %d. Undetermined: %d.\n", q.Confirmed, q.FalsePositives, q.Missed, q.Undetermined)
+	fmt.Fprintf(b, "- Repeated identical annotations ignored: %d.\n", q.Duplicates)
 	fmt.Fprintf(b, "- Findings with lost evidence: %d. Confirmed findings with a changed severity: %d; severity not comparable: %d.\n", q.EvidenceLost, q.SeverityChanged, q.SeverityUnknown)
 	b.WriteString("\nAnnotation scope:\n\n")
 	for _, a := range q.Assessed {

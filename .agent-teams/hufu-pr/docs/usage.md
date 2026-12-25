@@ -345,7 +345,11 @@ runs. Only `run -live` starts a model.
 classes (`small`, `large_multi_part`, `cross_file`, `sensitive` and
 `dual_model`) with the base and head SHAs GitHub reported on the selection
 date. Classes are selection hypotheses, not review results. The report puts
-those SHAs next to the SHAs each review froze and marks a difference.
+those SHAs next to the SHAs each review froze and marks a difference. A
+frozen base or head counts only as a 40-character lowercase hexadecimal SHA.
+Each is checked on its own; a missing, abbreviated, uppercase or otherwise
+malformed one prints as `unknown` and is never filled in from the sample or
+from the other side.
 
 Check the tool without any model, network or credential:
 
@@ -386,6 +390,12 @@ the reviews used. A review is not started when the remaining budget cannot cover
 its limit; that target is reported as not run. An unmeasured review is
 charged its full limit.
 
+When the command is stopped before a review starts, including before the
+first one, it starts no further target and exits with an error. A target that
+was not started gets no record, stays `not_run`, and is charged nothing. A
+review that was already running when the command was stopped keeps the record
+of what it saved, and continuing does not run it again.
+
 Read the result at any time:
 
 ```bash
@@ -413,6 +423,7 @@ first execution.
 | Denominator | Targets with a usable first execution. `not_run`, `first_run_missing` and `not_read_only` targets are excluded and listed under missing data. |
 | Repair success | Of first executions that attempted a repair, those that completed. |
 | Redone work | Tasks an earlier run finished that a follow-up run executed again, by workflow stage and position. |
+| Blocked stage | For a first execution that did not complete, the stage whose task ended `blocked`, `error` or `protocol_incomplete`. Skipped, pending and unfinished tasks do not count. It is `unknown` when no task or more than one stage ended that way. |
 
 Every rate is printed with its numerator and denominator, and an empty
 denominator prints `no samples`. A missing duration, token count, retry
@@ -421,7 +432,11 @@ recorded twice is counted once.
 
 To record a follow-up after a person intervened, save that run's report and
 add it with the intervention that produced it. `-trace` and `-routes` are
-optional; without them the token count and the redone work are missing.
+optional; without them the token count and the redone work are missing. A
+trace must carry the same `data.run_id` as the report. `import` rejects a
+trace of another run, or one that names no run, and writes no record; import
+again with the right trace or without `-trace`. A trace of the same run with
+no usage data leaves the token count missing.
 
 ```bash
 hufu results report --team hufu-pr --all-branches --workspace <workspace> --run <run-id> --output json > report.json
@@ -448,7 +463,10 @@ report. State what the reviewer examined in `scope`.
 `verdict` is `confirmed`, `false_positive`, `missed` or `undetermined`. The
 report counts each verdict, lost evidence and severity changes. An annotated
 run that did not complete is listed as not assessed and adds to no count: a
-blocked review is not evidence of a defect-free pull request.
+blocked review is not evidence of a defect-free pull request. Annotations
+are matched by `run_id`. One repeated with the same content is counted once
+and the report states how many repeats it ignored. Annotations of one run
+that differ are all listed as not assessed until the file is reconciled.
 
 The tool does not rerun a target, resume a run, extract findings from a
 report or price tokens. It has not been run against the models; see the

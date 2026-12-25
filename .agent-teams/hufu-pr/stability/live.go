@@ -119,7 +119,15 @@ func (l liveRun) run(ctx context.Context) error {
 			l.note("%s: not started, the remaining budget cannot cover one run (tokens %d, seconds %d used)\n", target, spent, elapsed)
 			continue
 		}
-		rec := l.review(ctx, s)
+		// A target is started only while the benchmark may still run. One
+		// that was not started leaves no record and no charge.
+		if ctx.Err() != nil {
+			return fmt.Errorf("stopping the benchmark before %s: %w", target, ctx.Err())
+		}
+		rec, started := l.review(ctx, s)
+		if !started {
+			return fmt.Errorf("stopping the benchmark before %s: %w", target, ctx.Err())
+		}
 		if err := appendRecord(l.records, rec); err != nil {
 			return err
 		}
@@ -152,7 +160,9 @@ func (l liveRun) note(format string, args ...any) {
 	_, _ = fmt.Fprintf(l.log, format, args...)
 }
 
-func (l liveRun) review(ctx context.Context, s Sample) Record {
+// review returns the record of one target. It reports false, and no record,
+// when the benchmark was stopped before the review process started.
+func (l liveRun) review(ctx context.Context, s Sample) (Record, bool) {
 	target := l.set.target(s.Number)
 	workspace := filepath.Join(l.dir, l.settings.ID, strconv.Itoa(s.Number))
 	started := l.now()
@@ -163,7 +173,7 @@ func (l liveRun) review(ctx context.Context, s Sample) Record {
 	}
 	pr, err := json.Marshal(map[string]any{"action": "review", "repository": l.set.Repository, "number": s.Number})
 	if err != nil {
-		return fallback
+		return fallback, true
 	}
 	args := []string{"run", "--team", "hufu-pr", "--new", "--workspace", workspace,
 		"--max-duration", strconv.Itoa(l.settings.RunSeconds), "--max-total-tokens", strconv.FormatInt(l.settings.RunTokens, 10),
@@ -171,7 +181,7 @@ func (l liveRun) review(ctx context.Context, s Sample) Record {
 	if s.has("dual_model") {
 		models, err := json.Marshal(l.settings.ReviewModels)
 		if err != nil {
-			return fallback
+			return fallback, true
 		}
 		args = append(args, "--input", "pr.review-models="+string(models))
 	}
@@ -180,10 +190,12 @@ func (l liveRun) review(ctx context.Context, s Sample) Record {
 	// when an earlier benchmark stopped. Read it back; running the target
 	// again would replace that execution.
 	if _, err := os.Stat(workspace); errors.Is(err, os.ErrNotExist) {
-		// The run's exit code is not a result: the saved outcome is.
 		runCtx, cancel := context.WithTimeout(ctx, time.Duration(l.settings.RunSeconds+120)*time.Second)
-		_, _ = l.hufuOutput(runCtx, args...)
+		ran := l.startReview(runCtx, args...)
 		cancel()
+		if !ran && ctx.Err() != nil {
+			return Record{}, false
+		}
 	}
 	// An interrupted run is still the first execution, so read what it saved.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
@@ -191,7 +203,7 @@ func (l liveRun) review(ctx context.Context, s Sample) Record {
 
 	report, err := l.hufuOutput(ctx, "results", "report", "--team", "hufu-pr", "--all-branches", "--workspace", workspace, "--output", "json")
 	if err != nil {
-		return fallback
+		return fallback, true
 	}
 	var id struct {
 		Report struct {
@@ -199,7 +211,7 @@ func (l liveRun) review(ctx context.Context, s Sample) Record {
 		} `json:"report"`
 	}
 	if json.Unmarshal(report, &id) != nil || id.Report.RunID == "" {
-		return fallback
+		return fallback, true
 	}
 	trace, err := l.hufuOutput(ctx, "inspect", "trace", id.Report.RunID, "--workspace", workspace, "--output", "json")
 	if err != nil {
@@ -209,24 +221,45 @@ func (l liveRun) review(ctx context.Context, s Sample) Record {
 	if err != nil {
 		routes = nil
 	}
+	// A trace of another run measures nothing about this one.
+	if trace != nil {
+		if _, err := traceTokens(trace, id.Report.RunID); err != nil {
+			trace = nil
+		}
+	}
 	rec, err := recordFromReport(report, trace, routes)
 	if err != nil {
-		return fallback
+		return fallback, true
 	}
 	rec.Target, rec.Source = target, "live"
 	rec.Version = l.settings.version()
 	if rec.StartedAt.IsZero() {
 		rec.StartedAt = started
 	}
-	return rec
+	return rec, true
 }
 
-func (l liveRun) hufuOutput(ctx context.Context, args ...string) ([]byte, error) {
+// startReview runs one review and reports whether its process started. The
+// exit code is not a result: the saved outcome is.
+func (l liveRun) startReview(ctx context.Context, args ...string) bool {
+	cmd := l.command(ctx, args...)
+	if err := cmd.Start(); err != nil {
+		return false
+	}
+	_ = cmd.Wait()
+	return true
+}
+
+func (l liveRun) command(ctx context.Context, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, l.hufu, args...)
 	// Let hufu save its outcome when a run is stopped, then force it.
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
 	cmd.WaitDelay = time.Minute
-	out, err := cmd.Output()
+	return cmd
+}
+
+func (l liveRun) hufuOutput(ctx context.Context, args ...string) ([]byte, error) {
+	out, err := l.command(ctx, args...).Output()
 	if err != nil {
 		return nil, fmt.Errorf("running hufu %s: %w", args[0], err)
 	}

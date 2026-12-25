@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"reflect"
+	"slices"
 )
 
 // Verdicts an independent annotator can give one finding.
@@ -39,10 +41,13 @@ type AnnotationSet struct {
 
 // Quality totals the annotated runs. A run that did not complete is listed
 // under NotAssessed and contributes to no count: an unfinished review says
-// nothing about defects.
+// nothing about defects. A run annotated twice with the same content counts
+// once; annotations of one run that disagree are listed under NotAssessed
+// and none of them is counted.
 type Quality struct {
 	Assessed                                                  []Annotation
 	NotAssessed                                               []string
+	Duplicates                                                int
 	Confirmed, FalsePositives, Missed, Undetermined           int
 	EvidenceLost, SeverityChanged, SeverityUnknown, ZeroFound int
 }
@@ -77,7 +82,16 @@ func assess(set AnnotationSet, records []Record) Quality {
 		byRun[r.RunID] = r
 	}
 	var q Quality
+	// usable holds, per run, the distinct annotations that can be assessed.
+	usable := map[string][]Annotation{}
+	var order []string
+	seen := map[string][]Annotation{}
 	for _, a := range set.Annotations {
+		if slices.ContainsFunc(seen[a.RunID], func(earlier Annotation) bool { return reflect.DeepEqual(earlier, a) }) {
+			q.Duplicates++
+			continue
+		}
+		seen[a.RunID] = append(seen[a.RunID], a)
 		rec, ok := byRun[a.RunID]
 		switch {
 		case !ok:
@@ -88,6 +102,17 @@ func assess(set AnnotationSet, records []Record) Quality {
 			continue
 		case !rec.complete():
 			q.NotAssessed = append(q.NotAssessed, fmt.Sprintf("%s run %s: review did not complete (%s); not counted as defect-free", a.Target, a.RunID, orUnknown(rec.Outcome)))
+			continue
+		}
+		if len(usable[a.RunID]) == 0 {
+			order = append(order, a.RunID)
+		}
+		usable[a.RunID] = append(usable[a.RunID], a)
+	}
+	for _, runID := range order {
+		a := usable[runID][0]
+		if n := len(usable[runID]); n > 1 {
+			q.NotAssessed = append(q.NotAssessed, fmt.Sprintf("%s run %s: %d annotations with different content; none counted until they are reconciled", a.Target, runID, n))
 			continue
 		}
 		q.Assessed = append(q.Assessed, a)
