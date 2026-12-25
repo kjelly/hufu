@@ -73,10 +73,10 @@ class PackageBudgetTests(unittest.TestCase):
             self.assertIn('scripts/test-package-budget.py --timeout "$PACKAGE_TIMEOUT"', job)
             self.assertIn('path: work/ci-tests/', job)
         cgo_free = workflow.split('\n  cgo-free:\n', 1)[1].split('\n  ci-success:\n', 1)[0]
-        self.assertIn('shard-index: [0, 1]', cgo_free)
+        self.assertIn('shard-index: [0, 1, 2, 3]', cgo_free)
         self.assertIn('.cache/go-cgo-free-${{ matrix.shard-index }}', cgo_free)
-        self.assertIn('CGO_ENABLED=0 go run ./scripts/testlayers -layer full -shard-index ${{ matrix.shard-index }} -shard-count 2 -- -timeout 20m', cgo_free)
-        self.assertIn('needs: [lint, checks, test, integration, cgo-free]', workflow)
+        self.assertIn('CGO_ENABLED=0 go run ./scripts/testlayers -layer full -shard-index ${{ matrix.shard-index }} -shard-count 4 -- -timeout 20m', cgo_free)
+        self.assertIn('needs: [plan, lint, checks, test, integration, cgo-free]', workflow)
 
     def test_workflow_restores_go_caches_everywhere_and_saves_only_on_main(self):
         workflow = (SCRIPT.parents[1] / '.github/workflows/ci.yml').read_text()
