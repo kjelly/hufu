@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -75,6 +76,57 @@ func TestTeamCheckOnlineIsExplicitAndBoundedToModelList(t *testing.T) {
 	}
 	if document.OnlineReadiness != "passed" {
 		t.Fatalf("online readiness = %q; checks=%#v", document.OnlineReadiness, document.Checks)
+	}
+}
+
+func TestTeamCheckOnlineLooksUpModelOmittedFromProviderList(t *testing.T) {
+	for _, tc := range []struct {
+		name, readiness, status, reason string
+		lookupStatus                    int
+	}{
+		{name: "served although unlisted", lookupStatus: http.StatusOK, readiness: "passed", status: "passed", reason: "role_model_served_unlisted"},
+		{name: "provider has no such model", lookupStatus: http.StatusNotFound, readiness: "failed", status: "failed", reason: "role_model_missing"},
+		{name: "provider cannot confirm", lookupStatus: http.StatusInternalServerError, readiness: "failed", status: "unknown", reason: "role_model_unconfirmed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lookups := 0
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				switch request.URL.Path {
+				case "/v1/models":
+					_, _ = writer.Write([]byte(`{"data":[{"id":"other-model"}]}`))
+				case "/v1/models/fixture-model":
+					lookups++
+					writer.WriteHeader(tc.lookupStatus)
+					_, _ = writer.Write([]byte(`{"id":"fixture-model"}`))
+				default:
+					t.Errorf("path = %q", request.URL.Path)
+				}
+			}))
+			t.Cleanup(server.Close)
+			searchRoot, teamName := writeTeamCheckFixture(t, server.URL+"/v1")
+			command := newTeamCheckCommand()
+			var output bytes.Buffer
+			command.SetOut(&output)
+			command.SetArgs([]string{teamName, "--agent-team-search-path", searchRoot, "--online", "--output", "json"})
+			_ = command.Execute()
+			var document TeamCheckDocument
+			if err := json.Unmarshal(output.Bytes(), &document); err != nil {
+				t.Fatal(err)
+			}
+			roles := 0
+			for _, check := range document.Checks {
+				if !strings.HasPrefix(check.ID, "online.role.") {
+					continue
+				}
+				roles++
+				if check.Status != tc.status || check.ReasonCode != tc.reason {
+					t.Fatalf("role check = %#v, want %s/%s", check, tc.status, tc.reason)
+				}
+			}
+			if roles == 0 || document.OnlineReadiness != tc.readiness || lookups != 1 {
+				t.Fatalf("roles=%d readiness=%q lookups=%d checks=%#v", roles, document.OnlineReadiness, lookups, document.Checks)
+			}
+		})
 	}
 }
 

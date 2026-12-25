@@ -77,7 +77,7 @@ func newTeamCheckCommand() *cobra.Command {
 		},
 	}
 	flags := command.Flags()
-	flags.BoolVar(&options.online, "online", false, "Opt in to bounded provider model-list checks")
+	flags.BoolVar(&options.online, "online", false, "Opt in to bounded provider model-list and model-lookup checks")
 	flags.StringVar(&options.output, "output", "text", "Output format: text or json")
 	flags.BoolVar(&options.json, "json", false, "Legacy alias for --output json")
 	flags.StringVar(&options.searchPath, "agent-team-search-path", "", "Comma-separated team search paths")
@@ -192,6 +192,7 @@ func onlineTeamCheckItems(parent context.Context, session *team.TeamSession, cfg
 	ctx, cancel := context.WithTimeout(parent, llmtimeout.Provider(15*time.Second))
 	defer cancel()
 	modelsByBackend := make(map[string][]string, len(targets))
+	lookupByBackend := make(map[string]func(string) providerModelPresence, len(targets))
 	items := make([]TeamCheckItem, 0, len(targets)+6)
 	for _, target := range targets {
 		if strings.TrimSpace(target.url) == "" {
@@ -204,6 +205,7 @@ func onlineTeamCheckItems(parent context.Context, session *team.TeamSession, cfg
 			continue
 		}
 		modelsByBackend[target.name] = models
+		lookupByBackend[target.name] = providerModelLookup(ctx, target.url, target.key)
 		items = append(items, TeamCheckItem{ID: "online.provider." + target.name, Category: "online", Status: "passed", Required: target.required, ReasonCode: "provider_models_verified", Message: fmt.Sprintf("Provider %s reported %d model(s).", target.name, len(models))})
 	}
 	if roleErr != nil {
@@ -227,7 +229,15 @@ func onlineTeamCheckItems(parent context.Context, session *team.TeamSession, cfg
 		}
 		status, reason := "passed", "role_model_available"
 		if !modelAvailable(selector.Model, available) {
-			status, reason = "failed", "role_model_missing"
+			// The list does not bound what a provider serves, so ask by name.
+			switch lookupByBackend[backend](selector.Model) {
+			case providerModelServed:
+				reason = "role_model_served_unlisted"
+			case providerModelUnconfirmed:
+				status, reason = "unknown", "role_model_unconfirmed"
+			default:
+				status, reason = "failed", "role_model_missing"
+			}
 		}
 		items = append(items, TeamCheckItem{ID: "online.role." + role.role, Category: "online", Status: status, Required: role.required, ReasonCode: reason, Message: fmt.Sprintf("%s effective target: %s", role.role, role.target)})
 	}

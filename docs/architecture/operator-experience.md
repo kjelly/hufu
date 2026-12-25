@@ -894,7 +894,7 @@ hufu team check hufu-dev --output json
 | schema、references、tool policy | 執行 | 不變 |
 | requested/effective model target、role compatibility | 本地可判斷者執行 | 不變 |
 | required env 名稱、path 存在性／權限 metadata | 檢查，不輸出值 | 不變 |
-| network reachability / remote model metadata | skipped | `--online`：沿用 provider introspection/model-list endpoint；每 provider 5s、整體15s timeout，不做 inference |
+| network reachability / remote model metadata | skipped | `--online`：沿用 provider introspection/model-list endpoint，清單未列的 role model 另以單一模型查詢確認；每次請求 5s、整體15s timeout，不做 inference |
 | external backend executable | 只用 `exec.LookPath`/file metadata，不啟程序 | 不變；v1不啟動 app-server或握手 |
 | MCP startup / verifier shell | 不執行 | 不變；不在 team check v1 scope，使用現有 doctor或各自明確 operation |
 | context/learning/storage | 沒有 workspace 時 not-applicable；已有資料只經 read-only query | 仍不能 migrate、checkpoint 或 rebuild |

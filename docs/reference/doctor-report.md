@@ -58,13 +58,39 @@ because omission at this level is valid. It does not certify that an effective
 model has been selected or that a model call will succeed. A configured target
 is compared with the provider's model list only when that list is nonempty.
 
+A provider's model list does not bound what it serves. Ollama, for example,
+serves cloud models that its list omits. When a configured target is not in
+the list, doctor asks the provider to describe that one model by name through
+the OpenAI-compatible `GET /models/{model}` endpoint, the same request run
+startup uses to validate a model. It generates nothing and spends no model
+quota. The check then carries one of these `reason_code` values; a listed
+model carries none.
+
+| Model reason code | Status | Meaning |
+| --- | --- | --- |
+| `model_served_unlisted` | `pass` | The provider answered the lookup with HTTP 200 although its list omits the model. |
+| `model_not_found` | `fail` for worker and coordinator, `warning` for other roles | The provider answered the lookup with HTTP 404. |
+| `model_unconfirmed` | `warning` | The lookup gave any other result, for example a timeout, a server error or a rejected model name. |
+
+The `model_not_found` and `model_unconfirmed` messages name the flag or
+configuration key that set the target, or the role it falls back to.
+
+HTTP 404 also covers a provider that has no single-model endpoint and a name
+the endpoint cannot route. Ollama answers 404 for an unlisted name with a
+namespace, such as `library/<model>:cloud`, so doctor reports those as
+`model_not_found` even when a run could use them. `hufu team check --online`
+applies the same lookup to each role target and reports
+`role_model_served_unlisted`, `role_model_missing` or `role_model_unconfirmed`.
+There an unconfirmed required role has status `unknown`, which fails online
+readiness, while doctor only warns.
+
 | Check ID | Meaning |
 | --- | --- |
 | `provider.api_protocol` | Configured protocol selection for a backend; carries `api_protocol.requested`, `effective`, `source` and `binding_version`. This configuration-only check performs no generation probe. |
 | `provider.api_protocol.configuration` | Invalid backend/protocol configuration; emitted on failure without raw values or credentials. |
 | `provider.reachable` | Configured provider responds and reports model availability. |
 | `models.configuration` | Model override configuration can be resolved; emitted on failure. |
-| `models.resolved` | Role model configuration and provider-list comparison; `subject` names the role. |
+| `models.resolved` | Role model configuration, provider-list comparison and single-model lookup; `subject` names the role. |
 | `workspace.writable` | Active managed workspace admits an exclusive, temporary write probe. |
 | `teams.discovery` | Team search paths can be scanned. |
 | `teams.contract` | Loaded team execution targets and verifier contracts are valid; `subject` identifies a team or finding. |

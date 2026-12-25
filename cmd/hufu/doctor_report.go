@@ -133,7 +133,8 @@ func collectDoctorReport(ctx context.Context) doctorReport {
 	cfg := config.LoadConfig()
 	collectDoctorAPIProtocols(&report, cfg)
 	providerURL := config.ResolveProviderURL(opts.providerURL, "", "")
-	models, err := fetchModelsContext(ctx, providerURL, config.ResolveProviderAPIKey(opts.providerAPIKey, ""))
+	providerKey := config.ResolveProviderAPIKey(opts.providerAPIKey, "")
+	models, err := fetchModelsContext(ctx, providerURL, providerKey)
 	switch {
 	case err != nil:
 		report.add("provider.reachable", "", "fail", "configured provider is unreachable")
@@ -146,7 +147,7 @@ func collectDoctorReport(ctx context.Context) doctorReport {
 	default:
 		report.add("provider.reachable", "", "pass", fmt.Sprintf("provider is reachable; %d model(s) available", len(models)))
 	}
-	collectDoctorModels(&report, cfg, models)
+	collectDoctorModels(&report, cfg, models, providerModelLookup(ctx, providerURL, providerKey))
 	collectDoctorWorkspace(ctx, &report, getWorkspace())
 	teamSemantic := collectDoctorTeams(&report, cfg)
 	collectDoctorSemantic(ctx, &report, cfg, teamSemantic)
@@ -154,7 +155,10 @@ func collectDoctorReport(ctx context.Context) doctorReport {
 	return report
 }
 
-func collectDoctorModels(report *doctorReport, cfg *config.Config, available []string) {
+// collectDoctorModels compares each role target with the provider's model
+// list. A target the list omits is looked up by name before it is reported,
+// because the list does not bound what the provider can serve.
+func collectDoctorModels(report *doctorReport, cfg *config.Config, available []string, lookup func(string) providerModelPresence) {
 	overrides, err := currentModelOverrides()
 	if err != nil {
 		report.add("models.configuration", "", "fail", "model override configuration is invalid")
@@ -168,11 +172,25 @@ func collectDoctorModels(report *doctorReport, cfg *config.Config, available []s
 			check.ModelState = "deferred"
 			check.Message = "model not set at this level; team or agent may select one"
 		case len(available) > 0 && !modelAvailable(providerModelName(role.Target), available):
-			check.Status = "warning"
-			if role.Role == "Worker" || role.Role == "Coordinator" {
-				check.Status = "fail"
+			// Name the layer that set the target so the operator knows what to edit.
+			from := ""
+			if role.Source != "" {
+				from = " (set by " + role.Source + ")"
 			}
-			check.Message = "configured model is not in the provider model list"
+			switch lookup(providerModelName(role.Target)) {
+			case providerModelServed:
+				check.ReasonCode = "model_served_unlisted"
+				check.Message = "provider serves the configured model although its model list omits it"
+			case providerModelUnconfirmed:
+				check.Status, check.ReasonCode = "warning", "model_unconfirmed"
+				check.Message = "configured model" + from + " is not in the provider model list and the provider could not confirm it by name"
+			default:
+				check.Status, check.ReasonCode = "warning", "model_not_found"
+				if role.Role == "Worker" || role.Role == "Coordinator" {
+					check.Status = "fail"
+				}
+				check.Message = "configured model" + from + " is not in the provider model list and the provider does not know it by name"
+			}
 		}
 		report.Checks = append(report.Checks, check)
 	}
