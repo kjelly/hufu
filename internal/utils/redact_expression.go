@@ -16,10 +16,36 @@ var (
 	proseContinuationRe = regexp.MustCompile(`^(?:[ \t]+[a-z]+){2}(?:[\s.,;:!?)]|$)`)
 )
 
+// secretKeyValueMatches returns the submatch indexes of every secretKeyValueRe
+// match. The right operand of a comparison is searched again for a pair of its
+// own, as in `tokens == api_token: value` or `tokens == check(password=value)`.
+// Such a pair replaces the comparison, so its value is masked and learned.
+func secretKeyValueMatches(content string) [][]int {
+	var matches [][]int
+	offset := 0
+	for {
+		m := secretKeyValueRe.FindStringSubmatchIndex(content[offset:])
+		if m == nil {
+			return matches
+		}
+		for i := range m {
+			m[i] += offset
+		}
+		if last := len(matches) - 1; last >= 0 && m[0] < matches[last][1] {
+			matches = matches[:last]
+		}
+		matches = append(matches, m)
+		offset = m[1]
+		if isComparisonPrefix(content[m[2]:m[3]]) {
+			offset = m[4]
+		}
+	}
+}
+
 // redactKeyValues applies redactKeyValue to every key/value match. It walks
 // the matches by position because the prose rule reads the text after a match.
 func redactKeyValues(content string) string {
-	matches := secretKeyValueRe.FindAllStringSubmatchIndex(content, -1)
+	matches := secretKeyValueMatches(content)
 	if len(matches) == 0 {
 		return content
 	}
@@ -34,12 +60,16 @@ func redactKeyValues(content string) string {
 	return out.String()
 }
 
+func isComparisonPrefix(prefix string) bool {
+	return strings.HasSuffix(strings.TrimSpace(prefix), "==")
+}
+
 // isComparisonOperand reports whether value is the right operand of a spaced
 // `==` and is a number, a name, a call or an empty string. Reviewed Go such as
 // `u.TotalTokens == 0` compares a counter; it assigns nothing (#327). A
 // non-empty string literal may be a hard-coded credential and stays masked.
 func isComparisonOperand(prefix, value string) bool {
-	if !strings.HasSuffix(strings.TrimSpace(prefix), "==") {
+	if !isComparisonPrefix(prefix) {
 		return false
 	}
 	if value == `""` || value == `''` || value == `\"\"` {

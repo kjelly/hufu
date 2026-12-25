@@ -75,6 +75,8 @@ match and, for the second, from the two words after it on the same line.
   non-empty string literal, is masked and learned like an assigned value.
   Before this change the operator's second character was masked and the
   operand was left in place.
+  An operand that holds a key/value pair of its own, such as
+  `tokens == check(password=…)`, is decided by that inner pair.
 - A lowercase word after `identifier: ` is kept when two more lowercase words
   follow it and the identifier does not end in a credential word.
 

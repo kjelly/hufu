@@ -100,6 +100,17 @@ func TestRedactionStillMasksCredentialsBesideComparisonsAndProse(t *testing.T) {
 			keep: []string{"tokenStepAdmission: the next stage reads"}},
 		{name: "comparison and literal on one line", text: "if u.TotalTokens == 0 && token == \"" + secret + "\" {",
 			keep: []string{"u.TotalTokens == 0 &&"}},
+		{name: "operand is another key", text: "tokens == api_token: " + secret,
+			keep: []string{"tokens == api_token: "}},
+		{name: "operand is another assigned key", text: "tokens == password=" + secret},
+		{name: "operand selector is another key", text: "tokens == cfg.password = \"" + secret + "\""},
+		{name: "operand call holds a pair", text: "tokens == check(password=\"" + secret + "\")",
+			keep: []string{"tokens == check(password="}},
+		{name: "operand literal holds a pair", text: "token == \"password=" + secret + "\""},
+		{name: "operand is followed by a pair", text: "tokens == 0;api_token=" + secret,
+			keep: []string{"tokens == 0;api_token="}},
+		{name: "chained comparison", text: "tokens == api_token == \"" + secret + "\"",
+			keep: []string{"tokens == api_token == "}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

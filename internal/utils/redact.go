@@ -556,25 +556,29 @@ func scanTextCredentialValues(content string, record func(string)) {
 		return
 	}
 	for _, re := range []*regexp.Regexp{secretKeyValueRe, secretJSONRe, secretEnvRe, secretAuthorizationRe} {
-		for _, match := range re.FindAllStringSubmatch(content, -1) {
-			if len(match) == 3 {
-				if (re == secretKeyValueRe || re == secretJSONRe) &&
-					safeSecretMetadataValue(secretKeyFromPrefix(match[1]), unquoteSecretValue(match[2])) {
-					continue
-				}
-				if re == secretKeyValueRe && (isSourceAfterProseLabel(match[1], match[2]) || isSourceLocation(match[0]) || isComparisonOperand(match[1], match[2])) {
-					continue
-				}
-				// Authorization's value group captures the trailing quote
-				// when the header is wrapped (`Authorization: Bearer
-				// FAKEtoken'`); trim it so the learned value matches the
-				// visible redaction and bare re-prints stay redacted.
-				value := match[2]
-				if re == secretAuthorizationRe {
-					value, _ = trimTrailingQuote(value)
-				}
-				record(value)
+		var matches [][]int
+		if re == secretKeyValueRe {
+			matches = secretKeyValueMatches(content)
+		} else {
+			matches = re.FindAllStringSubmatchIndex(content, -1)
+		}
+		for _, m := range matches {
+			prefix, value := content[m[2]:m[3]], content[m[4]:m[5]]
+			if (re == secretKeyValueRe || re == secretJSONRe) &&
+				safeSecretMetadataValue(secretKeyFromPrefix(prefix), unquoteSecretValue(value)) {
+				continue
 			}
+			if re == secretKeyValueRe && (isSourceAfterProseLabel(prefix, value) || isSourceLocation(content[m[0]:m[1]]) || isComparisonOperand(prefix, value)) {
+				continue
+			}
+			// Authorization's value group captures the trailing quote
+			// when the header is wrapped (`Authorization: Bearer
+			// FAKEtoken'`); trim it so the learned value matches the
+			// visible redaction and bare re-prints stay redacted.
+			if re == secretAuthorizationRe {
+				value, _ = trimTrailingQuote(value)
+			}
+			record(value)
 		}
 	}
 }
