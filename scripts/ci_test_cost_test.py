@@ -98,7 +98,7 @@ class CostTests(unittest.TestCase):
     def test_workflow_isolates_reporting_and_preserves_required_gate(self):
         workflow = (Path(__file__).resolve().parents[1] / '.github/workflows/ci.yml').read_text()
         aggregate = workflow.split('  ci-success:\n', 1)[1]
-        self.assertIn('needs: [lint, checks, test, integration, cgo-free]', aggregate)
+        self.assertIn('needs: [plan, lint, checks, test, integration, cgo-free]', aggregate)
         self.assertIn('permissions:\n      actions: read\n      contents: read', aggregate)
         self.assertIn('    if: always()', aggregate)
         gate, report = aggregate.split('      - name: Report workflow and runner cost\n')
@@ -109,13 +109,17 @@ class CostTests(unittest.TestCase):
         self.assertIn('        run: python3 scripts/ci-test-cost.py', report)
         self.assertNotIn('continue-on-error:', gate)
         script = textwrap.dedent(gate.split('        run: |\n', 1)[1])
-        # Execute the actual gate shell with the two GitHub expressions rendered.
+        # Every group is selected and succeeded; scripts/ci_plan_test.py covers the
+        # plan comparison. Execute the actual gate shell with the two GitHub expressions rendered.
         # A failed/cancelled dependency must remain red even when reporting fails.
+        selected = {'PATH': os.environ['PATH'],
+                    **{f'PLAN_{group}': 'true' for group in ('LINT', 'CHECKS', 'RACE', 'PLAIN')},
+                    **{f'RES_{job}': 'success' for job in ('PLAN', 'LINT', 'CHECKS', 'TEST', 'INTEGRATION', 'CGO_FREE')}}
         for failed, cancelled, expected in [(False, False, 0), (True, False, 1),
                                             (False, True, 1), (True, True, 1)]:
             rendered = script.replace("${{ contains(needs.*.result, 'failure') }}", str(failed).lower())
             rendered = rendered.replace("${{ contains(needs.*.result, 'cancelled') }}", str(cancelled).lower())
-            result = subprocess.run(['bash', '-e', '-c', rendered], capture_output=True, text=True)
+            result = subprocess.run(['bash', '-e', '-c', rendered], capture_output=True, text=True, env=selected)
             self.assertEqual(result.returncode, expected, result.stderr)
 
     def test_workflow_summary_handles_discovery_failure(self):
