@@ -62,19 +62,18 @@ class SelectTests(unittest.TestCase):
                 for event in ('push', 'workflow_dispatch', 'schedule', ''):
                     self.assertEqual(ci_plan.select(event, paths)[0], EVERYTHING)
 
-    def test_only_a_push_with_a_landed_receipt_skips_the_plain_suite(self):
-        without_plain = {**EVERYTHING, 'plain': False}
+    def test_only_a_push_with_a_landed_receipt_runs_race_alone(self):
+        race_only = {'lint': False, 'checks': False, 'race': True, 'plain': False}
         for paths in (['internal/team/a.go'], [], None):
             with self.subTest(paths=paths):
                 groups, reason = ci_plan.select('push', paths, 41)
-                self.assertEqual(groups, without_plain)
+                self.assertEqual(groups, race_only)
                 self.assertIn('#41', reason)
                 self.assertEqual(ci_plan.select('push', paths, None)[0], EVERYTHING)
                 self.assertEqual(ci_plan.select('workflow_dispatch', paths, 41)[0], EVERYTHING)
                 self.assertEqual(ci_plan.select('pull_request', paths, 41)[0], {**EVERYTHING, 'race': False})
-        # A landed documentation change needs only the documentation checks.
-        self.assertEqual(ci_plan.select('push', ['docs/guide.md'], 41)[0],
-                         {'lint': False, 'checks': True, 'race': False, 'plain': False})
+        # A landed documentation change has a receipt for everything it needs.
+        self.assertEqual(ci_plan.select('push', ['docs/guide.md'], 41)[0], dict.fromkeys(ci_plan.GROUPS, False))
 
     def test_only_a_known_documentation_change_skips_lint_and_race(self):
         docs = {**EVERYTHING, 'lint': False, 'race': False}
@@ -368,6 +367,12 @@ class WorkflowTests(unittest.TestCase):
         cases = [
             ('all selected groups passed', passed, 0),
             ('documentation plan skips lint and race', docs, 0),
+            ('landed push runs race alone', {**passed, 'PLAN_LINT': 'false', 'PLAN_CHECKS': 'false',
+                                            'PLAN_PLAIN': 'false', 'RES_LINT': 'skipped', 'RES_CHECKS': 'skipped',
+                                            'RES_CGO_FREE': 'skipped'}, 0),
+            ('landed documentation push runs nothing', {
+                **{key: 'false' for key in passed if key.startswith('PLAN_')}, 'RES_PLAN': 'success',
+                **{key: 'skipped' for key in passed if key.startswith('RES_') and key != 'RES_PLAN'}}, 0),
             ('pull request plan skips race', {**passed, 'PLAN_RACE': 'false', 'RES_TEST': 'skipped',
                                              'RES_INTEGRATION': 'skipped'}, 0),
             ('selected lint was skipped', {**passed, 'RES_LINT': 'skipped'}, 1),

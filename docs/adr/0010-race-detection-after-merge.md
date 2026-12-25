@@ -51,8 +51,8 @@ Option 2 keeps the expensive execution on the path people wait for.
 - `cgo-free` executes every test, example and fuzz seed on the pull request. It
   uses four shards instead of two because it is now the critical path.
 - A push to `main` selects the race matrices, so each change that lands runs
-  them in full. It does not repeat the plain suite when it lands one merged
-  pull request whose head passed `ci-success`; see
+  them in full. It does not repeat lint, the checks or the plain suite when it
+  lands one merged pull request whose head passed `ci-success`; see
   [selected job groups](../reference/test-layers.md#selected-job-groups).
 - `workflow_dispatch` runs every group on a chosen ref. Use it before merging a
   change to concurrency, locking, process lifecycle or shared state.

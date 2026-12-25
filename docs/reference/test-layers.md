@@ -85,23 +85,25 @@ job groups for the event. `lint`, `checks`, the race matrices (`test` and
 | --- | --- | --- | --- | --- | --- |
 | Pull request | Known, and limited to documentation | skipped | runs | skipped | runs |
 | Pull request | Anything else, or not established | runs | runs | skipped | runs |
-| Push | Known, and limited to documentation | skipped | runs | skipped | runs, unless landed |
-| Push | Anything else, or not established | runs | runs | runs | runs, unless landed |
+| Push, landed | Known, and limited to documentation | skipped | skipped | skipped | skipped |
+| Push, landed | Anything else, or not established | skipped | skipped | runs | skipped |
+| Push, not landed | Known, and limited to documentation | skipped | runs | skipped | runs |
+| Push, not landed | Anything else, or not established | runs | runs | runs | runs |
 | Manual run | Not established | runs | runs | runs | runs |
 
 A push is *landed* when it adds exactly one commit to the previous branch tip,
 that commit is the merge commit of one merged pull request into the pushed
 branch, and every `ci-success` check run recorded for that pull request's head
-passed. That pull request's run already executed the plain suite, so the push
-does not repeat it; the race matrices still execute every test on the new
-commit. The `plan` job reads the pull request and its check runs with a
+passed. That pull request's run already executed lint, the checks and the
+plain suite, so the push does not repeat them; the race matrices still execute
+every test on the new commit. The `plan` job reads the pull request and its check runs with a
 read-only token. A direct push, a rebase merge, several commits pushed
-together, a failed, cancelled or pending gate, or an API failure leaves the
-plain suite selected.
+together, a failed, cancelled or pending gate, or an API failure leaves every
+group selected.
 
 The receipt belongs to the pull request head merged with the base branch as it
-was when that run started. If the base moved afterwards, no plain run covers
-the exact merged tree.
+was when that run started. If the base moved afterwards, no lint, checks or
+plain run covers the exact merged tree; a manual run on `main` does.
 
 A pull request runs every test once, without the race detector, in the four
 `cgo-free` shards. The race matrices run on the push that lands the change on
