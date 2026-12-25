@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 
@@ -330,7 +331,7 @@ func TestDoctorModelStateDistinguishesDeferredConfiguration(t *testing.T) {
 	defer func() { opts = previous }()
 	opts = runOptions{}
 	report := doctorReport{}
-	collectDoctorModels(&report, &config.Config{}, nil)
+	collectDoctorModels(&report, &config.Config{}, nil, nil)
 	for _, check := range report.Checks {
 		if check.ID == "models.resolved" && (check.ModelState != "deferred" || check.Status != "pass") {
 			t.Fatalf("unset model is not deferred: %#v", check)
@@ -344,11 +345,133 @@ func TestDoctorModelStateDistinguishesDeferredConfiguration(t *testing.T) {
 		t.Fatalf("deferred configuration degraded the report: %#v", report)
 	}
 	report = doctorReport{}
-	collectDoctorModels(&report, &config.Config{Model: "ollama/available", SidecarModel: "ollama/available"}, []string{"available"})
+	collectDoctorModels(&report, &config.Config{Model: "ollama/available", SidecarModel: "ollama/available"}, []string{"available"}, nil)
 	for _, check := range report.Checks {
 		if check.ID == "models.resolved" && (check.ModelState != "configured" || check.Status != "pass") {
 			t.Fatalf("configured model state = %#v", check)
 		}
+	}
+}
+
+func TestDoctorModelOmittedFromProviderListIsLookedUp(t *testing.T) {
+	previous := opts
+	defer func() { opts = previous }()
+	opts = runOptions{}
+	cfg := &config.Config{Model: "ollama/unlisted:cloud", SidecarModel: "ollama/unlisted:cloud"}
+	for _, tc := range []struct {
+		name                    string
+		available               []string
+		presence                providerModelPresence
+		worker, sidecar, report string
+		reason                  string
+		wantLookups             int
+	}{
+		{name: "listed", available: []string{"unlisted:cloud"}, worker: "pass", sidecar: "pass", report: "ready"},
+		{name: "served although unlisted", available: []string{"other"}, presence: providerModelServed,
+			worker: "pass", sidecar: "pass", report: "ready", reason: "model_served_unlisted", wantLookups: 1},
+		{name: "provider has no such model", available: []string{"other"}, presence: providerModelMissing,
+			worker: "fail", sidecar: "warning", report: "failed", reason: "model_not_found", wantLookups: 1},
+		{name: "provider cannot confirm", available: []string{"other"}, presence: providerModelUnconfirmed,
+			worker: "warning", sidecar: "warning", report: "degraded", reason: "model_unconfirmed", wantLookups: 1},
+		{name: "empty list is not compared", presence: providerModelMissing, worker: "pass", sidecar: "pass", report: "ready"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			asked := map[string]int{}
+			report := doctorReport{}
+			collectDoctorModels(&report, cfg, tc.available, func(model string) providerModelPresence {
+				asked[model]++
+				return tc.presence
+			})
+			report.finish()
+			statuses := map[string]doctorCheck{}
+			for _, check := range report.Checks {
+				statuses[check.Subject] = check
+			}
+			for subject, want := range map[string]string{"worker": tc.worker, "coordinator": tc.worker, "sidecar": tc.sidecar} {
+				got := statuses[subject]
+				if got.Status != want || got.ReasonCode != tc.reason || got.ModelState != "configured" {
+					t.Fatalf("%s check = %#v, want status %q reason %q", subject, got, want, tc.reason)
+				}
+			}
+			if report.Status != tc.report {
+				t.Fatalf("report status = %q, want %q", report.Status, tc.report)
+			}
+			if tc.wantLookups == 0 && len(asked) != 0 || tc.wantLookups > 0 && asked["unlisted:cloud"] == 0 {
+				t.Fatalf("lookups = %v", asked)
+			}
+		})
+	}
+}
+
+// A provider that serves a model its list omits must not fail the preflight.
+// runDoctorReport exits nonzero only for a failed report, and the text and
+// JSON renderings must agree about each role.
+func TestDoctorReportAcceptsModelServedOutsideProviderList(t *testing.T) {
+	for _, served := range []bool{true, false} {
+		t.Run(fmt.Sprintf("served=%v", served), func(t *testing.T) {
+			var generations atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				switch {
+				case request.URL.Path == "/v1/models":
+					_, _ = writer.Write([]byte(`{"data":[{"id":"listed:latest"}]}`))
+				case request.URL.Path == "/v1/models/unlisted:cloud" && served:
+					_, _ = writer.Write([]byte(`{"id":"unlisted","object":"model"}`))
+				case strings.HasPrefix(request.URL.Path, "/v1/models/"):
+					http.NotFound(writer, request)
+				default:
+					generations.Add(1)
+					http.Error(writer, "unexpected request", http.StatusTeapot)
+				}
+			}))
+			t.Cleanup(server.Close)
+			previous := opts
+			t.Cleanup(func() { opts = previous })
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			t.Chdir(t.TempDir())
+			opts = runOptions{workspace: t.TempDir(), agentTeamSearchPath: t.TempDir(), providerURL: server.URL + "/v1",
+				modelOverride: "ollama/unlisted:cloud", coordinatorModelOverride: "ollama/unlisted:cloud"}
+			report := collectDoctorReport(t.Context())
+			if generations.Load() != 0 {
+				t.Fatalf("doctor sent %d request(s) outside the model endpoints", generations.Load())
+			}
+			var text bytes.Buffer
+			if err := renderDoctorReportText(&text, report); err != nil {
+				t.Fatal(err)
+			}
+			encoded, err := json.Marshal(report)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var decoded doctorReport
+			if err := json.Unmarshal(encoded, &decoded); err != nil {
+				t.Fatal(err)
+			}
+			want, marker, reason := "fail", "✗", "model_not_found"
+			if served {
+				want, marker, reason = "pass", "✓", "model_served_unlisted"
+			}
+			roles := 0
+			for _, check := range decoded.Checks {
+				if check.ID != "models.resolved" || (check.Subject != "worker" && check.Subject != "coordinator") {
+					continue
+				}
+				roles++
+				line := "  " + marker + " models.resolved (" + check.Subject + "): " + check.Message
+				if check.Status != want || check.ReasonCode != reason || !strings.Contains(text.String(), line) {
+					t.Fatalf("%s check = %#v; text=%q", check.Subject, check, text.String())
+				}
+				if !served && !strings.Contains(check.Message, "--") {
+					t.Fatalf("failure does not name the setting that selected the model: %q", check.Message)
+				}
+			}
+			if roles != 2 {
+				t.Fatalf("role checks = %d, want worker and coordinator", roles)
+			}
+			if served == (decoded.Status == "failed") {
+				t.Fatalf("report status = %q with served=%v; checks=%#v", decoded.Status, served, decoded.Checks)
+			}
+		})
 	}
 }
 
