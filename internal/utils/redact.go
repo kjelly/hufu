@@ -51,7 +51,9 @@ var (
 	// Matches YAML and JSON key/value pairs for the credential names commonly
 	// passed through agent prompts. The value is deliberately limited to one
 	// line: multiline configuration bodies are not credentials by themselves.
-	secretKeyValueRe      = regexp.MustCompile(`(?im)(\b(?:[a-z0-9_.-]*(?:password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)[a-z0-9_.-]*)\b\s*[:=]\s*)(\\"(?:\\.|[^"\\])*\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,}\]"']+)`)
+	// A spaced `==` is taken whole as the separator, so the value is the right
+	// operand and not the operator's second character.
+	secretKeyValueRe      = regexp.MustCompile(`(?im)(\b(?:[a-z0-9_.-]*(?:password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)[a-z0-9_.-]*)\b\s*(?:==\s+|[:=]\s*))(\\"(?:\\.|[^"\\])*\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,}\]"']+)`)
 	secretJSONRe          = regexp.MustCompile(`(?i)("[a-z0-9_.-]*(?:password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)[a-z0-9_.-]*"\s*:\s*)("(?:\\.|[^"\\])*")`)
 	secretAuthorizationRe = regexp.MustCompile(`(?im)(\bauthorization\s*:\s*(?:bearer|basic)\s+)([^\s]+)`)
 	privateKeyBlockRe     = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
@@ -554,25 +556,29 @@ func scanTextCredentialValues(content string, record func(string)) {
 		return
 	}
 	for _, re := range []*regexp.Regexp{secretKeyValueRe, secretJSONRe, secretEnvRe, secretAuthorizationRe} {
-		for _, match := range re.FindAllStringSubmatch(content, -1) {
-			if len(match) == 3 {
-				if (re == secretKeyValueRe || re == secretJSONRe) &&
-					safeSecretMetadataValue(secretKeyFromPrefix(match[1]), unquoteSecretValue(match[2])) {
-					continue
-				}
-				if re == secretKeyValueRe && (isSourceAfterProseLabel(match[1], match[2]) || isSourceLocation(match[0])) {
-					continue
-				}
-				// Authorization's value group captures the trailing quote
-				// when the header is wrapped (`Authorization: Bearer
-				// FAKEtoken'`); trim it so the learned value matches the
-				// visible redaction and bare re-prints stay redacted.
-				value := match[2]
-				if re == secretAuthorizationRe {
-					value, _ = trimTrailingQuote(value)
-				}
-				record(value)
+		var matches [][]int
+		if re == secretKeyValueRe {
+			matches = secretKeyValueMatches(content)
+		} else {
+			matches = re.FindAllStringSubmatchIndex(content, -1)
+		}
+		for _, m := range matches {
+			prefix, value := content[m[2]:m[3]], content[m[4]:m[5]]
+			if (re == secretKeyValueRe || re == secretJSONRe) &&
+				safeSecretMetadataValue(secretKeyFromPrefix(prefix), unquoteSecretValue(value)) {
+				continue
 			}
+			if re == secretKeyValueRe && (isSourceAfterProseLabel(prefix, value) || isSourceLocation(content[m[0]:m[1]]) || isComparisonOperand(prefix, value)) {
+				continue
+			}
+			// Authorization's value group captures the trailing quote
+			// when the header is wrapped (`Authorization: Bearer
+			// FAKEtoken'`); trim it so the learned value matches the
+			// visible redaction and bare re-prints stay redacted.
+			if re == secretAuthorizationRe {
+				value, _ = trimTrailingQuote(value)
+			}
+			record(value)
 		}
 	}
 }
@@ -681,7 +687,7 @@ func redactSecretsPlainText(content string, learn bool, scope *SecretRedactionSc
 	}
 	if hasKeyName {
 		content = secretJSONRe.ReplaceAllStringFunc(content, redactJSONKeyValue)
-		content = secretKeyValueRe.ReplaceAllStringFunc(content, redactKeyValue)
+		content = redactKeyValues(content)
 		content = secretEnvRe.ReplaceAllString(content, "${1}"+redactedSecret)
 	}
 	content = redactLearnedSecrets(content)
@@ -982,21 +988,19 @@ func validNumericTelemetryLabel(value any, allowed map[string]struct{}) bool {
 	return ok
 }
 
-func redactKeyValue(match string) string {
-	parts := secretKeyValueRe.FindStringSubmatch(match)
-	if len(parts) != 3 {
-		return match
-	}
+// redactKeyValue decides one secretKeyValueRe match: prefix is the key with its
+// separator, value the captured value, and rest the text after the match.
+func redactKeyValue(prefix, value, rest string) string {
+	match := prefix + value
 	// A source-code location reference (`secrets.go:123`,
 	// `internal/team/token_store.go:45:9`) carries a key whose own word is a
 	// credential name and a value that is just a line number or
 	// line-and-column. Treating the pair as a credential rewrites evidence a
 	// failed run is read for; let it through unchanged.
-	if isSourceLocation(match) {
+	if isSourceLocation(match) || isComparisonOperand(prefix, value) || isProseAfterIdentifierLabel(prefix, value, rest) {
 		return match
 	}
-	value := parts[2]
-	if safeSecretMetadataValue(secretKeyFromPrefix(parts[1]), unquoteSecretValue(value)) {
+	if safeSecretMetadataValue(secretKeyFromPrefix(prefix), unquoteSecretValue(value)) {
 		return match
 	}
 	// Already redacted. Redaction has to be idempotent because redacted text is
@@ -1007,15 +1011,15 @@ func redactKeyValue(match string) string {
 		return match
 	}
 	if strings.HasPrefix(value, `"`) {
-		return parts[1] + `"` + redactedSecret + `"`
+		return prefix + `"` + redactedSecret + `"`
 	}
 	if strings.HasPrefix(value, `\"`) {
-		return parts[1] + `\"` + redactedSecret + `\"`
+		return prefix + `\"` + redactedSecret + `\"`
 	}
 	if strings.HasPrefix(value, "'") {
-		return parts[1] + "'" + redactedSecret + "'"
+		return prefix + "'" + redactedSecret + "'"
 	}
-	return parts[1] + redactedSecret
+	return prefix + redactedSecret
 }
 
 func redactJSONKeyValue(match string) string {
