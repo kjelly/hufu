@@ -242,7 +242,27 @@ func TestContextListShowsSharedLifecycleAndProjectionEligibility(t *testing.T) {
 	}
 }
 
+// isolateContextReadCLIGlobals clears the package-level flag values the
+// context read commands consult and restores them afterwards. Cobra keeps a
+// flag's last parsed value, so a filter or --json set by an earlier test in
+// the same process otherwise applies to a command that does not pass it.
+func isolateContextReadCLIGlobals(t *testing.T) {
+	t.Helper()
+	workspace, project, teamName, agentName := contextWorkspace, contextProject, contextTeam, contextAgent
+	tier, lifecycle := contextTier, contextLifecycle
+	allAgents, asJSON, showContent := contextAllAgents, contextQueryJSON, contextShowContent
+	t.Cleanup(func() {
+		contextWorkspace, contextProject, contextTeam, contextAgent = workspace, project, teamName, agentName
+		contextTier, contextLifecycle = tier, lifecycle
+		contextAllAgents, contextQueryJSON, contextShowContent = allAgents, asJSON, showContent
+	})
+	contextWorkspace, contextProject, contextTeam, contextAgent = "", "", "", ""
+	contextTier, contextLifecycle = "", ""
+	contextAllAgents, contextQueryJSON, contextShowContent = false, false, false
+}
+
 func TestContextLifecycleCommandsShowCandidatesAndHistory(t *testing.T) {
+	isolateContextReadCLIGlobals(t)
 	workspace := t.TempDir()
 	repo, err := contextstore.OpenSQLite(filepath.Join(workspace, "context.sqlite"))
 	if err != nil {
@@ -263,7 +283,6 @@ func TestContextLifecycleCommandsShowCandidatesAndHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	contextShowContent = false
 	root := newRootCommand()
 	var out bytes.Buffer
 	root.SetOut(&out)
