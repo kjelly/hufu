@@ -100,6 +100,10 @@ func TestRedactionStillMasksCredentialsBesideComparisonsAndProse(t *testing.T) {
 			keep: []string{"tokenStepAdmission: the next stage reads"}},
 		{name: "comparison and literal on one line", text: "if u.TotalTokens == 0 && token == \"" + secret + "\" {",
 			keep: []string{"u.TotalTokens == 0 &&"}},
+		{name: "tight comparison with colon", text: "tokens==api_token: " + secret},
+		{name: "tight comparison with assignment", text: "tokens==password=" + secret},
+		{name: "tight comparison with quoted assignment", text: "tokens==password=\"" + secret + "\""},
+		{name: "tight comparison with call", text: "tokens==check(password=\"" + secret + "\")"},
 		{name: "operand is another key", text: "tokens == api_token: " + secret,
 			keep: []string{"tokens == api_token: "}},
 		{name: "operand is another assigned key", text: "tokens == password=" + secret},
@@ -155,6 +159,46 @@ func TestRedactionKeepsMaskingAmbiguousLabelsAndOperands(t *testing.T) {
 			resetLearnedSecrets(t)
 			if got := RedactSecrets(text); got == text || !strings.Contains(got, redactedSecret) {
 				t.Errorf("RedactSecrets(%q) = %q, want it masked", text, got)
+			}
+		})
+	}
+}
+
+func TestRedactionMasksCredentialKeyLabels(t *testing.T) {
+	for _, key := range []string{"secret_key", "token_key", "password_key", "client_secret_key", "client-secret-key", "clientSecretKey"} {
+		t.Run(key, func(t *testing.T) {
+			resetLearnedSecrets(t)
+			text := key + ": supersecretvalue the next stage checks usage."
+			want := key + ": [REDACTED] the next stage checks usage."
+			report, impact := redactedReportFields(t, text)
+			if plain := RedactSecrets(text); plain != want || RedactSecrets(plain) != want || report != want || impact != want {
+				t.Errorf("plain = %q, report = %q, impact = %q, want %q", plain, report, impact, want)
+			}
+			if got := RedactSecrets("echo supersecretvalue"); got != "echo supersecretvalue" {
+				t.Errorf("learned an ordinary word: %q", got)
+			}
+		})
+	}
+}
+
+func TestRedactionMasksOverlappingCredentialValues(t *testing.T) {
+	for _, text := range []string{
+		"tokens==api_token: SECRET",
+		"password: =Synth3ticFixture-9d41/api_token=other",
+		"password==Synth3ticFixture-9d41/api_token=other",
+		"password = =Synth3ticFixture-9d41/api_token=other",
+		"password==Synth3ticFixture-9d41/api_token: other",
+	} {
+		t.Run(text, func(t *testing.T) {
+			resetLearnedSecrets(t)
+			text += " next"
+			report, impact := redactedReportFields(t, text)
+			resetLearnedSecrets(t)
+			plain := RedactSecrets(text)
+			for _, got := range []string{plain, RedactSecrets(plain), report, impact} {
+				if !strings.HasSuffix(got, "[REDACTED] next") || strings.Contains(got, "Synth3ticFixture") {
+					t.Errorf("incomplete outer mask: %q", got)
+				}
 			}
 		})
 	}

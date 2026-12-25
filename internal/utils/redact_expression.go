@@ -10,7 +10,7 @@ var (
 	// credentialKeyTailRe matches a key whose last word is a credential name,
 	// such as `api_token`, `clientSecret` or `u.TotalTokens`. What follows such
 	// a key may be the credential itself.
-	credentialKeyTailRe = regexp.MustCompile(`(?i)(?:password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)(?:s|es)?[0-9_.-]*$`)
+	credentialKeyTailRe = regexp.MustCompile(`(?i)(?:password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)(?:[_-]?key)?(?:s|es)?[0-9_.-]*$`)
 	lowercaseWordRe     = regexp.MustCompile(`^[a-z]+$`)
 	// proseContinuationRe requires two more lowercase words on the same line.
 	proseContinuationRe = regexp.MustCompile(`^(?:[ \t]+[a-z]+){2}(?:[\s.,;:!?)]|$)`)
@@ -19,10 +19,12 @@ var (
 // secretKeyValueMatches returns the submatch indexes of every secretKeyValueRe
 // match. The right operand of a comparison is searched again for a pair of its
 // own, as in `tokens == api_token: value` or `tokens == check(password=value)`.
-// Such a pair replaces the comparison, so its value is masked and learned.
+// A spaced comparison yields to the inner pair. For an ambiguous tight
+// comparison keep both matches for discovery and mask their union.
 func secretKeyValueMatches(content string) [][]int {
 	var matches [][]int
 	offset := 0
+	replaceOuter := false
 	for {
 		m := secretKeyValueRe.FindStringSubmatchIndex(content[offset:])
 		if m == nil {
@@ -31,13 +33,18 @@ func secretKeyValueMatches(content string) [][]int {
 		for i := range m {
 			m[i] += offset
 		}
-		if last := len(matches) - 1; last >= 0 && m[0] < matches[last][1] {
+		if last := len(matches) - 1; replaceOuter && m[0] < matches[last][1] {
 			matches = matches[:last]
 		}
 		matches = append(matches, m)
 		offset = m[1]
-		if isComparisonPrefix(content[m[2]:m[3]]) {
+		prefix := content[m[2]:m[3]]
+		replaceOuter = isComparisonPrefix(prefix)
+		if replaceOuter {
 			offset = m[4]
+		} else if strings.HasSuffix(prefix, "=") && content[m[4]] == '=' {
+			// The single '=' separator left the second '=' in the value.
+			offset = m[4] + 1
 		}
 	}
 }
@@ -52,6 +59,12 @@ func redactKeyValues(content string) string {
 	var out strings.Builder
 	position := 0
 	for _, m := range matches {
+		if m[0] < position {
+			// An inner key may follow a sensitive prefix inside a tight
+			// comparison. Extend the existing mask through its value.
+			position = max(position, m[1])
+			continue
+		}
 		out.WriteString(content[position:m[0]])
 		out.WriteString(redactKeyValue(content[m[2]:m[3]], content[m[4]:m[5]], content[m[1]:]))
 		position = m[1]
