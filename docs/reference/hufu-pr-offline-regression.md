@@ -71,6 +71,22 @@ See [test layers](test-layers.md) for the partitions and their limits.
 | Counter evidence associated with its candidate and delivered to the verifier, with stale-entry controls | `TestPR197CounterEvidenceCasesDeliveredToVerifier`, `TestCounterEvidenceAssociationAndStaleControls` | `.agent-teams/hufu-pr/evidence` |
 | Parts keep coordinates and coverage; an inventory without patches spans parts | `TestReviewEvidencePartsKeepCoordinatesAndCoverage`, `TestReviewInventoryWithoutPatchesSpansBoundedParts` | `.agent-teams/hufu-pr/evidence` |
 
+## Dispatch order
+
+[Issue #329](https://github.com/kjelly/hufu/issues/329): the coordinator's
+first request named the phase but not the contract it owns, and a model
+matched `PREPARE` to `prepare-discovery`. These cases read the request that
+precedes each dispatch, not the state after a policy repair.
+
+| Case | Test | Package |
+| --- | --- | --- |
+| The request before each of `fetch-pr`, `analyze-pr` over several parts and `prepare-discovery` names that contract only, starting with the first request; the ordered path counts no policy repair | `TestHufuPRCoordinatorRequestNamesOnlyTheDueStep` | `internal/team` |
+| A later step requested alone or in one batch with the due step is refused without a task or a GitHub call; the accepted fetch and parts are not repeated | `TestHufuPRRejectsStepsAheadOfTheDueOne` | `internal/team` |
+
+The same projection without a team is held by
+`TestCoordinatorPreflightNamesTheDueContractInTheFirstRequest` in
+`internal/team`, which the ordinary test gate runs.
+
 ## Masking and optional counter evidence
 
 | Case | Test | Package |
