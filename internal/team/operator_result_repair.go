@@ -34,6 +34,9 @@ type ResultRepairGrant struct {
 }
 
 func validateResultRepairTarget(item *TodoItem) error {
+	if HasCancelledResultRepair(item) {
+		return validateCancelledResultRepair(item)
+	}
 	if item == nil || item.Status != TaskBlocked || item.FailureEvent == nil || item.FailureEvent.FailureClass != FailureProtocol {
 		return fmt.Errorf("result-only repair requires an existing blocked protocol task")
 	}
@@ -84,6 +87,9 @@ func validateResultRepairTarget(item *TodoItem) error {
 	}
 	if hasBoundProtocolSchemaRepair(item.ExecutionReceipt) && (item.ResultCandidate == nil || !item.ResultCandidate.Prepared) &&
 		item.ExecutionReceipt.RepairProvenance.RepairAttempts >= protocolRepairLimit(item.ExecutionReceipt.WorkSubmissionFailure, protocolRepairHistory(item.ExecutionReceipt)) {
+		if cancelledRepairContinued(item.ExecutionReceipt) {
+			return errCancelledRepairSpent
+		}
 		if repairStoppedBeforeSchemaCorrection(item.ExecutionReceipt.RepairProvenance) {
 			if _, detail, found := strings.Cut(item.ExecutionReceipt.RepairProvenance.Error, candidateReviewMarker); found {
 				return fmt.Errorf("result-only repair stopped during preparation before using the schema correction: %s", utils.RedactSecrets(strings.TrimSpace(detail)))
@@ -245,6 +251,15 @@ func (c *Coordinator) directRepairGrant(ctx context.Context, item *TodoItem) (*R
 			return nil, err
 		}
 		grant.AdditionalAttempts = 0
+	} else if HasCancelledResultRepair(item) {
+		if model, _ := ctx.Value(resultRepairModelKey{}).(string); model != "" {
+			return nil, fmt.Errorf("task %q: continuing a cancelled correction must retain its original target", taskID)
+		}
+		// The preserved submission is the only input of the continued turn.
+		if _, err := c.loadResultCandidate(ctx, item, item.ResultCandidate); err != nil {
+			return nil, fmt.Errorf("task %q rejected submission: %w", taskID, err)
+		}
+		grant.AdditionalAttempts = cancelledRepairContinuationTurns
 	} else if item.ResultCandidate != nil && item.ResultCandidate.Prepared {
 		if _, err := c.loadResultCandidate(ctx, item, item.ResultCandidate); err != nil {
 			return nil, err
@@ -325,7 +340,11 @@ func (c *Coordinator) validateDirectRepairGrant(ctx context.Context, item *TodoI
 		}
 		return nil
 	}
-	if canResumeDirectNormalization(item) || item.ResultCandidate != nil && item.ResultCandidate.Prepared || hasBoundProtocolSchemaRepair(item.ExecutionReceipt) {
+	if HasCancelledResultRepair(item) {
+		if cancelledRepairContinuationGrant(*grant) {
+			return nil
+		}
+	} else if canResumeDirectNormalization(item) || item.ResultCandidate != nil && item.ResultCandidate.Prepared || hasBoundProtocolSchemaRepair(item.ExecutionReceipt) {
 		if grant.AdditionalAttempts == 0 && grant.Model == "" {
 			return nil
 		}

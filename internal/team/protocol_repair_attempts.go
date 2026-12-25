@@ -41,6 +41,13 @@ func taskProtocolRepairAttemptLimit(item *TodoItem) int {
 	}
 	limit := protocolRepairLimit(receipt.WorkSubmissionFailure, p.History)
 	if receipt.WorkSubmissionFailure == RepairFailureInvalidSchema {
+		// A cancelled correction that produced no response is issued again
+		// once; the grant adds that turn and nothing more.
+		for _, grant := range p.OperatorGrants {
+			if cancelledRepairContinuationGrant(grant) {
+				limit = max(limit, grant.AfterAttempts+grant.AdditionalAttempts)
+			}
+		}
 		return limit
 	}
 	for _, grant := range p.OperatorGrants {

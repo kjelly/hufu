@@ -748,7 +748,10 @@ func (w *runtimeWorkflow) reconcileFailureLocked(taskID string) bool {
 func (w *runtimeWorkflow) reconcileCollectedFailure(taskID string, phase Phase, original map[Phase]PhaseResult) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.state != PhaseFailed || taskID == "" || original[phase].Status != PhaseStatusBlocked || !sameCanonicalEvidence(w.results, original) {
+	// The caller's journal proof attributes the blocked or cancelled phase to
+	// the repaired task; any other failure keeps the workflow closed.
+	status := original[phase].Status
+	if w.state != PhaseFailed || taskID == "" || status != PhaseStatusBlocked && status != PhaseStatusCancelled || !sameCanonicalEvidence(w.results, original) {
 		return false
 	}
 	w.failedTaskID, w.failedFromPhase = taskID, phase

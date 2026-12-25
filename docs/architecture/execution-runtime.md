@@ -1307,6 +1307,20 @@ previous repair history are durable, the original execution run/attempt,
 transcript and input hashes stay unchanged, and only `submit_result` is exposed.
 It cannot replay the worker or recover an isolated workspace. Completed
 dependencies are handed off through their existing `evidence_from` IDs.
+
+A direct submission whose schema correction was cancelled can use the same
+command, without `--repair-model`. The task must have no side effects, and its
+result contract must cite tool evidence or its submission must follow required
+reads; any other task stays blocked. The correction is reserved before its generation, so a cancellation
+normally leaves it spent. It is issued again only when the receipt records no
+generation step and no tool call for the cancelled turn and the rejected
+submission is preserved.
+The grant adds that one turn, the candidate stays pinned, and only the
+rejected fields are edited. The phase that the cancellation closed reopens
+after the repaired task is accepted, when it is the only unresolved task of
+that phase. A continuation that stops again leaves the correction spent, and
+the preview says so. Reopening the workspace, an ordinary resume and the
+preview start nothing: the cancellation stands until the operator asks.
 For runtime result collection on shared local workspaces, the same explicit
 repair command first reassesses the sealed work and original claims. The old
 failure reason, including a historical `source_invalid` misclassification, is

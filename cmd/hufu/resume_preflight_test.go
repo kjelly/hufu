@@ -44,3 +44,31 @@ func TestBindResumePreflightVersionRequiresManagedWorkspace(t *testing.T) {
 		})
 	}
 }
+
+// --repair-result reaches the runtime only for a task the runtime can assess.
+// A cancelled schema correction with its rejected submission is such a task;
+// a cancelled task without one is not.
+func TestValidateResumeRepairTargetAdmitsCancelledResultRepair(t *testing.T) {
+	cancelled := func(candidate *team.ResultCandidate) *team.TodoItem {
+		return &team.TodoItem{
+			ID: "5", Status: team.TaskError, FailureEvent: &team.FailureEventPayload{FailureClass: team.FailureCancelled}, ResultCandidate: candidate,
+			ExecutionReceipt: &team.ExecutionReceipt{WorkSubmissionFailure: team.RepairFailureInvalidSchema, RepairProvenance: &team.RepairProvenance{Attempted: true}},
+		}
+	}
+	for _, tc := range []struct {
+		name     string
+		item     *team.TodoItem
+		admitted bool
+	}{
+		{name: "cancelled correction with its rejected submission", item: cancelled(&team.ResultCandidate{Version: 1}), admitted: true},
+		{name: "cancelled task without a rejected submission", item: cancelled(nil)},
+		{name: "blocked protocol task", item: &team.TodoItem{ID: "5", Status: team.TaskBlocked, FailureEvent: &team.FailureEventPayload{FailureClass: team.FailureProtocol}}, admitted: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := &team.ResumeSource{BranchID: "main", Session: &team.SessionData{Tasks: []*team.TodoItem{tc.item}}}
+			if err := validateResumeRepairTarget(source, "5"); (err == nil) != tc.admitted {
+				t.Fatalf("validateResumeRepairTarget = %v, want admitted=%v", err, tc.admitted)
+			}
+		})
+	}
+}

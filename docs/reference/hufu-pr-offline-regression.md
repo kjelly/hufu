@@ -7,6 +7,8 @@
 > Superseded-By: —
 
 This map implements [issue #296](https://github.com/kjelly/hufu/issues/296).
+The continuation of a cancelled repair turn comes from
+[issue #307](https://github.com/kjelly/hufu/issues/307).
 It lists the offline cases that take a read-only PR review from the bounded
 parts to the stored report, and the test that holds each one. All of them use
 a fixed PR snapshot, a fake GitHub CLI and scripted model replies. None needs
@@ -26,7 +28,11 @@ mise run test-contracts
 
 # The cases this map added.
 mise exec -- go test -p 2 ./internal/team -count=1 \
-  -run '^TestHufuPR(BlockedIntegrationIsNotReportedAsDefectFree|CancelledCounterEvidenceRepairKeepsCompletedParts|ReviewerDescribesMaskedGoAssignment|OfflineRegressionMapRunsInContracts)$'
+  -run '^TestHufuPR(BlockedIntegrationIsNotReportedAsDefectFree|CancelledCounterEvidenceRepairKeepsCompletedParts|CancelledCounterEvidenceRepairStaysBlockedWithoutProof|ReviewerDescribesMaskedGoAssignment|OfflineRegressionMapRunsInContracts)$'
+
+# The continuation policy without a team: target, budget and phase attribution.
+mise exec -- go test -p 2 ./internal/team -count=1 \
+  -run '^TestCancelled(ResultRepairTarget|ResultRepairBudget|PhaseIsAttributedToItsSingleRepair)$'
 
 # One scenario of the multi-part lifecycle.
 mise exec -- go test -p 2 ./internal/team -count=1 \
@@ -43,7 +49,7 @@ package in backticks.
 
 | Gate | What runs |
 | --- | --- |
-| `mise run test-contracts` | Every row below. `internal/team` runs by name filter, `.agent-teams/hufu-pr/evidence` runs whole. |
+| `mise run test-contracts` | Every row below. `internal/team` and `cmd/hufu` run by name filter, `.agent-teams/hufu-pr/evidence` runs whole. |
 | CI `test`, scopes `team` and `team-bounded-parts-*` | The same `internal/team` tests with `-race -short`. The multi-part lifecycle is split over three partitions. |
 | CI `test`, scope `other` | `.agent-teams/hufu-pr/evidence` and the redaction unit tests in `internal/utils`. |
 | CI `cgo-free` | All of the above without `-short`, with `CGO_ENABLED=0`. |
@@ -106,10 +112,38 @@ cases count the repair turns.
 | Case | Test | Package |
 | --- | --- | --- |
 | Commit of a reviewed revision interrupted; the reopened workspace resumes without a model call and still passes verification and acceptance | `TestHufuPRCondensedCounterEvidenceSurvivesInterruption` | `internal/team` |
-| Cancelled during the repair turn: nothing downstream is dispatched, the rejected submission is kept whole, and the reopened workspace repeats no part, no model call and no GitHub call | `TestHufuPRCancelledCounterEvidenceRepairKeepsCompletedParts` | `internal/team` |
+| Cancelled during the repair turn: nothing downstream is dispatched and the rejected submission is kept whole. Reopening, an ordinary resume and the preview repeat no part, no model call and no GitHub call; the preview reports the retained tasks and one remaining repair turn | `TestHufuPRCancelledCounterEvidenceRepairKeepsCompletedParts` | `internal/team` |
+| The explicit continuation of that turn changes only the first summary. The second summary, the candidate IDs, the evidence and the hashes of both parts and their receipts are unchanged, with one repair call, one meaning review and no repeated part or integration. The review passes the independent verification and the final acceptance, and the stored report, the cancelled turn, the revision and the grant replay | `TestHufuPRCancelledCounterEvidenceRepairKeepsCompletedParts` | `internal/team` |
+| A missing or mismatched receipt, a changed input snapshot, a changed execution authorization and a replaced submission keep the preview blocked, each with its failed check and no call | `TestHufuPRCancelledCounterEvidenceRepairStaysBlockedWithoutProof/receipt missing`, `TestHufuPRCancelledCounterEvidenceRepairStaysBlockedWithoutProof/receipt of another transcript`, `TestHufuPRCancelledCounterEvidenceRepairStaysBlockedWithoutProof/input snapshot changed`, `TestHufuPRCancelledCounterEvidenceRepairStaysBlockedWithoutProof/execution authorization changed`, `TestHufuPRCancelledCounterEvidenceRepairStaysBlockedWithoutProof/rejected submission replaced` | `internal/team` |
+| Selecting another submission model with `--repair-model` is refused before a grant, with no model call | `TestHufuPRCancelledCounterEvidenceRepairStaysBlockedWithoutProof` | `internal/team` |
+| A continuation cancelled again has spent the correction: the preview and the resume entry point refuse, the history keeps both turns and the grant, and nothing is repeated | `TestHufuPRCancelledCounterEvidenceRepairStaysBlockedWithoutProof` | `internal/team` |
+| Without a team: which cancelled corrections may continue, that the grant adds one turn only, and that a cancelled phase is attributed to its single repair | `TestCancelledResultRepairTarget`, `TestCancelledResultRepairBudget`, `TestCancelledPhaseIsAttributedToItsSingleRepair` | `internal/team` |
 | Cancelled during the meaning review | `TestCandidateCondensationCancelledDuringReview` | `internal/team` |
 | Coordinator provider fails after verification; the report is delivered on resume without a provider call | `TestHufuPRReviewsBoundedPartsForEveryModel/provider outage and resume` | `internal/team` |
 | Replay keeps the verified payloads, bindings and receipts of every part; a finished review refuses resume | `TestHufuPRReviewsBoundedPartsForEveryModel/finish` | `internal/team` |
+
+## Continuing a cancelled repair turn
+
+Three stops look alike after a reopening and are told apart by the preview,
+`resume --repair-result <task> --dry-run`.
+
+| Stop | Preview | Continuation |
+| --- | --- | --- |
+| Cancelled in the repair turn, before the repair model answered | `repair_submission`, one additional attempt | One repair call edits the rejected field |
+| Revision saved, commit interrupted | `repair_submission`, no additional attempt | Local commit of the saved revision, no model call |
+| Receipt, transcript, input snapshot, submission or authorization cannot be verified | `blocked`, with the failed check `target`, `sources` or `policy` | None |
+
+The command line admits the first stop through
+`TestValidateResumeRepairTargetAdmitsCancelledResultRepair` in `cmd/hufu`,
+which `mise run test-contracts` also selects.
+
+Before issue #307 the first stop had no continuation. The first check that
+failed was `target` in `AssessResultCollectionRecovery`. The integration
+submits directly, so it has no collection checkpoint, and it ended as `error`
+with class `cancelled` instead of a blocked protocol task. The resume entry
+point refused it for the same reason. Behind that check, the correction that
+was reserved before the cancelled generation counted as spent, and the phase
+closed by the cancellation had no task to attribute it to.
 
 ## Outcome consistency
 
@@ -124,10 +158,22 @@ cases count the repair turns.
 
 ## Known limits
 
-- The runtime offers no continuation for a repair turn that was cancelled on a
-  workset leaf. `AssessResultCollectionRecovery` answers `blocked`, and the
-  test above holds that answer together with the preserved parts. Continuing
-  such a review needs a new run.
+- The continuation covers a schema correction that was cancelled before the
+  repair model answered, with the rejected submission preserved, on a shared
+  workspace. The task must have no side effects and a contract that cites tool
+  evidence or a submission that follows required reads. The original target is
+  kept: `--repair-model` is refused. It is granted once. A turn cancelled after an answer, a second
+  cancellation, a cancelled task without a rejected submission and an isolated
+  workspace stay blocked and need a new run.
+- The receipt records no step both for a turn cancelled before the answer and
+  for one cancelled while its answer was still being checked. Both get the one
+  continuation; no test separates them.
+- A revision that was saved before its commit was interrupted continues
+  without a model call, as before. A cancellation that lands between saving a
+  revision and committing it is not continued.
+- The cancelled phase reopens only when the repaired task is its single
+  unresolved task. `hufu inspect` does not suggest the continuation; the
+  operator previews it with `resume --repair-result <task> --dry-run`.
 - Masking still rewrites a Go short variable declaration whose name contains a
   credential word, such as `token := …`, in the review evidence, and a
   limitation that quotes it is still refused without a repair turn. The
