@@ -45,6 +45,18 @@ directly contradict a necessary premise while `change.gap_kind` is
 `no_matching_changed_line` (never for missing or redacted patches, or missing or
 masked anchor source).
 Lines listed in `masked_lines` (replaced by `// [REDACTED]`) are omitted evidence and cannot establish a claim; use `inconclusive` whenever a material premise depends on them.
+When a masked line or a redacted patch leaves a premise open, build `reason`
+from what the artifact shows: the affected function, the line range of the
+excerpt or its `masked_lines`, and the behaviour that could not be confirmed.
+For example: `In internal/team/token_budget.go the function admitStep spans
+lines 3-8 of the excerpt and masked_lines lists the line that compares the
+usage total, so the claimed admission of a step without usage could not be
+confirmed.` Never copy a masked line or its `[REDACTED]` marker into any
+field, write a placeholder for it or guess the original value: the tool
+rejects a field whose text would be masked again. Keep the candidate ID, the
+gap that the artifact reports and the evidence key you read as they are.
+Request the missing source as described below or stay `inconclusive`. Never
+change a disposition or drop a doubt to make a submission pass.
 For a gap in secondary context only, you may use `refuted` with
 `refutes_anchor: true` when the verified anchor itself directly disproves
 a necessary premise. Cite the decisive line and explain why the missing

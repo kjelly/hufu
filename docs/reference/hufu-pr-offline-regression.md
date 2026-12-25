@@ -28,7 +28,7 @@ mise run test-contracts
 
 # The cases this map added.
 mise exec -- go test -p 2 ./internal/team -count=1 \
-  -run '^TestHufuPR(BlockedIntegrationIsNotReportedAsDefectFree|CancelledCounterEvidenceRepairKeepsCompletedParts|CancelledCounterEvidenceRepairStaysBlockedWithoutProof|ReviewerDescribesMaskedGoAssignment|OfflineRegressionMapRunsInContracts)$'
+  -run '^TestHufuPR(BlockedIntegrationIsNotReportedAsDefectFree|CancelledCounterEvidenceRepairKeepsCompletedParts|CancelledCounterEvidenceRepairStaysBlockedWithoutProof|ReviewerDescribesMaskedGoAssignment|MaskedEvidenceDescriptionsReachTheReport|MaskedEvidenceDescriptionsStayGuarded|OfflineRegressionMapRunsInContracts)$'
 
 # The continuation policy without a team: target, budget and phase attribution.
 mise exec -- go test -p 2 ./internal/team -count=1 \
@@ -84,6 +84,10 @@ See [test layers](test-layers.md) for the partitions and their limits.
 | #295: credential shapes that resemble source references | `TestHufuPRIntegrationContractRejectsCredentialsBesideSourceReferences` | `internal/team` |
 | #327: a spaced `==` comparison and a sentence after an identifier and a colon persist, replay and reach the report with matching hashes | `TestHufuPRIntegratorSourceLocationReferencesPersistAndReplay/valid comparison and identifier prose persist and replay` | `internal/team` |
 | #327: a credential beside such a comparison or sentence is refused without leaking | `TestHufuPRIntegratorSourceLocationReferencesPersistAndReplay/mixed comparison and synthetic credential rejected without leaking` | `internal/team` |
+| #328: with a masked comparison in the patch and in the requested source, the example `report` and `patch_redaction` impact of the integrator prompt are stored on the first pass and on the follow-up, and the example `reason` of the verifier prompt is stored as an inconclusive decision. The candidate ID, the gap kind and the evidence key are kept, the receipt hashes match, and the delivered report lists the impact once under the masked patch and the reason under the inconclusive candidate. The examples are read from the system prompts composed for the two workers | `TestHufuPRMaskedEvidenceDescriptionsReachTheReport/masked comparison is described and kept as a gap` | `internal/team` |
+| #328: the same file with a readable comparison reaches both workers as written, records no gap and no masked line, and its candidate is decided | `TestHufuPRMaskedEvidenceDescriptionsReachTheReport/readable comparison needs no description` | `internal/team` |
+| #328: a credential beside the integrator's description is refused at `/report` and `/limitations/0/impact`, and one beside the verifier's reason at `/decisions/0/reason`, with bound sources, without the value in the diagnostic or the events | `TestHufuPRMaskedEvidenceDescriptionsStayGuarded/integrator description beside a credential`, `TestHufuPRMaskedEvidenceDescriptionsStayGuarded/verifier reason beside a credential` | `internal/team` |
+| #328: a safe description that cites an evidence key the task did not read is refused. No refusal repeats an accepted part or an accepted integration pass, and no report is assembled | `TestHufuPRMaskedEvidenceDescriptionsStayGuarded/integrator description with an unread evidence key`, `TestHufuPRMaskedEvidenceDescriptionsStayGuarded/verifier reason with an unread evidence key` | `internal/team` |
 | Omitted and empty `counter_evidence` pass | `TestHufuPRIntegrationOptionalCounterEvidence/omitted`, `TestHufuPRIntegrationOptionalCounterEvidence/empty array` | `internal/team` |
 | `null`, a wrong type and unread evidence are refused | `TestHufuPRIntegrationOptionalCounterEvidence/null`, `TestHufuPRIntegrationOptionalCounterEvidence/string instead of an array`, `TestHufuPRIntegrationOptionalCounterEvidence/entry citing evidence that was not read` | `internal/team` |
 | The prompt example passes only with an evidence key issued in the task | `TestHufuPRIntegratorCounterEvidenceExample` | `internal/team` |
@@ -189,6 +193,12 @@ closed by the cancellation had no task to attribute it to.
   a label ending in a credential word such as `u.TotalTokens: the sum …`, and
   a sentence that is shorter, capitalized or not in ASCII letters. A sentence
   after a label such as `passwordHint:` shows its first word.
+- The integrator and verifier guidance of #328 is held by scripted workers
+  that submit the prompt examples. Whether a real model follows it is not
+  tested here. A refused description stops the task as before, without a
+  repair turn. The cases use one added Go file whose comparison has a
+  hexadecimal operand; a wholly withheld patch, a non-Go file and the
+  `recheck-1` and `recheck-2` passes of the verifier are not exercised.
 - A limitation that copies the `[REDACTED]` marker of such a line is stored,
   but the delivered report shows the marker with a doubled closing bracket.
   The reviewer guidance forbids copying the marker; no test covers that input.

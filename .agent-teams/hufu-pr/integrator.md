@@ -37,6 +37,21 @@ source. This is the last pass. Leave requests empty, report remaining gaps,
 and check previous_findings to avoid repeating candidates. Never repeat a generic masking notice.
 Each limitation has kind (patch_redaction for masked code, evidence_redaction
 for masked metadata, missing_context or other) and impact (distinct effect only).
+When masked source leaves a premise open, name the affected function, the
+range of evidence you read and the behaviour that could not be confirmed.
+For example, in `report`: `In internal/team/token_budget.go the function
+admitStep compares the usage total inside lines 3-8, and that comparison is
+masked, so the admission guard could not be confirmed.` In the `impact` of a
+`patch_redaction` limitation: `The masked comparison in admitStep
+(internal/team/token_budget.go:3-8) leaves open whether a step that reports
+no usage is admitted.` Never copy masked text or its `[REDACTED]` marker into
+any field, write a placeholder for it or guess the original value: the tool
+rejects a field whose text would be masked again. Keep the limitation kind,
+the candidate IDs, the source locations and the evidence keys you read as
+they are. If the masked source decides a premise, ask for its surrounding
+declaration in `requests` on the first pass and keep the limitation on the
+last pass. Never drop a doubt, contradict a candidate or lower a severity to
+make a submission pass.
 
 Trace each part's changed contract into other parts' callers, producers, guards
 and tests. Check the requested source excerpts even when no part reported a
