@@ -60,13 +60,12 @@ func TestShardInventoryIsCompleteDisjointAndStable(t *testing.T) {
 	}
 }
 
-func TestFourTeamShardsSeparateSlowTests(t *testing.T) {
+func TestSixTeamShardsSeparateSlowestTests(t *testing.T) {
 	const pkg = "github.com/kjelly/hufu/internal/team"
-	names := []string{"TestHufuPRFindingReview", "TestHufuPRLegacyRuntimeCollection", "TestPinnedCandidateMappingValueLimit",
-		"TestHufuPRReviewerDescribesMaskedGoAssignment", "TestHufuPRIntegratorSourceLocationReferencesPersistAndReplay"}
+	names := []string{"TestHufuPRFindingReview", "TestHufuPRLegacyRuntimeCollection"}
 	selected := []suite{{Package: pkg, Short: names}}
-	for index, want := range [][]string{{names[3]}, {names[2], names[4]}, {names[0]}, {names[1]}} {
-		shard := testShard{Index: index, Count: 4}
+	for index, want := range [][]string{nil, {names[1]}, {names[0]}, nil, nil, nil} {
+		shard := testShard{Index: index, Count: 6}
 		if got := shard.inventory(selected)[0].Short; !slices.Equal(got, want) {
 			t.Fatalf("shard %d inventory = %v, want %v", index, got, want)
 		}
@@ -76,7 +75,11 @@ func TestFourTeamShardsSeparateSlowTests(t *testing.T) {
 		}
 		var matched []string
 		for _, command := range commands {
-			filter := regexp.MustCompile(command[slices.Index(command, "-run")+1])
+			runIndex := slices.Index(command, "-run")
+			if runIndex < 0 {
+				continue
+			}
+			filter := regexp.MustCompile(command[runIndex+1])
 			for _, name := range names {
 				if filter.MatchString(name) {
 					matched = append(matched, name)
@@ -237,7 +240,7 @@ func TestCIShardsCoverEveryScopeWithUniquePartitions(t *testing.T) {
 		counts[entry.Scope]++
 		wantCount, wantTimeout, wantJobTimeout := 1, "20m", 30
 		if entry.Scope == "team" {
-			wantCount = 4
+			wantCount = 6
 		} else if entry.Scope == "team-bounded-parts" {
 			wantCount = 3
 		}
@@ -248,7 +251,7 @@ func TestCIShardsCoverEveryScopeWithUniquePartitions(t *testing.T) {
 			t.Fatalf("partition changed coverage count or timeout contract: %+v", entry)
 		}
 	}
-	if !reflect.DeepEqual(counts, map[string]int{"cli": 1, "team": 4, "team-bounded-parts": 3, "improver": 1, "other": 1}) {
+	if !reflect.DeepEqual(counts, map[string]int{"cli": 1, "team": 6, "team-bounded-parts": 3, "improver": 1, "other": 1}) {
 		t.Fatalf("CI scope/partition counts = %v", counts)
 	}
 }

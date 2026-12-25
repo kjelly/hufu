@@ -23,20 +23,14 @@ func (shard testShard) validate() error {
 // Assign each package/name pair once, independently of discovery order or
 // unrelated test additions. The exceptions below are fixed for reproducible local runs.
 func (shard testShard) contains(pkg, name string) bool {
-	// In run 49464785590 the three slowest ordinary team tests all hash
-	// to shard 2 at count 4. Leave FindingReview there and move the next
-	// two to the lightest remaining shards (docs/reference/test-layers.md).
-	// Run 51645062836 timed out shard 2 twice, so its next two slowest serial
-	// tests move to shards 0 and 1.
-	if shard.Count == 4 && pkg == "github.com/kjelly/hufu/internal/team" {
-		switch name {
-		case "TestHufuPRReviewerDescribesMaskedGoAssignment":
-			return shard.Index == 0
-		case "TestPinnedCandidateMappingValueLimit", "TestHufuPRIntegratorSourceLocationReferencesPersistAndReplay":
-			return shard.Index == 1
-		case "TestHufuPRLegacyRuntimeCollection":
-			return shard.Index == 3
-		}
+	// Four ordinary team shards left too little headroom under the 30-minute
+	// package deadline on a slow runner, so CI uses six
+	// (docs/reference/test-layers.md). At count 6 the second slowest test
+	// hashes to shard 0, among the heaviest once it is added. Move it to the lightest
+	// shard; TestHufuPRFindingReview, the slowest, stays on its hashed shard 2.
+	if shard.Count == 6 && pkg == "github.com/kjelly/hufu/internal/team" &&
+		name == "TestHufuPRLegacyRuntimeCollection" {
+		return shard.Index == 1
 	}
 	hash := fnv.New64a()
 	_, _ = hash.Write([]byte(pkg + "/" + name))
