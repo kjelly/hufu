@@ -485,7 +485,7 @@ and child user/system seconds, and Go build-cache size before/after testing.
 Artifacts last 14 days. Each integration runner restores its own Go
 cache and compiles/links its selected test packages, even when those packages
 also run in short. Cache size is a storage observation, not a cache-hit ratio,
-transfer duration, or CPU saving. setup-go logs supply cache restore/save timing.
+transfer duration, or CPU saving. The cache step logs supply restore/save timing.
 
 Each race job also publishes `package-budget.json` and a summary table of terminal
 Go package `Elapsed` divided by that job's actual package timeout. Test/subtest
@@ -513,18 +513,51 @@ The JSON retains all observed top-level tests; `--top` only limits the summary.
 Deltas are unavailable when no matching baseline measurement exists. CI emits
 rankings automatically; it does not silently choose a historical comparison.
 
-CI pins setup-go v5.6.0, which bundles the cache v4 client instead of v5.0.0's
-cache v3 client. Ordinary team and bounded-parts runners all compile
-`./internal/team` with `-race` and use the same `go-race-team` cache path.
-Each runner restores its own copy. A successful save can warm later runs for
-all team partitions, including new shards. Cold jobs still compile independently,
-and each runner still transfers the archive. Go test uses `-count=1` so every
-selected case executes. Other short scopes, integration shards and CGO-free
-jobs retain separate paths, which participate in the cache version.
-Module-cache paths stay unchanged. The summary/artifact records setup-go's
-`cache-hit`; a hit does not prove every compilation action was cached. The first
-run with the new client/paths may miss, and transfer results must be checked in
-the logs before claiming the historical HTTP 400 problem is resolved.
+The `test`, `integration` and `cgo-free` jobs disable setup-go's cache and use
+`actions/cache` v4.3.0 restore and save steps. setup-go keys its archive on
+`go.sum` alone and never replaces a saved key, so a cache stayed as old as the
+last dependency change and every job recompiled the tree. `lint` keeps
+setup-go's cache and the golangci-lint action's own. `checks` keeps setup-go's
+cache too: a push that lands a pull request skips it, so no `main` run would
+refresh an archive for it.
+
+Each archive holds the job's `GOCACHE` and the module cache `~/go/pkg/mod`.
+The key is `go-<os>-<Go version>-<name>-<go.sum hash>-<commit>`. A job restores
+that key, otherwise the newest archive with the same name and `go.sum` hash,
+otherwise the newest with the same name. The names follow the `GOCACHE` paths:
+`race-cli`, `race-improver`, `race-other`, `race-team`,
+`race-integration-<shard>` and `cgo-free`. Ordinary team and bounded-parts
+runners all compile `./internal/team` with `-race`, so they share `race-team`.
+The four `cgo-free` shards compile the same packages and share `cgo-free`. Go test uses `-count=1` so every selected case executes whatever
+the cache holds.
+
+Only a push to `main` saves, also after a test failure but not after a
+cancellation or an exact key hit. Pull requests restore `main`'s archives and
+save nothing, so they no longer spend the repository's 10 GB cache quota. Of
+the nine jobs sharing `race-team`, only `team-0` uploads.
+
+Pull requests run `cgo-free` but cannot save, and a push that lands a pull
+request skips `cgo-free`. The `warm-plain-cache` job fills that gap: on every
+push to `main` it builds `cmd/hufu` and every test binary with `CGO_ENABLED=0`
+(`go test -run '^$' ./...` runs no test) and saves the
+`cgo-free` archive. It is not a dependency of `ci-success` and uses
+`continue-on-error`, so its failure only costs later runs a warm start.
+`cgo-free` itself never saves.
+
+One `main` push therefore saves eight archives: four short scopes, three
+integration shards and `cgo-free`. Before this change the per-job archives
+measured 287 to 518 MB, so eight take roughly 3 GB, the quota holds about three
+pushes, and GitHub evicts the least recently used archives. A restored archive is then at most a
+few commits old instead of as old as `go.sum`.
+
+An archive starts from the one it restored. The Go command deletes build-cache
+entries unused for five days, at most once a day, which bounds that growth; no
+workflow step trims the cache.
+
+The summary and `package-budget.json` record the restored key as
+`go_cache_restored_key`, or none after a miss. A restored key does not prove
+every compilation action was cached. The first runs after this change miss,
+because no archive exists under the new keys until a `main` push saves one.
 
 For a completed CI comparison report both critical path (workflow wall time,
 including setup/queue where relevant) and total runner seconds (sum of all job

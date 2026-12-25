@@ -68,14 +68,79 @@ class PackageBudgetTests(unittest.TestCase):
         self.assertIn('-shard-count "$TEST_SHARD_COUNT" -list > work/ci-tests/shard-inventory.json', integration)
         self.assertIn('-layer integration -shard-index "$TEST_SHARD_INDEX" -shard-count "$TEST_SHARD_COUNT" -- -race -json -timeout "$PACKAGE_TIMEOUT"', integration)
         for job in [test_job, integration]:
-            self.assertIn('if: always()\n        env:\n          GO_CACHE_HIT:', job)
+            self.assertIn('if: always()\n        env:\n          GO_CACHE_RESTORED_KEY: '
+                          '${{ steps.go-cache.outputs.cache-matched-key }}', job)
             self.assertIn('scripts/test-package-budget.py --timeout "$PACKAGE_TIMEOUT"', job)
             self.assertIn('path: work/ci-tests/', job)
-        cgo_free = workflow.split('\n  cgo-free:\n', 1)[1].split('\n  ci-success:\n', 1)[0]
+        cgo_free = workflow.split('\n  cgo-free:\n', 1)[1].split('\n  warm-plain-cache:\n', 1)[0]
         self.assertIn('shard-index: [0, 1, 2, 3]', cgo_free)
-        self.assertIn('.cache/go-cgo-free-${{ matrix.shard-index }}', cgo_free)
+        self.assertIn('GOCACHE: ${{ github.workspace }}/.cache/go-cgo-free\n', cgo_free)
         self.assertIn('CGO_ENABLED=0 go run ./scripts/testlayers -layer full -shard-index ${{ matrix.shard-index }} -shard-count 4 -- -timeout 20m', cgo_free)
         self.assertIn('needs: [plan, lint, checks, test, integration, cgo-free]', workflow)
+
+    def test_workflow_restores_go_caches_everywhere_and_saves_only_on_main(self):
+        workflow = (SCRIPT.parents[1] / '.github/workflows/ci.yml').read_text()
+        jobs = {name: workflow.split(f'\n  {name}:\n', 1)[1].split(f'\n  {following}:\n', 1)[0]
+                for name, following in [('lint', 'checks'), ('checks', 'test'), ('test', 'integration'),
+                                        ('integration', 'cgo-free'), ('cgo-free', 'warm-plain-cache'),
+                                        ('warm-plain-cache', 'ci-success')]}
+        # Lint keeps the golangci-lint action's own caching. A landed push skips
+        # checks, so no main run would refresh an archive for it either.
+        for name in ('lint', 'checks'):
+            job = jobs.pop(name)
+            self.assertIn('cache: true', job)
+            self.assertNotIn('actions/cache', job)
+        self.assertNotIn('actions/cache', workflow.split('\n  test:\n', 1)[0])
+        # Pull requests run cgo-free but only main saves, and a landed push
+        # skips cgo-free: the warm job is the one that saves its archive.
+        warm, plain = jobs['warm-plain-cache'], jobs['cgo-free']
+        self.assertIn("    if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n", warm)
+        self.assertIn('    continue-on-error: true\n', warm)
+        self.assertNotIn('needs:', warm)
+        self.assertNotIn('warm-plain-cache', workflow.split('\n  ci-success:\n', 1)[1].split('    steps:\n', 1)[0])
+        self.assertIn("CGO_ENABLED=0 go test -p 2 -count=1 -run '^$' ./...\n", warm)
+        for line in ('      CGO_ENABLED: "0"\n', '      GOCACHE: ${{ github.workspace }}/.cache/go-cgo-free\n'):
+            self.assertIn(line, warm)
+            self.assertIn(line, plain)
+        self.assertNotIn('actions/cache/save@', plain)
+        prefix = 'go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ env.GO_CACHE_NAME }}-'
+        names = {
+            'test': "GO_CACHE_NAME: race-${{ (matrix.scope == 'team' || matrix.scope == 'team-bounded-parts') "
+                    "&& 'team' || matrix.partition }}\n",
+            'integration': 'GO_CACHE_NAME: race-integration-${{ matrix.shard-index }}\n',
+            'cgo-free': 'GO_CACHE_NAME: cgo-free\n',
+            'warm-plain-cache': 'GO_CACHE_NAME: cgo-free\n',
+        }
+        main_push = ("if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' "
+                     "&& steps.go-cache.outcome == 'success' && steps.go-cache.outputs.cache-hit != 'true'")
+        for name, job in jobs.items():
+            with self.subTest(job=name):
+                self.assertIn(names[name], job)
+                self.assertIn('cache: false', job)
+                self.assertNotIn('cache: true', job)
+                paths = '          path: |\n            ${{ env.GOCACHE }}\n            ~/go/pkg/mod\n'
+                saves = 0 if name == 'cgo-free' else 1
+                # Restore and save must name identical paths: they select the archive version.
+                self.assertEqual(job.count(paths), 1 + saves)
+                self.assertEqual(job.count('uses: actions/cache/restore@'), 1)
+                self.assertEqual(job.count('uses: actions/cache/save@'), saves)
+                self.assertIn("          key: " + prefix + "${{ hashFiles('go.sum') }}-${{ github.sha }}\n", job)
+                self.assertIn("          restore-keys: |\n            " + prefix + "${{ hashFiles('go.sum') }}-\n"
+                              "            " + prefix + "\n", job)
+                if not saves:
+                    continue
+                self.assertIn('          key: ${{ steps.go-cache.outputs.cache-primary-key }}\n', job)
+                save = job.split('      - name: Save Go caches\n', 1)[1].split('\n', 1)[0].strip()
+                self.assertTrue(save.startswith(main_push), save)
+                # One of the nine jobs sharing the team archive uploads it.
+                shared = (" && ((matrix.scope != 'team' && matrix.scope != 'team-bounded-parts') "
+                          "|| matrix.partition == 'team-0') }}")
+                self.assertEqual(save[len(main_push):], shared if name == 'test' else ' }}')
+        for name in ('test', 'integration'):
+            job = jobs[name]
+            # The evidence step measures the cache directory even after a restore miss.
+            self.assertLess(job.index('mkdir -p "$(go env GOCACHE)"'), job.index('cache-before.txt'))
+            self.assertLess(job.index('- name: Restore Go caches'), job.index('- name: Create Go build cache directory'))
 
     def test_package_elapsed_not_sum_of_test_or_command_elapsed(self):
         events = [
@@ -187,12 +252,13 @@ class PackageBudgetTests(unittest.TestCase):
                 result = subprocess.run(
                     [sys.executable, str(SCRIPT), '--timeout', '30m',
                      '--evidence', str(evidence), '--summary', str(summary)],
-                    env={**os.environ, 'GO_CACHE_HIT': 'false'},
+                    env={**os.environ, 'GO_CACHE_RESTORED_KEY': 'go-Linux-1.27.5-race-team-abc-def'},
                     capture_output=True, text=True, check=False)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 report = json.loads((evidence / 'package-budget.json').read_text())
                 self.assertEqual(report['timeout_seconds'], 1800)
-                self.assertEqual(report['setup_go_cache_hit'], 'false')
+                self.assertEqual(report['go_cache_restored_key'], 'go-Linux-1.27.5-race-team-abc-def')
+                self.assertIn('Go cache restored from: go-Linux-1.27.5-race-team-abc-def.', summary.read_text())
                 self.assertEqual(len(report['packages']), int(has_results))
                 self.assertTrue(summary.read_text().startswith('existing metrics\n'))
                 self.assertIn('::warning::', result.stdout)
