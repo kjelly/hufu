@@ -513,30 +513,41 @@ The JSON retains all observed top-level tests; `--top` only limits the summary.
 Deltas are unavailable when no matching baseline measurement exists. CI emits
 rankings automatically; it does not silently choose a historical comparison.
 
-The `checks`, `test`, `integration` and `cgo-free` jobs disable setup-go's
-cache and use `actions/cache` v4.3.0 restore and save steps. setup-go keys its
-archive on `go.sum` alone and never replaces a saved key, so a cache stayed as
-old as the last dependency change and every job recompiled the tree. `lint`
-keeps setup-go's cache and the golangci-lint action's own.
+The `test`, `integration` and `cgo-free` jobs disable setup-go's cache and use
+`actions/cache` v4.3.0 restore and save steps. setup-go keys its archive on
+`go.sum` alone and never replaces a saved key, so a cache stayed as old as the
+last dependency change and every job recompiled the tree. `lint` keeps
+setup-go's cache and the golangci-lint action's own. `checks` keeps setup-go's
+cache too: a push that lands a pull request skips it, so no `main` run would
+refresh an archive for it.
 
 Each archive holds the job's `GOCACHE` and the module cache `~/go/pkg/mod`.
 The key is `go-<os>-<Go version>-<name>-<go.sum hash>-<commit>`. A job restores
 that key, otherwise the newest archive with the same name and `go.sum` hash,
 otherwise the newest with the same name. The names follow the `GOCACHE` paths:
-`checks`, `race-cli`, `race-improver`, `race-other`, `race-team`,
-`race-integration-<shard>` and `cgo-free-<shard>`. Ordinary team and
-bounded-parts runners all compile `./internal/team` with `-race`, so they share
-`race-team`. Go test uses `-count=1` so every selected case executes whatever
+`race-cli`, `race-improver`, `race-other`, `race-team`,
+`race-integration-<shard>` and `cgo-free`. Ordinary team and bounded-parts
+runners all compile `./internal/team` with `-race`, so they share `race-team`.
+The four `cgo-free` shards compile the same packages and share `cgo-free`. Go test uses `-count=1` so every selected case executes whatever
 the cache holds.
 
 Only a push to `main` saves, also after a test failure but not after a
 cancellation or an exact key hit. Pull requests restore `main`'s archives and
 save nothing, so they no longer spend the repository's 10 GB cache quota. Of
-the nine jobs sharing `race-team`, only `team-0` uploads. One `main` push
-therefore saves ten archives: `checks`, four short scopes, three integration
-shards and two CGO-free shards. Before this change they measured 287 to 518 MB
-each, about 4 GB together, so the quota holds roughly two pushes and GitHub
-evicts the least recently used archives. A restored archive is then at most a
+the nine jobs sharing `race-team`, only `team-0` uploads.
+
+Pull requests run `cgo-free` but cannot save, and a push that lands a pull
+request skips `cgo-free`. The `warm-plain-cache` job fills that gap: on every
+push to `main` it builds `cmd/hufu` and every test binary with `CGO_ENABLED=0`
+(`go test -run '^$' ./...` runs no test) and saves the
+`cgo-free` archive. It is not a dependency of `ci-success` and uses
+`continue-on-error`, so its failure only costs later runs a warm start.
+`cgo-free` itself never saves.
+
+One `main` push therefore saves eight archives: four short scopes, three
+integration shards and `cgo-free`. Before this change the per-job archives
+measured 287 to 518 MB, so eight take roughly 3 GB, the quota holds about three
+pushes, and GitHub evicts the least recently used archives. A restored archive is then at most a
 few commits old instead of as old as `go.sum`.
 
 An archive starts from the one it restored. The Go command deletes build-cache
