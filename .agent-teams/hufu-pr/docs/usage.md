@@ -134,7 +134,11 @@ reads and truncation. The integrator can link equivalent reviewer limitations
 to earlier visible notes. Scope facts remain mandatory.
 Each limitation has a `kind` and an `impact`. The report appends unique
 impacts of `patch_redaction` and `evidence_redaction` to their corresponding
-verified notices. Unmatched impacts remain visible as separate limitations. Original candidates
+verified notices. Each summary line is limited to 440 bytes of encoded text. When
+that shortens or omits impacts, the next line states how many are not shown in
+full and gives the `hufu results report` command for the detailed record. That
+record lists every distinct impact in full on its own row, within its 60 KiB limit.
+Unmatched impacts remain visible as separate limitations. Original candidates
 and new cross-file candidates go through the same independent verification.
 The integrator receives up to 8 KiB of complete candidate claims. It may
 link candidates through `candidate_duplicates` when they describe the

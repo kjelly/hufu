@@ -29,7 +29,11 @@ var reviewLabels = map[string]string{
 	"readiness":     "Readiness from observed GitHub signals",
 }
 
-const maxReportLimitations = 60
+const (
+	maxReportLimitations = 60
+	// maxLimitationLineBytes bounds one JSON-encoded limitation line.
+	maxLimitationLineBytes = 440
+)
 
 func effectiveResponseLanguage(scope prScope) string {
 	if scope.ResponseLanguage == "" {
@@ -177,7 +181,11 @@ func renderFindingReviewLayout(scope prScope, discovery discoveryResults, decisi
 	if len(limits) > 0 {
 		fmt.Fprintf(&report, "\n## %s\n\n", reportInline(labels["limitations"], 220))
 		for _, limitation := range limits {
-			fmt.Fprintf(&report, "- %s\n", limitation.inline(440))
+			line := limitation.inline(maxLimitationLineBytes)
+			fmt.Fprintf(&report, "- %s\n", line)
+			if hidden := len(limitation.effects) - limitation.shownEffects(line); hidden > 0 {
+				fmt.Fprintf(&report, "  - Impacts not shown in full: %d of %d · `%s`\n", hidden, len(limitation.effects), detailReportCommand(inputRunID))
+			}
 		}
 	}
 	if section := missingPatchesSection(scope); section != "" {
@@ -288,7 +296,13 @@ func renderFindingReviewDetailLayout(scope prScope, discovery discoveryResults, 
 	if len(limits) > 0 {
 		fmt.Fprintf(&report, "\n### %s\n\n", reportInline(labels["limitations"], 220))
 		for _, limitation := range limits {
-			fmt.Fprintf(&report, "- %s\n", limitation.inline(440))
+			// Each impact gets its own complete row here. The summary points to
+			// this record for the impacts it shortens.
+			notice := reportLimit{label: limitation.label, counts: limitation.counts}
+			fmt.Fprintf(&report, "- %s\n", notice.inline(maxLimitationLineBytes))
+			for _, effect := range limitation.effects {
+				fmt.Fprintf(&report, "  - %s\n", reportInline(effect, math.MaxInt))
+			}
 		}
 	}
 	if len(scope.UnavailableFiles) > 0 {
@@ -338,6 +352,24 @@ func (l reportLimit) inline(limit int) string {
 		effectsRoom = room / 2
 	}
 	return reportInline(l.label, room-effectsRoom+2) + l.counts + reportEffectSeparator + reportInline(effects, effectsRoom+2)
+}
+
+// shownEffects counts the leading impacts that line, a result of inline, shows
+// in full.
+func (l reportLimit) shownEffects(line string) int {
+	lead := ""
+	if l.counts == "" {
+		// Without separate counts the label and the impacts are one bounded text.
+		lead = l.label + reportEffectSeparator
+	} else if _, effects, found := strings.Cut(line, l.counts+reportEffectSeparator); found {
+		line = effects
+	}
+	for shown := len(l.effects); shown > 0; shown-- {
+		if strings.HasPrefix(line, reportInline(lead+strings.Join(l.effects[:shown], reportEffectSeparator), math.MaxInt)) {
+			return shown
+		}
+	}
+	return 0
 }
 
 func jsonString(value string) []byte {
