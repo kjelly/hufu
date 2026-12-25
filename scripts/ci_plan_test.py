@@ -8,6 +8,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+import urllib.error
 
 
 SCRIPT = Path(__file__).with_name('ci-plan.py')
@@ -60,6 +61,20 @@ class SelectTests(unittest.TestCase):
                 self.assertEqual(ci_plan.select('pull_request', paths)[0], without_race)
                 for event in ('push', 'workflow_dispatch', 'schedule', ''):
                     self.assertEqual(ci_plan.select(event, paths)[0], EVERYTHING)
+
+    def test_only_a_push_with_a_landed_receipt_skips_the_plain_suite(self):
+        without_plain = {**EVERYTHING, 'plain': False}
+        for paths in (['internal/team/a.go'], [], None):
+            with self.subTest(paths=paths):
+                groups, reason = ci_plan.select('push', paths, 41)
+                self.assertEqual(groups, without_plain)
+                self.assertIn('#41', reason)
+                self.assertEqual(ci_plan.select('push', paths, None)[0], EVERYTHING)
+                self.assertEqual(ci_plan.select('workflow_dispatch', paths, 41)[0], EVERYTHING)
+                self.assertEqual(ci_plan.select('pull_request', paths, 41)[0], {**EVERYTHING, 'race': False})
+        # A landed documentation change needs only the documentation checks.
+        self.assertEqual(ci_plan.select('push', ['docs/guide.md'], 41)[0],
+                         {'lint': False, 'checks': True, 'race': False, 'plain': False})
 
     def test_only_a_known_documentation_change_skips_lint_and_race(self):
         docs = {**EVERYTHING, 'lint': False, 'race': False}
@@ -157,12 +172,109 @@ class ChangedPathsTests(unittest.TestCase):
         self.assertEqual(ci_plan.select('push', paths)[0], EVERYTHING)
 
 
+class LandedPullRequestTests(unittest.TestCase):
+    HEAD = 'c' * 40
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.repository = Repository(directory.name)
+        self.before = git(self.repository.origin, 'rev-parse', 'HEAD')
+        self.after = self.repository.commit({'internal/a.go': 'package a\n'})
+        self.checkout = self.repository.shallow_checkout(directory.name, self.after)
+        self.event = {'before': self.before, 'after': self.after, 'ref': 'refs/heads/main'}
+        self.requests = []
+
+    def pull(self, **changes):
+        return {'number': 41, 'merged_at': '2026-12-25T10:05:18Z', 'merge_commit_sha': self.after,
+                'head': {'sha': self.HEAD}, 'base': {'ref': 'main'}, **changes}
+
+    def gate(self, **changes):
+        return {'name': 'ci-success', 'status': 'completed', 'conclusion': 'success',
+                'app': {'slug': 'github-actions'}, **changes}
+
+    def api(self, pulls=None, gates=None, total=None, error=None):
+        pulls = [self.pull()] if pulls is None else pulls
+        gates = [self.gate()] if gates is None else gates
+
+        def get(path):
+            self.requests.append(path)
+            if error:
+                raise error
+            if path == f'/commits/{self.after}/pulls?per_page=100':
+                return pulls
+            if path == f'/commits/{self.HEAD}/check-runs?check_name=ci-success&filter=all&per_page=100':
+                return {'total_count': len(gates) if total is None else total, 'check_runs': gates}
+            raise AssertionError(path)
+        return get
+
+    def landed(self, event=None, **api):
+        event = self.event if event is None else event
+        return ci_plan.landed_pull_request(event, self.checkout, self.api(**api))
+
+    def test_squash_commit_of_a_merged_pull_request_with_a_passing_gate(self):
+        self.assertEqual(self.landed(), 41)
+        self.assertEqual(len(self.requests), 2)
+        # A rerun and a manual run on the same head also passed.
+        self.assertEqual(self.landed(gates=[self.gate(), self.gate()]), 41)
+        # An unrelated pull request that merely contains the commit is ignored.
+        self.assertEqual(self.landed(pulls=[self.pull(), self.pull(number=7, merge_commit_sha='d' * 40)]), 41)
+
+    def test_any_unverified_receipt_selects_the_plain_suite(self):
+        cases = {
+            'no pull request': {'pulls': []},
+            'commit is not the merge commit': {'pulls': [self.pull(merge_commit_sha='d' * 40)]},
+            'pull request is not merged': {'pulls': [self.pull(merged_at=None)]},
+            'merged into another branch': {'pulls': [self.pull(base={'ref': 'release'})]},
+            'two pull requests claim the commit': {'pulls': [self.pull(), self.pull(number=42)]},
+            'invalid head': {'pulls': [self.pull(head={'sha': 'main'})]},
+            'invalid number': {'pulls': [self.pull(number=True)]},
+            'no gate': {'gates': []},
+            'gate failed': {'gates': [self.gate(conclusion='failure')]},
+            'gate cancelled': {'gates': [self.gate(conclusion='cancelled')]},
+            'gate skipped': {'gates': [self.gate(conclusion='skipped')]},
+            'gate still running': {'gates': [self.gate(status='in_progress', conclusion=None)]},
+            'a rerun failed': {'gates': [self.gate(), self.gate(conclusion='failure')]},
+            'gate from another app': {'gates': [self.gate(app={'slug': 'other'})]},
+            'gate list is truncated': {'total': 101},
+            'malformed pull request': {'pulls': [{'number': 41}]},
+            'malformed gate': {'gates': [{'name': 'ci-success'}]},
+            'API unavailable': {'error': urllib.error.URLError('down')},
+            'API returns invalid data': {'error': ValueError('bad json')},
+        }
+        for name, api in cases.items():
+            with self.subTest(name=name):
+                self.assertIsNone(self.landed(**api))
+
+    def test_push_that_is_not_one_commit_on_the_previous_tip_has_no_receipt(self):
+        events = {
+            'previous tip is not the parent': {**self.event, 'before': 'a' * 40},
+            'checkout is another commit': {**self.event, 'after': 'b' * 40},
+            'new branch': {**self.event, 'before': ci_plan.ZERO_SHA},
+            'missing ref': {'before': self.before, 'after': self.after},
+            'empty event': {},
+        }
+        for name, event in events.items():
+            with self.subTest(name=name):
+                self.requests.clear()
+                self.assertIsNone(self.landed(event=event))
+                self.assertEqual(self.requests, [])
+        # Two commits pushed together: the tip's parent is not the previous tip.
+        with tempfile.TemporaryDirectory() as directory:
+            tip = self.repository.commit({'internal/b.go': 'package b\n'})
+            checkout = self.repository.shallow_checkout(directory, tip)
+            event = {'before': self.before, 'after': tip, 'ref': 'refs/heads/main'}
+            self.assertIsNone(ci_plan.landed_pull_request(event, checkout, self.api()))
+
+
 class CommandTests(unittest.TestCase):
-    def run_plan(self, directory, event_name, event):
+    def run_plan(self, directory, event_name, event, **extra):
         root = Path(directory)
         (root / 'event.json').write_text(event if isinstance(event, str) else json.dumps(event))
-        env = {**os.environ, 'GITHUB_EVENT_NAME': event_name, 'GITHUB_EVENT_PATH': str(root / 'event.json'),
-               'GITHUB_OUTPUT': str(root / 'output'), 'GITHUB_STEP_SUMMARY': str(root / 'summary')}
+        inherited = {key: value for key, value in os.environ.items()
+                     if key not in ('GITHUB_API_URL', 'GH_TOKEN', 'GITHUB_REPOSITORY')}
+        env = {**inherited, 'GITHUB_EVENT_NAME': event_name, 'GITHUB_EVENT_PATH': str(root / 'event.json'),
+               'GITHUB_OUTPUT': str(root / 'output'), 'GITHUB_STEP_SUMMARY': str(root / 'summary'), **extra}
         result = subprocess.run([sys.executable, str(SCRIPT)], cwd=root, env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         return dict(line.split('=') for line in (root / 'output').read_text().splitlines())
@@ -174,6 +286,18 @@ class CommandTests(unittest.TestCase):
                 self.assertEqual(self.run_plan(directory, event_name, event), everything)
         with tempfile.TemporaryDirectory() as directory:
             self.assertEqual(self.run_plan(directory, 'pull_request', {}), {**everything, 'race': 'false'})
+
+    def test_command_runs_the_plain_suite_when_the_receipt_cannot_be_read(self):
+        # The API endpoint refuses the connection: the push keeps every group.
+        with tempfile.TemporaryDirectory() as directory:
+            repository = Repository(directory)
+            before = git(repository.origin, 'rev-parse', 'HEAD')
+            after = repository.commit({'internal/a.go': 'package a\n'})
+            checkout = repository.shallow_checkout(directory, after)
+            event = {'before': before, 'after': after, 'ref': 'refs/heads/main'}
+            outputs = self.run_plan(checkout, 'push', event, GITHUB_API_URL='http://127.0.0.1:9',
+                                    GH_TOKEN='unused', GITHUB_REPOSITORY='owner/repo')
+        self.assertEqual(outputs, {group: 'true' for group in ci_plan.GROUPS})
 
     def test_command_skips_lint_and_race_for_a_documentation_push(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -205,6 +329,8 @@ class WorkflowTests(unittest.TestCase):
         plan = self.job('plan')
         self.assertIn('fetch-depth: 2', plan)
         self.assertIn('run: python3 scripts/ci-plan.py', plan)
+        self.assertIn('    permissions:\n      checks: read\n      contents: read\n      pull-requests: read\n', plan)
+        self.assertIn('          GH_TOKEN: ${{ github.token }}\n', plan)
         for group in ci_plan.GROUPS:
             self.assertIn(f'{group}: ${{{{ steps.plan.outputs.{group} }}}}', plan)
         for name, group in [('lint', 'lint'), ('checks', 'checks'), ('test', 'race'),
