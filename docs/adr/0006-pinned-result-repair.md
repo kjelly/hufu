@@ -82,6 +82,26 @@ The candidate's evidence hash no longer covers the start and end times of its
 source tasks. Events do not carry those times, so a reopened run could not
 commit a prepared candidate whose sources had them.
 
+### Amendment: masked text may be restated on request (2026-12-25)
+
+A submission whose text redaction would rewrite is refused as `source_invalid`
+and kept no candidate, so one quoted source line ended a review whose sources
+were valid. Neither that class nor the `model_field` attribution proves that
+only text is at fault. A schema may therefore list fields in
+`x-hufu-restatable-fields`. At the rejection the runtime stores the redacted
+submission only when redaction changes nothing but listed fields and the
+redacted copy passes every other check of the live attempt, including its
+sources and runtime-bound values.
+
+The rejection still stops the task. An operator grant authenticates the
+candidate against the rejected call, its receipt and its sources, and adds the
+one existing schema correction. The original text is never stored or sent: the
+model restates what the redacted copy still shows. A revision must be stable
+under redaction before the separate `runtime_result_restatement` decision
+compares it with the redacted original. That decision follows the rules above.
+Automatic repair was rejected because the runtime cannot tell a quoted source
+line from a leaked credential.
+
 ## Confirmation
 
 Offline tests exercise unrelated and truncated text, invalid collection types,

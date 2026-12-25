@@ -109,6 +109,22 @@ The same projection without a team is held by
 | The prompt example passes only with an evidence key issued in the task | `TestHufuPRIntegratorCounterEvidenceExample` | `internal/team` |
 | Scope of masking in source excerpts, for the shapes of issue #183 | `TestMaskedSourceExcerptScope` | `.agent-teams/hufu-pr/evidence` |
 
+## Restating masked text
+
+[Issue #330](https://github.com/kjelly/hufu/issues/330): an integration whose
+`report` and `limitations/*/impact` quote a value that redaction rewrites stops
+as `source_invalid`. The operator can grant one turn that restates only those
+fields.
+
+| Case | Test | Package |
+| --- | --- | --- |
+| The preview starts no call and names both fields, the rejection, the retained tasks and one turn. One repair call and one meaning review change only the two texts. The parts, the work receipt, the rejection and the other fields are unchanged, no GitHub call is added, and the follow-up, independent verification and final acceptance still run. Replay keeps the original refusal, the grant and the revision. No provider request or stored file holds the value | `TestHufuPRMaskedTextRepairKeepsCompletedWork` | `internal/team` |
+| A changed authorization, a forged receipt, the receipt of another transcript, a changed input snapshot, and a replaced or missing submission keep the preview blocked with the failed check and no call; `--repair-model` is refused | `TestHufuPRMaskedTextRepairNeedsAuthenticEvidence` | `internal/team` |
+| A revision that copies the mark, one with a changed meaning and a cancelled turn each spend the budget; reopening does not return it and nothing completed is repeated | `TestHufuPRMaskedTextRepairBudgetIsNotReset` | `internal/team` |
+| Without a team: declared text, undeclared text, the result envelope, a runtime-bound value, unread evidence and no submission are told apart | `TestMaskedTextRejectionIsPreservedOnlyWithProof` | `internal/team` |
+| Without a team: one repair must restate every masked field; copied marks, returned values, cuts, edits to a severity or a gap and an unconfirmed meaning are refused | `TestMaskedTextRestatement` | `internal/team` |
+| Which stopped tasks may be granted the turn, and which fields a schema may declare | `TestMaskedTextRepairTarget`, `TestRestatableFieldsDeclaration` | `internal/team` |
+
 ## Format and length faults
 
 A rejection that keeps a candidate records the JSON Pointer of each issue on
@@ -198,7 +214,7 @@ closed by the cancellation had no task to attribute it to.
   operator previews it with `resume --repair-result <task> --dry-run`.
 - Masking still rewrites a Go short variable declaration whose name contains a
   credential word, such as `token := …`, in the review evidence, and a
-  limitation that quotes it is still refused without a repair turn. The
+  limitation of a part that quotes it is still refused without a repair turn. The
   reviewer guidance asks for the file, the function and the unchecked
   behaviour instead; the tests here hold that description, the refusal and
   the stage of the first rewrite. The redaction rule itself is unchanged.
@@ -211,13 +227,20 @@ closed by the cancellation had no task to attribute it to.
   after a label such as `passwordHint:` shows its first word.
 - The integrator and verifier guidance of #328 is held by scripted workers
   that submit the prompt examples. Whether a real model follows it is not
-  tested here. A refused description stops the task as before, without a
-  repair turn. The cases use one added Go file whose comparison has a
+  tested here. A refused description stops the task as before. The integrator's
+  can be restated after an operator's grant; the verifier's cannot. The cases use one added Go file whose comparison has a
   hexadecimal operand; a wholly withheld patch, a non-Go file and the
   `recheck-1` and `recheck-2` passes of the verifier are not exercised.
 - A limitation that copies the `[REDACTED]` marker of such a line is stored,
   but the delivered report shows the marker with a doubled closing bracket.
   The reviewer guidance forbids copying the marker; no test covers that input.
+- Restating masked text needs the redacted submission that is preserved at the
+  rejection. Runs that stopped before issue #330, including the review of
+  PR #263 that it reports, have none and need a new run. More than 16 masked
+  fields, a field with no readable text left, a rejection inside a repair turn,
+  a crash before the stopping receipt and an isolated workspace stay blocked. A
+  cancelled restating turn is not continued. The meaning review is a model
+  judgment, scripted here, and `hufu inspect` does not suggest the repair.
 - Redaction rules are unit-tested in `internal/utils`, which runs in the short
   layer and not in `mise run test-contracts`.
 - The cases use the two-file and three-file fixtures. They make no claim about

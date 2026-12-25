@@ -195,6 +195,36 @@ func TestResumeRecoveryAssessmentOutputPreservesUnknownAndBlocked(t *testing.T) 
 	}
 }
 
+func TestResumeRecoveryAssessmentNamesRestatableFields(t *testing.T) {
+	original := opts
+	t.Cleanup(func() { opts = original })
+	accepted := 3
+	assessment := &team.ResultCollectionRecoveryAssessment{
+		TaskID: "4", BranchID: "main", SourceRunID: "original-run", Disposition: team.RecoveryRepairSubmission, OriginalReason: team.RepairFailureSource,
+		Checks:           []team.ResultCollectionRecoveryCheck{{Code: "submission", Passed: true, Diagnostic: "attribution=model_field, locations=/report"}},
+		RestatableFields: []string{"/structured_payload/report"}, AdditionalTurns: 1, AcceptedTasks: &accepted, ContinuesWorkflow: true,
+	}
+	for format, wants := range map[string][]string{
+		"text": {"Original rejection (source_invalid): attribution=model_field, locations=/report", "Only these fields may be restated: /structured_payload/report", "Accepted tasks retained: 3", "attempts used: 0; additional maximum: 1"},
+		"json": {`"restatable_fields":["/structured_payload/report"]`, `"original_reason":"source_invalid"`, `"additional_turns":1`, `"accepted_tasks":3`},
+	} {
+		t.Run(format, func(t *testing.T) {
+			opts.outputFormat = format
+			var output bytes.Buffer
+			cmd := &cobra.Command{}
+			cmd.SetOut(&output)
+			if err := printResultRecoveryAssessment(cmd, assessment); err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range wants {
+				if !strings.Contains(output.String(), want) {
+					t.Errorf("preview lacks %q: %s", want, output.String())
+				}
+			}
+		})
+	}
+}
+
 func TestResumeRecoveryAssessmentKeepsAuthorizedProgressSeparate(t *testing.T) {
 	original := opts
 	t.Cleanup(func() { opts = original })

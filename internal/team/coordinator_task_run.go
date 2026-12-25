@@ -3759,6 +3759,9 @@ func (c *Coordinator) resumeProtocolIncompleteResult(parentCtx context.Context, 
 		return "", c.persistStoppedWorkSubmission(item.Agent, task.Goal, item.ID, output, err)
 	}
 	hasCompletedResult := isCompletedLocalResult(item.TypedResult)
+	if err := unauthorizedMaskedText(item); err != nil && !hasCompletedResult {
+		return "", c.persistStoppedWorkSubmission(item.Agent, task.Goal, item.ID, output, err)
+	}
 	if !hasCompletedResult && pendingSplitSubmission(item) {
 		return c.resumeSplitSubmission(parentCtx, task, item)
 	}
