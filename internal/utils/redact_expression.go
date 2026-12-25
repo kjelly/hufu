@@ -46,28 +46,26 @@ func secretKeyValueMatches(content string) [][]int {
 			offset = m[4]
 		} else if strings.HasSuffix(prefix, "=") && content[m[4]] == '=' {
 			// The single '=' separator left the second '=' in the value.
-			offset = skipTightComparisons(content, m[4]+1, m[1])
+			offset = lastNestedKey(content, m[4]+1, m[1])
 		}
 	}
 }
 
-// skipTightComparisons walks only the prefixes inside an already masked
-// operand. Matching each intermediate value in token==token==... would
-// repeatedly consume the entire remaining line. Leave the final pair for
-// the full matcher so discovery sees its actual value, including quotes.
-func skipTightComparisons(content string, start, end int) int {
-	for start < end {
-		pair := secretKeyPrefixRe.FindStringIndex(content[start:end])
-		if pair == nil {
+// lastNestedKey finds the final key beginning inside a tight comparison's
+// already masked operand. Scan only prefixes so a chain like token==token==...
+// does not consume the remaining line once per key. The final separator and
+// value can extend past end, as in tokens==password=x/api_token : value.
+func lastNestedKey(content string, start, end int) int {
+	last := start
+	for cursor := start; cursor < end; {
+		pair := secretKeyPrefixRe.FindStringIndex(content[cursor:])
+		if pair == nil || cursor+pair[0] >= end {
 			break
 		}
-		sep := start + pair[1]
-		if sep+1 >= end || content[sep-1:sep+1] != "==" {
-			break
-		}
-		start = sep + 1
+		last = cursor + pair[0]
+		cursor += pair[1]
 	}
-	return start
+	return last
 }
 
 // redactKeyValues applies redactKeyValue to every key/value match. It walks

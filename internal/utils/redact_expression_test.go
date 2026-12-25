@@ -220,3 +220,24 @@ func TestRedactionSkipsIntermediateTightComparisons(t *testing.T) {
 		t.Errorf("nested value not learned: %q", got)
 	}
 }
+
+func TestRedactionMasksFinalCredentialInMixedComparison(t *testing.T) {
+	const secret = "Synth3ticFixture-9d41"
+	for _, operand := range []string{"password=ignored/api_token: ", "password:ignored/api_token = ", "token==password=ignored/api_token : "} {
+		t.Run(operand, func(t *testing.T) {
+			resetLearnedSecrets(t)
+			text := "tokens==" + operand + secret + " next"
+			report, impact := redactedReportFields(t, text)
+			resetLearnedSecrets(t)
+			plain := RedactSecrets(text)
+			for _, got := range []string{plain, RedactSecrets(plain), report, impact} {
+				if got != "tokens=[REDACTED] next" {
+					t.Errorf("incomplete mixed comparison mask: %q", got)
+				}
+			}
+			if got := RedactSecrets("echo " + secret); got != "echo [REDACTED]" {
+				t.Errorf("final value not learned: %q", got)
+			}
+		})
+	}
+}
