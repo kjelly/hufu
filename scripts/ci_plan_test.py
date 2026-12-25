@@ -192,6 +192,15 @@ class WorkflowTests(unittest.TestCase):
     def job(self, name):
         return re.split(r'\n\n  (?=\S)', self.workflow.split(f'\n  {name}:\n', 1)[1], maxsplit=1)[0]
 
+    def test_a_push_does_not_cancel_the_run_of_the_push_before_it(self):
+        # A push is planned against the previous tip only. Sharing one group per
+        # branch would let a documentation push cancel a source push's race jobs.
+        concurrency = self.workflow.split('\nconcurrency:\n', 1)[1].split('\n\n', 1)[0]
+        self.assertEqual(concurrency.splitlines(), [
+            "  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}",
+            '  cancel-in-progress: true',
+        ])
+
     def test_each_group_follows_its_plan_output(self):
         plan = self.job('plan')
         self.assertIn('fetch-depth: 2', plan)
@@ -216,7 +225,6 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn('-short', plain)
         triggers = self.workflow.split('\nconcurrency:', 1)[0]
         self.assertIn('  workflow_dispatch:\n', triggers)
-        self.assertIn('group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}', self.workflow)
 
     def test_gate_requires_every_selected_group_to_succeed(self):
         aggregate = self.workflow.split('  ci-success:\n', 1)[1]

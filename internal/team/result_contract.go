@@ -61,6 +61,7 @@ type CompiledResultContract struct {
 	submissionFields      []string
 	pinnedCandidateRepair bool
 	condensableFields     []string
+	restatableFields      []string
 	finalReport           *template.Template
 	finalReportWorkset    string
 }
