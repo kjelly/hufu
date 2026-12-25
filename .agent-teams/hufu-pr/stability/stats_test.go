@@ -183,7 +183,7 @@ func TestRedoneWorkCountsCompletedTasksExecutedAgain(t *testing.T) {
 }
 
 func TestAssessNeverCountsAnUnfinishedReviewAsDefectFree(t *testing.T) {
-	records := []Record{rec(1, 0, "completed", intPtr(0), nil), rec(2, 0, "blocked", intPtr(0), nil), rec(3, 0, "completed", intPtr(0), nil)}
+	records := []Record{rec(1, 0, "completed", intPtr(0), nil), rec(2, 0, "blocked", intPtr(0), nil), rec(3, 0, "completed", intPtr(0), nil), rec(5, 0, "completed", intPtr(0), nil)}
 	set := AnnotationSet{Annotations: []Annotation{
 		{Target: "o/r#1", RunID: records[0].RunID, Scope: "whole diff", Findings: []AnnotatedFinding{
 			{ID: "a", Verdict: verdictConfirmed, ReportedSeverity: "high", ExpectedSeverity: "medium"},
@@ -196,7 +196,7 @@ func TestAssessNeverCountsAnUnfinishedReviewAsDefectFree(t *testing.T) {
 		{Target: "o/r#2", RunID: records[1].RunID, Scope: "whole diff"},
 		{Target: "o/r#3", RunID: records[2].RunID, Scope: "whole diff"},
 		{Target: "o/r#4", RunID: "run-unknown", Scope: "whole diff"},
-		{Target: "o/r#9", RunID: records[0].RunID, Scope: "whole diff"},
+		{Target: "o/r#9", RunID: records[3].RunID, Scope: "whole diff"},
 	}}
 	q := assess(set, records)
 	if len(q.Assessed) != 2 || q.ZeroFound != 1 || len(q.NotAssessed) != 3 {

@@ -305,6 +305,8 @@ func TestAssessCountsARunAnnotatedTwiceOnce(t *testing.T) {
 	changed := fullCopy
 	changed.Findings = append([]AnnotatedFinding{}, full.Findings...)
 	changed.Findings[1].Verdict = verdictConfirmed
+	otherTarget := full
+	otherTarget.Target = "o/r#2"
 	empty := Annotation{Target: "o/r#2", RunID: records[1].RunID, Scope: "whole diff"}
 	once := Quality{Confirmed: 2, FalsePositives: 1, Missed: 2, EvidenceLost: 1, SeverityChanged: 1, SeverityUnknown: 1}
 	zero := Quality{ZeroFound: 1}
@@ -320,6 +322,7 @@ func TestAssessCountsARunAnnotatedTwiceOnce(t *testing.T) {
 		{"zero findings twice", []Annotation{empty, empty}, withDuplicates(zero, 1), 1, false},
 		{"two runs, each repeated", []Annotation{full, empty, fullCopy, empty}, withDuplicates(Quality{Confirmed: 2, FalsePositives: 1, Missed: 2, EvidenceLost: 1, SeverityChanged: 1, SeverityUnknown: 1, ZeroFound: 1}, 2), 2, false},
 		{"conflicting annotations", []Annotation{full, changed}, Quality{}, 0, true},
+		{"annotations that disagree on the target", []Annotation{full, otherTarget}, Quality{}, 0, true},
 		{"a repeat next to a conflict", []Annotation{full, changed, full}, withDuplicates(Quality{}, 1), 0, true},
 		{"a conflict leaves the other run counted", []Annotation{full, empty, changed}, zero, 1, true},
 	}

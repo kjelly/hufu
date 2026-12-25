@@ -465,8 +465,9 @@ report counts each verdict, lost evidence and severity changes. An annotated
 run that did not complete is listed as not assessed and adds to no count: a
 blocked review is not evidence of a defect-free pull request. Annotations
 are matched by `run_id`. One repeated with the same content is counted once
-and the report states how many repeats it ignored. Annotations of one run
-that differ are all listed as not assessed until the file is reconciled.
+and the report states how many repeats it ignored. When annotations of
+one run differ, including in their target, the run is listed as not assessed
+and none of them counts until the file is reconciled.
 
 The tool does not rerun a target, resume a run, extract findings from a
 report or price tokens. It has not been run against the models; see the
