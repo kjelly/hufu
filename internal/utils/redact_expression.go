@@ -1,0 +1,69 @@
+package utils
+
+import (
+	"regexp"
+	"strings"
+	"unicode"
+)
+
+var (
+	// credentialKeyTailRe matches a key whose last word is a credential name,
+	// such as `api_token`, `clientSecret` or `u.TotalTokens`. What follows such
+	// a key may be the credential itself.
+	credentialKeyTailRe = regexp.MustCompile(`(?i)(?:password|passwd|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)(?:s|es)?[0-9_.-]*$`)
+	lowercaseWordRe     = regexp.MustCompile(`^[a-z]+$`)
+	// proseContinuationRe requires two more lowercase words on the same line.
+	proseContinuationRe = regexp.MustCompile(`^(?:[ \t]+[a-z]+){2}(?:[\s.,;:!?)]|$)`)
+)
+
+// redactKeyValues applies redactKeyValue to every key/value match. It walks
+// the matches by position because the prose rule reads the text after a match.
+func redactKeyValues(content string) string {
+	matches := secretKeyValueRe.FindAllStringSubmatchIndex(content, -1)
+	if len(matches) == 0 {
+		return content
+	}
+	var out strings.Builder
+	position := 0
+	for _, m := range matches {
+		out.WriteString(content[position:m[0]])
+		out.WriteString(redactKeyValue(content[m[2]:m[3]], content[m[4]:m[5]], content[m[1]:]))
+		position = m[1]
+	}
+	out.WriteString(content[position:])
+	return out.String()
+}
+
+// isComparisonOperand reports whether value is the right operand of a spaced
+// `==` and is a number, a name, a call or an empty string. Reviewed Go such as
+// `u.TotalTokens == 0` compares a counter; it assigns nothing (#327). A
+// non-empty string literal may be a hard-coded credential and stays masked.
+func isComparisonOperand(prefix, value string) bool {
+	if !strings.HasSuffix(strings.TrimSpace(prefix), "==") {
+		return false
+	}
+	if value == `""` || value == `''` || value == `\"\"` {
+		return true
+	}
+	if strings.HasPrefix(value, `"`) || strings.HasPrefix(value, `'`) || strings.HasPrefix(value, `\"`) || strings.HasPrefix(value, "`") {
+		return false
+	}
+	// Prose and code close an expression with punctuation: `0.`, `limit)`.
+	stem := strings.TrimRightFunc(value, func(r rune) bool { return unicode.IsPunct(r) || unicode.IsSymbol(r) })
+	stem = strings.TrimLeft(stem, "(&*!-")
+	return stem != "" && (numericLiteralRe.MatchString(stem) || looksLikeSourceText(stem))
+}
+
+// isProseAfterIdentifierLabel reports whether a colon label is followed by a
+// sentence and not by a value: `tokenStepAdmission: the next stage checks
+// usage.` (#327). The key must end in a word that is not a credential name,
+// and the value must be a lowercase word followed by two more on its line.
+// Anything else, including `password: the next stage`, stays masked.
+func isProseAfterIdentifierLabel(prefix, value, rest string) bool {
+	label := strings.TrimRight(prefix, " \t")
+	if label == prefix || !strings.HasSuffix(label, ":") {
+		return false
+	}
+	key := strings.TrimSpace(strings.TrimSuffix(label, ":"))
+	return !credentialKeyTailRe.MatchString(key) && lowercaseWordRe.MatchString(value) && proseContinuationRe.MatchString(rest)
+}

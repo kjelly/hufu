@@ -62,3 +62,22 @@ Offline regressions run plain text and JSON redaction with fresh learner state.
 The integrator accepts the citations, keeps them through journal replay and
 report rendering, and rejects the unsafe shapes at `/report` and
 `/limitations/0/impact`. The original live review of PR #263 was not rerun.
+
+## Addendum for issue #327
+
+[Issue #327](https://github.com/kjelly/hufu/issues/327) records the same
+refusal for `u.TotalTokens == 0` and for `tokenStepAdmission: the next stage
+checks usage.` Two more forms are therefore kept. Each is decided from the
+match and, for the second, from the two words after it on the same line.
+
+- A spaced `==` is one separator. Its right operand is kept when it is a
+  number, a name, a call or an empty string. Any other operand, such as a
+  non-empty string literal, is masked and learned like an assigned value.
+  Before this change the operator's second character was masked and the
+  operand was left in place.
+- A lowercase word after `identifier: ` is kept when two more lowercase words
+  follow it and the identifier does not end in a credential word.
+
+`:=` keeps the behaviour recorded for issue #276. The known limitations are
+listed in the [offline regression map](../reference/hufu-pr-offline-regression.md).
+The live review of PR #263 was not rerun.

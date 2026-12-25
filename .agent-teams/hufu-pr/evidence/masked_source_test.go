@@ -42,10 +42,13 @@ func TestMaskedSourceExcerptScope(t *testing.T) {
 		wantLast   int
 		wantMasked string
 	}{
-		{name: "counting comparison is masked but a clean line in the function is readable", source: counting, line: "10",
-			wantFirst: 3, wantLast: 11, wantMasked: "5,7"},
-		{name: "masked comparison line itself is not an anchor", source: counting, line: "7", wantGap: true,
-			wantFirst: 3, wantLast: 11, wantMasked: "5,7"},
+		{name: "counter assignment is masked but a clean line in the function is readable", source: counting, line: "10",
+			wantFirst: 3, wantLast: 11, wantMasked: "5"},
+		// Issue #327: a comparison assigns nothing and is delivered as written.
+		{name: "counting comparison is readable and is an anchor", source: counting, line: "7",
+			wantFirst: 3, wantLast: 11, wantMasked: "5"},
+		{name: "masked counter assignment is not an anchor", source: counting, line: "5", wantGap: true,
+			wantFirst: 3, wantLast: 11, wantMasked: "5"},
 		{name: "token field assignment keeps original line numbers", source: call, line: "11",
 			wantFirst: 10, wantLast: 12},
 		{name: "token field assignment is masked but a clean line in the function is readable", source: call, line: "7",
@@ -53,7 +56,7 @@ func TestMaskedSourceExcerptScope(t *testing.T) {
 		{name: "masked field assignment is not an anchor", source: call, line: "5", wantGap: true,
 			wantFirst: 3, wantLast: 8, wantMasked: "5"},
 		{name: "file-wide request with masked lines records a gap", source: counting, line: "", wantGap: true,
-			wantFirst: 1, wantLast: 11, wantMasked: "5,7"},
+			wantFirst: 1, wantLast: 11, wantMasked: "5"},
 		{name: "repeated sensitive value elsewhere in the file is masked everywhere",
 			source: "package test\n\nfunc a() string {\n\tpassword = \"" + secret + "\"\n\treturn \"ok\"\n}\n\nfunc b() string {\n\treturn \"" + secret + "\"\n}\n\nfunc c() int {\n\treturn 1\n}\n",
 			line:   "13", wantFirst: 12, wantLast: 14},
