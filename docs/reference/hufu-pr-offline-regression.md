@@ -54,7 +54,9 @@ package in backticks.
 | CI `test`, scope `other` | `.agent-teams/hufu-pr/evidence` and the redaction unit tests in `internal/utils`. |
 | CI `cgo-free` | All of the above without `-short`, with `CGO_ENABLED=0`. |
 
-See [test layers](test-layers.md) for the partitions and their limits.
+The `test` rows run on source pushes to `main` and on manual runs. A pull request
+runs these cases in `cgo-free`. See [test layers](test-layers.md) for the
+partitions and their limits.
 
 ## Completion and multi-part review
 
@@ -70,6 +72,22 @@ See [test layers](test-layers.md) for the partitions and their limits.
 | Source read retried once; exhausted reads become inconclusive candidates with the gap | `TestHufuPRReviewsBoundedPartsForEveryModel/source retry`, `TestHufuPRReviewsBoundedPartsForEveryModel/source exhausted` | `internal/team` |
 | Counter evidence associated with its candidate and delivered to the verifier, with stale-entry controls | `TestPR197CounterEvidenceCasesDeliveredToVerifier`, `TestCounterEvidenceAssociationAndStaleControls` | `.agent-teams/hufu-pr/evidence` |
 | Parts keep coordinates and coverage; an inventory without patches spans parts | `TestReviewEvidencePartsKeepCoordinatesAndCoverage`, `TestReviewInventoryWithoutPatchesSpansBoundedParts` | `.agent-teams/hufu-pr/evidence` |
+
+## Dispatch order
+
+[Issue #329](https://github.com/kjelly/hufu/issues/329): the coordinator's
+first request named the phase but not the contract it owns, and a model
+matched `PREPARE` to `prepare-discovery`. These cases read the request that
+precedes each dispatch, not the state after a policy repair.
+
+| Case | Test | Package |
+| --- | --- | --- |
+| The request before each of `fetch-pr`, `analyze-pr` over several parts and `prepare-discovery` names that contract only, starting with the first request; the ordered path counts no policy repair | `TestHufuPRCoordinatorRequestNamesOnlyTheDueStep` | `internal/team` |
+| A later step requested alone or in one batch with the due step is refused without a task or a GitHub call; the accepted fetch and parts are not repeated | `TestHufuPRRejectsStepsAheadOfTheDueOne` | `internal/team` |
+
+The same projection without a team is held by
+`TestCoordinatorPreflightNamesTheDueContractInTheFirstRequest` in
+`internal/team`, which the ordinary test gate runs.
 
 ## Masking and optional counter evidence
 
@@ -92,6 +110,22 @@ See [test layers](test-layers.md) for the partitions and their limits.
 | `null`, a wrong type and unread evidence are refused | `TestHufuPRIntegrationOptionalCounterEvidence/null`, `TestHufuPRIntegrationOptionalCounterEvidence/string instead of an array`, `TestHufuPRIntegrationOptionalCounterEvidence/entry citing evidence that was not read` | `internal/team` |
 | The prompt example passes only with an evidence key issued in the task | `TestHufuPRIntegratorCounterEvidenceExample` | `internal/team` |
 | Scope of masking in source excerpts, for the shapes of issue #183 | `TestMaskedSourceExcerptScope` | `.agent-teams/hufu-pr/evidence` |
+
+## Restating masked text
+
+[Issue #330](https://github.com/kjelly/hufu/issues/330): an integration whose
+`report` and `limitations/*/impact` quote a value that redaction rewrites stops
+as `source_invalid`. The operator can grant one turn that restates only those
+fields.
+
+| Case | Test | Package |
+| --- | --- | --- |
+| The preview starts no call and names both fields, the rejection, the retained tasks and one turn. One repair call and one meaning review change only the two texts. The parts, the work receipt, the rejection and the other fields are unchanged, no GitHub call is added, and the follow-up, independent verification and final acceptance still run. Replay keeps the original refusal, the grant and the revision. No provider request or stored file holds the value | `TestHufuPRMaskedTextRepairKeepsCompletedWork` | `internal/team` |
+| A changed authorization, a forged receipt, the receipt of another transcript, a changed input snapshot, and a replaced or missing submission keep the preview blocked with the failed check and no call; `--repair-model` is refused | `TestHufuPRMaskedTextRepairNeedsAuthenticEvidence` | `internal/team` |
+| A revision that copies the mark, one with a changed meaning and a cancelled turn each spend the budget; reopening does not return it and nothing completed is repeated | `TestHufuPRMaskedTextRepairBudgetIsNotReset` | `internal/team` |
+| Without a team: declared text, undeclared text, the result envelope, a runtime-bound value, unread evidence and no submission are told apart | `TestMaskedTextRejectionIsPreservedOnlyWithProof` | `internal/team` |
+| Without a team: one repair must restate every masked field; copied marks, returned values, cuts, edits to a severity or a gap and an unconfirmed meaning are refused | `TestMaskedTextRestatement` | `internal/team` |
+| Which stopped tasks may be granted the turn, and which fields a schema may declare | `TestMaskedTextRepairTarget`, `TestRestatableFieldsDeclaration` | `internal/team` |
 
 ## Format and length faults
 
@@ -182,7 +216,7 @@ closed by the cancellation had no task to attribute it to.
   operator previews it with `resume --repair-result <task> --dry-run`.
 - Masking still rewrites a Go short variable declaration whose name contains a
   credential word, such as `token := …`, in the review evidence, and a
-  limitation that quotes it is still refused without a repair turn. The
+  limitation of a part that quotes it is still refused without a repair turn. The
   reviewer guidance asks for the file, the function and the unchecked
   behaviour instead; the tests here hold that description, the refusal and
   the stage of the first rewrite. The redaction rule itself is unchanged.
@@ -195,13 +229,20 @@ closed by the cancellation had no task to attribute it to.
   after a label such as `passwordHint:` shows its first word.
 - The integrator and verifier guidance of #328 is held by scripted workers
   that submit the prompt examples. Whether a real model follows it is not
-  tested here. A refused description stops the task as before, without a
-  repair turn. The cases use one added Go file whose comparison has a
+  tested here. A refused description stops the task as before. The integrator's
+  can be restated after an operator's grant; the verifier's cannot. The cases use one added Go file whose comparison has a
   hexadecimal operand; a wholly withheld patch, a non-Go file and the
   `recheck-1` and `recheck-2` passes of the verifier are not exercised.
 - A limitation that copies the `[REDACTED]` marker of such a line is stored,
   but the delivered report shows the marker with a doubled closing bracket.
   The reviewer guidance forbids copying the marker; no test covers that input.
+- Restating masked text needs the redacted submission that is preserved at the
+  rejection. Runs that stopped before issue #330, including the review of
+  PR #263 that it reports, have none and need a new run. More than 16 masked
+  fields, a field with no readable text left, a rejection inside a repair turn,
+  a crash before the stopping receipt and an isolated workspace stay blocked. A
+  cancelled restating turn is not continued. The meaning review is a model
+  judgment, scripted here, and `hufu inspect` does not suggest the repair.
 - Redaction rules are unit-tested in `internal/utils`, which runs in the short
   layer and not in `mise run test-contracts`.
 - The cases use the two-file and three-file fixtures. They make no claim about

@@ -50,6 +50,13 @@ func (c *Coordinator) appendRuntimeWorkflowPrompt(b *strings.Builder) {
 	fmt.Fprintf(b, "## Runtime Workflow\n\nCurrent runtime-owned phase: `%s`. Only the listed phase workers may be dispatched. Stage runtime outputs under `%s` (artifacts: `%s`, receipts: `%s`). A phase advances only after every static task contract for that phase succeeds; `finish` remains unavailable until VERIFY succeeds.\n\n", c.phaseWorkflow.State(), ctx.RuntimeWorkspace.Root, filepath.Join(ctx.RuntimeWorkspace.Root, "artifacts"), filepath.Join(ctx.RuntimeWorkspace.Root, "receipts"))
 	b.WriteString(runtimeArtifactStorageGuidance(ctx.RuntimeWorkspace.Root))
 	b.WriteString("\n\n")
+	// A phase name alone does not say which contracts it owns. Without this
+	// the first request of a run, and of a resume, has no dispatch guide,
+	// because the guide otherwise only follows an agent tool result.
+	if guide := strings.TrimSpace(c.dispatchGuide()); guide != "" {
+		b.WriteString(guide)
+		b.WriteString("\n\n")
+	}
 	if len(ctx.Capabilities.Required) > 0 {
 		fmt.Fprintf(b, "Required runtime capabilities: %s.\n\n", strings.Join(ctx.Capabilities.Required, ", "))
 	}

@@ -9,10 +9,11 @@ on:
   # pull requests leave to the push on main.
   workflow_dispatch:
 
-# Cancel in-flight runs of the same branch / PR. A manual run and a push on
-# the same branch do not cancel each other.
+# Cancel in-flight runs of the same PR. Each push keeps its own run: the plan
+# compares a push only with the previous tip, so a documentation push must not
+# cancel the lint and race jobs of the source push before it.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: true
 
 # Restrict default token: CI only needs read.
@@ -27,10 +28,10 @@ env:
 jobs:
   # Select the job groups this event needs. A pull request leaves the race
   # matrices to the push on main (ADR 0010). A push that lands one merged pull
-  # request with a passing ci-success does not repeat the plain suite. A change
-  # set that is known to touch only documentation skips lint and the race
-  # matrices; an unknown change set or an unverifiable receipt selects every
-  # group. ci-success checks each result against this plan.
+  # request with a passing ci-success does not repeat lint, the checks or the
+  # plain suite. A change set that is known to touch only documentation skips
+  # lint and the race matrices; an unknown change set or an unverifiable receipt
+  # deselects nothing. ci-success checks each result against this plan.
   plan:
     name: plan (select job groups)
     runs-on: ubuntu-latest

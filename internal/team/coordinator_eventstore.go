@@ -932,9 +932,10 @@ func (c *Coordinator) commitTaskTransition(ctx context.Context, taskID string, e
 		if receipt.RepairProvenance == nil {
 			receipt.RepairProvenance = &RepairProvenance{Attempted: true, FailureReason: repairGrant.Recovery.OriginalReason, RepairAttempts: repairGrant.AfterAttempts}
 		}
-		if splitSubmissionTarget(current) {
+		if repairableSourceSubmission(current) {
 			// The original blocked event retains the source classification.
-			// Only an authenticated, local-only grant may reclassify it.
+			// Only an authenticated grant may reclassify it, which bounds any
+			// model turn by the existing single schema correction.
 			receipt.WorkSubmissionFailure = RepairFailureInvalidSchema
 			receipt.RepairProvenance.FailureReason = RepairFailureInvalidSchema
 		}

@@ -94,12 +94,12 @@ job groups for the event. `lint`, `checks`, the race matrices (`test` and
 A push is *landed* when it adds exactly one commit to the previous branch tip,
 that commit is the merge commit of one merged pull request into the pushed
 branch, and every `ci-success` check run recorded for that pull request's head
-passed. That pull request's run already executed lint, the checks and the
-plain suite, so the push does not repeat them; the race matrices still execute
-every test on the new commit. The `plan` job reads the pull request and its check runs with a
-read-only token. A direct push, a rebase merge, several commits pushed
-together, a failed, cancelled or pending gate, or an API failure leaves every
-group selected.
+passed. That pull request's run already covered lint, the checks and the plain
+suite, so the push does not repeat them; for a source change the race matrices
+still execute every test on the new commit. The `plan` job reads the pull
+request and its check runs with a read-only token. A direct push, a rebase merge, several commits pushed
+together, a failed, cancelled or pending gate, or an API failure is not a
+landed push.
 
 The receipt belongs to the pull request head merged with the base branch as it
 was when that run started. If the base moved afterwards, no lint, checks or
@@ -119,8 +119,8 @@ A manual run and a push on the same ref do not cancel each other. See
 Documentation means the files exempt from a fix-evidence declaration: root
 `AGENTS.md`, `README.md`, `CONTRIBUTING.md`, and Markdown or reStructuredText
 under `docs/`. Both scripts share one definition. Some Go tests read those
-files, for example the operator command reference, so the plain suite and the
-documentation checks still run. Lint and the race detector observe Go code,
+files, for example the operator command reference, so the pull request still
+runs the plain suite and the documentation checks. Lint and the race detector observe Go code,
 which such a change set does not touch.
 
 For a pull request the change set is GitHub's test merge commit against its
@@ -130,12 +130,18 @@ fetched, or the event is of another type, the script selects every group.
 Renames are counted as a deletion and an addition, so moving source into
 `docs/` selects every group.
 
+A newer commit in a pull request cancels the older run, because its change set
+covers the whole pull request. Each push to `main` keeps its own run. A push is
+compared only with the previous tip, so a documentation push that cancelled the
+source push before it would leave that source without lint and race results.
+
 `ci-success` compares each result with the plan. A selected group must report
 `success`, an unselected one must report `skipped`, and a failed plan job fails
 the gate. Its summary lists `skipped` for a group that did not run. A skipped
 group is accepted only when the plan did not select it.
 
-The Python tests under `scripts/` run in `checks`, which every event selects.
+The Python tests under `scripts/` run in `checks`, which every pull request
+selects.
 
 ## Stable CI shards
 
@@ -392,7 +398,8 @@ mise exec -- go run ./scripts/testlayers -list > work/test-inventory.json
 The four short package scopes cover `cmd/hufu`, `internal/team`,
 `internal/improver`, and all other packages. `ci-success` requires every job
 group the plan selected: `lint`, `checks` (`docs`, `vet`, `build`, `eval-core`,
-tooling tests), `cgo-free`, and on a push every short and integration partition.
+tooling tests), `cgo-free`, and, on a source push or a manual run, every short
+and integration partition.
 Race is preserved across both layers. CGO-free still executes the original
 full release acceptance suite; compile-only checks do not replace it.
 

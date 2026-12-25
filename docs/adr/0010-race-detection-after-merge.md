@@ -32,7 +32,7 @@ about six times as much as the plain one.
 - Shorten the wait for a pull request result and reduce queueing between
   overlapping runs.
 - Keep every test executing on every pull request.
-- Keep race detection on every change that reaches `main`.
+- Keep race detection on every source change that reaches `main`.
 - Keep the release constraint, `CGO_ENABLED=0`, exercised by real tests.
 
 ## Considered options
@@ -50,9 +50,10 @@ Option 2 keeps the expensive execution on the path people wait for.
   event. `ci-success` accepts their `skipped` result only for that plan.
 - `cgo-free` executes every test, example and fuzz seed on the pull request. It
   uses four shards instead of two because it is now the critical path.
-- A push to `main` selects the race matrices, so each change that lands runs
-  them in full. It does not repeat lint, the checks or the plain suite when it
-  lands one merged pull request whose head passed `ci-success`; see
+- A push to `main` selects the race matrices unless it is known to touch only
+  documentation, so each source change that lands runs them in full. It does not
+  repeat lint, the checks or the plain suite when it lands one merged pull
+  request whose head passed `ci-success`; see
   [selected job groups](../reference/test-layers.md#selected-job-groups).
 - `workflow_dispatch` runs every group on a chosen ref. Use it before merging a
   change to concurrency, locking, process lifecycle or shared state.
@@ -65,9 +66,12 @@ Option 2 keeps the expensive execution on the path people wait for.
 - A data race is reported after the change is on `main`, not before. The failed
   run names the commit. `draft-on-ci-failure` acts only on pull request runs,
   so nothing reverts or flags the merged change automatically.
-- A newer push to `main` cancels the running one. The newer run covers the
-  earlier commits' code, but a race failure is then attributed to the newer
-  commit.
+- Each push to `main` keeps its own run, so a race failure is attributed to the
+  push that introduced it. Pushes in quick succession run their race matrices at
+  the same time and can queue behind each other.
+- Landed pushes do not save the Go build caches of `lint`, `checks` and
+  `cgo-free` on `main`. After `go.sum` or the Go version changes, each pull
+  request starts those jobs cold until a manual run on `main` saves them.
 - A green `ci-success` on a pull request no longer implies a race-detector
   receipt. [Fix evidence](../reference/fix-evidence.md) records this.
 - Tests guarded by `testing.Short()` still run on the pull request, because the
