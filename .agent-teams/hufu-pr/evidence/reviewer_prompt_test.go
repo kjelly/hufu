@@ -352,7 +352,7 @@ func TestLocalizedReviewGapOwnership(t *testing.T) {
 	}
 	examples := promptSubmissions(t)
 	if len(examples) != 6 {
-		t.Fatalf("got %d examples, want 5", len(examples))
+		t.Fatalf("got %d examples, want 6", len(examples))
 	}
 	const local = "缺少呼叫端。"
 	const translated = "修補內容已遮蔽"
@@ -435,7 +435,7 @@ func TestReviewerRequestHypothesisLengthContract(t *testing.T) {
 	}
 	examples := promptSubmissions(t)
 	if len(examples) != 6 {
-		t.Fatalf("got %d examples, want 5", len(examples))
+		t.Fatalf("got %d examples, want 6", len(examples))
 	}
 	for _, tc := range []struct {
 		name       string
