@@ -323,6 +323,7 @@ func TestHufuPRCondensedCounterEvidenceReachesAcceptance(t *testing.T) {
 	if after, err := os.ReadFile(w.logPath); err != nil || !slices.Equal(calls, after) || w.work.Load() != 1 || w.repairs.Load() != 1 || w.reviews.Load() != 1 {
 		t.Fatalf("replay repeated completed work: %v", err)
 	}
+	assertVerifierPlanReplay(t, w)
 }
 
 func TestHufuPRCondensedCounterEvidenceSurvivesInterruption(t *testing.T) {

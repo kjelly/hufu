@@ -262,3 +262,30 @@ func checkSwappedVerifierEvidence(ctx context.Context, c *Coordinator, id string
 	_, _, err = call.PrepareStep(ctx, fantasy.PrepareStepFunctionOptions{StepNumber: 1, Model: attemptBudgetTestModel{}, Messages: call.Messages})
 	return err
 }
+
+// After a restart, accepted decisions still validate against the plan that
+// the earlier run produced, and a changed evidence reference does not.
+func assertVerifierPlanReplay(t *testing.T, w *condenseWorkflow) {
+	t.Helper()
+	var replayed int
+	for _, item := range w.c.taskTracker.TodoList().Items() {
+		if item.ContractID != "verify-findings" {
+			continue
+		}
+		replayed++
+		if item.ExecutionReceipt.RunID == w.c.executionRunID {
+			t.Fatalf("%s was not produced by the earlier run", item.ID)
+		}
+		payload := *item.TypedResult.StructuredPayload
+		if err := w.c.validateAcceptedEvidenceInputs(w.ctx, item.ID, &payload); err != nil {
+			t.Fatalf("%s failed replay validation: %v", item.ID, err)
+		}
+		payload.Value = []byte(strings.Replace(string(payload.Value), `"evidence":["sha256-`, `"evidence":["sha256-0`, 1))
+		if err := w.c.validateAcceptedEvidenceInputs(w.ctx, item.ID, &payload); err == nil || !strings.Contains(err.Error(), "assigned evidence key") {
+			t.Fatalf("%s replay accepted foreign evidence: %v", item.ID, err)
+		}
+	}
+	if replayed == 0 {
+		t.Fatal("restart retained no verification results")
+	}
+}
