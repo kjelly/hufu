@@ -119,10 +119,13 @@ func TestIsolatedPhaseDispatch(t *testing.T) {
 					if err := store.Close(); err != nil {
 						t.Fatal(err)
 					}
+					// Every public invocation starts a new run, including a resume.
 					restarted := newTestCoordinator(t, withCoordinatorWorkspace(c.session.Workspace))
-					restarted.session.Scope = c.session.Scope
+					restarted.session = c.session
 					restarted.projectDir = c.projectDir
-					reopened, err := NewEventStore(c.session.Workspace, c.executionRunID, "session")
+					restarted.executionRunID = "run-resumed"
+					restarted.SetExecutionRegistry(c.ExecutionRegistry())
+					reopened, err := NewEventStore(c.session.Workspace, restarted.executionRunID, "session")
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -133,6 +136,10 @@ func TestIsolatedPhaseDispatch(t *testing.T) {
 					}
 					c = restarted
 					if err := c.reconcileAttemptWorlds(ctx); err != nil {
+						t.Fatal(err)
+					}
+					s, err = c.freezeIsolatedPhase(ctx, PhaseExecute, g)
+					if err != nil {
 						t.Fatal(err)
 					}
 				}

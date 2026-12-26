@@ -87,7 +87,7 @@ func (c *Coordinator) stagePhaseDispatch(ctx context.Context, s *isolatedPhaseSn
 		lease.BindingDigest != item.WorkItem.Digest || lease.RunID != s.runID || lease.BranchID != s.branchID {
 		return nil, ErrWorkItemLeaseStale
 	}
-	if err := s.checkWorld(item.ID, a.prepared); err != nil {
+	if err := s.checkWorld(item.ID, s.runID, a.prepared); err != nil {
 		return nil, err
 	}
 	delta, err := a.world.Delta(ctx, a.prepared)
@@ -174,7 +174,7 @@ func (c *Coordinator) phaseContribution(ctx context.Context, s *isolatedPhaseSna
 	if err != nil {
 		return "", nil, err
 	}
-	if err := s.checkWorld(item.ID, w); err != nil {
+	if err := s.checkWorld(item.ID, item.ExecutionReceipt.RunID, w); err != nil {
 		return "", nil, err
 	}
 	if owner.Attempt != item.ExecutionReceipt.Attempt {

@@ -215,6 +215,7 @@ func TestWorkItemContributionRejectsInvalidEvidence(t *testing.T) {
 			}
 		}, errContributionEvidence},
 		{"attempt", func(i *TodoItem, _ *contributionFixture) { i.ExecutionReceipt.OccurrenceAttempt++ }, errContributionEvidence},
+		{"receipt from another run", func(i *TodoItem, _ *contributionFixture) { i.ExecutionReceipt.RunID = "earlier-run" }, errContributionEvidence},
 		{"dependency", func(i *TodoItem, _ *contributionFixture) { i.WorkItem.Dependencies[0].Digest = "changed" }, ErrWorkItemInvalidBinding},
 		{"contract", func(i *TodoItem, _ *contributionFixture) { i.ContractHash = "changed" }, ErrWorkItemInvalidBinding},
 		{"input", func(i *TodoItem, _ *contributionFixture) { i.RunInputSnapshotHash = "changed" }, errContributionEvidence},

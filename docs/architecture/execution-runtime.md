@@ -718,6 +718,8 @@ to a fresh private copy using the existing path preconditions. Equivalent
 edits converge. Conflicting edits or missing evidence leave the reader
 without a world. The read-only scope identifies the completed candidate by
 its file manifest digest. Replay requires the original worlds and evidence.
+A resumed invocation has a new run ID, so replay looks up staged evidence by
+the run in the writer's receipt. Recovery keeps those worlds.
 The subject stays unchanged.
 
 Before dispatch, the caller must construct file tools with the private root

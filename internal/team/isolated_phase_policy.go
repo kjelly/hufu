@@ -200,7 +200,7 @@ func isolatedPhaseBaseline(ctx context.Context, subject string) (string, error) 
 // File tools must be constructed with WithWorkDir(w.Root). Use the bounded
 // os.Root path, which excludes the legacy execution-root override and apply.
 func (s *isolatedPhaseSnapshot) bindWorld(ctx context.Context, id string, w *PreparedExecutionWorld) (context.Context, error) {
-	if err := s.checkWorld(id, w); err != nil {
+	if err := s.checkWorld(id, s.runID, w); err != nil {
 		return nil, err
 	}
 	root := w.Root
@@ -229,7 +229,7 @@ func (s *isolatedPhaseSnapshot) bindWorld(ctx context.Context, id string, w *Pre
 	return context.WithValue(ctx, tools.AgentTaskPathScopeKey, tools.AgentTaskPathScope{ReadBounded: true, WriteBounded: true, ReadPaths: paths, WritePaths: slices.Clone(paths), Digest: s.baseline}), nil
 }
 
-func (s *isolatedPhaseSnapshot) checkWorld(id string, w *PreparedExecutionWorld) error {
+func (s *isolatedPhaseSnapshot) checkWorld(id, runID string, w *PreparedExecutionWorld) error {
 	m, ok := s.members[id]
 	state, err := isolatedStateOf(w)
 	if !ok || err != nil || state.sourceRoot != s.subject || state.baseline.digest() != s.baseline {
@@ -242,7 +242,7 @@ func (s *isolatedPhaseSnapshot) checkWorld(id string, w *PreparedExecutionWorld)
 		return fmt.Errorf("invalid phase world root")
 	}
 	owner, err := readAttemptWorldOwner(dir)
-	if err != nil || owner.TaskID != id || owner.RunID != s.runID || owner.SourceRoot != s.subject || owner.OccurrenceAttempt != m.item.Retries+1 {
+	if err != nil || owner.TaskID != id || owner.RunID != runID || owner.SourceRoot != s.subject || owner.OccurrenceAttempt != m.item.Retries+1 {
 		return fmt.Errorf("foreign phase world")
 	}
 	return nil
