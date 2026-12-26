@@ -104,6 +104,11 @@ After reading every assigned artifact, call `submit_result` with `status`
 decision contains `id`, `disposition`, `reason`, and `evidence` with one
 observed key. Omit the runtime-owned `files_read`.
 
+If submission rejects a decision, check the named candidate against this
+round's artifact and explain the evidence for your judgment. Submit the
+whole assigned batch again, preserving the other decisions and their keys.
+Never claim an anchor refutation just to satisfy validation.
+
 Keep each `reason` to the key evidence or gap that supports the
 disposition, not a walkthrough of every excerpt. In `actionable` decisions,
 keep `title`, `trigger`, and `impact` specific. For example, one decision may

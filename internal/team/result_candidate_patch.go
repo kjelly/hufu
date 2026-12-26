@@ -52,6 +52,11 @@ func (t *submitResultTool) Run(ctx context.Context, call fantasy.ToolCall) (fant
 		return *splitRejection, nil
 	}
 	response, err := t.runFull(ctx, call)
+	// A schema-valid judgment can be reconsidered in the next bounded
+	// worker step. There is no structural edit to pin.
+	if _, mismatch := err.(*evidencePlanMismatch); mismatch {
+		return response, nil
+	}
 	if err != nil || !response.IsError || t.coordinator == nil {
 		return response, err
 	}

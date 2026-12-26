@@ -473,6 +473,11 @@ func (c *Coordinator) validateIndependentResultSources(ctx context.Context, task
 	if compiled == nil {
 		return nil
 	}
+	if plan := compiled.evidenceKeys.plan(); plan != nil {
+		if _, err := c.verifiedEvidencePlan(ctx, taskID, plan); err != nil {
+			return err
+		}
+	}
 	if compiled.worksetInputs != nil {
 		if _, err := c.verifiedResultWorksetInputIDs(ctx, taskID, compiled.worksetInputs); err != nil {
 			return err
