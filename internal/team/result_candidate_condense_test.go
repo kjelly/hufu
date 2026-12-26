@@ -296,7 +296,7 @@ func TestCandidateCondensationUndeclaredTextGuards(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c, item, ctx, _ := resultCandidateFixtureWithSchema(t, schema)
 			candidate := rejectCandidate(t, c, item, ctx, raw)
-			prompt, err := c.resultCandidateRepairPrompt(ctx, "")
+			prompt, err := c.resultCandidateRepairPrompt(context.WithValue(ctx, todoIDKey{}, item.ID), "")
 			if err != nil || !strings.Contains(prompt, source) || !strings.Contains(prompt, "important claim") || !strings.Contains(prompt, "/structured_payload/body") {
 				t.Fatalf("repair prompt %q, err %v", prompt, err)
 			}
@@ -306,5 +306,25 @@ func TestCandidateCondensationUndeclaredTextGuards(t *testing.T) {
 				t.Fatalf("unsafe patch: %+v %v", response, err)
 			}
 		})
+	}
+}
+
+func TestCandidateCondensationHiddenInputIsNotANote(t *testing.T) {
+	const schema = `{
+ "type":"object","additionalProperties":false,
+ "x-hufu-pinned-candidate-repair":true,"x-hufu-restatable-fields":["/body"],
+ "x-hufu-runtime-inputs":[{"target":"/scope","source_kind":"const"}],
+ "required":["scope","body"],
+ "properties":{"scope":{"type":"string","const":"frozen"},"body":{"type":"string"}}}`
+	c, item, _, _ := resultCandidateFixtureWithSchema(t, schema)
+	compiled := c.session.ResultContracts[item.ResultContract.ID]
+	projected := submissionSchema((&submitResultTool{coordinator: c, todoID: item.ID}).candidateValidationInfo())
+	const pointer = "/structured_payload/scope"
+	if candidateSchemaAt(projected, pointer) != nil {
+		t.Fatal("runtime input visible to model")
+	}
+	document := map[string]any{"structured_payload": map[string]any{"body": "review", "scope": "override"}}
+	if reviewableNote(compiled, projected, document, []ResultSubmissionIssue{{Code: "additional_property", Pointer: pointer}}) != nil {
+		t.Fatal("offered a runtime override as undeclared text")
 	}
 }

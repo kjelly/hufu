@@ -23,6 +23,12 @@ func reviewableNote(compiled *CompiledResultContract, schema, document map[strin
 	if parent, _, _ := strings.CutLast(pointer, "/"); parent != "/structured_payload" || candidateSchemaAt(schema, pointer) != nil || candidateHasMoveDestination(schema, document, pointer, issues) {
 		return nil
 	}
+	// Provider projection hides runtime inputs. They are still declared
+	// fields, and an attempted override must never become a note.
+	payloadPath := strings.TrimPrefix(pointer, "/structured_payload")
+	if resultReferenceSchemaAt(compiled.schema, fixedCollectionPointerTokens(payloadPath), 0) != nil {
+		return nil
+	}
 	v, err := resolveJSONPointer(document, pointer)
 	text, ok := v.(string)
 	if err != nil || !ok {
@@ -35,9 +41,10 @@ func reviewableNote(compiled *CompiledResultContract, schema, document map[strin
 		}
 		dest := "/structured_payload" + path
 		value, err := resolveJSONPointer(document, dest)
-		if original, ok := value.(string); err == nil && ok && candidateSchemaAt(schema, dest) != nil {
+		node := candidateSchemaAt(schema, dest)
+		if original, ok := value.(string); err == nil && ok && node != nil {
 			note.targets[dest] = original
-			note.limits[dest] = candidateSchemaAt(schema, dest)["maxLength"]
+			note.limits[dest] = node["maxLength"]
 		}
 	}
 	if len(note.targets) == 0 {
