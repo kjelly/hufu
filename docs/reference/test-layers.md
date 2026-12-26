@@ -465,6 +465,37 @@ Validate this batch in the complete team suite under race, plus repeated
 shuffled focused runs, before expanding it. A passing focused run alone does
 not establish isolation from other parallel tests in the package.
 
+## Parallel review scenarios
+
+The scenarios of `TestHufuPRReviewsBoundedPartsForEveryModel` in
+`internal/team` run in parallel, two at a time, and the two subtests of
+`TestReviewBundleSyntheticLessonAndInvalidEvidence` in `internal/improver` call
+`t.Parallel()`. Each scenario already owned its checkout, workspace, scripted
+provider and `gh` log. The parents stay serial, so their scenarios overlap only
+with one another.
+
+The fake `gh` used to be selected and configured through the process
+environment, which a parallel test cannot change. A serial parent now calls
+`sharePRLookupCommand` once to put one fake `gh` on `PATH`. Each scenario's
+`fakePRLookupCheckout` then writes a `pr-lookup.env` file beside its own
+checkout, and `setPRLookupEnv` appends to it. The command sources that file
+through the `HUFU_REPOSITORY` variable the runtime passes to every action, and
+fails when the file is missing. Tests that do not share a command keep using
+`t.Setenv` through the same two helpers. `parallelPRReviewScenario` admits two
+lifecycles at a time, because each one already runs its reviewer models and
+action subprocesses concurrently.
+
+No scenario, assertion or deadline changed. The bounded lifecycle still assigns
+each scenario to one `team-bounded-parts-*` partition, and CI still requires one
+pass per started scenario.
+
+`TestHufuPRFindingReview` and `TestHufuPRLegacyRuntimeCollection` stay serial.
+Their `analyze-pr` dispatch has a fixed 15-second deadline, and that step slows
+down when another lifecycle competes for the CPUs. Under race on a shared
+six-CPU host it took 3.6 to 4 s alone, 6.7 to 10.8 s with two lifecycles and
+exceeded the deadline with four. Under heavier load from other jobs on that
+host, the serial test also exceeded it once.
+
 ## Measurement and CI cost
 
 Use the [baseline procedure](test-performance-baseline.md) for equal-runner,

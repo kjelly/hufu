@@ -94,8 +94,10 @@ func TestHufuPRReviewsBoundedPartsForEveryModel(t *testing.T) {
 	if partitioned && !slices.Contains(validShards, shard) {
 		t.Fatalf("invalid bounded review lifecycle shard %q", shard)
 	}
+	sharePRLookupCommand(t)
 	// Distribute the expensive publication and resume cases across the CI
-	// runners. A regular go test run still runs every case in the listed order.
+	// runners. A regular go test run still runs every case. The cases run in
+	// parallel, each against its own checkout, workspace and provider.
 	for _, scenario := range []struct{ name, shard string }{
 		{"finish", "0"},
 		{"source retry", "1"},
@@ -121,6 +123,7 @@ func TestHufuPRReviewsBoundedPartsForEveryModel(t *testing.T) {
 			continue
 		}
 		t.Run(scenario.name, func(t *testing.T) {
+			parallelPRReviewScenario(t)
 			testHufuPRReviewParts(t, scenario.name)
 		})
 	}
@@ -154,13 +157,13 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 	const oversizedFinding = "GitHub publication must preserve this finding locally"
 	checkout, logPath := fakePRLookupCheckout(t, nil)
 	if publishComment {
-		t.Setenv("PR_LOOKUP_STATE", "OPEN")
+		setPRLookupEnv(t, checkout, "PR_LOOKUP_STATE", "OPEN")
 		if commentMethod == "PATCH" {
-			t.Setenv("PR_LOOKUP_EXISTING_COMMENT", "yes")
+			setPRLookupEnv(t, checkout, "PR_LOOKUP_EXISTING_COMMENT", "yes")
 		}
 	}
 	if publicationVisibility {
-		t.Setenv("PR_LOOKUP_LOST_PUBLICATION", lostPublication)
+		setPRLookupEnv(t, checkout, "PR_LOOKUP_LOST_PUBLICATION", lostPublication)
 	}
 	// Three one-file parts keep every selected model reviewing every part while
 	// bounding the durable session this offline lifecycle replays per scenario.
@@ -176,9 +179,9 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 	const outputLimit = 32 << 10 // The fixture cannot deliver a report above this work size.
 	switch {
 	case sourceRetry:
-		t.Setenv("PR_LOOKUP_SOURCE_FAILURES", "1")
+		setPRLookupEnv(t, checkout, "PR_LOOKUP_SOURCE_FAILURES", "1")
 	case sourceExhausted:
-		t.Setenv("PR_LOOKUP_SOURCE_FAILURES", "1000")
+		setPRLookupEnv(t, checkout, "PR_LOOKUP_SOURCE_FAILURES", "1000")
 	}
 	var files []map[string]any
 	for i := range fileCount {
@@ -223,8 +226,8 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 	if err := os.WriteFile(pages, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PR_LOOKUP_CHANGED_FILES", fmt.Sprint(len(files)))
-	t.Setenv("PR_LOOKUP_FILE_PAGES", pages)
+	setPRLookupEnv(t, checkout, "PR_LOOKUP_CHANGED_FILES", fmt.Sprint(len(files)))
+	setPRLookupEnv(t, checkout, "PR_LOOKUP_FILE_PAGES", pages)
 	var wireCalls atomic.Int64
 	var coordinatorCalls atomic.Int64
 	var providerOffline atomic.Bool
@@ -978,7 +981,8 @@ func assertFailedWorksetReportDelivery(t *testing.T, ctx context.Context, c *Coo
 	result := c.LastRunResult()
 	if !errors.Is(err, wantErr) || report != "" || result == nil ||
 		result.StopReason != wantReason || result.GoalSatisfied || successEvent.Load() || wireCalls.Load() != beforeCalls {
-		t.Fatalf("failed report rendered or completed successfully: report=%.200q error=%v", report, err)
+		t.Fatalf("failed report rendered or completed successfully: report=%.200q error=%v want=%v result=%+v success=%t wire calls %d -> %d",
+			report, err, wantErr, result, successEvent.Load(), beforeCalls, wireCalls.Load())
 	}
 	saved, exists, err := LoadSessionReadOnly(c.session.Workspace)
 	if err != nil || !exists || assistantEntries(saved.Entries) != beforeEntries+1 {
