@@ -415,10 +415,14 @@ func (c *Coordinator) validateStructuredPayloadClaims(ctx context.Context, todoI
 	// conceal an invalid receipt, source reference, or settled decision.
 	if err == nil {
 		if bindingErr := c.validateAssembledEvidenceInputs(ctx, todoID, compiled, assembled, bindings); bindingErr != nil {
-			err = fmt.Errorf("%s: bind evidence inputs: %w", structuredPayloadInvalidCode, bindingErr)
-			_, referenceShape := errors.AsType[*resultEvidenceReferenceShapeError](bindingErr)
-			_, worksetArrayShape := bindingErr.(*resultWorksetArrayShapeError)
-			repairable = referenceShape || worksetArrayShape || isResultEvidenceFormatError(bindingErr)
+			// Check the canonical shape before asking for a new judgment.
+			// The final source validation below repeats the plan comparison.
+			if _, mismatch := errors.AsType[*evidencePlanMismatch](bindingErr); !mismatch {
+				err = fmt.Errorf("%s: bind evidence inputs: %w", structuredPayloadInvalidCode, bindingErr)
+				_, referenceShape := errors.AsType[*resultEvidenceReferenceShapeError](bindingErr)
+				_, worksetArrayShape := bindingErr.(*resultWorksetArrayShapeError)
+				repairable = referenceShape || worksetArrayShape || isResultEvidenceFormatError(bindingErr)
+			}
 		}
 	}
 	var payload *ResultPayload
@@ -434,7 +438,8 @@ func (c *Coordinator) validateStructuredPayloadClaims(ctx context.Context, todoI
 	if err == nil {
 		if bindingErr := c.validateSubmittedEvidenceInputs(ctx, todoID, payload); bindingErr != nil {
 			err = fmt.Errorf("%s: bind evidence inputs: %w", structuredPayloadInvalidCode, bindingErr)
-			repairable = isResultReferenceChoiceError(bindingErr)
+			_, mismatch := errors.AsType[*evidencePlanMismatch](bindingErr)
+			repairable = mismatch || isResultReferenceChoiceError(bindingErr)
 		}
 	}
 	if err != nil {

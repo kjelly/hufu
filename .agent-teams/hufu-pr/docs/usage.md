@@ -177,7 +177,10 @@ The read-only `finding-verifier` tests each candidate independently.
 Up to four candidates get one task each so that each worker sees only its
 own evidence key. Larger inventories use batches of at most four candidates
 within the existing fifteen-task limit. Every decision must still cite the
-artifact assigned to its own candidate ID. When
+artifact assigned to its own candidate ID. At submission, the initial
+verification and both rechecks compare each decision with the frozen plan
+for that batch. A mismatch goes back to the same verifier within its step
+budget. Collection checks the accepted decisions again. When
 a material premise needs another caller, callee, guard, producer or test,
 an `inconclusive` decision can request up to two additional locations.
 Two local actions, `collect-more-1` and `collect-more-2`, record the

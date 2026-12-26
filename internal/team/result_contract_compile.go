@@ -209,6 +209,9 @@ func compileResultContractDocument(id string, raw []byte) (*CompiledResultContra
 	if err != nil {
 		return nil, fmt.Errorf("schema %q: %w", id, err)
 	}
+	if err := evidenceKeys.plan().compile(evidenceKeys, compiler, url); err != nil {
+		return nil, fmt.Errorf("schema %q: %w", id, err)
+	}
 	distributions, err := compileResultDistributions(root, schema)
 	if err != nil {
 		return nil, fmt.Errorf("schema %q: %w", id, err)
