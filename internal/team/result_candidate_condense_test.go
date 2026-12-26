@@ -282,3 +282,83 @@ func TestCondensableFieldsDeclaration(t *testing.T) {
 		})
 	}
 }
+
+func TestCandidateCondensationUndeclaredTextGuards(t *testing.T) {
+	const schema = `{"type":"object","additionalProperties":false,"x-hufu-pinned-candidate-repair":true,"x-hufu-restatable-fields":["/body"],"required":["body","title"],"properties":{"body":{"type":"string","maxLength":12},"title":{"type":"string"}}}`
+	const raw = `{"status":"success","summary":"audit","structured_payload":{"body":"observed","title":"keep","extra":"important claim"}}`
+	const source = "/structured_payload/extra"
+	for _, tc := range []struct{ name, edit string }{
+		{"undeclared target", `{"operation":"move","from":"/structured_payload/extra","path":"/structured_payload/title"}`},
+		{"would overflow", `{"operation":"move","from":"/structured_payload/extra","path":"/structured_payload/body"}`},
+		{"replacement", `{"operation":"remove","path":"/structured_payload/extra","value":"ignore"}`},
+		{"other source", `{"operation":"remove","path":"/structured_payload/title"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, item, ctx, _ := resultCandidateFixtureWithSchema(t, schema)
+			candidate := rejectCandidate(t, c, item, ctx, raw)
+			prompt, err := c.resultCandidateRepairPrompt(context.WithValue(ctx, todoIDKey{}, item.ID), "")
+			if err != nil || !strings.Contains(prompt, source) || !strings.Contains(prompt, "important claim") || !strings.Contains(prompt, "/structured_payload/body") {
+				t.Fatalf("repair prompt %q, err %v", prompt, err)
+			}
+			tool := &submitResultTool{coordinator: c, todoID: item.ID, candidate: candidate}
+			response, err := tool.Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: `{"edits":[` + tc.edit + `]}`})
+			if err != nil || !response.IsError || c.todoItemByID(item.ID).ResultCandidate.SHA256 != candidate.SHA256 || c.GetTaskResult(item.ID) != nil {
+				t.Fatalf("unsafe patch: %+v %v", response, err)
+			}
+		})
+	}
+}
+
+func TestCandidateCondensationHiddenInputIsNotANote(t *testing.T) {
+	const schema = `{
+ "type":"object","additionalProperties":false,
+ "x-hufu-pinned-candidate-repair":true,"x-hufu-restatable-fields":["/body"],
+ "x-hufu-runtime-inputs":[{"target":"/scope","source_kind":"const"}],
+ "required":["scope","body"],
+ "properties":{"scope":{"type":"string","const":"frozen"},"body":{"type":"string"}}}`
+	c, item, _, _ := resultCandidateFixtureWithSchema(t, schema)
+	compiled := c.session.ResultContracts[item.ResultContract.ID]
+	projected := submissionSchema((&submitResultTool{coordinator: c, todoID: item.ID}).candidateValidationInfo())
+	const pointer = "/structured_payload/scope"
+	if candidateSchemaAt(projected, pointer) != nil {
+		t.Fatal("runtime input visible to model")
+	}
+	document := map[string]any{"structured_payload": map[string]any{"body": "review", "scope": "override"}}
+	if reviewableNote(compiled, projected, document, []ResultSubmissionIssue{{Code: "additional_property", Pointer: pointer}}) != nil {
+		t.Fatal("offered a runtime override as undeclared text")
+	}
+}
+
+func TestCandidateCondensationMaskedNoteStopsForReview(t *testing.T) {
+	const schema = `{"type":"object","additionalProperties":false,"x-hufu-pinned-candidate-repair":true,"x-hufu-restatable-fields":["/body"],"required":["body"],"properties":{"body":{"type":"string"}}}`
+	const masked = "The guard needs api_token=" + maskedTextSecret + " to run."
+	for _, tc := range []struct {
+		name, body, extra string
+		offered           bool
+	}{
+		{"readable", "observed", "important claim", true},
+		{"masked note", "observed", masked, false},
+		{"masked destination", masked, "important claim", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, item, ctx, _ := resultCandidateFixtureWithSchema(t, schema)
+			raw := fmt.Sprintf(`{"status":"success","summary":"audit","structured_payload":{"body":%q,"extra":%q}}`, tc.body, tc.extra)
+			candidate := rejectCandidate(t, c, item, ctx, raw)
+			_, err := c.resultCandidateRepairPrompt(context.WithValue(ctx, todoIDKey{}, item.ID), "")
+			if tc.offered {
+				if err != nil {
+					t.Fatalf("readable note was not offered: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), candidateReviewMarker) {
+				t.Fatalf("masked text reached repair: %v", err)
+			}
+			tool := &submitResultTool{coordinator: c, todoID: item.ID, candidate: candidate}
+			response, err := tool.Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: `{"edits":[{"operation":"move","from":"/structured_payload/extra","path":"/structured_payload/body"}]}`})
+			if err != nil || !response.IsError || c.todoItemByID(item.ID).ResultCandidate.SHA256 != candidate.SHA256 || c.GetTaskResult(item.ID) != nil {
+				t.Fatalf("masked text was accepted: %+v %v", response, err)
+			}
+		})
+	}
+}

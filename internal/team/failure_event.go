@@ -297,6 +297,9 @@ func (c *Coordinator) failureEventForItem(item *TodoItem, class TaskFailureClass
 				event.Stderr = schemaDiagnostic
 				event.Hint = "Correct submit_result using the recorded validation rejection: " + schemaDiagnostic
 			}
+			if hint := candidateReviewHint(item); hint != "" {
+				event.Hint = hint
+			}
 			stopping := item.ExecutionReceipt.RepairProvenance.StoppingSubmission
 			if receiptID != "" && stopping.ReceiptID == receiptID && stopping.ExitCode != 0 {
 				event.FailedStepID, event.ReceiptID = stopping.StepID, stopping.ReceiptID

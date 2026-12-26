@@ -36,12 +36,17 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 	if err != nil {
 		return "", err
 	}
+	note := reviewableNote(compiled, schema, value, item.ResultCandidate.Issues)
 	condensing, restating := false, false
 	for _, issue := range item.ResultCandidate.Issues {
 		if pinned && issue.Code == "one_of_overlap" && !candidateOverlapResolvable(schema, value, issue.Pointer, item.ResultCandidate.Issues) {
 			return "", fmt.Errorf("candidate_requires_review: %s satisfies multiple exclusive alternatives; edits cannot discard a submitted value", issue.Pointer)
 		}
 		if pinned && issue.Code == "additional_property" {
+			if note != nil {
+				excerpt.WriteString(note.prompt())
+				continue
+			}
 			if !candidateHasMoveDestination(schema, value, issue.Pointer, item.ResultCandidate.Issues) &&
 				!candidateRemovableNullProperty(schema, value, issue.Pointer) {
 				return "", fmt.Errorf("candidate_requires_review: %s has no declared destination with the same name; edits cannot rename or discard it", issue.Pointer)
@@ -118,7 +123,7 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 	if err != nil {
 		return "", err
 	}
-	guidance := "## Schema-only repair of preserved result candidate\nThe runtime has preserved the complete rejected result and all its original evidence. Call submit_result exactly once with edits only, using its current tool schema. Do not regenerate the report or copy IDs/hashes. Move misplaced fields without rewriting their values. Remove may only withdraw an undeclared additional_property whose value is null. Only fill a missing value when it follows from the existing evidence; do not invent judgments or replace evidence with placeholders. Never remove findings, sources, collection entries, non-null values, or change valid verdicts. No work or browsing is permitted. If a required correction is ambiguous, do not guess."
+	guidance := "## Schema-only repair of preserved result candidate\nThe runtime has preserved the complete rejected result and all its original evidence. Call submit_result exactly once with edits only, using its current tool schema. Do not regenerate the report or copy IDs/hashes. Move misplaced fields without rewriting their values. Remove may only withdraw an undeclared additional_property whose value is null unless explicitly offered for independent review below. Only fill a missing value when it follows from the existing evidence; do not invent judgments or replace evidence with placeholders. Never remove findings, sources, collection entries, claims, or change valid verdicts. No work or browsing is permitted. If a required correction is ambiguous, do not guess."
 	if condensing {
 		guidance += " Only a field explicitly offered for rewording below may receive shorter wording."
 	}
