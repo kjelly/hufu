@@ -1,12 +1,19 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+
+	"github.com/spf13/cobra"
 
 	"github.com/kjelly/hufu/internal/team"
 )
@@ -139,7 +146,12 @@ func TestRunInputFileIsReadOncePerInvocation(t *testing.T) {
 			t.Cleanup(func() { opts = saved })
 			opts = runOptions{}
 			path, afterAdmission := tc.source(t)
-			opts.inputFiles = []string{path}
+			command, options := newRunCommandWithOptions()
+			if err := command.ParseFlags([]string{"-i", "@" + path}); err != nil {
+				t.Fatal(err)
+			}
+			opts.inputFiles = options.inputFiles
+			opts.inputFlags = options.inputs
 
 			routes, err := runInputModelRouteAssignments("hufu-pr", session)
 			if err != nil {
@@ -161,5 +173,117 @@ func TestRunInputFileIsReadOncePerInvocation(t *testing.T) {
 				t.Fatalf("typed assignments = %#v, want the admitted value %s", typed, want)
 			}
 		})
+	}
+}
+
+func TestRunBinaryTypedInputAliases(t *testing.T) {
+	binary := buildTestBinary(t)
+	var calls atomic.Int64
+	server := newContractTextServer(t, &calls)
+	t.Cleanup(server.Close)
+	setupDryRunProject(t, "", `default-profile: local
+profiles:
+  local:
+    team: demo
+    route: fast
+    output: json
+    input-file: [missing.yaml]
+    provider-url: `+server.URL+"/v1\n")
+	dir := filepath.Join(".agent-teams", "demo")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `name: demo
+model: test
+context-window: 32768
+max-rounds: 2
+timeout: 10
+acceptance: {commands: ["true"]}
+inputs:
+  replicas: {type: integer, required: true}
+  env: {type: string, required: true}
+`
+	if err := os.WriteFile(filepath.Join(dir, "team.yaml"), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(fileFlag, valueFlag string) ([]byte, string, error) {
+		t.Setenv("HUFU_STATE_HOME", t.TempDir())
+		cmd := exec.CommandContext(t.Context(), binary, "run", fileFlag, "@vars.yaml", valueFlag, "env=staging", "執行任務")
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		data, err := cmd.Output()
+		return data, stderr.String(), err
+	}
+	if err := os.WriteFile("vars.yaml", []byte("replicas: 3\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, flags := range [][2]string{{"-i", "-i"}, {"--input", "-i"}, {"-i", "--input"}, {"--input", "--input"}} {
+		data, diagnostic, err := run(flags[0], flags[1])
+		if err != nil {
+			t.Fatalf("%v: %v: %s", flags, err, diagnostic)
+		}
+		var out jsonRunOutput
+		if err := json.Unmarshal(data, &out); err != nil {
+			t.Fatal(err)
+		}
+		if len(out.Teams) != 1 || len(out.Teams[0].Tasks) != 1 || out.Teams[0].Tasks[0].Desc != "執行任務" || out.Teams[0].RunInputs == nil {
+			t.Fatalf("unexpected team result: %s", data)
+		}
+		got := map[string]team.ResolvedRunInput{}
+		for _, input := range out.Teams[0].RunInputs.Inputs {
+			got[input.Name] = input
+		}
+		if string(got["replicas"].CanonicalValue) != "3" || got["replicas"].Source != team.RunInputSourceFile ||
+			string(got["env"].CanonicalValue) != `"staging"` || got["env"].Source != team.RunInputSourceCLI {
+			t.Fatalf("inputs = %+v", got)
+		}
+	}
+	if err := os.WriteFile("vars.yaml", []byte("replicas: 3\nenv: production\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before := calls.Load()
+	data, diagnostic, err := run("-i", "-i")
+	if err == nil || !strings.Contains(string(data)+diagnostic, "input_explicit_conflict") || calls.Load() != before {
+		t.Fatalf("conflict: %v, calls %d -> %d: %s %s", err, before, calls.Load(), data, diagnostic)
+	}
+}
+
+func TestRunInputFlagForms(t *testing.T) {
+	saved := opts
+	t.Cleanup(func() { opts = saved })
+	for _, cmd := range []*cobra.Command{newRootCommand(), newRunCommand(), newDecideCommand(), replCmd, resumeCmd} {
+		if flag := cmd.Flags().Lookup("input"); flag == nil || flag.Shorthand != "i" || !strings.Contains(flag.Usage, "@file") {
+			t.Errorf("%s: unexpected input flag: %v", cmd.Name(), flag)
+		}
+	}
+	setupDryRunProject(t, "", "profiles:\n  local:\n    input-file: [profile.yaml]\n")
+	resolved, err := resolveProfileCommand(t, "local", "--input", "env=@value")
+	if err != nil || !slices.Equal(resolved.inputFiles, []string{"profile.yaml"}) || !slices.Equal(resolved.inputFlags, []string{"env=@value"}) {
+		t.Fatalf("direct input: %v %v %v", resolved.inputFiles, resolved.inputFlags, err)
+	}
+	cmd, options := newRunCommandWithOptions()
+	const object = `demo::review.scope={"kind":"last_n","count":5}`
+	if err := cmd.ParseFlags([]string{"-i", "@a.yaml", "--input-file", "b.json", "--input", "@c.yaml", "-i", object, "@agent task"}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(options.inputFiles, []string{"a.yaml", "b.json", "c.yaml"}) || !slices.Equal(options.inputs, []string{object}) || !slices.Equal(cmd.Flags().Args(), []string{"@agent task"}) {
+		t.Fatalf("files=%v inputs=%v args=%v", options.inputFiles, options.inputs, cmd.Flags().Args())
+	}
+}
+
+func TestRunInputFileReferenceErrors(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile("invalid.yaml", []byte("[broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for arg, want := range map[string]string{"@": "file path", "@missing": "read --input-file", "@invalid.yaml": "decode --input-file"} {
+		cmd, options := newRunCommandWithOptions()
+		err := cmd.ParseFlags([]string{"-i", arg})
+		if err == nil {
+			_, err = readRunInputAssignments(options.inputs, options.inputFiles)
+		}
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: got %v, want %s", arg, err, want)
+		}
 	}
 }

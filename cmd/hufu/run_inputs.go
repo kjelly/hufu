@@ -10,11 +10,37 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/spf13/pflag"
 	"go.yaml.in/yaml/v3"
 
 	"github.com/kjelly/hufu/internal/config"
 	"github.com/kjelly/hufu/internal/team"
 )
+
+func registerRunInputFlags(flags *pflag.FlagSet, inputs, files *[]string) {
+	flags.StringArrayVarP(inputs, "input", "i", nil, "Set a typed input (name=value or name=JSON) or read @file (YAML/JSON mapping, repeatable)")
+	flags.StringArrayVar(files, "input-file", nil, "Read typed run inputs from a JSON or YAML mapping (repeatable)")
+	input := flags.Lookup("input")
+	input.Value = runInputValue{Value: input.Value, flags: flags}
+}
+
+type runInputValue struct {
+	pflag.Value
+	flags *pflag.FlagSet
+}
+
+func (v runInputValue) Set(arg string) error {
+	path, file := strings.CutPrefix(arg, "@")
+	if !file {
+		return v.Value.Set(arg)
+	}
+	if path == "" {
+		return fmt.Errorf("expected a file path after @")
+	}
+	// Set the real flag in argument order so it overrides profile files
+	// before expansion and shares the invocation's single cached read.
+	return v.flags.Set("input-file", path)
+}
 
 type qualifiedRunInputAssignment struct {
 	teamName   string

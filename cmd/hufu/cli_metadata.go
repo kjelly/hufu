@@ -34,6 +34,7 @@ var canonicalExamples = []exampleMetadata{
 	{Section: "Quick start", Argv: "hufu team capabilities dev-team --output json"},
 	{Section: "Quick start", Argv: `hufu run --team dev-team -- "review this codebase"`},
 	{Section: "Quick start", Argv: `hufu run --profile coding -- "implement the feature"`},
+	{Section: "Typed run inputs", Argv: `hufu run -i @vars.yaml -i env=staging "執行任務"`},
 	{Section: "Model selection", Argv: `hufu run --team dev-team -m local/qwen3:8b --worker-model coder=ollama/qwen3.5:27b --worker-model reviewer=ollama/qwen3.5:27b -- "implement feature X"`},
 	{Section: "Model selection", Argv: `hufu run --team dev-team --profile coding-balanced -- "implement feature X"`},
 	{Section: "Progress and recovery", Argv: "hufu inspect overview --workspace ./workspace/dev-team"},
@@ -136,6 +137,7 @@ Usage:
 Examples:
   hufu run --team dev-team -- "review this codebase"
   hufu run --profile coding -- "implement the feature"
+  hufu run -i @vars.yaml -i env=staging "執行任務"
 
 Team selection:
   --team <name>       Select a team explicitly (recommended for scripts).
@@ -148,6 +150,7 @@ Team selection:
 
 Common run options:
   -m, --model         Override the worker model.
+  -i, --input         Repeat for name=value, name=JSON or @file (YAML/JSON mapping).
   --worker-model      Override one worker as agent=target.
   -w, --workspace     Use an exact team workspace.
   --plan              Require plan-first execution.

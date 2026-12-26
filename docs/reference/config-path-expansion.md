@@ -61,7 +61,9 @@ effective setting has been selected:
   preserved (later `var-file` entries override earlier same-named keys). Passing
   `--input-file` or `--var-file` on the CLI (once or repeatedly) replaces the
   same-named profile scalar or list as a whole, so overridden or unselected
-  profile lists never block execution. Single-value flags and non-allowlisted
+  profile lists never block execution. CLI `-i @file` and `--input @file` count
+  as `--input-file file`. Direct `name=value` assignments keep profile files.
+  Single-value flags and non-allowlisted
   repeatable profile flags reject YAML lists explicitly. A scalar profile key
   with no value (`dry-run:`, `var-file:`) still decodes to `""` and is
   validated by its flag unless overridden on the CLI.
@@ -74,7 +76,7 @@ sequences explicitly:
 
 | Flag | CLI binding | Profile YAML shape | Semantics & precedence |
 | --- | --- | --- | --- |
-| `input-file` | `StringArrayVar` | Scalar or YAML list (#258) | Single-pass expanded per item in order; literal commas preserved; CLI `--input-file` replaces profile setting as a whole |
+| `input-file` | `StringArrayVar` | Scalar or YAML list (#258) | Single-pass expanded per item in order; literal commas preserved; CLI `--input-file` or `-i @file` replaces profile setting as a whole |
 | `var-file` | `StringArrayVar` | Scalar or YAML list (#258) | Single-pass expanded per item in order; later files override earlier keys; literal commas preserved; CLI `--var-file` replaces profile setting as a whole |
 | `worker-model` | `StringSliceVar` | Scalar string only | Comma-separated `agent=target` pairs via pflag; CLI `--worker-model` merges per agent and CLI `-m`/`--model` suppresses profile entries; YAML list rejected |
 | `allow-path` | `StringSliceVar` | Scalar string only | Preserves pflag comma-separated parsing; YAML list rejected; path expansion deferred (#215) |
