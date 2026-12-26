@@ -28,6 +28,8 @@ type isolatedPhaseSnapshot struct {
 	phase                                       Phase
 	policy                                      agent.WorkerWorkspaceSpec
 	runID, branchID, subject, control, baseline string
+	acceptance                                  *AcceptanceSpec
+	revision                                    int
 	members                                     map[string]isolatedPhaseMember
 }
 
@@ -48,6 +50,7 @@ func (c *Coordinator) freezeIsolatedPhase(ctx context.Context, phase Phase, grou
 		runID: coordinatorRuntimeRunID(c), branchID: c.activeBranchID(), subject: subject, control: control,
 		members: make(map[string]isolatedPhaseMember, len(group)),
 	}
+	s.acceptance, s.revision = c.teamAcceptanceContract()
 	for _, m := range group {
 		item := m.item
 		if item == nil || strings.TrimSpace(item.ID) == "" || item.Phase != phase || s.members[item.ID].item != nil {

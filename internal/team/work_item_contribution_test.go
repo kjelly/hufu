@@ -46,39 +46,7 @@ func newContributionFixture(t *testing.T, root string) contributionFixture {
 
 func verifiedContributionFixture(t *testing.T, c *Coordinator, item *TodoItem, delta *AttemptWorkspaceDelta) contributionFixture {
 	t.Helper()
-	manifest, err := normalizedDeltaDigest(delta)
-	if err != nil {
-		t.Fatal(err)
-	}
-	vr := &VerificationResult{Command: item.Verify, EvaluatedAt: time.Unix(123, 0).UTC(), Stdout: "verifier output"}
-	item.VerifyResult = vr
-	item.ExecutionReceipt = &ExecutionReceipt{RunID: c.executionRunID, TaskID: item.ID, Attempt: 1, OccurrenceAttempt: 1,
-		ExecutionWorldID: delta.WorldID, ExitCode: new(0),
-		VerifyResult: cloneVerificationResult(vr), RunInputSnapshotHash: item.RunInputSnapshotHash}
-	item.TypedResult = &TaskResult{TaskID: item.ID, Agent: item.Agent, Attempt: 1, Source: "submitted", Status: TaskResultStatusSuccess}
-	item.ResultContract = &ResultContractRef{ID: "result", Normalizer: "normalize", SchemaSHA256: sha256HexBytes([]byte("schema"))}
-	r := item.ExecutionReceipt
-	r.ProducerID = item.Agent
-	r.ResultWorkDispatchID = "dispatch"
-	r.ResultWorkOccurrenceRevision = 1
-	r.ResultContractID = item.ResultContract.ID
-	r.ResultContractSHA256 = item.ResultContract.SchemaSHA256
-	r.SubmittedResult = cloneTaskResult(item.TypedResult)
-	checks, err := c.loadBoundNormalizedCompletion(item, item.TypedResult, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !checks.Objective.Completed {
-		outcome := &checks.Objective
-		if err := checks.startCheck(&outcome.normalizedCheckOutcome, objectiveVerification); err != nil {
-			t.Fatal(err)
-		}
-		outcome.WorkspaceManifestSHA256 = manifest
-		outcome.Result = cloneVerificationResult(vr)
-		if err := checks.recordCheck(objectiveVerification, &outcome.normalizedCheckOutcome, ""); err != nil {
-			t.Fatal(err)
-		}
-	}
+	checks := verifiedPhaseResult(t, c, item, delta)
 	c.taskTracker.TodoList().AddReserved([]*TodoItem{item})
 	lease, err := c.workItemOwnershipRegistry().Claim(WorkItemClaimRequest{RunID: c.executionRunID, BranchID: "main", TaskID: item.ID,
 		Binding: item.WorkItem, OwnerAgent: item.Agent, DispatchID: "dispatch", OccurrenceRevision: 1})
@@ -268,4 +236,42 @@ func TestWorkItemContributionEventRejectsForgery(t *testing.T) {
 		t.Fatalf("forged artifact: %v", err)
 	}
 	f.assertRecords(t, 1)
+}
+
+func verifiedPhaseResult(t *testing.T, c *Coordinator, item *TodoItem, delta *AttemptWorkspaceDelta) *normalizedCompletionCheckpoint {
+	t.Helper()
+	manifest, err := normalizedDeltaDigest(delta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vr := &VerificationResult{Command: item.Verify, EvaluatedAt: time.Unix(123, 0).UTC(), Stdout: "verifier output"}
+	item.VerifyResult = vr
+	item.ExecutionReceipt = &ExecutionReceipt{RunID: c.executionRunID, TaskID: item.ID, Attempt: 1, OccurrenceAttempt: 1,
+		ExecutionWorldID: delta.WorldID, ExitCode: new(0),
+		VerifyResult: cloneVerificationResult(vr), RunInputSnapshotHash: item.RunInputSnapshotHash}
+	item.TypedResult = &TaskResult{TaskID: item.ID, Agent: item.Agent, Attempt: 1, Source: "submitted", Status: TaskResultStatusSuccess}
+	item.ResultContract = &ResultContractRef{ID: "result", Normalizer: "normalize", SchemaSHA256: sha256HexBytes([]byte("schema"))}
+	r := item.ExecutionReceipt
+	r.ProducerID = item.Agent
+	r.ResultWorkDispatchID = "dispatch"
+	r.ResultWorkOccurrenceRevision = 1
+	r.ResultContractID = item.ResultContract.ID
+	r.ResultContractSHA256 = item.ResultContract.SchemaSHA256
+	r.SubmittedResult = cloneTaskResult(item.TypedResult)
+	checks, err := c.loadBoundNormalizedCompletion(item, item.TypedResult, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !checks.Objective.Completed {
+		outcome := &checks.Objective
+		if err := checks.startCheck(&outcome.normalizedCheckOutcome, objectiveVerification); err != nil {
+			t.Fatal(err)
+		}
+		outcome.WorkspaceManifestSHA256 = manifest
+		outcome.Result = cloneVerificationResult(vr)
+		if err := checks.recordCheck(objectiveVerification, &outcome.normalizedCheckOutcome, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return checks
 }

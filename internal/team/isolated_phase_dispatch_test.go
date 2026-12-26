@@ -25,42 +25,7 @@ func TestIsolatedPhaseDispatch(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
-			c, g := isolatedPhaseFixture(t)
-			c.session.Workspace = c.session.Scope.ControlRoot
-			c.projectDir = c.session.Scope.SubjectRoot
-			store, err := NewEventStore(c.session.Workspace, c.executionRunID, "session")
-			if err != nil {
-				t.Fatal(err)
-			}
-			c.eventStore = store
-			t.Cleanup(func() { _ = store.Close() })
-			base, err := isolatedPhaseBaseline(ctx, c.session.Scope.SubjectRoot)
-			if err != nil {
-				t.Fatal(err)
-			}
-			second := g[0]
-			second.item = cloneTodoItem(second.item)
-			second.item.ID = "second"
-			g = append(g, second)
-			g[1].item.DependsOn = []string{"writer"}
-			for _, m := range g {
-				item := m.item
-				if item.SideEffect != SideEffectWorkspaceWrite {
-					continue
-				}
-				item.Verify = "check"
-				item.RunInputSnapshotHash = "input"
-				item.OccurrenceRevision = 2
-				item.Status = TaskVerifying
-				item.WorkItem, err = c.admittedWorkItemBinding(TaskDef{
-					ContractID: item.ContractID, ContractHash: item.ContractHash,
-					Verify: item.Verify, RunInputSnapshotHash: item.RunInputSnapshotHash,
-					WorkItem: &WorkItemBinding{WorkItemID: item.ID, OwnershipMode: WorkItemOwnershipWriter, BaselineDigest: base},
-				})
-				if err != nil {
-					t.Fatal(err)
-				}
-			}
+			c, g, store, base := phaseWriterFixture(t, "check")
 			s, err := c.freezeIsolatedPhase(ctx, PhaseExecute, g)
 			if err != nil {
 				t.Fatal(err)
@@ -175,4 +140,47 @@ func TestIsolatedPhaseDispatch(t *testing.T) {
 			}
 		})
 	}
+}
+
+func phaseWriterFixture(t *testing.T, verify string) (*Coordinator, []isolatedPhaseMember, *EventStore, string) {
+	t.Helper()
+	ctx := t.Context()
+	c, g := isolatedPhaseFixture(t)
+	c.session.Workspace = c.session.Scope.ControlRoot
+	c.projectDir = c.session.Scope.SubjectRoot
+	store, err := NewEventStore(c.session.Workspace, c.executionRunID, "session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.eventStore = store
+	t.Cleanup(func() { _ = store.Close() })
+	base, err := isolatedPhaseBaseline(ctx, c.session.Scope.SubjectRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := g[0]
+	second.item = cloneTodoItem(second.item)
+	second.item.ID = "second"
+	g = append(g, second)
+	g[1].item.DependsOn = []string{"writer"}
+	for _, m := range g {
+		item := m.item
+		if item.SideEffect != SideEffectWorkspaceWrite {
+			continue
+		}
+		item.Verify = verify
+		item.RunInputSnapshotHash = "input"
+		item.OccurrenceRevision = 2
+		item.Status = TaskVerifying
+		item.WorkItem, err = c.admittedWorkItemBinding(TaskDef{
+			ContractID: item.ContractID, ContractHash: item.ContractHash,
+			Verify: item.Verify, RunInputSnapshotHash: item.RunInputSnapshotHash,
+			WorkItem: &WorkItemBinding{WorkItemID: item.ID, OwnershipMode: WorkItemOwnershipWriter, BaselineDigest: base},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	return c, g, store, base
 }
