@@ -87,7 +87,7 @@ func TestHufuPRVerifierSubmissions(t *testing.T) {
 		{"actionable without title", map[string]any{"disposition": "actionable", "reason": "r", "trigger": "t", "impact": "i"}, false},
 		{"actionable without trigger", map[string]any{"disposition": "actionable", "reason": "r", "title": "t", "impact": "i"}, false},
 		{"actionable without impact", map[string]any{"disposition": "actionable", "reason": "r", "title": "t", "trigger": "g"}, false},
-		{"mismatched evidence", map[string]any{"disposition": "inconclusive", "reason": "r", "evidence": []string{"sha256-unread"}}, false},
+		{"mismatched evidence", map[string]any{"disposition": "inconclusive", "reason": "r", "evidence": []string{"sha256-" + strings.Repeat("0", 64)}}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -110,6 +110,9 @@ func TestHufuPRVerifierSubmissions(t *testing.T) {
 			if !tc.accept {
 				if !response.IsError || result != nil {
 					t.Fatalf("submission was accepted: %s", response.Content)
+				}
+				if tc.decision["evidence"] != nil && !response.StopTurn {
+					t.Fatalf("unread evidence allowed another judgment: %s", response.Content)
 				}
 				return
 			}

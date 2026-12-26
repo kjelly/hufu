@@ -436,11 +436,7 @@ func (c *Coordinator) validateStructuredPayloadClaims(ctx context.Context, todoI
 		payload.CollectionBindings = bindings
 	}
 	if err == nil {
-		if bindingErr := c.validateSubmittedEvidenceInputs(ctx, todoID, payload); bindingErr != nil {
-			err = fmt.Errorf("%s: bind evidence inputs: %w", structuredPayloadInvalidCode, bindingErr)
-			_, mismatch := errors.AsType[*evidencePlanMismatch](bindingErr)
-			repairable = mismatch || isResultReferenceChoiceError(bindingErr)
-		}
+		repairable, err = c.validateCanonicalEvidenceInputs(ctx, todoID, compiled, payload)
 	}
 	if err != nil {
 		if recordFailure {
@@ -737,4 +733,20 @@ func (c *Coordinator) validateAssembledEvidenceInputs(ctx context.Context, todoI
 		return err
 	}
 	return c.validateSubmittedEvidenceInputs(ctx, todoID, &ResultPayload{Value: normalized, CollectionBindings: bindings})
+}
+
+func (c *Coordinator) validateCanonicalEvidenceInputs(ctx context.Context, todoID string, compiled *CompiledResultContract, payload *ResultPayload) (bool, error) {
+	err := c.validateSubmittedEvidenceInputs(ctx, todoID, payload)
+	if err == nil {
+		return false, nil
+	}
+	_, mismatch := errors.AsType[*evidencePlanMismatch](err)
+	if mismatch {
+		// Full artifact IDs bypass short-key expansion. Authenticate all
+		// cited reads before offering correction of a judgment or swap.
+		if _, readErr := c.observedResultFilesRead(ctx, todoID, compiled, payload); readErr != nil {
+			err, mismatch = readErr, false
+		}
+	}
+	return mismatch || isResultReferenceChoiceError(err), fmt.Errorf("%s: bind evidence inputs: %w", structuredPayloadInvalidCode, err)
 }
