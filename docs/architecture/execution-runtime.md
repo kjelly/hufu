@@ -702,6 +702,23 @@ leaves the subject root mid-apply, the next admission records it as an
 `external_drift` workspace version snapshot before recovery completes the
 apply, exactly as for any interrupted run.
 
+### Internal isolated phase policy
+
+Public YAML still rejects isolated phase workflows. The internal
+`on-phase-verified` policy freezes the supplied group of admitted occurrences,
+their contracts, dependencies and resolved tools against one managed-file
+manifest. It accepts only built-in LLM workers with bounded file tools.
+Writers require `workspace_write`. Readers use `none` and get their own
+private copy of the same baseline.
+
+Before dispatch, the caller must construct file tools with the private root
+as their working directory and use the bounded path context from
+`bindWorld`. Binding checks world ownership, the private copy and the current
+subject against the frozen baseline. The initial policy excludes symlinks
+and nested repositories. These checks provide no OS sandbox or continuous
+monitoring of external edits. Scheduling, candidate verification and
+publication remain unwired.
+
 ### Staged work-item evidence
 
 The internal contribution contract records local verification for a single
