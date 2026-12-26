@@ -36,7 +36,7 @@ type contributionEvidence struct {
 
 // The caller supplies the manifest sealed by objective verification. Rehash
 // the entire delta (including the world and both snapshots) before staging.
-func (c *Coordinator) stageContribution(ctx context.Context, delta *AttemptWorkspaceDelta, checks *normalizedCompletionCheckpoint) (*stagedContribution, error) {
+func (c *Coordinator) stageContribution(ctx context.Context, delta *AttemptWorkspaceDelta) (*stagedContribution, error) {
 	lease, ok := ctx.Value(workItemLeaseContextKey{}).(WorkItemLease)
 	if !ok || !lease.OwnershipMode.isExclusive() || strings.TrimSpace(lease.TaskID) == "" {
 		return nil, ErrWorkItemLeaseStale
@@ -63,7 +63,7 @@ func (c *Coordinator) stageContribution(ctx context.Context, delta *AttemptWorks
 		delta.BaselineDigest != item.WorkItem.BaselineDigest || delta.WorldID != item.ExecutionReceipt.ExecutionWorldID {
 		return nil, errContributionEvidence
 	}
-	verified, err := contributionManifest(item, checks)
+	verified, err := c.contributionManifest(item)
 	if err != nil {
 		return nil, err
 	}
@@ -80,7 +80,7 @@ func (c *Coordinator) stageContribution(ctx context.Context, delta *AttemptWorks
 	if err != nil {
 		return nil, err
 	}
-	if prior, err := c.lookupContribution(ctx, item, checks); err != nil || prior != nil {
+	if prior, err := c.lookupContribution(ctx, item); err != nil || prior != nil {
 		if prior != nil && prior.contributionEvidence != evidence {
 			return nil, errContributionEvidence
 		}
@@ -112,8 +112,12 @@ func (c *Coordinator) stageContribution(ctx context.Context, delta *AttemptWorks
 	return c.recordContribution(ctx, item, stage)
 }
 
-func contributionManifest(item *TodoItem, checks *normalizedCompletionCheckpoint) (string, error) {
-	if checks == nil || item.VerifyResult == nil || !checks.verified(item, item.VerifyResult) {
+func (c *Coordinator) contributionManifest(item *TodoItem) (string, error) {
+	checks, err := c.loadBoundNormalizedCompletion(item, item.TypedResult, "")
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", errContributionEvidence, err)
+	}
+	if item.VerifyResult == nil || !checks.verified(item, item.VerifyResult) {
 		return "", errContributionEvidence
 	}
 	return checks.verifiedWorkspaceManifest(item, false)
@@ -151,12 +155,38 @@ func (c *Coordinator) contributionEvidence(item *TodoItem, delta, manifest strin
 		WorkItemID: b.WorkItemID, BindingDigest: b.Digest, DeltaDigest: delta, ManifestSHA256: manifest, ReceiptSHA256: sha256HexBytes(raw)}, nil
 }
 
-func (s *stagedContribution) verifyArtifact(ctx context.Context, store *FileArtifactStore, body []byte) error {
-	digest := sha256HexBytes(body)
-	a := s.Artifact
-	if a.ID != "sha256-"+digest || a.SHA256 != digest || a.RunID != s.RunID || a.TaskID != s.TaskID || a.Attempt != s.Attempt || a.Kind != "contribution" || a.Path != "contribution.json" {
+func validateContributionEvent(ev RunEvent) error {
+	var s stagedContribution
+	if json.Unmarshal(ev.Payload, &s) != nil || ev.Actor != "runtime" || ev.BranchID == "" || ev.TaskID == "" || ev.Attempt < 1 ||
+		ev.IdempotencyKey != contributionKey(ev.RunID, ev.TaskID, ev.Attempt) ||
+		s.RunID != ev.RunID || s.BranchID != ev.BranchID || s.TaskID != ev.TaskID || s.Attempt != ev.Attempt ||
+		s.WorkItemID == "" || !validCollectionDigest(s.BindingDigest) || !validCollectionDigest(s.DeltaDigest) ||
+		!validCollectionDigest(s.ManifestSHA256) || !validCollectionDigest(s.ReceiptSHA256) || !validCollectionDigest(s.LeaseSHA256) {
 		return errContributionEvidence
 	}
+	body, err := json.Marshal(s.contributionEvidence)
+	if err != nil {
+		return err
+	}
+	return s.validateReference(body)
+}
+
+func (s *stagedContribution) validateReference(body []byte) error {
+	digest := sha256HexBytes(body)
+	a := s.Artifact
+	if a.ID != "sha256-"+digest || a.SHA256 != digest || a.RunID != s.RunID || a.TaskID != s.TaskID || a.Attempt != s.Attempt ||
+		a.Kind != "contribution" || a.Type != a.Kind || a.Path != "contribution.json" || a.Bytes != int64(len(body)) ||
+		a.ByteSize != a.Bytes || a.Agent == "" || a.CreatedAt.IsZero() {
+		return errContributionEvidence
+	}
+	return nil
+}
+
+func (s *stagedContribution) verifyArtifact(ctx context.Context, store *FileArtifactStore, body []byte) error {
+	if err := s.validateReference(body); err != nil {
+		return err
+	}
+	a := s.Artifact
 	ref, err := store.Resolve(ctx, a)
 	if err != nil {
 		return err
@@ -180,11 +210,6 @@ func (c *Coordinator) recordContribution(ctx context.Context, item *TodoItem, s 
 	payload, err := json.Marshal(s)
 	if err != nil {
 		return nil, err
-	}
-	redacted, err := redactJSONPreservingRuntimeOutputs(payload)
-	var projected stagedContribution
-	if err != nil || json.Unmarshal(redacted, &projected) != nil || !sameCanonicalEvidence(s, &projected) {
-		return nil, errContributionEvidence
 	}
 	ev := RunEvent{
 		Type: string(EventContributionStaged), Actor: "runtime",
@@ -213,7 +238,7 @@ func (c *Coordinator) recordContribution(ctx context.Context, item *TodoItem, s 
 // Restart reads the original event without acquiring a new writer lease.
 // Absence means no staging commit. Missing or changed evidence is an error,
 // never an instruction to repeat worker or verifier effects.
-func (c *Coordinator) lookupContribution(ctx context.Context, item *TodoItem, checks *normalizedCompletionCheckpoint) (*stagedContribution, error) {
+func (c *Coordinator) lookupContribution(ctx context.Context, item *TodoItem) (*stagedContribution, error) {
 	if c.eventStore == nil || item == nil {
 		return nil, errContributionEvidence
 	}
@@ -229,10 +254,10 @@ func (c *Coordinator) lookupContribution(ctx context.Context, item *TodoItem, ch
 		return nil, nil
 	}
 	ev := events[0]
-	if len(events) != 1 || ev.Actor != "runtime" || ev.IdempotencyKey != contributionKey(c.executionRunID, item.ID, item.Retries+1) {
+	if len(events) != 1 || validateContributionEvent(ev) != nil {
 		return nil, errContributionEvidence
 	}
-	verifiedManifest, err := contributionManifest(item, checks)
+	verifiedManifest, err := c.contributionManifest(item)
 	if err != nil {
 		return nil, err
 	}
@@ -244,7 +269,7 @@ func (c *Coordinator) lookupContribution(ctx context.Context, item *TodoItem, ch
 	if err != nil {
 		return nil, err
 	}
-	if expected != s.contributionEvidence || !validCollectionDigest(s.LeaseSHA256) ||
+	if expected != s.contributionEvidence ||
 		!strings.EqualFold(s.Artifact.Agent, item.Agent) || !s.Artifact.CreatedAt.Equal(item.VerifyResult.EvaluatedAt) {
 		return nil, errContributionEvidence
 	}

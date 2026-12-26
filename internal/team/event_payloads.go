@@ -140,6 +140,8 @@ func validateCurrentEventPayload(event RunEvent) error {
 
 func validateNonMediaEventPayload(event RunEvent) error {
 	switch EventType(event.Type) {
+	case EventContributionStaged:
+		return validateContributionEvent(event)
 	case EventDecisionArtifactObserved, EventArtifactEvidenceObserved:
 		return validateDecisionObservationEvent(event)
 	case EventToolObservationRecorded, EventToolObservationRead:

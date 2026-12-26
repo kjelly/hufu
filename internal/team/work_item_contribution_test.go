@@ -43,14 +43,36 @@ func newContributionFixture(t *testing.T, root string) contributionFixture {
 		t.Fatal(err)
 	}
 	vr := &VerificationResult{Command: task.Verify, EvaluatedAt: time.Unix(123, 0).UTC(), Stdout: "verifier output"}
-	checks := &normalizedCompletionCheckpoint{Objective: normalizedObjectiveOutcome{normalizedCheckOutcome: normalizedCheckOutcome{Started: true, Completed: true, WorkspaceManifestSHA256: manifest},
-		Result: cloneVerificationResult(vr)}}
 	item := &TodoItem{ID: "writer", Agent: "worker", OccurrenceRevision: 2,
 		Status: TaskVerifying, WorkItem: binding, Verify: task.Verify, VerifyResult: vr,
 		ContractID: task.ContractID, ContractHash: task.ContractHash, RunInputSnapshotHash: task.RunInputSnapshotHash}
 	item.ExecutionReceipt = &ExecutionReceipt{RunID: c.executionRunID, TaskID: item.ID, Attempt: 1, OccurrenceAttempt: 1,
 		ExecutionWorldID: delta.WorldID, ExitCode: new(0),
 		VerifyResult: cloneVerificationResult(vr), RunInputSnapshotHash: item.RunInputSnapshotHash}
+	item.TypedResult = &TaskResult{TaskID: item.ID, Agent: item.Agent, Attempt: 1, Source: "submitted", Status: TaskResultStatusSuccess}
+	item.ResultContract = &ResultContractRef{ID: "result", Normalizer: "normalize", SchemaSHA256: sha256HexBytes([]byte("schema"))}
+	r := item.ExecutionReceipt
+	r.ProducerID = item.Agent
+	r.ResultWorkDispatchID = "dispatch"
+	r.ResultWorkOccurrenceRevision = 1
+	r.ResultContractID = item.ResultContract.ID
+	r.ResultContractSHA256 = item.ResultContract.SchemaSHA256
+	r.SubmittedResult = cloneTaskResult(item.TypedResult)
+	checks, err := c.loadBoundNormalizedCompletion(item, item.TypedResult, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !checks.Objective.Completed {
+		outcome := &checks.Objective
+		if err := checks.startCheck(&outcome.normalizedCheckOutcome, objectiveVerification); err != nil {
+			t.Fatal(err)
+		}
+		outcome.WorkspaceManifestSHA256 = manifest
+		outcome.Result = cloneVerificationResult(vr)
+		if err := checks.recordCheck(objectiveVerification, &outcome.normalizedCheckOutcome, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
 	c.taskTracker.TodoList().AddReserved([]*TodoItem{item})
 	lease, err := c.workItemOwnershipRegistry().Claim(WorkItemClaimRequest{RunID: c.executionRunID, BranchID: "main", TaskID: item.ID,
 		Binding: binding, OwnerAgent: item.Agent, DispatchID: "dispatch", OccurrenceRevision: 1})
@@ -61,7 +83,7 @@ func newContributionFixture(t *testing.T, root string) contributionFixture {
 }
 
 func (f contributionFixture) stage() (*stagedContribution, error) {
-	return f.c.stageContribution(f.ctx, f.delta, f.checks)
+	return f.c.stageContribution(f.ctx, f.delta)
 }
 
 func (f contributionFixture) assertRecords(t *testing.T, want int) {
@@ -85,7 +107,7 @@ func (f contributionFixture) assertRecords(t *testing.T, want int) {
 		!validCollectionDigest(stage.LeaseSHA256) || stage.DeltaDigest != f.delta.Digest {
 		t.Fatal("journal diverged from staged evidence")
 	}
-	if item := f.c.todoItemByID(f.lease.TaskID); item.Status != TaskVerifying || item.TypedResult != nil {
+	if item := f.c.todoItemByID(f.lease.TaskID); item.Status != TaskVerifying || item.TypedResult == nil {
 		t.Fatal("staging accepted a task")
 	}
 	if _, _, ok := f.c.workItemOwnershipRegistry().LatestResult(f.lease.WorkItemID); ok {
@@ -133,7 +155,7 @@ func TestWorkItemContributionRecovery(t *testing.T) {
 			}
 			restarted.ctx = withWorkItemLease(t.Context(), fresh)
 			item := restarted.c.todoItemByID(f.lease.TaskID)
-			recovered, err := restarted.c.lookupContribution(t.Context(), item, restarted.checks)
+			recovered, err := restarted.c.lookupContribution(t.Context(), item)
 			if err != nil || (recovered == nil) != (failure == "before commit") {
 				t.Fatalf("recovered=%v err=%v", recovered, err)
 			}
@@ -156,10 +178,16 @@ func TestWorkItemContributionRecovery(t *testing.T) {
 				t.Fatal("CAS object replaced")
 			}
 			restarted.assertRecords(t, 1)
+			if err := compactTaskJournalIfNeeded(root, 0, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			if replay, err := restarted.c.lookupContribution(t.Context(), item); err != nil || !sameCanonicalEvidence(replay, got) {
+				t.Fatalf("replay after journal compaction: %v", err)
+			}
 			if err := os.WriteFile(path, []byte("forged"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := restarted.c.lookupContribution(t.Context(), item, restarted.checks); err == nil {
+			if _, err := restarted.c.lookupContribution(t.Context(), item); err == nil {
 				t.Fatal("replay trusted forged artifact")
 			}
 		})
@@ -174,11 +202,16 @@ func TestWorkItemContributionRejectsInvalidEvidence(t *testing.T) {
 	}{
 		{"missing receipt", func(i *TodoItem, _ *contributionFixture) { i.ExecutionReceipt = nil }, errContributionEvidence},
 		{"missing verifier", func(i *TodoItem, _ *contributionFixture) { i.ExecutionReceipt.VerifyResult = nil }, errContributionEvidence},
-		{"failed check", func(_ *TodoItem, f *contributionFixture) { f.checks.Objective.Error = "failed" }, errContributionEvidence},
+		{"failed check", func(_ *TodoItem, f *contributionFixture) {
+			f.checks.Objective.Error = "failed"
+			if err := f.checks.save(); err != nil {
+				t.Fatal(err)
+			}
+		}, errContributionEvidence},
 		{"attempt", func(i *TodoItem, _ *contributionFixture) { i.ExecutionReceipt.OccurrenceAttempt++ }, errContributionEvidence},
 		{"dependency", func(i *TodoItem, _ *contributionFixture) { i.WorkItem.Dependencies[0].Digest = "changed" }, ErrWorkItemInvalidBinding},
 		{"contract", func(i *TodoItem, _ *contributionFixture) { i.ContractHash = "changed" }, ErrWorkItemInvalidBinding},
-		{"input", func(i *TodoItem, _ *contributionFixture) { i.RunInputSnapshotHash = "changed" }, ErrWorkItemInvalidBinding},
+		{"input", func(i *TodoItem, _ *contributionFixture) { i.RunInputSnapshotHash = "changed" }, errContributionEvidence},
 		{"delta", func(_ *TodoItem, f *contributionFixture) { f.delta.FinalDigest = "changed" }, errContributionEvidence},
 		{"reassigned", func(i *TodoItem, f *contributionFixture) {
 			_, err := f.c.workItemOwnershipRegistry().Reassign(WorkItemClaimRequest{Binding: i.WorkItem, TaskID: i.ID, OwnerAgent: i.Agent})
@@ -200,4 +233,32 @@ func TestWorkItemContributionRejectsInvalidEvidence(t *testing.T) {
 			f.assertRecords(t, 0)
 		})
 	}
+}
+
+func TestWorkItemContributionEventRejectsForgery(t *testing.T) {
+	f := newContributionFixture(t, t.TempDir())
+	s, err := f.stage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, err := f.c.eventStore.ReadEvents()
+	if err != nil || len(events) != 1 {
+		t.Fatalf("staging events: %v", err)
+	}
+	ev := events[0]
+	ev.TaskID = "other"
+	ev.IdempotencyKey = contributionKey(ev.RunID, ev.TaskID, ev.Attempt)
+	if err := f.c.eventStore.Append(ev); !errors.Is(err, errContributionEvidence) {
+		t.Fatalf("forged envelope: %v", err)
+	}
+	ev = events[0]
+	s.Artifact.ID = "sha256-" + sha256HexBytes([]byte("forged"))
+	ev.Payload, err = json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateEventPayload(ev); !errors.Is(err, errContributionEvidence) {
+		t.Fatalf("forged artifact: %v", err)
+	}
+	f.assertRecords(t, 1)
 }
