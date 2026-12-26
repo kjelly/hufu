@@ -139,7 +139,7 @@ func (c *Coordinator) phaseAcceptanceInputs(ctx context.Context, s *isolatedPhas
 			r.Contributions = append(r.Contributions, stage.contributionEvidence)
 			continue
 		}
-		review, err := s.reviewDigest(ctx, item, digest)
+		review, err := c.reviewDigest(ctx, s, item, digest)
 		if err != nil {
 			return nil, err
 		}
@@ -153,7 +153,7 @@ func (c *Coordinator) phaseAcceptanceInputs(ctx context.Context, s *isolatedPhas
 
 // Dependent readers must still have their private read-only dispatch
 // open. A previous successful task by the same agent is insufficient.
-func (s *isolatedPhaseSnapshot) reviewDigest(ctx context.Context, item *TodoItem, digest string) (string, error) {
+func (c *Coordinator) reviewDigest(ctx context.Context, s *isolatedPhaseSnapshot, item *TodoItem, digest string) (string, error) {
 	receipt := item.ExecutionReceipt
 	worldID := receipt.ExecutionWorldID
 	if !isSuccessfulWorkerExecution(item) || !requiredWorkerResultAccepted(item.TypedResult, false) ||
@@ -163,6 +163,14 @@ func (s *isolatedPhaseSnapshot) reviewDigest(ctx context.Context, item *TodoItem
 		worldID == "." || !filepath.IsLocal(worldID) || filepath.Base(worldID) != worldID {
 		return "", errContributionEvidence
 	}
+	if receipt.ResultValidation == ResultValidationInvalid || !sameCanonicalEvidence(item.VerifyResult, receipt.VerifyResult) ||
+		!isVerifySuccess(item.VerifyResult) || receipt.RunInputSnapshotHash != item.RunInputSnapshotHash {
+		return "", errContributionEvidence
+	}
+	verified, err := c.contributionManifest(item)
+	if err != nil || verified == "" {
+		return "", errContributionEvidence
+	}
 	dir := filepath.Join(attemptWorldsDir(s.control), worldID)
 	w, owner, err := NewIsolatedCopyExecutionWorld().Load(dir, s.baseline)
 	if err != nil || !isLiveAttemptWorld(dir) || owner.Attempt != receipt.Attempt || s.checkWorld(item.ID, s.runID, w) != nil {
@@ -170,6 +178,14 @@ func (s *isolatedPhaseSnapshot) reviewDigest(ctx context.Context, item *TodoItem
 	}
 	manifest, err := scanAttemptRoot(ctx, w.Root)
 	if err != nil || manifest.digest() != digest {
+		return "", errContributionEvidence
+	}
+	delta, err := NewIsolatedCopyExecutionWorld().Delta(ctx, w)
+	if err != nil {
+		return "", err
+	}
+	observed, err := normalizedDeltaDigest(delta)
+	if err != nil || observed != verified {
 		return "", errContributionEvidence
 	}
 	raw, err := json.Marshal(receipt)

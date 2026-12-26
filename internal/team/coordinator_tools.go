@@ -944,7 +944,14 @@ func (c *Coordinator) runAcceptanceChecksAt(parentCtx context.Context, spec *Acc
 	res.VerificationEvidence = evidence
 
 	if len(spec.Criteria) > 0 {
-		criteria, criteriaErr := c.evaluateCriteriaAt(parentCtx, spec.Criteria, workDir, acceptanceRevision)
+		var criteria []CriterionResult
+		var criteriaErr error
+		if staged == nil {
+			criteria, criteriaErr = c.evaluateCriteria(parentCtx, spec.Criteria)
+		} else {
+			// Candidate criteria belong only to the unpublished phase receipt.
+			criteria, criteriaErr = c.evaluateCriteriaAt(parentCtx, spec.Criteria, workDir, acceptanceRevision)
+		}
 		res.CriterionResults = criteria
 		if criteriaErr != nil {
 			res.Errors = append(res.Errors, "acceptance criteria invalid: "+criteriaErr.Error())

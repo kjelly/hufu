@@ -154,7 +154,16 @@ func validateAcceptanceCriteria(criteria []AcceptanceCriterion) error {
 }
 
 func (c *Coordinator) evaluateCriteria(ctx context.Context, criteria []AcceptanceCriterion) ([]CriterionResult, error) {
-	return c.evaluateCriteriaAt(ctx, criteria, c.verificationWorkDir(), c.acceptanceContractRevision)
+	results, err := c.evaluateCriteriaAt(ctx, criteria, c.verificationWorkDir(), c.acceptanceContractRevision)
+	if err != nil {
+		return nil, err
+	}
+	if c.sessionData != nil {
+		c.sessionMu.Lock()
+		c.sessionData.CriterionResults = results
+		c.sessionMu.Unlock()
+	}
+	return results, nil
 }
 
 func (c *Coordinator) evaluateCriteriaAt(ctx context.Context, criteria []AcceptanceCriterion, workDir string, revision int) ([]CriterionResult, error) {
@@ -226,11 +235,6 @@ func (c *Coordinator) evaluateCriteriaAt(ctx context.Context, criteria []Accepta
 		if !progress {
 			return nil, fmt.Errorf("acceptance criteria contain a dependency cycle")
 		}
-	}
-	if c.sessionData != nil {
-		c.sessionMu.Lock()
-		c.sessionData.CriterionResults = results
-		c.sessionMu.Unlock()
 	}
 	return results, nil
 }

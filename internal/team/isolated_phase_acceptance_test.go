@@ -29,12 +29,15 @@ func TestIsolatedPhaseAcceptance(t *testing.T) {
 					t.Errorf("subject changed %q %v", got, err)
 				}
 			}()
+			c.sessionData = &SessionData{CriterionResults: []CriterionResult{{ID: "published", State: CriterionPassed}}}
 			spec := AcceptanceSpec{
 				Commands: []string{tc.command}, RequireNoUnresolvedTasks: true, RequiredWorkers: []string{"writer"},
 				Criteria: []AcceptanceCriterion{{ID: "merged", Required: true, Verify: VerificationSpec{Type: VerifyFileExists, Path: "other"}}},
 			}
 			if tc.review {
 				spec.RequiredWorkers = append(spec.RequiredWorkers, "reader")
+				g[1].item.Verify = "test -f other"
+				g[1].item.OccurrenceRevision = 2
 			} else {
 				g = []isolatedPhaseMember{g[0], g[2]}
 			}
@@ -91,11 +94,17 @@ func TestIsolatedPhaseAcceptance(t *testing.T) {
 				}
 				reader := g[1].item
 				reader.Status = TaskDone
-				reader.TypedResult = &TaskResult{TaskID: reader.ID, Agent: reader.Agent, Status: TaskResultStatusSuccess, Source: "submitted", Attempt: 1}
-				reader.ExecutionReceipt = &ExecutionReceipt{RunID: s.runID, TaskID: reader.ID, ProducerID: reader.Agent, Attempt: 1, OccurrenceAttempt: 1, ExecutionWorldID: a.worldID(), SubmittedResult: cloneTaskResult(reader.TypedResult), ExitCode: new(0)}
+				delta, err := a.world.Delta(ctx, a.prepared)
+				if err != nil {
+					t.Fatal(err)
+				}
+				verifiedPhaseResult(t, c, reader, delta)
 				c.taskTracker.TodoList().AddReserved([]*TodoItem{reader})
 			}
 			r, err := c.verifyPhaseCandidate(ctx, s)
+			if saved := c.sessionData.CriterionResults; len(saved) != 1 || saved[0].ID != "published" {
+				t.Fatalf("candidate overwrote published criteria: %+v", saved)
+			}
 			unresolved := UnresolvedTaskReferences(c.taskTracker.TodoList().Items())
 			if len(unresolved) != 2 || EvaluateRunOutcome(RunEvaluationInput{UnresolvedTasks: unresolved, Acceptance: AcceptancePassed}).GoalSatisfied {
 				t.Fatal("staged writers completed the run")
@@ -139,6 +148,16 @@ func TestIsolatedPhaseAcceptance(t *testing.T) {
 			writeFixtureFile(t, w.Root, "file", "changed")
 			if err := c.validatePhaseAcceptance(ctx, s, w, r); !errors.Is(err, errContributionEvidence) {
 				t.Fatalf("stale candidate: %v", err)
+			}
+			if tc.review {
+				forged := cloneExecutionReceipt(c.todoItemByID("reader").ExecutionReceipt)
+				forged.ResultContractSHA256 = sha256HexBytes([]byte("wrong contract"))
+				if err := c.taskTracker.TodoList().SetExecutionReceipt("reader", &forged); err != nil {
+					t.Fatal(err)
+				}
+				if got, err := c.verifyPhaseCandidate(ctx, s); !errors.Is(err, errContributionEvidence) || got != nil {
+					t.Fatalf("forged reviewer: %v %v", got, err)
+				}
 			}
 			if err := c.taskTracker.TodoList().SetExecutionReceipt("writer", nil); err != nil {
 				t.Fatal(err)
