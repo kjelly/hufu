@@ -5,8 +5,8 @@
 `hufu` 是一個以 Go 撰寫的命令列工具，能夠協調由多個 LLM Agent 組成的團隊（透過 Ollama），讓它們以分工合作的方式完成複雜任務。團隊透過名稱從設定的搜尋路徑中發現，單一 prompt 可以在多個團隊之間切換，或直接呼叫特定 Agent。
 
 - **Module**: `github.com/kjelly/hufu`
-- **Go 語言版本**: 1.27.0
-- **Go 工具鏈**: 1.27.5
+- **建置所需的最低 Go 版本**: 1.27.5 ([`go.mod`](go.mod))
+- **開發用 Go 工具鏈**: 1.27.5 ([`.mise.toml`](.mise.toml))
 - **CLI 框架**: [cobra](https://github.com/spf13/cobra)
 - **LLM 框架**: [charm.land/fantasy](https://charm.land/fantasy)
 - **MCP 客戶端**: [github.com/mark3labs/mcp-go](https://github.com/mark3labs/mcp-go)
