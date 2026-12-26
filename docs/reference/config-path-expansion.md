@@ -63,6 +63,7 @@ effective setting has been selected:
   same-named profile scalar or list as a whole, so overridden or unselected
   profile lists never block execution. CLI `-i @file` and `--input @file` count
   as `--input-file file`. Direct `name=value` assignments keep profile files.
+  A profile `input` value starting with `@` is rejected. Use `input-file`.
   Single-value flags and non-allowlisted
   repeatable profile flags reject YAML lists explicitly. A scalar profile key
   with no value (`dry-run:`, `var-file:`) still decodes to `""` and is

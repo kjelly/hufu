@@ -261,6 +261,12 @@ func TestRunInputFlagForms(t *testing.T) {
 	if err != nil || !slices.Equal(resolved.inputFiles, []string{"profile.yaml"}) || !slices.Equal(resolved.inputFlags, []string{"env=@value"}) {
 		t.Fatalf("direct input: %v %v %v", resolved.inputFiles, resolved.inputFlags, err)
 	}
+	setupDryRunProject(t, "", "profiles:\n  local:\n    input: \"@other.yaml\"\n    input-file: [profile.yaml]\n")
+	for _, args := range [][]string{nil, {"--input-file", "cli.yaml"}} {
+		if resolved, err := resolveProfileCommand(t, "local", args...); err == nil || !strings.Contains(err.Error(), "use input-file") {
+			t.Fatalf("profile @file with %v: files=%v err=%v", args, resolved.inputFiles, err)
+		}
+	}
 	cmd, options := newRunCommandWithOptions()
 	const object = `demo::review.scope={"kind":"last_n","count":5}`
 	if err := cmd.ParseFlags([]string{"-i", "@a.yaml", "--input-file", "b.json", "--input", "@c.yaml", "-i", object, "@agent task"}); err != nil {
