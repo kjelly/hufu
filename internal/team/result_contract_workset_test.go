@@ -303,3 +303,42 @@ func testWorksetCompletedResultManifest(t *testing.T, schema, canonicalPayload s
 		t.Fatalf("dependency denial reached the worker: %d calls", got)
 	}
 }
+
+func TestArtifactEvidenceKeysWorksetPlan(t *testing.T) {
+	const schema = `{
+		"type":"object","properties":{"rows":{"type":"array","items":{"type":"object","properties":{
+			"name":{"type":"string"},"refs":{"type":"array","items":{"type":"string"}}}}}},
+		"x-hufu-evidence-keys":{"runtime_owned_files_read":true,"pointers":["/rows/*/refs/*"],
+			"workset_plan":{"output":"inventory","manifest_pointer":"/manifest","batches_pointer":"/groups",
+				"items_pointer":"/rows","id_pointer":"/name","artifact_pointer":"/file","evidence_pointer":"/refs",
+				"rule":{"properties":{"source":{"required":["available"]}}},"message":"asset unavailable"}}}`
+	for _, bad := range []string{
+		strings.Replace(schema, "true", "false", 1),
+		strings.Replace(schema, `"/groups"`, `"groups"`, 1),
+		strings.Replace(schema, `"/refs"`, `"/other"`, 1),
+		strings.Replace(schema, `["available"]`, `false`, 1),
+	} {
+		if _, err := CompileResultContractDocument("assets.json", []byte(bad)); err == nil {
+			t.Errorf("invalid plan accepted: %s", bad)
+		}
+	}
+	compiled, err := CompileResultContractDocument("assets.json", []byte(schema))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := compiled.evidenceKeys.plan()
+	rows := map[string]any{"a": map[string]any{"file": "one", "available": true}, "b": map[string]any{"file": "two", "available": true}}
+	a := map[string]any{"name": "a", "refs": []any{"one"}}
+	b := map[string]any{"name": "b", "refs": []any{"two"}}
+	validate := func(items ...any) error { return plan.validate(map[string]any{"rows": items}, rows) }
+	if err := validate(b, a); err != nil {
+		t.Fatal(err)
+	}
+	if validate(a) == nil || validate(a, a) == nil || validate(a, map[string]any{"name": "unknown", "refs": []any{"two"}}) == nil {
+		t.Fatal("missing, duplicated or unknown asset accepted")
+	}
+	rows["a"] = map[string]any{"file": "one"}
+	if err := validate(a, b); err == nil || !strings.Contains(err.Error(), "asset unavailable") {
+		t.Fatalf("source rule was ignored: %v", err)
+	}
+}

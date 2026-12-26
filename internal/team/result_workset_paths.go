@@ -24,9 +24,12 @@ func (e *resultWorksetPathChoiceError) Error() string {
 	return "workset_path_invalid: " + e.Hint
 }
 
-func compileResultReferenceSelectors(root map[string]any, schema *jsonschema.Schema, runtimeInputs []resultRuntimeInputSpec, inputs *resultEvidenceInputsSpec) (*resultEvidenceKeysSpec, *resultWorksetPathsSpec, error) {
+func compileResultReferenceSelectors(root map[string]any, schema *jsonschema.Schema, runtimeInputs []resultRuntimeInputSpec, inputs *resultEvidenceInputsSpec, compiler *jsonschema.Compiler, url string) (*resultEvidenceKeysSpec, *resultWorksetPathsSpec, error) {
 	evidence, err := compileResultEvidenceKeys(root, schema)
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := evidence.plan().compile(evidence, compiler, url); err != nil {
 		return nil, nil, err
 	}
 	paths, err := compileResultWorksetPaths(root, schema)
