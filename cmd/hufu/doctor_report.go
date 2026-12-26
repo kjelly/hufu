@@ -259,7 +259,7 @@ func collectDoctorTeams(report *doctorReport, cfg *config.Config) map[string]sem
 
 func collectDoctorWorkspace(ctx context.Context, report *doctorReport, workspace string) {
 	if workspace == "" {
-		report.add("workspace.writable", "", "fail", "no active managed workspace")
+		report.add("workspace.writable", "", "fail", "no active managed workspace to test. Use hufu doctor --workspace <dir> to check a writable directory, or run a team first")
 		report.add("events.integrity", "", "unknown", "no active workspace to inspect")
 		report.add("recovery.unresolved", "", "unknown", "no active workspace to inspect")
 		return
