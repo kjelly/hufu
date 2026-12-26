@@ -2,6 +2,7 @@ package team
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -116,6 +117,15 @@ func (p *resultEvidencePlan) validate(value any, rows map[string]any) error {
 		if err := p.rule.Validate(map[string]any{"source": row, "item": item}); err != nil {
 			return fmt.Errorf("%s/%d ID %.128q: %s", p.Items, i, id, p.Message)
 		}
+	}
+	return nil
+}
+
+// Signal the full-submission caller to leave the worker stream open. A
+// prepared patch or a dedicated repair invocation has its own budget.
+func (t *submitResultTool) correctablePlanMismatch(err error, stopOnSchemaFailure bool) error {
+	if mismatch, ok := errors.AsType[*evidencePlanMismatch](err); ok && t.candidate == nil && !stopOnSchemaFailure && localResultRejectionReason(err) == RepairFailureInvalidSchema {
+		return mismatch
 	}
 	return nil
 }

@@ -205,11 +205,8 @@ func compileResultContractDocument(id string, raw []byte) (*CompiledResultContra
 			return nil, fmt.Errorf("compile result envelope %q: %w", id, err)
 		}
 	}
-	evidenceKeys, worksetPaths, err := compileResultReferenceSelectors(root, schema, runtimeInputs, inputs)
+	evidenceKeys, worksetPaths, err := compileResultReferenceSelectors(root, schema, runtimeInputs, inputs, compiler, url)
 	if err != nil {
-		return nil, fmt.Errorf("schema %q: %w", id, err)
-	}
-	if err := evidenceKeys.plan().compile(evidenceKeys, compiler, url); err != nil {
 		return nil, fmt.Errorf("schema %q: %w", id, err)
 	}
 	distributions, err := compileResultDistributions(root, schema)

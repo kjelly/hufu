@@ -667,10 +667,8 @@ func (t *submitResultTool) runFull(ctx context.Context, call fantasy.ToolCall) (
 				return submissionFailureResponse(RepairFailureInvalidSchema, err.Error()+"\n"+buildToolSchemaValidationPrompt(submitResultToolName, violation, info)), nil
 			}
 		}
-		if mismatch, ok := errors.AsType[*evidencePlanMismatch](err); ok && t.candidate == nil && !stopOnSchemaFailure && localResultRejectionReason(err) == RepairFailureInvalidSchema {
-			return submissionRejectionResponse(err), mismatch
-		}
-		return submissionRejectionResponse(t.preserveMaskedText(ctx, original, call.Input, contract, err)), nil
+		err = t.preserveMaskedText(ctx, original, call.Input, contract, err)
+		return submissionRejectionResponse(err), t.correctablePlanMismatch(err, stopOnSchemaFailure)
 	}
 	return fantasy.NewTextResponse(submitResultSuccessText), nil
 }
