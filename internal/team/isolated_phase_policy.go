@@ -25,10 +25,10 @@ type isolatedPhaseMember struct {
 // isolatedPhaseSnapshot is transient. The scheduler supplies the complete
 // admitted group and remains responsible for dependency readiness.
 type isolatedPhaseSnapshot struct {
-	phase                             Phase
-	policy                            agent.WorkerWorkspaceSpec
-	runID, subject, control, baseline string
-	members                           map[string]isolatedPhaseMember
+	phase                                       Phase
+	policy                                      agent.WorkerWorkspaceSpec
+	runID, branchID, subject, control, baseline string
+	members                                     map[string]isolatedPhaseMember
 }
 
 func (c *Coordinator) freezeIsolatedPhase(ctx context.Context, phase Phase, group []isolatedPhaseMember) (*isolatedPhaseSnapshot, error) {
@@ -45,7 +45,7 @@ func (c *Coordinator) freezeIsolatedPhase(ctx context.Context, phase Phase, grou
 	}
 	s := &isolatedPhaseSnapshot{
 		phase: phase, policy: agent.WorkerWorkspaceSpec{Mode: agent.WorkerWorkspaceIsolated, Integrate: integrateOnPhaseVerified},
-		runID: coordinatorRuntimeRunID(c), subject: subject, control: control,
+		runID: coordinatorRuntimeRunID(c), branchID: c.activeBranchID(), subject: subject, control: control,
 		members: make(map[string]isolatedPhaseMember, len(group)),
 	}
 	for _, m := range group {
@@ -200,21 +200,11 @@ func isolatedPhaseBaseline(ctx context.Context, subject string) (string, error) 
 // File tools must be constructed with WithWorkDir(w.Root). Use the bounded
 // os.Root path, which excludes the legacy execution-root override and apply.
 func (s *isolatedPhaseSnapshot) bindWorld(ctx context.Context, id string, w *PreparedExecutionWorld) (context.Context, error) {
-	m, ok := s.members[id]
-	state, err := isolatedStateOf(w)
-	if !ok || err != nil || state.sourceRoot != s.subject || state.baseline.digest() != s.baseline {
-		return nil, fmt.Errorf("invalid phase world or baseline")
+	if err := s.checkWorld(id, w); err != nil {
+		return nil, err
 	}
-	dir := filepath.Join(attemptWorldsDir(s.control), state.worldID)
-	root := filepath.Join(dir, attemptWorldRootDir)
-	physical, err := filepath.EvalSymlinks(root)
-	if err != nil || filepath.Base(state.worldID) != state.worldID || physical != root || state.worldDir != dir || w.Root != root || w.ID != state.worldID {
-		return nil, fmt.Errorf("invalid phase world root")
-	}
-	owner, err := readAttemptWorldOwner(dir)
-	if err != nil || owner.TaskID != id || owner.RunID != s.runID || owner.SourceRoot != s.subject || owner.OccurrenceAttempt != m.item.Retries+1 {
-		return nil, fmt.Errorf("foreign phase world")
-	}
+	root := w.Root
+	m := s.members[id]
 	current, err := scanAttemptRoot(ctx, root)
 	if err != nil {
 		return nil, err
@@ -237,4 +227,23 @@ func (s *isolatedPhaseSnapshot) bindWorld(ctx context.Context, id string, w *Pre
 		ctx = context.WithValue(ctx, tools.AgentReadOnlyExecutionKey, true)
 	}
 	return context.WithValue(ctx, tools.AgentTaskPathScopeKey, tools.AgentTaskPathScope{ReadBounded: true, WriteBounded: true, ReadPaths: paths, WritePaths: slices.Clone(paths), Digest: s.baseline}), nil
+}
+
+func (s *isolatedPhaseSnapshot) checkWorld(id string, w *PreparedExecutionWorld) error {
+	m, ok := s.members[id]
+	state, err := isolatedStateOf(w)
+	if !ok || err != nil || state.sourceRoot != s.subject || state.baseline.digest() != s.baseline {
+		return fmt.Errorf("invalid phase world or baseline")
+	}
+	dir := filepath.Join(attemptWorldsDir(s.control), state.worldID)
+	root := filepath.Join(dir, attemptWorldRootDir)
+	physical, err := filepath.EvalSymlinks(root)
+	if err != nil || filepath.Base(state.worldID) != state.worldID || physical != root || state.worldDir != dir || w.Root != root || w.ID != state.worldID {
+		return fmt.Errorf("invalid phase world root")
+	}
+	owner, err := readAttemptWorldOwner(dir)
+	if err != nil || owner.TaskID != id || owner.RunID != s.runID || owner.SourceRoot != s.subject || owner.OccurrenceAttempt != m.item.Retries+1 {
+		return fmt.Errorf("foreign phase world")
+	}
+	return nil
 }

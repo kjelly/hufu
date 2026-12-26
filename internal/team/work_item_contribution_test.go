@@ -27,10 +27,6 @@ func newContributionFixture(t *testing.T, root string) contributionFixture {
 	}
 	c.eventStore = store
 	delta := computeAttemptWorkspaceDelta("world", attemptManifest{}, attemptManifest{"file": {Path: "file", Kind: AttemptEntryFile, SHA256: sha256HexBytes([]byte("a")), Size: 1}})
-	manifest, err := normalizedDeltaDigest(delta)
-	if err != nil {
-		t.Fatal(err)
-	}
 	task := TaskDef{
 		ContractID: "contract", ContractHash: "hash", Verify: "check", RunInputSnapshotHash: "input",
 		WorkItem: &WorkItemBinding{
@@ -42,10 +38,20 @@ func newContributionFixture(t *testing.T, root string) contributionFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	vr := &VerificationResult{Command: task.Verify, EvaluatedAt: time.Unix(123, 0).UTC(), Stdout: "verifier output"}
 	item := &TodoItem{ID: "writer", Agent: "worker", OccurrenceRevision: 2,
-		Status: TaskVerifying, WorkItem: binding, Verify: task.Verify, VerifyResult: vr,
+		Status: TaskVerifying, WorkItem: binding, Verify: task.Verify,
 		ContractID: task.ContractID, ContractHash: task.ContractHash, RunInputSnapshotHash: task.RunInputSnapshotHash}
+	return verifiedContributionFixture(t, c, item, delta)
+}
+
+func verifiedContributionFixture(t *testing.T, c *Coordinator, item *TodoItem, delta *AttemptWorkspaceDelta) contributionFixture {
+	t.Helper()
+	manifest, err := normalizedDeltaDigest(delta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vr := &VerificationResult{Command: item.Verify, EvaluatedAt: time.Unix(123, 0).UTC(), Stdout: "verifier output"}
+	item.VerifyResult = vr
 	item.ExecutionReceipt = &ExecutionReceipt{RunID: c.executionRunID, TaskID: item.ID, Attempt: 1, OccurrenceAttempt: 1,
 		ExecutionWorldID: delta.WorldID, ExitCode: new(0),
 		VerifyResult: cloneVerificationResult(vr), RunInputSnapshotHash: item.RunInputSnapshotHash}
@@ -75,7 +81,7 @@ func newContributionFixture(t *testing.T, root string) contributionFixture {
 	}
 	c.taskTracker.TodoList().AddReserved([]*TodoItem{item})
 	lease, err := c.workItemOwnershipRegistry().Claim(WorkItemClaimRequest{RunID: c.executionRunID, BranchID: "main", TaskID: item.ID,
-		Binding: binding, OwnerAgent: item.Agent, DispatchID: "dispatch", OccurrenceRevision: 1})
+		Binding: item.WorkItem, OwnerAgent: item.Agent, DispatchID: "dispatch", OccurrenceRevision: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
