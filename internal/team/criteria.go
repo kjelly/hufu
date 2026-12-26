@@ -154,6 +154,10 @@ func validateAcceptanceCriteria(criteria []AcceptanceCriterion) error {
 }
 
 func (c *Coordinator) evaluateCriteria(ctx context.Context, criteria []AcceptanceCriterion) ([]CriterionResult, error) {
+	return c.evaluateCriteriaAt(ctx, criteria, c.verificationWorkDir(), c.acceptanceContractRevision)
+}
+
+func (c *Coordinator) evaluateCriteriaAt(ctx context.Context, criteria []AcceptanceCriterion, workDir string, revision int) ([]CriterionResult, error) {
 	if err := validateAcceptanceCriteria(criteria); err != nil {
 		return nil, err
 	}
@@ -188,7 +192,6 @@ func (c *Coordinator) evaluateCriteria(ctx context.Context, criteria []Acceptanc
 			} else {
 				spec := NormalizeVerificationSpec(criterion.Verify, "", "")
 				shell := c.verificationShell()
-				workDir := c.verificationWorkDir()
 				var vr *VerificationResult
 				var err error
 				switch spec.Type {
@@ -202,7 +205,7 @@ func (c *Coordinator) evaluateCriteria(ctx context.Context, criteria []Acceptanc
 				if vr != nil {
 					result.Evidence = []*VerificationResult{vr}
 					vr.Fingerprint = ComputeVerificationFingerprintFull(spec, vr, workDir,
-						strconv.Itoa(c.acceptanceContractRevision), c.verificationSecurityMode(shell))
+						strconv.Itoa(revision), c.verificationSecurityMode(shell))
 					result.InputFingerprint = vr.Fingerprint
 				}
 				if err != nil || spec.Mode == "observation" {

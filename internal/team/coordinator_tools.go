@@ -786,7 +786,11 @@ func (c *Coordinator) runTeamAcceptance(parentCtx context.Context) (*AcceptanceR
 }
 
 func (c *Coordinator) runTeamAcceptanceChecks(parentCtx context.Context) (*AcceptanceResult, error) {
-	res := &AcceptanceResult{State: AcceptanceNotConfigured}
+	spec, revision := c.teamAcceptanceContract()
+	return c.runAcceptanceChecksAt(parentCtx, spec, revision, c.verificationWorkDir(), nil)
+}
+
+func (c *Coordinator) teamAcceptanceContract() (*AcceptanceSpec, int) {
 	c.mu.RLock()
 	var spec *AcceptanceSpec
 	acceptanceRevision := c.acceptanceContractRevision
@@ -800,6 +804,13 @@ func (c *Coordinator) runTeamAcceptanceChecks(parentCtx context.Context) (*Accep
 	if spec == nil && acceptanceCmd != "" {
 		spec = &AcceptanceSpec{Commands: []string{acceptanceCmd}}
 	}
+	return spec, acceptanceRevision
+}
+
+// staged contains only writers authenticated by the isolated phase barrier.
+// They can satisfy workflow checks here, but remain unresolved for run completion.
+func (c *Coordinator) runAcceptanceChecksAt(parentCtx context.Context, spec *AcceptanceSpec, acceptanceRevision int, workDir string, staged map[string]bool) (*AcceptanceResult, error) {
+	res := &AcceptanceResult{State: AcceptanceNotConfigured}
 	if spec == nil {
 		return res, nil
 	}
@@ -842,6 +853,11 @@ func (c *Coordinator) runTeamAcceptanceChecks(parentCtx context.Context) (*Accep
 	if spec.RequireNoUnresolvedTasks {
 		items := c.taskTracker.TodoList().Items()
 		unresolved := append(failedTodoItems(items), pendingTodoItems(items)...)
+		if len(staged) > 0 {
+			unresolved = slices.DeleteFunc(unresolved, func(item *TodoItem) bool {
+				return item.Status == TaskVerifying && staged[item.ID]
+			})
+		}
 		if len(unresolved) > 0 {
 			errMsg := fmt.Sprintf("unresolved tasks exist (%d task(s))", len(unresolved))
 			res.Errors = append(res.Errors, errMsg)
@@ -850,14 +866,13 @@ func (c *Coordinator) runTeamAcceptanceChecks(parentCtx context.Context) (*Accep
 		}
 	}
 	if len(spec.RequiredWorkers) > 0 {
-		c.checkRequiredWorkers(spec.RequiredWorkers, spec.RequiredWorkersAcceptGaps, res)
+		c.checkRequiredWorkers(spec.RequiredWorkers, spec.RequiredWorkersAcceptGaps, res, staged)
 	}
 
 	shell := "sh"
 	if c.session != nil && c.session.Config.Shell != "" {
 		shell = c.session.Config.Shell
 	}
-	workDir := c.verificationWorkDir()
 	securityMode := c.verificationSecurityMode(shell)
 
 	// Use a bounded timeout for each acceptance verification (same as task verification).
@@ -929,7 +944,7 @@ func (c *Coordinator) runTeamAcceptanceChecks(parentCtx context.Context) (*Accep
 	res.VerificationEvidence = evidence
 
 	if len(spec.Criteria) > 0 {
-		criteria, criteriaErr := c.evaluateCriteria(parentCtx, spec.Criteria)
+		criteria, criteriaErr := c.evaluateCriteriaAt(parentCtx, spec.Criteria, workDir, acceptanceRevision)
 		res.CriterionResults = criteria
 		if criteriaErr != nil {
 			res.Errors = append(res.Errors, "acceptance criteria invalid: "+criteriaErr.Error())
@@ -961,7 +976,7 @@ func (c *Coordinator) runTeamAcceptanceChecks(parentCtx context.Context) (*Accep
 	return res, nil
 }
 
-func (c *Coordinator) checkRequiredWorkers(workers []string, acceptGaps bool, res *AcceptanceResult) {
+func (c *Coordinator) checkRequiredWorkers(workers []string, acceptGaps bool, res *AcceptanceResult, staged map[string]bool) {
 	var items []*TodoItem
 	if c.taskTracker != nil && c.taskTracker.TodoList() != nil {
 		items = c.taskTracker.TodoList().Items()
@@ -969,7 +984,11 @@ func (c *Coordinator) checkRequiredWorkers(workers []string, acceptGaps bool, re
 	for _, worker := range workers {
 		completed := false
 		for _, item := range items {
-			if item != nil && strings.EqualFold(strings.TrimSpace(item.Agent), strings.TrimSpace(worker)) && isSuccessfulWorkerExecution(item) && requiredWorkerResultAccepted(item.TypedResult, acceptGaps) {
+			if item == nil || !strings.EqualFold(strings.TrimSpace(item.Agent), strings.TrimSpace(worker)) {
+				continue
+			}
+			verifiedWriter := item.Status == TaskVerifying && staged[item.ID] && isPersistedModelWorkerTask(item)
+			if (isSuccessfulWorkerExecution(item) || verifiedWriter) && requiredWorkerResultAccepted(item.TypedResult, acceptGaps) {
 				completed = true
 				break
 			}
