@@ -71,7 +71,7 @@ func (c *Coordinator) stageContribution(ctx context.Context, delta *AttemptWorks
 		return nil, errContributionEvidence
 	}
 	b := item.WorkItem
-	if lease.RunID != c.executionRunID || lease.BranchID != c.activeBranchID() || lease.BindingDigest != b.Digest ||
+	if lease.RunID != c.executionRunID || lease.RunID != item.ExecutionReceipt.RunID || lease.BranchID != c.activeBranchID() || lease.BindingDigest != b.Digest ||
 		lease.WorkItemID != b.WorkItemID || lease.OwnershipMode != b.OwnershipMode || lease.Revision != b.Revision ||
 		!strings.EqualFold(lease.OwnerAgent, item.Agent) || lease.OccurrenceRevision > item.OccurrenceRevision || lease.Attempt > item.Retries+1 {
 		return nil, ErrWorkItemLeaseStale
@@ -140,7 +140,7 @@ func (c *Coordinator) contributionEvidence(item *TodoItem, delta, manifest strin
 			return contributionEvidence{}, ErrWorkItemInvalidBinding
 		}
 	}
-	if r == nil || !r.Succeeded() || r.RunID == "" || r.RunID != c.executionRunID || r.TaskID != item.ID ||
+	if r == nil || !r.Succeeded() || r.RunID == "" || r.TaskID != item.ID ||
 		r.Attempt < 1 || r.OccurrenceAttempt != item.Retries+1 || r.ExecutionWorldID == "" ||
 		r.RunInputSnapshotHash != item.RunInputSnapshotHash || !isVerifySuccess(r.VerifyResult) ||
 		!sameCanonicalEvidence(r.VerifyResult, item.VerifyResult) || r.VerifyResult.EvaluatedAt.IsZero() ||
@@ -235,16 +235,17 @@ func (c *Coordinator) recordContribution(ctx context.Context, item *TodoItem, s 
 	return s, nil
 }
 
-// Restart reads the original event without acquiring a new writer lease.
+// Restart reads the original event without acquiring a new writer lease. Each
+// invocation has its own run ID, so the receipt names the run that staged it.
 // Absence means no staging commit. Missing or changed evidence is an error,
 // never an instruction to repeat worker or verifier effects.
 func (c *Coordinator) lookupContribution(ctx context.Context, item *TodoItem) (*stagedContribution, error) {
-	if c.eventStore == nil || item == nil {
+	if c.eventStore == nil || item == nil || item.ExecutionReceipt == nil || item.ExecutionReceipt.RunID == "" {
 		return nil, errContributionEvidence
 	}
 	branch := c.activeBranchID()
 	events, err := c.eventStore.QueryEvents(EventQuery{
-		RunID: c.executionRunID, TaskID: item.ID, Attempt: item.Retries + 1,
+		RunID: item.ExecutionReceipt.RunID, TaskID: item.ID, Attempt: item.Retries + 1,
 		BranchID: branch, Types: []string{string(EventContributionStaged)},
 	})
 	if err != nil {

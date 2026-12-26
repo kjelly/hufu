@@ -709,7 +709,18 @@ Public YAML still rejects isolated phase workflows. The internal
 their contracts, dependencies and resolved tools against one managed-file
 manifest. It accepts only built-in LLM workers with bounded file tools.
 Writers require `workspace_write`. Readers use `none` and get their own
-private copy of the same baseline.
+private copy of the same baseline unless they depend on a phase writer.
+
+At the internal dispatch boundary, a dependent reader waits for every writer
+in the frozen group. The coordinator reopens their private worlds in task ID
+order and checks the deltas against staged evidence. It applies the changes
+to a fresh private copy using the existing path preconditions. Equivalent
+edits converge. Conflicting edits or missing evidence leave the reader
+without a world. The read-only scope identifies the completed candidate by
+its file manifest digest. Replay requires the original worlds and evidence.
+A resumed invocation has a new run ID, so replay looks up staged evidence by
+the run in the writer's receipt. Recovery keeps those worlds.
+The subject stays unchanged.
 
 Before dispatch, the caller must construct file tools with the private root
 as their working directory and use the bounded path context from
