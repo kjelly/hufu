@@ -124,6 +124,15 @@ func (c *Coordinator) reconcileAttemptWorld(ctx context.Context, worldDir string
 		}
 		return c.reconcileCommittedAttemptWorld(ctx, worldDir, owner, record, item, startVisible)
 	case attemptWorldStatePrepared:
+		// Staging leaves a writer in verification. Preserve its original world
+		// for candidate replay before considering any per-task apply continuation.
+		if item != nil && item.Status == TaskVerifying && item.WorkItem != nil && item.ExecutionReceipt != nil &&
+			item.ExecutionReceipt.ExecutionWorldID == record.WorldID && item.ExecutionReceipt.RunID == record.RunID && c.eventStore != nil {
+			stage, err := c.lookupContribution(ctx, item)
+			if err != nil || stage != nil {
+				return err
+			}
+		}
 		if item != nil && item.Status == TaskBlocked && item.ExecutionReceipt != nil && item.ExecutionReceipt.ExecutionWorldID == record.WorldID {
 			return nil
 		}

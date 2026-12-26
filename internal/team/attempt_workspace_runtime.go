@@ -94,6 +94,10 @@ func (c *Coordinator) prepareIsolatedAttempt(ctx context.Context, task TaskDef, 
 	if err != nil {
 		return nil, fmt.Errorf("prepare isolated attempt world: %w", err)
 	}
+	return c.registerPreparedAttempt(ctx, world, prepared, todoID, attempt, occurrenceAttempt)
+}
+
+func (c *Coordinator) registerPreparedAttempt(ctx context.Context, world *IsolatedCopyExecutionWorld, prepared *PreparedExecutionWorld, todoID string, attempt, occurrenceAttempt int) (*isolatedAttempt, error) {
 	a := &isolatedAttempt{world: world, prepared: prepared, taskID: todoID, attempt: attempt}
 	liveAttemptWorlds.Store(filepath.Clean(a.worldDir()), struct{}{})
 	state := prepared.isolated

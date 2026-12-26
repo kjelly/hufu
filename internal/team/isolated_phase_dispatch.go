@@ -16,8 +16,9 @@ var errPhaseIncomplete = errors.New("isolated phase requires all staged writers"
 // preparePhaseDispatch is the internal dispatch boundary for an admitted group.
 // The scheduler owns readiness outside the group. A dependent reader gets a
 // fresh copy, never a reference to a writer or an in-progress merge. The
-// caller retains staged worlds through replay and releases them afterwards.
-func (c *Coordinator) preparePhaseDispatch(ctx context.Context, s *isolatedPhaseSnapshot, id string, attempt int) (context.Context, *PreparedExecutionWorld, error) {
+// caller closes each attempt with closeIsolatedAttempt. Staging retains the
+// original world for replay until the task leaves verification.
+func (c *Coordinator) preparePhaseDispatch(ctx context.Context, s *isolatedPhaseSnapshot, id string, attempt int) (context.Context, *isolatedAttempt, error) {
 	item := s.members[id].item
 	if item == nil || s.runID != coordinatorRuntimeRunID(c) || s.branchID != c.activeBranchID() || attempt < 1 {
 		return nil, nil, errContributionEvidence
@@ -34,6 +35,10 @@ func (c *Coordinator) preparePhaseDispatch(ctx context.Context, s *isolatedPhase
 	if err != nil {
 		return nil, nil, err
 	}
+	a, err := c.registerPreparedAttempt(ctx, provider, w, id, attempt, item.Retries+1)
+	if err != nil {
+		return nil, nil, err
+	}
 	bound, err := s.bindWorld(ctx, id, w)
 	if err == nil && dependent {
 		var digest string
@@ -45,9 +50,10 @@ func (c *Coordinator) preparePhaseDispatch(ctx context.Context, s *isolatedPhase
 		}
 	}
 	if err != nil {
-		return nil, nil, errors.Join(err, provider.Release(ctx, w))
+		c.closeIsolatedAttempt(ctx, a, "phase dispatch rejected")
+		return nil, nil, err
 	}
-	return bound, w, nil
+	return bound, a, nil
 }
 
 // Follow frozen edges through intermediate readers. This only selects the
@@ -74,20 +80,22 @@ func (s *isolatedPhaseSnapshot) dependsOnWriter(item *TodoItem) bool {
 // stagePhaseDispatch is called after local verification, while the writer
 // still owns its lease. Recompute the delta from the bound world so a change
 // since verification cannot be staged using an earlier in-memory delta.
-func (c *Coordinator) stagePhaseDispatch(ctx context.Context, s *isolatedPhaseSnapshot, w *PreparedExecutionWorld) (*stagedContribution, error) {
+func (c *Coordinator) stagePhaseDispatch(ctx context.Context, s *isolatedPhaseSnapshot, a *isolatedAttempt) (*stagedContribution, error) {
 	lease, ok := ctx.Value(workItemLeaseContextKey{}).(WorkItemLease)
 	item := s.members[lease.TaskID].item
-	if !ok || item == nil || item.SideEffect != SideEffectWorkspaceWrite || item.WorkItem == nil ||
+	if !ok || a == nil || a.state != isolatedAttemptPrepared || a.taskID != lease.TaskID || item == nil || item.SideEffect != SideEffectWorkspaceWrite || item.WorkItem == nil ||
 		lease.BindingDigest != item.WorkItem.Digest || lease.RunID != s.runID || lease.BranchID != s.branchID {
 		return nil, ErrWorkItemLeaseStale
 	}
-	if err := s.checkWorld(item.ID, w); err != nil {
+	if err := s.checkWorld(item.ID, a.prepared); err != nil {
 		return nil, err
 	}
-	delta, err := NewIsolatedCopyExecutionWorld().Delta(ctx, w)
+	delta, err := a.world.Delta(ctx, a.prepared)
 	if err != nil {
 		return nil, err
 	}
+	// A lost staging acknowledgement may still have committed the event.
+	a.state = isolatedAttemptRetained
 	return c.stageContribution(ctx, delta)
 }
 

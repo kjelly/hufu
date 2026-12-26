@@ -27,6 +27,7 @@ func TestIsolatedPhaseDispatch(t *testing.T) {
 			ctx := t.Context()
 			c, g := isolatedPhaseFixture(t)
 			c.session.Workspace = c.session.Scope.ControlRoot
+			c.projectDir = c.session.Scope.SubjectRoot
 			store, err := NewEventStore(c.session.Workspace, c.executionRunID, "session")
 			if err != nil {
 				t.Fatal(err)
@@ -69,10 +70,11 @@ func TestIsolatedPhaseDispatch(t *testing.T) {
 				writers[0], writers[1] = writers[1], writers[0]
 			}
 			for i, m := range writers {
-				_, w, err := c.preparePhaseDispatch(ctx, s, m.item.ID, 1)
+				_, a, err := c.preparePhaseDispatch(ctx, s, m.item.ID, 1)
 				if err != nil {
 					t.Fatal(err)
 				}
+				w := a.prepared
 				if got, err := os.ReadFile(filepath.Join(w.Root, "file")); err != nil || string(got) != "base" {
 					t.Fatalf("writer saw %q %v", got, err)
 				}
@@ -95,8 +97,12 @@ func TestIsolatedPhaseDispatch(t *testing.T) {
 						t.Fatalf("partial candidate: %v %v", partial, err)
 					}
 				}
-				if _, err := c.stagePhaseDispatch(f.ctx, s, w); err != nil {
+				if _, err := c.stagePhaseDispatch(f.ctx, s, a); err != nil {
 					t.Fatal(err)
+				}
+				c.closeIsolatedAttempt(ctx, a, "staged")
+				if isLiveAttemptWorld(a.worldDir()) {
+					t.Fatal("staged world still live")
 				}
 				if i == 1 && tc.tamper {
 					writeFixtureFile(t, w.Root, "other", "changed")
@@ -109,17 +115,39 @@ func TestIsolatedPhaseDispatch(t *testing.T) {
 			})
 			var digest string
 			for attempt := 1; attempt <= 2; attempt++ {
-				bound, w, err := c.preparePhaseDispatch(ctx, s, "reader", attempt)
+				if attempt == 2 {
+					if err := store.Close(); err != nil {
+						t.Fatal(err)
+					}
+					restarted := newTestCoordinator(t, withCoordinatorWorkspace(c.session.Workspace))
+					restarted.session.Scope = c.session.Scope
+					restarted.projectDir = c.projectDir
+					reopened, err := NewEventStore(c.session.Workspace, c.executionRunID, "session")
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { _ = reopened.Close() })
+					restarted.eventStore = reopened
+					for _, writer := range writers {
+						restarted.taskTracker.TodoList().AddReserved([]*TodoItem{c.todoItemByID(writer.item.ID)})
+					}
+					c = restarted
+					if err := c.reconcileAttemptWorlds(ctx); err != nil {
+						t.Fatal(err)
+					}
+				}
+				bound, a, err := c.preparePhaseDispatch(ctx, s, "reader", attempt)
 				if tc.want != nil {
 					var conflict *AttemptWorkspaceConflictError
-					if w != nil || !(errors.Is(err, tc.want) || errors.As(tc.want, &conflict) && errors.As(err, &conflict)) {
-						t.Fatalf("want %v, got %v %v", tc.want, w, err)
+					if a != nil || !(errors.Is(err, tc.want) || errors.As(tc.want, &conflict) && errors.As(err, &conflict)) {
+						t.Fatalf("want %v, got %v %v", tc.want, a, err)
 					}
 					return
 				}
 				if err != nil {
 					t.Fatal(err)
 				}
+				w := a.prepared
 				if bound.Value(tools.AgentReadOnlyExecutionKey) != true {
 					t.Fatal("reader writable")
 				}
@@ -136,9 +164,7 @@ func TestIsolatedPhaseDispatch(t *testing.T) {
 					t.Fatalf("candidate %s expected %s previous %s", scope.Digest, expected.digest(), digest)
 				}
 				digest = scope.Digest
-				if err := NewIsolatedCopyExecutionWorld().Release(ctx, w); err != nil {
-					t.Fatal(err)
-				}
+				c.closeIsolatedAttempt(ctx, a, "reader finished")
 			}
 		})
 	}
