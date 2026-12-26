@@ -117,6 +117,7 @@ const (
 	// apply_started payload also carries the verified result the task
 	// completes with, so a crash after the apply can finish the task
 	// without re-running the worker.
+	EventContributionStaged              EventType = "contribution_staged"
 	EventAttemptWorkspacePrepared        EventType = "attempt_workspace_prepared"
 	EventAttemptWorkspaceApplyStarted    EventType = "attempt_workspace_apply_started"
 	EventAttemptWorkspaceApplyConflicted EventType = "attempt_workspace_apply_conflicted"
@@ -170,7 +171,7 @@ func IsKnownEventType(eventType string) bool {
 		EventPrimaryDecisionBlocked, EventPrimaryDecisionBound, EventPrimaryDecisionInvalidated,
 		EventExecutionCompatibilityMigrated, EventExecutionPolicySnapshotMigrated, EventExecutionCompatibilityObserved,
 		EventResourceLocked, EventWorkspaceSnapshotCommitted,
-		EventAttemptWorkspacePrepared, EventAttemptWorkspaceApplyStarted, EventAttemptWorkspaceApplyConflicted,
+		EventContributionStaged, EventAttemptWorkspacePrepared, EventAttemptWorkspaceApplyStarted, EventAttemptWorkspaceApplyConflicted,
 		EventAttemptWorkspaceApplied, EventAttemptWorkspaceDiscarded, EventAttemptWorkspaceOrphanRemoved,
 		EventExecutionFallbackDecided, EventTeamActionProposed,
 		EventCostPriceSnapshotResolved, EventCostReservationCommitted, EventCostSettled, EventCostBudgetWarning, EventCostBudgetDenied:
