@@ -27,7 +27,7 @@ type resultCandidateEdit struct {
 
 func resultPatchToolInfo(candidate *ResultCandidate) fantasy.ToolInfo {
 	errors, _ := json.Marshal(candidate.Issues)
-	return fantasy.ToolInfo{Name: submitResultToolName, Description: "Repair the runtime-pinned rejected candidate. Submit only edits, never regenerate the report. Move preserves an existing value; add fills a missing property; replace corrects an invalid scalar or wraps an object unchanged in a singleton array when explicitly offered; remove withdraws only an undeclared additional_property whose value is null. No deleting non-null values or overwriting valid fields. Runtime revalidates the complete result and evidence before committing. Issues: " + string(errors), Required: []string{"edits"}, Parameters: map[string]any{
+	return fantasy.ToolInfo{Name: submitResultToolName, Description: "Repair the runtime-pinned rejected candidate. Submit only edits, never regenerate the report. Move preserves an existing value; add fills a missing property; replace corrects an invalid scalar or wraps an object unchanged in a singleton array when explicitly offered; remove withdraws only an undeclared additional_property whose value is null. Only for explicitly offered undeclared text, move appends verbatim or remove proposes withdrawal of formatting noise, subject to independent review. Never overwrite valid fields. Runtime revalidates the complete result and evidence before committing. Issues: " + string(errors), Required: []string{"edits"}, Parameters: map[string]any{
 		"edits": map[string]any{"type": "array", "minItems": 1, "maxItems": 16, "items": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"operation", "path"}, "properties": map[string]any{
 			"operation": map[string]any{"type": "string", "enum": []string{"add", "replace", "move", "remove"}},
 			"path":      map[string]any{"type": "string", "description": "Destination or target JSON Pointer in the COMPLETE submit_result arguments."},
@@ -168,9 +168,18 @@ func (t *submitResultTool) runPatch(ctx context.Context, call fantasy.ToolCall) 
 	}
 	pinnedRepair := c.usesPinnedCandidateRepair(item.ResultContract)
 	schema := submissionSchema(t.candidateValidationInfo())
+	note := reviewableNote(compiled, schema, value, t.candidate.Issues)
+	if note != nil && len(patch.Edits) != 1 {
+		return fantasy.NewTextErrorResponse("invalid_patch: expected exactly one note edit"), nil
+	}
 	var condensed []resultCondensation
 	for _, edit := range patch.Edits {
-		field, err := restateMaskedField(value, edit, t.candidate.Issues)
+		var field *resultCondensation
+		if note != nil {
+			field, err = note.apply(value, edit)
+		} else {
+			field, err = restateMaskedField(value, edit, t.candidate.Issues)
+		}
 		if err == nil && field == nil {
 			field, err = condenseCandidateField(value, edit, t.candidate.Issues, schema, compiled)
 		}

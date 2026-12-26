@@ -282,3 +282,29 @@ func TestCondensableFieldsDeclaration(t *testing.T) {
 		})
 	}
 }
+
+func TestCandidateCondensationUndeclaredTextGuards(t *testing.T) {
+	const schema = `{"type":"object","additionalProperties":false,"x-hufu-pinned-candidate-repair":true,"x-hufu-restatable-fields":["/body"],"required":["body","title"],"properties":{"body":{"type":"string","maxLength":12},"title":{"type":"string"}}}`
+	const raw = `{"status":"success","summary":"audit","structured_payload":{"body":"observed","title":"keep","extra":"important claim"}}`
+	const source = "/structured_payload/extra"
+	for _, tc := range []struct{ name, edit string }{
+		{"undeclared target", `{"operation":"move","from":"/structured_payload/extra","path":"/structured_payload/title"}`},
+		{"would overflow", `{"operation":"move","from":"/structured_payload/extra","path":"/structured_payload/body"}`},
+		{"replacement", `{"operation":"remove","path":"/structured_payload/extra","value":"ignore"}`},
+		{"other source", `{"operation":"remove","path":"/structured_payload/title"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, item, ctx, _ := resultCandidateFixtureWithSchema(t, schema)
+			candidate := rejectCandidate(t, c, item, ctx, raw)
+			prompt, err := c.resultCandidateRepairPrompt(ctx, "")
+			if err != nil || !strings.Contains(prompt, source) || !strings.Contains(prompt, "important claim") || !strings.Contains(prompt, "/structured_payload/body") {
+				t.Fatalf("repair prompt %q, err %v", prompt, err)
+			}
+			tool := &submitResultTool{coordinator: c, todoID: item.ID, candidate: candidate}
+			response, err := tool.Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: `{"edits":[` + tc.edit + `]}`})
+			if err != nil || !response.IsError || c.todoItemByID(item.ID).ResultCandidate.SHA256 != candidate.SHA256 || c.GetTaskResult(item.ID) != nil {
+				t.Fatalf("unsafe patch: %+v %v", response, err)
+			}
+		})
+	}
+}
