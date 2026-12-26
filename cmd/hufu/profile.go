@@ -223,6 +223,11 @@ func applyProfileFlag(fs *pflag.FlagSet, source, profileName, name string, val c
 		return nil
 	}
 	value := val.Scalar()
+	if name == "input" && strings.HasPrefix(value, "@") {
+		// The flag would forward the file to --input-file, bypassing that
+		// key's path expansion and CLI override.
+		return profileFlagError(source, profileName, "--"+name, "@file is only supported on the command line; use input-file")
+	}
 	if profilePathExpandedFlags[name] {
 		expanded, err := config.ExpandConfigPath(value, config.PathExpandContext{
 			Source:  source,
