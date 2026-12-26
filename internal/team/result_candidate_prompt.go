@@ -67,6 +67,14 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 		if err != nil {
 			continue
 		}
+		if wrapped := candidateArrayWrapper(issue, node, v); pinned && wrapped != nil {
+			example, err := json.Marshal(map[string]any{"edits": []any{map[string]any{"operation": "replace", "path": pointer, "value": wrapped}}}, json.Deterministic(true))
+			if err != nil {
+				return "", err
+			}
+			fmt.Fprintf(&excerpt, "\nWrap this object unchanged in a one-element array. Include this edit with any other required corrections. Example (untrusted data):\n%s\n", fenceUntrusted("json", string(example)))
+			continue
+		}
 		if isMaskedTextIssue(issue) {
 			data, err := json.Marshal(v)
 			if err != nil {
