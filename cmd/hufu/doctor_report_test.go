@@ -416,7 +416,7 @@ func TestDoctorModelStateDistinguishesDeferredConfiguration(t *testing.T) {
 	defer func() { opts = previous }()
 	opts = runOptions{}
 	report := doctorReport{}
-	collectDoctorModels(&report, &config.Config{}, nil, nil)
+	collectDoctorModels(t.Context(), &report, &config.Config{}, new(team.TeamSession), doctorModelList{})
 	for _, check := range report.Checks {
 		if check.ID == "models.resolved" && (check.ModelState != "deferred" || check.Status != "pass") {
 			t.Fatalf("unset model is not deferred: %#v", check)
@@ -430,7 +430,7 @@ func TestDoctorModelStateDistinguishesDeferredConfiguration(t *testing.T) {
 		t.Fatalf("deferred configuration degraded the report: %#v", report)
 	}
 	report = doctorReport{}
-	collectDoctorModels(&report, &config.Config{Model: "ollama/available", SidecarModel: "ollama/available"}, []string{"available"}, nil)
+	collectDoctorModels(t.Context(), &report, &config.Config{Model: "ollama/available", SidecarModel: "ollama/available"}, new(team.TeamSession), doctorModelList{available: []string{"available"}})
 	for _, check := range report.Checks {
 		if check.ID == "models.resolved" && (check.ModelState != "configured" || check.Status != "pass") {
 			t.Fatalf("configured model state = %#v", check)
@@ -463,10 +463,10 @@ func TestDoctorModelOmittedFromProviderListIsLookedUp(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			asked := map[string]int{}
 			report := doctorReport{}
-			collectDoctorModels(&report, cfg, tc.available, func(model string) providerModelPresence {
+			collectDoctorModels(t.Context(), &report, cfg, new(team.TeamSession), doctorModelList{available: tc.available, lookup: func(model string) providerModelPresence {
 				asked[model]++
 				return tc.presence
-			})
+			}})
 			report.finish()
 			statuses := map[string]doctorCheck{}
 			for _, check := range report.Checks {
@@ -680,6 +680,100 @@ func TestDoctorReportsTheRuntimeStore(t *testing.T) {
 			}
 			if events := doctorCheckByID(t, report, "events.integrity"); events.Status != tt.wantEvents {
 				t.Fatalf("events.integrity = %#v, want %s", events, tt.wantEvents)
+			}
+		})
+	}
+}
+
+func TestDoctorRoleBackend(t *testing.T) {
+	for _, tc := range []struct {
+		name, target, primary, other string
+		lookup, lists                int
+		status, reason               string
+	}{
+		{"only named lists model", "other/foo", "base", "foo", 0, 1, "pass", ""},
+		{"only default lists model", "other/foo", "foo", "base", 1, 1, "fail", "model_not_found"},
+		{"named serves unlisted", "other/foo", "base", "base", 1, 1, "pass", "model_served_unlisted"},
+		{"list unavailable", "other/foo", "foo", "", 0, 1, "warning", "model_unconfirmed"},
+		{"no endpoint", "unknown/foo", "foo", "base", 0, 0, "warning", "model_unconfirmed"},
+		{"agent", "codex/foo", "base", "base", 0, 0, "pass", ""},
+		{"bare", "foo", "foo", "base", 0, 0, "pass", ""},
+		{"named default", "foo", "base", "foo", 0, 1, "pass", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var lists, lookups atomic.Int32
+			primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/models" {
+					t.Errorf("unexpected default lookup %s", r.URL.Path)
+					http.NotFound(w, r)
+					return
+				}
+				_, _ = fmt.Fprintf(w, `{"data":[{"id":"base"},{"id":%q}]}`, tc.primary)
+			}))
+			t.Cleanup(primary.Close)
+			other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") != "Bearer fixture-key" {
+					t.Error("missing named provider key")
+				}
+				switch r.URL.Path {
+				case "/v1/models":
+					lists.Add(1)
+					if tc.other == "" {
+						http.Error(w, "private-response", http.StatusBadGateway)
+						return
+					}
+					_, _ = fmt.Fprintf(w, `{"data":[{"id":%q}]}`, tc.other)
+				case "/v1/models/foo":
+					lookups.Add(1)
+					if tc.reason == "model_served_unlisted" {
+						_, _ = io.WriteString(w, `{"id":"foo","object":"model"}`)
+						return
+					}
+					http.NotFound(w, r)
+				default:
+					t.Errorf("unexpected named request %s", r.URL.Path)
+				}
+			}))
+			t.Cleanup(other.Close)
+			previous := opts
+			t.Cleanup(func() { opts = previous })
+			t.Setenv("HOME", t.TempDir())
+			t.Chdir(t.TempDir())
+			cfg := fmt.Sprintf("worker-model: %s\ncoordinator-model: ollama/base\nbackends:\n  other:\n    kind: llm\n    base-url: %s/v1\n    provider-api-key: fixture-key\n", tc.target, other.URL)
+			if tc.name == "named default" {
+				cfg += "default-llm-backend: other\n"
+			}
+			if err := os.WriteFile("hufu.yaml", []byte(cfg), 0600); err != nil {
+				t.Fatal(err)
+			}
+			opts = runOptions{workspace: t.TempDir(), agentTeamSearchPath: t.TempDir(), providerURL: primary.URL + "/v1"}
+			report := collectDoctorReport(t.Context())
+			var text bytes.Buffer
+			if err := renderDoctorReportText(&text, report); err != nil {
+				t.Fatal(err)
+			}
+			data, err := json.Marshal(report)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, secret := range []string{primary.URL, other.URL, "fixture-key", "private-response"} {
+				if bytes.Contains(data, []byte(secret)) || strings.Contains(text.String(), secret) {
+					t.Fatal("provider details leaked")
+				}
+			}
+			var worker doctorCheck
+			for _, check := range report.Checks {
+				if check.ID == "models.resolved" && check.Subject == "worker" {
+					worker = check
+				}
+			}
+			marker := map[string]string{"pass": "✓", "fail": "✗", "warning": "⚠"}[tc.status]
+			if worker.Status != tc.status || worker.ReasonCode != tc.reason || (report.Status == "failed") != (tc.status == "fail") ||
+				!strings.Contains(text.String(), marker+" models.resolved (worker): "+worker.Message) {
+				t.Errorf("worker = %+v, report = %s", worker, report.Status)
+			}
+			if int(lists.Load()) != tc.lists || int(lookups.Load()) != tc.lookup {
+				t.Errorf("named lists=%d lookups=%d", lists.Load(), lookups.Load())
 			}
 		})
 	}
