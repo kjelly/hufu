@@ -31,7 +31,9 @@ func reviewableNote(compiled *CompiledResultContract, schema, document map[strin
 	}
 	v, err := resolveJSONPointer(document, pointer)
 	text, ok := v.(string)
-	if err != nil || !ok {
+	// The stored candidate is already redacted. Masked text is incomplete, so
+	// appending it could not preserve what the author wrote.
+	if err != nil || !ok || redactionMarker.MatchString(text) {
 		return nil
 	}
 	note := &candidateNote{pointer: pointer, text: text, targets: map[string]string{}, limits: map[string]any{}}
@@ -42,7 +44,7 @@ func reviewableNote(compiled *CompiledResultContract, schema, document map[strin
 		dest := "/structured_payload" + path
 		value, err := resolveJSONPointer(document, dest)
 		node := candidateSchemaAt(schema, dest)
-		if original, ok := value.(string); err == nil && ok && node != nil {
+		if original, ok := value.(string); err == nil && ok && node != nil && !redactionMarker.MatchString(original) {
 			note.targets[dest] = original
 			note.limits[dest] = node["maxLength"]
 		}
