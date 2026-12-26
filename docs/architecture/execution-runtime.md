@@ -702,6 +702,28 @@ leaves the subject root mid-apply, the next admission records it as an
 `external_drift` workspace version snapshot before recovery completes the
 apply, exactly as for any interrupted run.
 
+### Staged work-item evidence
+
+The internal contribution contract records local verification for a single
+exclusive work-item attempt. It leaves the task in verification. Acceptance
+requires a separate decision. No team policy selects staging yet, and the
+existing `on-verified` path continues to apply verified changes directly.
+
+The coordinator checks the live writer lease and the delta against the
+original sealed verification checkpoint. The content-addressed artifact
+binds the run, branch, task, occurrence attempt, frozen work-item digest
+(including the contract and dependencies), delta and manifest digests, and
+the execution receipt digest including the verifier result. The staging
+event also records a digest of the admitting lease. A fresh fence does
+not change the identity of unchanged verified work.
+
+The `contribution_staged` event and its task-journal projection commit in
+one transaction. Before commit, a retry with the same verified evidence
+can reuse an orphan artifact. After commit, replay checks the canonical
+event, receipt, verification seal and artifact even if cache compaction
+has removed the journal projection. Missing or inconsistent evidence
+blocks reuse. Neither operation invokes the worker, verifier or apply path.
+
 ## Stable dynamic MCP tool surface
 
 `ResolvedWorkerTools` distinguishes the provider surface (`Tools` / `Names`)

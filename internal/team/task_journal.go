@@ -32,6 +32,7 @@ const (
 )
 
 type journalRecord struct {
+	StagedContribution  *stagedContribution        `json:"staged_contribution,omitempty"`
 	HufuBuild           *buildinfo.Info            `json:"hufu_build,omitempty"`
 	MediaBinding        *MediaTaskBinding          `json:"media_binding,omitempty"`
 	MediaInputDigest    string                     `json:"media_input_digest,omitempty"`
