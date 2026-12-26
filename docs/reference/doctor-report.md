@@ -63,8 +63,19 @@ Each `models.resolved` check also includes `model_state`: `configured` means
 there is a target at the inspected CLI/global configuration level; `deferred`
 means the team or agent may select it later. A deferred check remains `pass`
 because omission at this level is valid. It does not certify that an effective
-model has been selected or that a model call will succeed. A configured target
-is compared with the provider's model list only when that list is nonempty.
+model has been selected or that a model call will succeed. For a target such as
+`other/foo`, doctor checks `foo` against backend `other`. Bare names use
+`default-llm-backend`, which defaults to `ollama`. Agent targets such as
+`codex/foo` skip model checks.
+
+Doctor fetches each required list once and directs single-model lookups to
+the same backend. An unavailable endpoint or failed list request produces
+a `model_unconfirmed` warning for that role. A successful empty list still
+skips comparison. The separate `provider.reachable` check always tests the
+built-in provider and can fail even when a named backend serves the worker.
+List requests and lookups share a 15-second budget by default, with a
+5-second default per request. The `timeouts.provider` setting overrides
+both defaults.
 
 A provider's model list does not bound what it serves. Ollama, for example,
 serves cloud models that its list omits. When a configured target is not in
@@ -78,9 +89,9 @@ model carries none.
 | --- | --- | --- |
 | `model_served_unlisted` | `pass` | The provider answered the lookup with HTTP 200 although its list omits the model. |
 | `model_not_found` | `fail` for worker and coordinator, `warning` for other roles | The provider answered the lookup with HTTP 404. |
-| `model_unconfirmed` | `warning` | The lookup gave any other result, for example a timeout, a server error or a rejected model name. |
+| `model_unconfirmed` | `warning` | The endpoint or list was unavailable, or the lookup gave another result, for example a timeout, a server error or a rejected model name. |
 
-The `model_not_found` and `model_unconfirmed` messages name the flag or
+After a single-model lookup, `model_not_found` and `model_unconfirmed` messages name the flag or
 configuration key that set the target, or the role it falls back to.
 
 HTTP 404 also covers a provider that has no single-model endpoint and a name
