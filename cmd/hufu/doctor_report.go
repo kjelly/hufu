@@ -10,11 +10,14 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/kjelly/hufu/internal/agent"
 	"github.com/kjelly/hufu/internal/config"
+	"github.com/kjelly/hufu/internal/execution"
+	"github.com/kjelly/hufu/internal/llmtimeout"
 	"github.com/kjelly/hufu/internal/runtimestore"
 	"github.com/kjelly/hufu/internal/semantic"
 	"github.com/kjelly/hufu/internal/team"
@@ -131,23 +134,7 @@ func renderDoctorReportText(writer io.Writer, report doctorReport) error {
 func collectDoctorReport(ctx context.Context) doctorReport {
 	report := doctorReport{SchemaVersion: 1, Checks: []doctorCheck{}}
 	cfg := config.LoadConfig()
-	collectDoctorAPIProtocols(&report, cfg)
-	providerURL := config.ResolveProviderURL(opts.providerURL, "", "")
-	providerKey := config.ResolveProviderAPIKey(opts.providerAPIKey, "")
-	models, err := fetchModelsContext(ctx, providerURL, providerKey)
-	switch {
-	case err != nil:
-		report.add("provider.reachable", "", "fail", "configured provider is unreachable")
-		if failure, ok := errors.AsType[*doctorProviderError](err); ok {
-			check := &report.Checks[len(report.Checks)-1]
-			check.Message, check.ReasonCode, check.HTTPStatus = failure.Message, failure.Code, failure.HTTPStatus
-		}
-	case len(models) == 0:
-		report.add("provider.reachable", "", "warning", "provider is reachable but reports no models")
-	default:
-		report.add("provider.reachable", "", "pass", fmt.Sprintf("provider is reachable; %d model(s) available", len(models)))
-	}
-	collectDoctorModels(&report, cfg, models, providerModelLookup(ctx, providerURL, providerKey))
+	collectDoctorProviders(ctx, &report, cfg)
 	collectDoctorWorkspace(ctx, &report, getWorkspace())
 	teamSemantic := collectDoctorTeams(&report, cfg)
 	collectDoctorSemantic(ctx, &report, cfg, teamSemantic)
@@ -155,10 +142,48 @@ func collectDoctorReport(ctx context.Context) doctorReport {
 	return report
 }
 
+type doctorModelList struct {
+	available []string
+	lookup    func(string) providerModelPresence
+	err       error
+}
+
+func collectDoctorProviders(parent context.Context, report *doctorReport, cfg *config.Config) {
+	session := collectDoctorAPIProtocols(report, cfg)
+	ctx, cancel := context.WithTimeout(parent, llmtimeout.Provider(15*time.Second))
+	defer cancel()
+	local := session.Config.Providers[execution.OllamaBackendName]
+	providerURL := config.ResolveProviderURL(opts.providerURL, local.ProviderURL, "")
+	providerKey := config.ResolveProviderAPIKey(opts.providerAPIKey, local.ProviderAPIKey)
+	primary := doctorBackendModels(ctx, providerURL, providerKey)
+	switch {
+	case primary.err != nil:
+		report.add("provider.reachable", "", "fail", "configured provider is unreachable")
+		if failure, ok := errors.AsType[*doctorProviderError](primary.err); ok {
+			check := &report.Checks[len(report.Checks)-1]
+			check.Message, check.ReasonCode, check.HTTPStatus = failure.Message, failure.Code, failure.HTTPStatus
+		}
+	case len(primary.available) == 0:
+		report.add("provider.reachable", "", "warning", "provider is reachable but reports no models")
+	default:
+		report.add("provider.reachable", "", "pass", fmt.Sprintf("provider is reachable; %d model(s) available", len(primary.available)))
+	}
+	collectDoctorModels(ctx, report, cfg, session, primary)
+}
+
+func doctorBackendModels(ctx context.Context, url, key string) doctorModelList {
+	if strings.TrimSpace(url) == "" {
+		return doctorModelList{err: errors.New("missing provider URL")}
+	}
+	models, err := fetchModelsContext(ctx, url, key)
+	return doctorModelList{available: models, err: err, lookup: providerModelLookup(ctx, url, key)}
+}
+
 // collectDoctorModels compares each role target with the provider's model
 // list. A target the list omits is looked up by name before it is reported,
 // because the list does not bound what the provider can serve.
-func collectDoctorModels(report *doctorReport, cfg *config.Config, available []string, lookup func(string) providerModelPresence) {
+func collectDoctorModels(ctx context.Context, report *doctorReport, cfg *config.Config, session *team.TeamSession, primary doctorModelList) {
+	lists := map[string]doctorModelList{execution.OllamaBackendName: primary}
 	overrides, err := currentModelOverrides()
 	if err != nil {
 		report.add("models.configuration", "", "fail", "model override configuration is invalid")
@@ -167,17 +192,37 @@ func collectDoctorModels(report *doctorReport, cfg *config.Config, available []s
 	for _, role := range resolveRoleModelSources(agent.TeamConfig{}, "team.yaml", cfg, overrides) {
 		subject := strings.ToLower(role.Role)
 		check := doctorCheck{ID: "models.resolved", Subject: subject, Status: "pass", ModelState: "configured", Message: "model target is configured"}
-		switch {
-		case role.Target == "":
+		if role.Target == "" {
 			check.ModelState = "deferred"
 			check.Message = "model not set at this level; team or agent may select one"
-		case len(available) > 0 && !modelAvailable(providerModelName(role.Target), available):
+			report.Checks = append(report.Checks, check)
+			continue
+		}
+		if isAgentExecutionSelector(role.Target, session) {
+			check.Message = "agent target is configured; model check skipped"
+			report.Checks = append(report.Checks, check)
+			continue
+		}
+		selector, parseErr := execution.ParseExecutionSelector(role.Target)
+		backend := cmp.Or(selector.Backend, session.Config.DefaultLLMBackend, execution.OllamaBackendName)
+		list, ok := lists[backend]
+		if !ok && parseErr == nil {
+			// Cache failures too, so roles sharing a backend see the same evidence.
+			provider := session.Config.Providers[backend]
+			list = doctorBackendModels(ctx, provider.ProviderURL, provider.ProviderAPIKey)
+			lists[backend] = list
+		}
+		switch {
+		case parseErr != nil || list.err != nil:
+			check.Status, check.ReasonCode = "warning", "model_unconfirmed"
+			check.Message = "configured model could not be confirmed against its provider model list"
+		case len(list.available) > 0 && !modelAvailable(selector.Model, list.available):
 			// Name the layer that set the target so the operator knows what to edit.
 			from := ""
 			if role.Source != "" {
 				from = " (set by " + role.Source + ")"
 			}
-			switch lookup(providerModelName(role.Target)) {
+			switch list.lookup(selector.Model) {
 			case providerModelServed:
 				check.ReasonCode = "model_served_unlisted"
 				check.Message = "provider serves the configured model although its model list omits it"
