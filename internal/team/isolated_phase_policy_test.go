@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -74,6 +75,25 @@ func TestIsolatedPhaseAdmission(t *testing.T) {
 		{"duplicate", func(_ *Coordinator, g []isolatedPhaseMember) { g[1] = g[0] }},
 		{"action", func(_ *Coordinator, g []isolatedPhaseMember) { g[0].item.Action = &Action{} }},
 		{"browser", func(_ *Coordinator, g []isolatedPhaseMember) { g[1].item.SideEffect = SideEffectBrowserInteraction }},
+		{"managed symlink", func(c *Coordinator, _ []isolatedPhaseMember) {
+			if err := os.Symlink("file", filepath.Join(c.session.Scope.SubjectRoot, "link")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"nested repository", func(c *Coordinator, _ []isolatedPhaseMember) {
+			nested := filepath.Join(c.session.Scope.SubjectRoot, "nested")
+			for _, dir := range []string{c.session.Scope.SubjectRoot, nested} {
+				if out, err := exec.Command("git", "init", "-q", dir).CombinedOutput(); err != nil {
+					t.Fatalf("git init: %v\n%s", err, out)
+				}
+			}
+			writeFixtureFile(t, nested, "file", "nested")
+		}},
+		{"stale baseline", func(_ *Coordinator, g []isolatedPhaseMember) {
+			b := &WorkItemBinding{WorkItemID: "item", OwnershipMode: WorkItemOwnershipWriter, ContractID: g[0].item.ContractID, ContractHash: g[0].item.ContractHash, BaselineDigest: "stale"}
+			b.Digest = workItemBindingDigest(b)
+			g[0].item.WorkItem = b
+		}},
 		{"fanout", func(_ *Coordinator, g []isolatedPhaseMember) { g[0].item.ModelTopology = []string{"a", "b"} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

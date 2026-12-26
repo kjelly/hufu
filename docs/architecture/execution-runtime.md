@@ -714,10 +714,10 @@ private copy of the same baseline.
 Before dispatch, the caller must construct file tools with the private root
 as their working directory and use the bounded path context from
 `bindWorld`. Binding checks world ownership, the private copy and the current
-subject against the frozen baseline. The initial policy excludes symlinks
-and nested repositories. These checks provide no OS sandbox or continuous
-monitoring of external edits. Scheduling, candidate verification and
-publication remain unwired.
+subject against the frozen baseline. The initial policy rejects managed
+symlinks and, in a Git project, nested repositories. These checks provide no
+OS sandbox or continuous monitoring of external edits. Scheduling, candidate
+verification and publication remain unwired.
 
 ### Staged work-item evidence
 

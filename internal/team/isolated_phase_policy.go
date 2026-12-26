@@ -172,7 +172,7 @@ func isolatedPhaseBaseline(ctx context.Context, subject string) (string, error) 
 	}
 	root, err := os.OpenRoot(subject)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("open isolated phase subject: %w", err)
 	}
 	defer func() { _ = root.Close() }()
 	plan, _, _, err := planIsolatedCopy(root, set.Paths)
