@@ -12,6 +12,14 @@ The default rendering writes human-readable diagnostics to stderr. Use
 `hufu doctor --output json` to write exactly one versioned JSON object to stdout,
 including when a check fails and the command exits nonzero. `--json` is an alias.
 
+Doctor needs a workspace to test writes and inspect session history. Before
+your first team run, use `hufu doctor --workspace <dir>` with a writable
+directory you intend to use. This checks that directory only. To check the
+default managed workspace, run a team first, then run `hufu doctor` again.
+If no active workspace can be resolved and you omit `--workspace`, doctor
+exits with status 1. In both formats, `workspace.writable` fails and
+`events.integrity` and `recovery.unresolved` are `unknown`.
+
 ```json
 {
   "schema_version": 1,
@@ -91,7 +99,7 @@ readiness, while doctor only warns.
 | `provider.reachable` | Configured provider responds and reports model availability. |
 | `models.configuration` | Model override configuration can be resolved; emitted on failure. |
 | `models.resolved` | Role model configuration, provider-list comparison and single-model lookup; `subject` names the role. |
-| `workspace.writable` | Active managed workspace admits an exclusive, temporary write probe. |
+| `workspace.writable` | The active managed workspace or explicit `--workspace` directory admits an exclusive, temporary write probe. |
 | `teams.discovery` | Team search paths can be scanned. |
 | `teams.contract` | Loaded team execution targets and verifier contracts are valid; `subject` identifies a team or finding. |
 | `runtime.store` | `runtime.sqlite` opens read-only with a known schema, or does not exist yet. A retired file-based workspace (`session.json` or `logs/event_store.jsonl` without `runtime.sqlite`) fails; when this check fails, `events.integrity` and `recovery.unresolved` are `unknown`. |

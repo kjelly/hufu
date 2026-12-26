@@ -1,0 +1,250 @@
+package team
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+)
+
+const reviewerGapImpact = "The caller of source.go is outside this patch, so its empty input is unchecked."
+
+// reviewerTurn is what one reviewer request offers the model.
+type reviewerTurn struct {
+	Tools []struct {
+		Function struct {
+			Name       string `json:"name"`
+			Parameters struct {
+				Properties map[string]struct {
+					Description string `json:"description"`
+				} `json:"properties"`
+				Required []string `json:"required"`
+			} `json:"parameters"`
+		} `json:"function"`
+	} `json:"tools"`
+}
+
+func (r reviewerTurn) only(tool string) bool {
+	return len(r.Tools) == 1 && r.Tools[0].Function.Name == tool
+}
+
+// statusReview reviews a one-part PR through the provider boundary. The model
+// reads the part, submits payload with status, and answers a rejection with
+// edits. An empty status makes it apply the rule in the submission tool.
+type statusReview struct {
+	condenseWorkflow
+	status      string
+	payload     map[string]any
+	edits       string
+	submissions int
+	repairs     int
+}
+
+func startStatusReview(t *testing.T, status string, limitations, findings []map[string]any, edits string) *statusReview {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture GitHub CLI uses a POSIX shell")
+	}
+	contextStatus := "sufficient"
+	if slices.ContainsFunc(limitations, func(l map[string]any) bool { return l["kind"] == "missing_context" }) {
+		contextStatus = "unlocatable"
+	}
+	s := &statusReview{status: status, edits: edits, payload: map[string]any{
+		"context_status": contextStatus, "requests": []any{}, "report": "Reviewed the assigned patch.",
+		"findings": findings, "limitations": limitations,
+	}}
+	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			_, _ = fmt.Fprint(rw, `{"parameters":"num_ctx 131072","capabilities":["completion","tools"]}`)
+			return
+		}
+		var request reviewerTurn
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			http.Error(rw, "invalid request", http.StatusBadRequest)
+			return
+		}
+		s.serve(t, rw, request)
+	}))
+	t.Cleanup(server.Close)
+	checkout, logPath := fakePRLookupCheckout(t, nil)
+	pages := filepath.Join(t.TempDir(), "files.json")
+	if err := os.WriteFile(pages, []byte(`[[{"filename":"source.go","status":"modified","additions":1,"deletions":1,"patch":"@@ -1,1 +1,1 @@\n-old\n+new"}]]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PR_LOOKUP_CHANGED_FILES", "1")
+	t.Setenv("PR_LOOKUP_FILE_PAGES", pages)
+	s.serverURL, s.logPath = server.URL, logPath
+	s.c = newPRReviewCoordinatorForModels(t, checkout, server.URL, 0, 0, nil, []string{}, func(session *TeamSession) {
+		session.Config.WorkerModel = "ollama/" + prBudgetModel
+	})
+	s.ctx, _ = startPRReviewTestRun(t, s.c)
+	return s
+}
+
+func (s *statusReview) serve(t *testing.T, rw http.ResponseWriter, request reviewerTurn) {
+	t.Helper()
+	item := s.item("analyze-pr")
+	if item == nil {
+		t.Error("unexpected provider request before the review")
+		http.Error(rw, "unexpected request", http.StatusBadRequest)
+		return
+	}
+	if !request.only(submitResultToolName) {
+		s.parts.Add(1)
+		writePRCoordinatorTool(t, rw, prBudgetModel, "view_artifact", fmt.Sprintf(`{"artifact_ref":%q,"byte_offset":0,"byte_limit":16384}`, item.WorksetBinding.Inputs[0].ID), 1)
+		return
+	}
+	tool := request.Tools[0].Function
+	if s.submissions > 0 {
+		s.repairs++
+		if !slices.Equal(tool.Parameters.Required, []string{"edits"}) {
+			t.Errorf("repair offered more than edits: %v", tool.Parameters.Required)
+		}
+		writePRCoordinatorTool(t, rw, prBudgetModel, submitResultToolName, s.edits, int64(10+s.repairs))
+		return
+	}
+	s.submissions++
+	status := s.status
+	if status == "" {
+		status = advertisedStatus(tool.Parameters.Properties["status"].Description, len(s.payload["limitations"].([]map[string]any)))
+	}
+	for _, finding := range s.payload["findings"].([]map[string]any) {
+		finding["evidence"] = []string{item.WorksetBinding.Inputs[0].ID}
+	}
+	raw, err := json.Marshal(map[string]any{"status": status, "summary": "Reviewed the assigned part.", "structured_payload": s.payload})
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	writePRCoordinatorTool(t, rw, prBudgetModel, submitResultToolName, string(raw), 2)
+}
+
+// advertisedStatus is the choice of a model that knows only the submission
+// tool. Without a stated rule it reports finished work as a success.
+func advertisedStatus(description string, limitations int) string {
+	const rule = `"completed_with_gaps" when the array at "/structured_payload/limitations" has any item`
+	if limitations > 0 && strings.Contains(description, rule) {
+		return TaskResultStatusCompletedWithGaps
+	}
+	return TaskResultStatusSuccess
+}
+
+func gap(kind, impact string) map[string]any { return map[string]any{"kind": kind, "impact": impact} }
+
+func statusEdit(value string) string {
+	return fmt.Sprintf(`{"edits":[{"operation":"replace","path":"/status","value":%q}]}`, value)
+}
+
+func TestHufuPRReviewerStatusFollowsLimitations(t *testing.T) {
+	one := []map[string]any{gap("missing_context", reviewerGapImpact)}
+	many := append(slices.Clone(one), gap("patch_redaction", "One masked value in source.go could not be checked."), gap("other", "No integration environment was available."))
+	finding := []map[string]any{{"path": "source.go", "line": 1, "side": "new", "severity": "warning", "summary": "Lost value", "detail": "The new value drops the old one."}}
+	none := []map[string]any{}
+	for _, tc := range []struct {
+		name                  string
+		status                string
+		limitations, findings []map[string]any
+		edits                 string
+		want                  string
+		wantRepairs           int
+		wantStop              bool
+	}{
+		{name: "one missing context without candidates", limitations: one, findings: none, want: TaskResultStatusCompletedWithGaps},
+		{name: "several limitations", limitations: many, findings: none, want: TaskResultStatusCompletedWithGaps},
+		{name: "complete without limitations", limitations: none, findings: none, want: TaskResultStatusSuccess},
+		{name: "candidate without limitations", limitations: none, findings: finding, want: TaskResultStatusSuccess},
+		{name: "candidate with a limitation", limitations: one, findings: finding, want: TaskResultStatusCompletedWithGaps},
+		{name: "success with a limitation is repaired in place", status: TaskResultStatusSuccess, limitations: one, findings: none,
+			edits: statusEdit(TaskResultStatusCompletedWithGaps), want: TaskResultStatusCompletedWithGaps, wantRepairs: 1},
+		{name: "gaps without a limitation are repaired in place", status: TaskResultStatusCompletedWithGaps, limitations: none, findings: none,
+			edits: statusEdit(TaskResultStatusSuccess), want: TaskResultStatusSuccess, wantRepairs: 1},
+		{name: "repair cannot delete the limitation", status: TaskResultStatusSuccess, limitations: one, findings: none,
+			edits: `{"edits":[{"operation":"remove","path":"/structured_payload/limitations/0"}]}`, wantRepairs: 1, wantStop: true},
+		{name: "unfinished review is blocked", status: TaskResultStatusBlocked, limitations: one, findings: none, wantStop: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := startStatusReview(t, tc.status, tc.limitations, tc.findings, tc.edits)
+			if err := s.dispatch("fetch-pr"); err != nil {
+				t.Fatal(err)
+			}
+			calls := githubCalls(t, s.logPath)
+			err := s.dispatch("analyze-pr")
+			item := s.item("analyze-pr")
+			if s.submissions != 1 || s.repairs != tc.wantRepairs || s.parts.Load() != 1 {
+				t.Fatalf("submissions=%d repairs=%d reads=%d, want 1, %d and 1 (%v)", s.submissions, s.repairs, s.parts.Load(), tc.wantRepairs, err)
+			}
+			if githubCalls(t, s.logPath) != calls {
+				t.Error("the submission repeated a GitHub call")
+			}
+			result := s.c.GetTaskResult(item.ID)
+			if tc.wantStop {
+				if err == nil || item.Status != TaskBlocked || result != nil && taskResultStatusIsSuccessful(result.Status) {
+					t.Fatalf("stopped review = %s, result %+v, error %v", item.Status, result, err)
+				}
+				return
+			}
+			if err != nil || item.Status != TaskDone || result == nil || result.Status != tc.want {
+				t.Fatalf("review = %s, result %+v, error %v, want %s", item.Status, result, err, tc.want)
+			}
+			s.assertPayloadKept(t, result)
+		})
+	}
+}
+
+// assertPayloadKept checks that the accepted judgments are the submitted ones.
+func (s *statusReview) assertPayloadKept(t *testing.T, result *TaskResult) {
+	t.Helper()
+	raw, err := json.Marshal(s.payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want, got map[string]any
+	if err := json.Unmarshal(raw, &want); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(result.StructuredPayload.Value, &got); err != nil {
+		t.Fatal(err)
+	}
+	for name, value := range want {
+		if !reflect.DeepEqual(got[name], value) {
+			t.Errorf("accepted %s = %v, want %v", name, got[name], value)
+		}
+	}
+}
+
+// The gap of a first-time submission is still in the delivered report.
+func TestHufuPRReviewerLimitationReachesReport(t *testing.T) {
+	s := startStatusReview(t, "", []map[string]any{gap("missing_context", reviewerGapImpact)}, []map[string]any{}, "")
+	for _, step := range []string{"fetch-pr", "analyze-pr"} {
+		if err := s.dispatch(step); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A review with a gap is integrated before the report. The integrator adds
+	// no limitation, so the report can only take the gap from the reviewer.
+	s.integrate = func(*TodoItem, string) (map[string]any, string, error) {
+		return map[string]any{"report": "Compared the accepted report.", "requests": []any{}, "findings": []any{}, "limitations": []any{}}, TaskResultStatusSuccess, nil
+	}
+	s.c.workerAgentOverride = s.worker()
+	for _, step := range []string{"prepare-discovery", "integrate-pr"} {
+		if err := s.dispatch(step); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.finishAfter(t, "prepare-followup", "collect-finding-context")
+	if s.submissions != 1 || s.repairs != 0 {
+		t.Errorf("submissions=%d repairs=%d, want one accepted submission", s.submissions, s.repairs)
+	}
+	if detail := savedReviewDetailSection(t, s.c.session.Workspace, s.c.executionRunID); !strings.Contains(detail, reviewerGapImpact) {
+		t.Errorf("saved report omitted the limitation:\n%s", detail)
+	}
+	assertPRPublicationCalls(t, s.logPath, false)
+}

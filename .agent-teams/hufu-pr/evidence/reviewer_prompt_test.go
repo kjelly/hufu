@@ -76,8 +76,8 @@ func TestReviewerPromptSubmissionExamplesMatchContract(t *testing.T) {
 	}
 	longLabel := strings.Repeat("缺", 228)
 	examples := promptSubmissions(t)
-	if len(examples) != 5 {
-		t.Fatalf("reviewer prompt has %d submission examples, want 5", len(examples))
+	if len(examples) != 6 {
+		t.Fatalf("reviewer prompt has %d submission examples, want 6", len(examples))
 	}
 	tests := []struct {
 		name         string
@@ -91,25 +91,26 @@ func TestReviewerPromptSubmissionExamplesMatchContract(t *testing.T) {
 	}{
 		{name: "missing array", example: examples[0], language: "en", mutate: func(p map[string]any) { delete(p, "requests") }},
 		{name: "missing decision", example: examples[0], language: "en", mutate: func(p map[string]any) { delete(p, "context_status") }},
-		{name: "missing request", example: examples[1], language: "en", mutate: func(p map[string]any) { p["requests"] = []any{} }},
+		{name: "missing request", example: examples[2], language: "en", mutate: func(p map[string]any) { p["requests"] = []any{} }},
 		{name: "unlocatable requires reason", example: examples[0], language: "en", mutate: func(p map[string]any) { p["context_status"] = "unlocatable" }},
-		{name: "unlocatable with explanation", example: examples[1], language: "en", valid: true, mutate: func(p map[string]any) { p["context_status"] = "unlocatable"; p["requests"] = []any{} }},
-		{name: "contradictory request", example: examples[1], language: "en", mutate: func(p map[string]any) { p["context_status"] = "sufficient" }},
+		{name: "unlocatable with explanation", example: examples[2], language: "en", valid: true, mutate: func(p map[string]any) { p["context_status"] = "unlocatable"; p["requests"] = []any{} }},
+		{name: "contradictory request", example: examples[2], language: "en", mutate: func(p map[string]any) { p["context_status"] = "sufficient" }},
 		{name: "english complete", example: examples[0], language: "en", valid: true},
-		{name: "english with gap omits gap_labels", example: examples[1], language: "en", gaps: true, valid: true},
-		{name: "english gap keeps finding", example: examples[1], language: "en", gaps: true, withFinding: true, valid: true},
-		{name: "non-english with gap", example: examples[2], language: "zh-TW", gaps: true, wantGapLabel: true, valid: true},
+		{name: "english sufficient patch with one local gap", example: examples[1], language: "en", valid: true},
+		{name: "english with gap omits gap_labels", example: examples[2], language: "en", gaps: true, valid: true},
+		{name: "english gap keeps finding", example: examples[2], language: "en", gaps: true, withFinding: true, valid: true},
+		{name: "non-english with gap", example: examples[3], language: "zh-TW", gaps: true, wantGapLabel: true, valid: true},
 		// A local missing_context limitation is not a global gap (issue #199).
-		{name: "non-english local limitation without gap", example: examples[3], language: "zh-TW", valid: true},
-		{name: "non-english local limitation with gap needs gap_labels", example: examples[3], language: "zh-TW", gaps: true},
-		{name: "non-english gap keeps finding", example: examples[2], language: "zh-TW", gaps: true, withFinding: true, wantGapLabel: true, valid: true},
+		{name: "non-english local limitation without gap", example: examples[4], language: "zh-TW", valid: true},
+		{name: "non-english local limitation with gap needs gap_labels", example: examples[4], language: "zh-TW", gaps: true},
+		{name: "non-english gap keeps finding", example: examples[3], language: "zh-TW", gaps: true, withFinding: true, wantGapLabel: true, valid: true},
 		{
-			name: "non-english missing gap_labels", example: examples[2], language: "zh-TW", gaps: true,
+			name: "non-english missing gap_labels", example: examples[3], language: "zh-TW", gaps: true,
 			mutate: func(p map[string]any) { delete(p, "gap_labels") },
 		},
 		{
 			// A label that exceeded the former 180-character limit (issue #168).
-			name: "long gap label", example: examples[2], language: "zh-TW", gaps: true, valid: true,
+			name: "long gap label", example: examples[3], language: "zh-TW", gaps: true, valid: true,
 			mutate: func(p map[string]any) { p["gap_labels"] = map[string]any{"evidence_redaction": longLabel} },
 		},
 		{
@@ -158,6 +159,29 @@ func TestReviewerPromptSubmissionExamplesMatchContract(t *testing.T) {
 	}
 }
 
+// The model writes the status before the limitations and copies the closest
+// example (issue #345). Each example must show the pairing the runtime accepts,
+// including a gap that leaves the patch itself sufficient.
+func TestReviewerPromptExamplesPairStatusWithLimitations(t *testing.T) {
+	sufficientGap := false
+	for i, example := range promptSubmissions(t) {
+		payload := example["structured_payload"].(map[string]any)
+		limitations := payload["limitations"].([]any)
+		want := "success"
+		if len(limitations) > 0 {
+			want = "completed_with_gaps"
+		}
+		if example["status"] != want {
+			t.Errorf("example %d has status %v with %d limitations, want %s", i, example["status"], len(limitations), want)
+		}
+		sufficientGap = sufficientGap || payload["context_status"] == "sufficient" && len(limitations) == 1 &&
+			limitations[0].(map[string]any)["kind"] == "missing_context" && len(payload["findings"].([]any)) == 0
+	}
+	if !sufficientGap {
+		t.Error("no example shows a sufficient patch with one missing_context")
+	}
+}
+
 // A review that lacks several files keeps each read location, premise and
 // effect in its own field (issue #198). The model once sent a rationale as
 // `requests_note`, which the schema rejects; the example and guidance must make
@@ -168,10 +192,10 @@ func TestReviewerPromptSeparatesRequestsHypothesesAndLimitations(t *testing.T) {
 		t.Fatal(err)
 	}
 	examples := promptSubmissions(t)
-	if len(examples) != 5 {
-		t.Fatalf("reviewer prompt has %d submission examples, want 5", len(examples))
+	if len(examples) != 6 {
+		t.Fatalf("reviewer prompt has %d submission examples, want 6", len(examples))
 	}
-	payload := examples[4]["structured_payload"].(map[string]any)
+	payload := examples[5]["structured_payload"].(map[string]any)
 	requests := payload["requests"].([]any)
 	paths := map[string]bool{}
 	for _, raw := range requests {
@@ -327,8 +351,8 @@ func TestLocalizedReviewGapOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	examples := promptSubmissions(t)
-	if len(examples) != 5 {
-		t.Fatalf("got %d examples, want 5", len(examples))
+	if len(examples) != 6 {
+		t.Fatalf("got %d examples, want 6", len(examples))
 	}
 	const local = "缺少呼叫端。"
 	const translated = "修補內容已遮蔽"
@@ -338,7 +362,7 @@ func TestLocalizedReviewGapOwnership(t *testing.T) {
 			name = "local and verified"
 		}
 		t.Run(name, func(t *testing.T) {
-			payload := maps.Clone(examples[2]["structured_payload"].(map[string]any))
+			payload := maps.Clone(examples[3]["structured_payload"].(map[string]any))
 			payload["limitations"] = []any{map[string]any{"kind": "missing_context", "impact": local}}
 			payload["context_status"] = "unlocatable"
 			scope := reviewScopeFixture("zh-TW", false)
@@ -410,8 +434,8 @@ func TestReviewerRequestHypothesisLengthContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	examples := promptSubmissions(t)
-	if len(examples) != 5 {
-		t.Fatalf("got %d examples, want 5", len(examples))
+	if len(examples) != 6 {
+		t.Fatalf("got %d examples, want 6", len(examples))
 	}
 	for _, tc := range []struct {
 		name       string
@@ -424,7 +448,7 @@ func TestReviewerRequestHypothesisLengthContract(t *testing.T) {
 		{name: "189 chars", hypothesis: new(strings.Repeat("a", 189)), valid: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			raw, err := json.Marshal(examples[4]["structured_payload"])
+			raw, err := json.Marshal(examples[5]["structured_payload"])
 			if err != nil {
 				t.Fatal(err)
 			}

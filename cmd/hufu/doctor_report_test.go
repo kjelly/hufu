@@ -21,6 +21,8 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/spf13/cobra"
+
 	"github.com/kjelly/hufu/internal/config"
 	"github.com/kjelly/hufu/internal/runtimestore"
 	"github.com/kjelly/hufu/internal/team"
@@ -101,6 +103,89 @@ func TestDoctorReportStatusSortingAndTextParity(t *testing.T) {
 	report.finish()
 	if report.Checks[0].ID != "a" || report.Checks[1].Subject != "a" || report.Checks[2].Subject != "b" {
 		t.Fatalf("checks are not sorted: %#v", report.Checks)
+	}
+}
+
+func TestDoctorWorkspacePreflight(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"data":[{"id":"test"}]}`))
+	}))
+	t.Cleanup(server.Close)
+	previous := opts
+	t.Cleanup(func() { opts = previous })
+	t.Chdir(t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("HUFU_STATE_HOME", t.TempDir())
+	opts = runOptions{agentTeamSearchPath: t.TempDir(), providerURL: server.URL}
+
+	unwritable := t.TempDir()
+	if err := os.Chmod(unwritable, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	// Privileged users can bypass mode bits. A file also prevents probe creation.
+	if os.Geteuid() == 0 {
+		unwritable = filepath.Join(t.TempDir(), "file")
+		if err := os.WriteFile(unwritable, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	broken := t.TempDir()
+	if err := os.WriteFile(filepath.Join(broken, "runtime.sqlite"), []byte("invalid database"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name, workspace, writable, history string
+		wantFailure                        bool
+	}{
+		{"first run", "", "fail", "unknown", true},
+		{"writable", t.TempDir(), "pass", "pass", false},
+		{"unwritable", unwritable, "fail", "", true},
+		{"unreadable store", broken, "pass", "unknown", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			opts.workspace = tt.workspace
+			run := func(format string) string {
+				t.Helper()
+				cmd := &cobra.Command{}
+				addTextJSONOutputFlag(cmd)
+				cmd.Flags().Bool("json", false, "")
+				if err := cmd.Flags().Set("output", format); err != nil {
+					t.Fatal(err)
+				}
+				var out bytes.Buffer
+				cmd.SetOut(&out)
+				cmd.SetErr(&out)
+				cmd.SetContext(t.Context())
+				if err := runDoctorReport(cmd, nil); (err != nil) != tt.wantFailure {
+					t.Fatalf("%s error = %v, output = %s", format, err, out.String())
+				}
+				return out.String()
+			}
+			var report doctorReport
+			if err := json.Unmarshal([]byte(run("json")), &report); err != nil {
+				t.Fatal(err)
+			}
+			text := run("text")
+			want := map[string]string{"workspace.writable": tt.writable}
+			if tt.history != "" {
+				want["events.integrity"] = tt.history
+				want["recovery.unresolved"] = tt.history
+			}
+			if tt.workspace == broken {
+				want["runtime.store"] = "fail"
+			}
+			for id, status := range want {
+				check := doctorCheckByID(t, report, id)
+				marker := map[string]string{"pass": "✓", "fail": "✗", "unknown": "⚠"}[status]
+				if check.Status != status || !strings.Contains(text, marker+" "+id+": "+check.Message) {
+					t.Fatalf("want %s %s in both formats, got %+v and %s", id, status, check, text)
+				}
+			}
+			if tt.workspace == "" && !strings.Contains(doctorCheckByID(t, report, "workspace.writable").Message, "--workspace") {
+				t.Fatal("missing first-run guidance for selecting a workspace")
+			}
+		})
 	}
 }
 
