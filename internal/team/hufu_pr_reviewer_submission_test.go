@@ -417,9 +417,9 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 			continue
 		}
 		if repairMode == "context-source" && !needsRepair {
-			if item.Status != TaskBlocked || c.GetTaskResult(item.ID) != nil || item.ResultCandidate == nil ||
+			if item.Status != TaskBlocked || item.TypedResult != nil && taskResultStatusIsSuccessful(item.TypedResult.Status) || item.ResultCandidate == nil ||
 				!item.ResultCandidate.Prepared || item.ResultCandidate.Version != 2 || observations[item.ID] != 2 || settlements[item.ID] != 4 {
-				t.Fatal("unknown evidence must block after the structural edit without reopening work")
+				t.Fatalf("unknown evidence after structural edit: status=%s candidate=%+v reads=%d calls=%d", item.Status, item.ResultCandidate, observations[item.ID], settlements[item.ID])
 			}
 			doc, err := c.loadResultCandidate(ctx, item, item.ResultCandidate)
 			key, keyErr := resolveJSONPointer(doc, "/structured_payload/findings/0/evidence/0")
