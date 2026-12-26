@@ -58,8 +58,9 @@ report the gap without opening files from the local checkout.
   `context` locations for specific callers, guards, contracts, or tests.
   Each location takes a repository-relative `path`, a `side` of `new` or
   `old`, and exactly one locator. Use a known `line` or a unique exact source
-  fragment in `match`. For example, `{"path":"internal/example.go","side":"new","line":42}`
-  uses a line locator. Include a base reference when needed to decide if behavior changed.
+  fragment in `match`. Always use an array for `findings[].context`, even for one location:
+  `"context":[{"path":"internal/example.go","side":"new","line":42}]`.
+  Include a base reference when needed to decide if behavior changed.
   Decide context_status BEFORE deciding findings. For review, trace one
   changed value or decision through its producer and consumer. If a relevant
   function is only named, exercised indirectly by a test, or split across

@@ -27,7 +27,7 @@ type resultCandidateEdit struct {
 
 func resultPatchToolInfo(candidate *ResultCandidate) fantasy.ToolInfo {
 	errors, _ := json.Marshal(candidate.Issues)
-	return fantasy.ToolInfo{Name: submitResultToolName, Description: "Repair the runtime-pinned rejected candidate. Submit only edits, never regenerate the report. Move preserves an existing value; add fills a missing property; replace corrects an invalid scalar; remove withdraws only an undeclared additional_property whose value is null. No deleting non-null values or overwriting valid fields. Runtime revalidates the complete result and evidence before committing. Issues: " + string(errors), Required: []string{"edits"}, Parameters: map[string]any{
+	return fantasy.ToolInfo{Name: submitResultToolName, Description: "Repair the runtime-pinned rejected candidate. Submit only edits, never regenerate the report. Move preserves an existing value; add fills a missing property; replace corrects an invalid scalar or wraps an object unchanged in a singleton array when explicitly offered; remove withdraws only an undeclared additional_property whose value is null. No deleting non-null values or overwriting valid fields. Runtime revalidates the complete result and evidence before committing. Issues: " + string(errors), Required: []string{"edits"}, Parameters: map[string]any{
 		"edits": map[string]any{"type": "array", "minItems": 1, "maxItems": 16, "items": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"operation", "path"}, "properties": map[string]any{
 			"operation": map[string]any{"type": "string", "enum": []string{"add", "replace", "move", "remove"}},
 			"path":      map[string]any{"type": "string", "description": "Destination or target JSON Pointer in the COMPLETE submit_result arguments."},
@@ -309,9 +309,33 @@ func moveResultCandidateValue(document map[string]any, edit resultCandidateEdit,
 	return nil
 }
 
+// A singleton wrapper changes only the container. The normal submission
+// checks still validate the item and its evidence against the bound contract.
+func candidateArrayWrapper(issue ResultSubmissionIssue, node map[string]any, value any) []any {
+	items, _ := node["items"].(map[string]any)
+	object, ok := value.(map[string]any)
+	if issue.Code != "invalid_type" || node["type"] != "array" || items["type"] != "object" || !ok {
+		return nil
+	}
+	return []any{object}
+}
+
 func correctResultCandidateValue(document map[string]any, edit resultCandidateEdit, issues []ResultSubmissionIssue, schema map[string]any, pinnedRepair bool) error {
 	if edit.Operation == "replace" && edit.From == "" {
 		for _, issue := range issues {
+			if pinnedRepair && issue.Pointer == edit.Path && issue.Code == "invalid_type" {
+				parent, key, err := candidateObjectParent(document, edit.Path)
+				if err != nil {
+					return err
+				}
+				wrapped := candidateArrayWrapper(issue, candidateSchemaAt(schema, edit.Path), parent[key])
+				proposed, err := decodeResultContractJSON(edit.Value)
+				if wrapped == nil || err != nil || !reflect.DeepEqual(proposed, wrapped) {
+					return fmt.Errorf("pinned type repair must wrap the unchanged object in a single-element array")
+				}
+				parent[key] = wrapped
+				return nil
+			}
 			if issue.Pointer == edit.Path && issue.Code == "projected_status" {
 				var status string
 				if len(issue.Expected) != 1 || json.Unmarshal(edit.Value, &status) != nil || status != issue.Expected[0] {
