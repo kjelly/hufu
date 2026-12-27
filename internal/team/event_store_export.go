@@ -103,9 +103,20 @@ func ImportEventLog(ctx context.Context, workspace string, r io.Reader) (int, er
 		if existing > 0 {
 			return fmt.Errorf("journal already has %d events", existing)
 		}
+		history := newAuthorizationHistory()
 		var decodeErr error
 		count, decodeErr = decodeEventLog(r, func(sequence int, event RunEvent) error {
-			return insertEvent(ctx, tx, sequence, event)
+			if err := insertEvent(ctx, tx, sequence, event); err != nil {
+				return err
+			}
+			if event.Type != string(EventTaskAuthorization) {
+				return nil
+			}
+			head, err := history.apply(event)
+			if err != nil {
+				return fmt.Errorf("%w: %w", ErrEventLogInvalid, err)
+			}
+			return head.persist(ctx, tx)
 		})
 		return decodeErr
 	})

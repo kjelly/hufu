@@ -21,6 +21,11 @@ func (es *EventStore) AppendPersistedBatchAtHead(ctx context.Context, events []R
 }
 
 func (es *EventStore) appendPersistedEvents(ctx context.Context, requested []RunEvent, expectedHead *string) ([]RunEvent, error) {
+	for _, event := range requested {
+		if event.Type == string(EventTaskAuthorization) {
+			return nil, ErrTaskAuthorization
+		}
+	}
 	return es.appendEventsWithProjection(ctx, requested, expectedHead, nil)
 }
 
@@ -106,6 +111,11 @@ func (es *EventStore) appendEventsWithProjection(ctx context.Context, requested 
 	for i, event := range prepared {
 		if err := insertEvent(dbctx, tx, es.sequence+i+1, event); err != nil {
 			return failClosed(fmt.Errorf("write run event: %w", err))
+		}
+		if event.Type == string(EventTaskAuthorization) {
+			if err := indexTaskAuthorization(dbctx, tx, es.cachedEvents, event); err != nil {
+				return nil, err
+			}
 		}
 		if event.Type == "run_finished" {
 			history := append(slices.Clone(es.cachedEvents), prepared[:i]...)

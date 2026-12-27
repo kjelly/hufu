@@ -50,6 +50,7 @@ const (
 	EventRecoveryDecision                        EventType = "recovery_decision"
 	EventWorkflowStateChanged                    EventType = "workflow_state_changed"
 	EventWorkflowCycleStarted                    EventType = "workflow_cycle_started"
+	EventTaskAuthorization                       EventType = "task_authorization"
 	EventHistoricalResultsGranted                EventType = "historical_results_granted"
 	EventDerivedForkCreated                      EventType = "derived_fork_created"
 	EventCoordinatorCompactionCommitted          EventType = "coordinator_compaction_committed"
@@ -159,7 +160,7 @@ func IsKnownEventType(eventType string) bool {
 		EventArtifactCreated, EventCriterionReevaluated,
 		EventCriterionCheckpoint, EventMemoryRetrieved,
 		EventMemoryUsageRecorded, EventMemoryOutcomeRecorded,
-		EventPolicyDecision, EventRecoveryDecision, EventWorkflowStateChanged, EventWorkflowCycleStarted, EventHistoricalResultsGranted, EventDerivedForkCreated, EventContractRecovery,
+		EventPolicyDecision, EventRecoveryDecision, EventWorkflowStateChanged, EventWorkflowCycleStarted, EventTaskAuthorization, EventHistoricalResultsGranted, EventDerivedForkCreated, EventContractRecovery,
 		EventCoordinatorCompactionCommitted, EventCoordinatorCompactionCheckpointAttested,
 		EventCoordinatorModelContinuationAdmitted, EventContextWindowAdmission,
 		EventContextWindowCompactionCommitted, EventContextWindowDownshift,

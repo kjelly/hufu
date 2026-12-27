@@ -90,6 +90,10 @@ func ValidateEventPayload(event RunEvent) error {
 		_, err := decodeContractRecovery(event)
 		return err
 	}
+	if event.Type == string(EventTaskAuthorization) {
+		_, err := decodeTaskAuthorization(event)
+		return err
+	}
 	if event.Type == string(EventHistoricalResultsGranted) {
 		_, err := decodeHistoricalResultGrants(event)
 		return err
