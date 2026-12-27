@@ -102,17 +102,18 @@ func checkOperation(ctx context.Context, tool fantasy.AgentTool, call fantasy.To
 		if !ok {
 			return "operation_denied"
 		}
+		decision = evaluate(true)
+	}
+	if ctx.Err() != nil {
+		return "operation_error"
+	}
+	switch decision {
+	case toolpolicy.Allow:
+		// Approval applies only to the exact operation that was evaluated.
 		current, err := toolpolicy.New(trace, operationScope(ctx, tool, p.Version, args), args, toolpolicy.Effects{})
 		if err != nil || current.Fingerprint() != op.Fingerprint() {
 			return "operation_changed"
 		}
-		decision = evaluate(true)
-	}
-	if ctx.Err() != nil || tool.Info().Name != scope.LogicalTool {
-		return "operation_changed"
-	}
-	switch decision {
-	case toolpolicy.Allow:
 		return ""
 	case toolpolicy.Ask:
 		return "operation_blocked"

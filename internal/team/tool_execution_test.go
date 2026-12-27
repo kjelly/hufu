@@ -114,14 +114,18 @@ func TestWorkerFinalOperation(t *testing.T) {
 				return operationVote(func(op toolpolicy.Operation) toolpolicy.Decision {
 					checks++
 					s := op.Scope()
-					if op.Trace() != (toolpolicy.Trace{TaskID: "task", AttemptID: "2", CallID: "call"}) || s.Subject != "worker" || s.LogicalTool != "view" || s.PolicyVersion != "v1" || !slices.Equal(s.Capabilities, []string{"view"}) || !s.Effects.Unknown || op.Arguments() != call.Input {
+					wantTrace := toolpolicy.Trace{TaskID: "task", AttemptID: "2", CallID: "call"}
+					if op.Trace() != wantTrace || s.Subject != "worker" || s.LogicalTool != "view" ||
+						s.PolicyVersion != "v1" || !slices.Equal(s.Capabilities, []string{"view"}) ||
+						!s.Effects.Unknown || op.Arguments() != call.Input {
 						t.Fatalf("unexpected operation %+v %+v %s", op.Trace(), s, op.Arguments())
 					}
 					return tc.decision
 				})
 			}})
 			resp, err := c.gatePolicyTools([]fantasy.AgentTool{recorder})[0].Run(ctx, call)
-			if err != nil || resp.IsError != (tc.wantCalls == 0) || checks != 1 || recorder.calls != tc.wantCalls || len(executed.snapshot()) != tc.wantCalls || tc.decision == toolpolicy.Ask && !strings.Contains(resp.Content, "blocked") {
+			if err != nil || resp.IsError != (tc.wantCalls == 0) || checks != 1 || recorder.calls != tc.wantCalls ||
+				len(executed.snapshot()) != tc.wantCalls || tc.decision == toolpolicy.Ask && !strings.Contains(resp.Content, "blocked") {
 				t.Fatalf("response=%+v err=%v checks=%d calls=%d", resp, err, checks, recorder.calls)
 			}
 		})
@@ -157,7 +161,11 @@ func TestDeclaredToolFinalOperation(t *testing.T) {
 					return toolpolicy.Allow
 				})
 			}})
-			result, err := (&coordinatorDeclaredToolRunner{c: f.c}).RunStructuredStep(ctx, StructuredStepRequest{TaskID: f.todoID, Attempt: 1, Step: ExecutionStep{ID: "save", Tool: "write", Effect: ExecutionEffectMutate}, ResolvedInput: map[string]any{"file_path": "target", "content": "ok"}})
+			result, err := (&coordinatorDeclaredToolRunner{c: f.c}).RunStructuredStep(ctx, StructuredStepRequest{
+				TaskID: f.todoID, Attempt: 1,
+				Step:          ExecutionStep{ID: "save", Tool: "write", Effect: ExecutionEffectMutate},
+				ResolvedInput: map[string]any{"file_path": "target", "content": "ok"},
+			})
 			entries, readErr := os.ReadDir(dir)
 			if err != nil || readErr != nil || hooksCalled != 1 || checks != 1 && name != "changed target" {
 				t.Fatalf("result=%+v err=%v read=%v hooks=%d checks=%d", result, err, readErr, hooksCalled, checks)

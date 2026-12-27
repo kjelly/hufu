@@ -170,3 +170,32 @@ func TestCoreToolOperationApproval(t *testing.T) {
 		})
 	}
 }
+
+func TestCoreToolRejectsOperationDrift(t *testing.T) {
+	calls := 0
+	tool := &coreTool{
+		info:           fantasy.ToolInfo{Name: "probe"},
+		workspaceScope: workspaceReadEnforcedScope(),
+		handler: func(context.Context, fantasy.ToolCall) (fantasy.ToolResponse, error) {
+			calls++
+			return fantasy.NewTextResponse("ok"), nil
+		},
+	}
+	ctx := SetToolsAllowed(t.Context(), []string{"probe"})
+	ctx = WithOperationPolicy(ctx, OperationPolicy{
+		Rules: func(bool) toolpolicy.Evaluator {
+			// Simulate a descriptor change after taking the snapshot.
+			tool.workspaceScope = workspaceReadWriteEnforcedScope()
+			return operationRule(func(op toolpolicy.Operation) toolpolicy.Decision {
+				if op.Scope().Effects.Write {
+					t.Fatal("expected the original read-only snapshot")
+				}
+				return toolpolicy.Allow
+			})
+		},
+	})
+	resp, err := tool.Run(ctx, fantasy.ToolCall{Input: `{"file_path":"target"}`})
+	if err != nil || !resp.IsError || !strings.Contains(resp.Content, "operation_changed") || calls != 0 {
+		t.Fatalf("response=%+v err=%v calls=%d", resp, err, calls)
+	}
+}

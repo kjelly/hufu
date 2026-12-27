@@ -76,22 +76,15 @@ func extractHookContext(ctx context.Context) hooks.HookContext {
 	return hooks.MakeContext(teamName, agentName, "", taskDesc, "", "")
 }
 
-func (t *coreTool) Run(ctx context.Context, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
-	return t.run(ctx, call, nil)
-}
-
-func (t *coreTool) run(ctx context.Context, call fantasy.ToolCall, bound *workerOperation) (fantasy.ToolResponse, error) {
-	ctx = context.WithValue(ctx, toolExecutionIdentityKey{}, toolExecutionIdentity{name: t.info.Name, callID: call.ID})
-	if t.pathReviewer != nil {
-		ctx = context.WithValue(ctx, PathReviewerKey, t.pathReviewer)
-	}
-
+// prepareCall normalizes the input before hooks and validates any replacement
+// when final authorization is active. A hook can also finish the call here.
+func (t *coreTool) prepareCall(ctx context.Context, call *fantasy.ToolCall) (fantasy.ToolResponse, bool) {
 	call.Input, _ = CanonicalToolArguments(call.Input, t.info)
 	if err := validateToolInput(call.Input, t.info); err != nil {
 		if t.info.Name == "ssh" {
 			reportRestrictedSSHInvalidInput(ctx, err.Error())
 		}
-		return fantasy.NewTextErrorResponse(err.Error()), nil
+		return fantasy.NewTextErrorResponse(err.Error()), true
 	}
 
 	if t.hooks != nil && t.hooks.HasHooks("before_tool_call") {
@@ -104,20 +97,37 @@ func (t *coreTool) run(ctx context.Context, call fantasy.ToolCall, bound *worker
 		resp := t.hooks.Dispatch(ctx, "before_tool_call", payload)
 		switch resp.Result {
 		case hooks.HookSkip:
-			return fantasy.NewTextResponse("tool call skipped by hook"), nil
+			return fantasy.NewTextResponse("tool call skipped by hook"), true
 		case hooks.HookError:
-			return fantasy.NewTextErrorResponse(resp.ErrorMessage), nil
+			return fantasy.NewTextErrorResponse(resp.ErrorMessage), true
 		case hooks.HookReplace:
 			if resp.Replacement != nil {
 				call.Input = string(resp.Replacement)
 				if OperationPolicyEnabled(ctx) {
 					call.Input, _ = CanonicalToolArguments(call.Input, t.info)
 					if err := validateToolInput(call.Input, t.info); err != nil {
-						return fantasy.NewTextErrorResponse(err.Error()), nil
+						return fantasy.NewTextErrorResponse(err.Error()), true
 					}
 				}
 			}
 		}
+	}
+
+	return fantasy.ToolResponse{}, false
+}
+
+func (t *coreTool) Run(ctx context.Context, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+	return t.run(ctx, call, nil)
+}
+
+func (t *coreTool) run(ctx context.Context, call fantasy.ToolCall, bound *workerOperation) (fantasy.ToolResponse, error) {
+	ctx = context.WithValue(ctx, toolExecutionIdentityKey{}, toolExecutionIdentity{name: t.info.Name, callID: call.ID})
+	if t.pathReviewer != nil {
+		ctx = context.WithValue(ctx, PathReviewerKey, t.pathReviewer)
+	}
+
+	if response, stop := t.prepareCall(ctx, &call); stop {
+		return response, nil
 	}
 
 	// Check tool permission (after hooks, so hooks can influence tool name/args)
