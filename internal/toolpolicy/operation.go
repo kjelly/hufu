@@ -53,7 +53,7 @@ func New(trace Trace, scope Scope, arguments map[string]any, external Effects) (
 		Write:     e.Write || external.Write,
 		Execute:   e.Execute || external.Execute,
 		Send:      e.Send || external.Send,
-		Unknown:   e.Unknown || external.Unknown || !(e.Read || e.Write || e.Send || e.Execute),
+		Unknown:   e.Unknown || external.Unknown || (!e.Read && !e.Write && !e.Send && !e.Execute),
 		Sensitive: e.Sensitive || external.Sensitive,
 	}
 	identity, err := json.Marshal(struct {
