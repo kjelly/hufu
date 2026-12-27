@@ -39,19 +39,25 @@ func nonObjectRuntimePayloadError(payload []byte) error {
 	return errors.New(nonObjectRuntimePayload)
 }
 
-func runtimeOwnedPointer(compiled *CompiledResultContract, pointer string) bool {
+func runtimeInputPointer(compiled *CompiledResultContract, pointer string) bool {
 	if compiled == nil {
 		return false
 	}
-	matches := func(target string) bool { return target == pointer || strings.HasPrefix(target, pointer+"/") }
 	for _, spec := range compiled.runtimeInputs {
-		if matches(spec.Target) {
+		if spec.Target == pointer || strings.HasPrefix(spec.Target, pointer+"/") {
 			return true
 		}
 	}
-	if compiled.evidenceKeys != nil {
+	return false
+}
+
+func runtimeOwnedPointer(compiled *CompiledResultContract, pointer string) bool {
+	if runtimeInputPointer(compiled, pointer) {
+		return true
+	}
+	if compiled != nil && compiled.evidenceKeys != nil {
 		for _, target := range compiled.evidenceKeys.Pointers {
-			if matches(target) {
+			if target == pointer || strings.HasPrefix(target, pointer+"/") {
 				return true
 			}
 		}
@@ -118,12 +124,16 @@ func truncatedPayloadEnvelopeSafe(compiled *CompiledResultContract, raw string) 
 	return true
 }
 
+func standaloneRuntimePayload(compiled *CompiledResultContract) bool {
+	return compiled != nil && len(compiled.runtimeInputs) > 0 && compiled.evidenceInputs == nil && compiled.evidenceReferences == nil &&
+		compiled.worksetInputs == nil && compiled.worksetPaths == nil && compiled.claimsProjection == nil && len(compiled.fixedCollections) == 0 && compiled.toolEvidence == nil
+}
+
 // A truncated string has no authoritative object. Only classify it as a
 // format error if every token up to EOF is readable, and none of the fields
 // could carry an independent source claim. Never use this prefix as a result.
 func truncatedPayloadObject(compiled *CompiledResultContract, payload []byte) bool {
-	if compiled == nil || len(compiled.runtimeInputs) == 0 || compiled.evidenceInputs != nil || compiled.evidenceReferences != nil ||
-		compiled.worksetInputs != nil || compiled.worksetPaths != nil || compiled.claimsProjection != nil || len(compiled.fixedCollections) > 0 || compiled.toolEvidence != nil {
+	if !standaloneRuntimePayload(compiled) {
 		return false
 	}
 	var body string
@@ -150,6 +160,75 @@ func truncatedPayloadObject(compiled *CompiledResultContract, payload []byte) bo
 			continue
 		}
 		if runtimeOwnedPayloadField(compiled, tok.String()) {
+			return false
+		}
+	}
+}
+
+// Only inspect a standalone string in a complete envelope. A document
+// containing source claims must go through ordinary source authentication.
+func payloadFramingError(compiled *CompiledResultContract, raw string) error {
+	if !standaloneRuntimePayload(compiled) || len(raw) > resultCandidateMaxBytes {
+		return nil
+	}
+	var fields map[string]jsontext.Value
+	if json.Unmarshal([]byte(raw), &fields) != nil || len(fields) != 3 || fields["status"] == nil || fields["summary"] == nil {
+		return nil
+	}
+	var body string
+	if fields["structured_payload"].Kind() != '"' || json.Unmarshal(fields["structured_payload"], &body) != nil {
+		return nil
+	}
+	decoder := jsontext.NewDecoder(strings.NewReader(body))
+	if tok, err := decoder.ReadToken(); err != nil || tok.Kind() != '{' {
+		return nil
+	}
+	for {
+		_, err := decoder.ReadToken()
+		depth := decoder.StackDepth()
+		if err == nil && depth != 0 {
+			continue
+		}
+		tail := strings.TrimLeft(body[decoder.InputOffset():], " \t\r\n")
+		problem := "trailing data"
+		if err != nil {
+			kind, n := decoder.StackIndex(depth)
+			if kind != '{' || n == 0 || n%2 != 0 || !strings.HasPrefix(tail, `"`) {
+				return nil
+			}
+			problem = "missing separator"
+		}
+		if tail == "" || tail[0] == '{' || tail[0] == '[' || !payloadSourceFree(compiled, body) {
+			return nil
+		}
+		return fmt.Errorf("structured_payload received as a string: %s at byte %d. Resubmit one complete JSON object, preserving all findings and evidence", problem, len(body)-len(tail)+1)
+	}
+}
+
+// Scan quoted names on both sides of the syntax fault, including escaped
+// keys. Never reconstruct or admit a prefix. An empty evidence array has
+// no selectors, but even an empty runtime-owned field is an override.
+func payloadSourceFree(compiled *CompiledResultContract, body string) bool {
+	for {
+		start := strings.IndexByte(body, '"')
+		if start < 0 {
+			return true
+		}
+		body = body[start:]
+		d := jsontext.NewDecoder(strings.NewReader(body))
+		name, err := d.ReadToken()
+		if err != nil {
+			return false
+		}
+		body = strings.TrimLeft(body[d.InputOffset():], " \t\r\n")
+		if !runtimeOwnedPayloadField(compiled, name.String()) {
+			continue
+		}
+		if runtimeInputPointer(compiled, "/"+escapeJSONPointerToken(name.String())) {
+			return false
+		}
+		value, ok := strings.CutPrefix(body, ":")
+		if !ok || !strings.HasPrefix(strings.TrimSpace(value), "[]") {
 			return false
 		}
 	}
@@ -240,7 +319,11 @@ func (t *submitResultTool) prepareSplitPayloadCall(ctx context.Context, call fan
 		return ctx, call, nil
 	}
 	joined, joinErr := t.joinedPayloadArguments(ctx, call.Input, compiled)
-	if joinErr != nil || joined != "" {
+	// An invalid string contains no candidate object to edit. Only a
+	// standalone submission can request a fresh result. Check receipts and
+	// independent sources below before returning the framing diagnostic.
+	framingErr := payloadFramingError(compiled, call.Input)
+	if joinErr != nil || joined != "" || framingErr != nil {
 		workspace := ""
 		if t.coordinator.session != nil {
 			workspace = t.coordinator.session.Workspace
@@ -253,6 +336,11 @@ func (t *submitResultTool) prepareSplitPayloadCall(ctx context.Context, call fan
 			resp := sourceSubmissionFailure(err)
 			return ctx, call, &resp
 		}
+	}
+	if framingErr != nil {
+		resp := submissionFailureResponse(RepairFailureInvalidSchema, framingErr.Error())
+		resp.StopTurn = true
+		return ctx, call, &resp
 	}
 	if joinErr != nil {
 		resp := submissionRejectionResponse(joinErr)

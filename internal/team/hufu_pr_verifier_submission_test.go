@@ -1,11 +1,14 @@
 package team
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -85,7 +88,7 @@ func TestHufuPRVerifierSubmissions(t *testing.T) {
 		{"actionable without title", map[string]any{"disposition": "actionable", "reason": "r", "trigger": "t", "impact": "i"}, false},
 		{"actionable without trigger", map[string]any{"disposition": "actionable", "reason": "r", "title": "t", "impact": "i"}, false},
 		{"actionable without impact", map[string]any{"disposition": "actionable", "reason": "r", "title": "t", "trigger": "g"}, false},
-		{"mismatched evidence", map[string]any{"disposition": "inconclusive", "reason": "r", "evidence": []string{"sha256-unread"}}, false},
+		{"mismatched evidence", map[string]any{"disposition": "inconclusive", "reason": "r", "evidence": []string{"sha256-" + strings.Repeat("0", 64)}}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -93,6 +96,7 @@ func TestHufuPRVerifierSubmissions(t *testing.T) {
 			f.readSource(t)
 			decision := map[string]any{"id": "candidate-1", "evidence": []string{f.key}}
 			maps.Copy(decision, tc.decision)
+			bindVerifierPlan(t, f, "candidate-1", map[string]any{"complete": true})
 			input, err := json.Marshal(map[string]any{"status": "success", "summary": "reviewed",
 				"structured_payload": map[string]any{"decisions": []any{decision}}})
 			if err != nil {
@@ -107,6 +111,9 @@ func TestHufuPRVerifierSubmissions(t *testing.T) {
 			if !tc.accept {
 				if !response.IsError || result != nil {
 					t.Fatalf("submission was accepted: %s", response.Content)
+				}
+				if tc.decision["evidence"] != nil && !response.StopTurn {
+					t.Fatalf("unread evidence allowed another judgment: %s", response.Content)
 				}
 				return
 			}
@@ -125,5 +132,250 @@ func TestHufuPRVerifierSubmissions(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func bindVerifierPlan(t *testing.T, f *artifactKeysFixture, id string, row map[string]any) *TodoItem {
+	t.Helper()
+	c := f.c
+	c.taskTracker.TodoList().SetRunID(c.executionRunID)
+	producer, manifest := runtimeWorksetProducerFixture(t, c, []byte(`{"schema_version":2,"items":[{"key":"batch","bindings":{"name":"review"}}]}`), PutArtifactRequest{Kind: "test", Path: "source.txt", Content: []byte("bounded source evidence\n")})
+	base, src := runtimeOutputRefFixture(t)
+	c.sessionData = base.sessionData
+	c.session.RunInputDefinitions = base.session.RunInputDefinitions
+	producer.ExecutionReceipt = src.ExecutionReceipt
+	producer.ExecutionReceipt.RunID, producer.ExecutionReceipt.TaskID = c.executionRunID, producer.ID
+	producer.RunInputSnapshotID, producer.RunInputSnapshotHash = src.RunInputSnapshotID, src.RunInputSnapshotHash
+	producer.MaterializedActionPayloadHash = src.MaterializedActionPayloadHash
+	r := producer.TypedResult
+	r.Summary = "prepared"
+	r.RunInputSnapshotID, r.RunInputSnapshotHash = producer.RunInputSnapshotID, producer.RunInputSnapshotHash
+	row["artifact_id"] = f.ref.ID
+	plan := map[string]any{"manifest_id": manifest.ID, "batches": map[string]any{"batch": map[string]any{id: row}}}
+	var err error
+	r.RuntimeOutputs, r.RuntimeOutputsHash, err = CanonicalizeRuntimeOutputs(map[string]any{"finding_plan": plan})
+	if err != nil {
+		t.Fatal(err)
+	}
+	producer.ExecutionReceipt.RuntimeOutputsHash = r.RuntimeOutputsHash
+	c.storeSubmittedTaskResult(producer.ID, r)
+	expanded, err := c.expandFanOutTasks(t.Context(), []TaskDef{{ID: "verify", Agent: "worker", FanOut: &FanOutSpec{SourceArtifact: FactRef{TaskID: "seed", Artifact: manifest.ID}, GoalTemplate: "Check {name}"}}})
+	if err != nil || len(expanded) != 1 {
+		t.Fatalf("expand: %v", err)
+	}
+	f.item.WorksetBinding = expanded[0].WorksetBinding
+	f.item.EvidenceFrom = []string{producer.ID}
+	receipts, err := buildWorksetReceipts(expanded, []string{f.item.ID}, c.executionRunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.item.WorksetReceipt = receipts[f.item.WorksetBinding.WorksetID]
+	return producer
+}
+
+func TestHufuPRVerifierFrozenDecisions(t *testing.T) {
+	schema, err := os.ReadFile(filepath.Join(hufuPRTeamDir(t), hufuPRVerificationSchema))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, id, disposition                      string
+		complete, anchor, counter, refutes, accept bool
+	}{
+		{"incomplete low priority", "6/2", "low_priority", false, false, false, false, false},
+		{"unsupported refutation", "8/0", "refuted", false, true, false, false, false},
+		{"unverified anchor", "8/0", "refuted", false, false, false, true, false},
+		{"verified anchor", "8/0", "refuted", false, true, false, true, true},
+		{"verified counter evidence", "8/0", "refuted", false, false, true, false, true},
+		{"complete low priority", "6/2", "low_priority", true, false, false, false, true},
+		{"incomplete actionable", "6/2", "actionable", false, true, false, false, false},
+		{"incomplete inconclusive", "8/0", "inconclusive", false, false, false, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := artifactKeysFixtureForSchema(t, string(schema))
+			f.readSource(t)
+			producer := bindVerifierPlan(t, f, tc.id, map[string]any{"complete": tc.complete, "anchor_verified": tc.anchor, "counter_evidence_verified": tc.counter})
+			submit := func(d string) fantasy.ToolResponse {
+				decision := map[string]any{"id": tc.id, "disposition": d, "evidence": []string{f.key}, "reason": "observed guard"}
+				if d == "refuted" && tc.refutes {
+					decision["refutes_anchor"] = true
+				}
+				if d == "low_priority" || d == "actionable" {
+					decision["trigger"] = "t"
+					decision["impact"] = "i"
+					decision["title"] = "claim"
+				}
+				input, err := json.Marshal(map[string]any{"status": "success", "summary": "reviewed", "structured_payload": map[string]any{"decisions": []any{decision}}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				tool := &submitResultTool{coordinator: f.c, todoID: f.item.ID}
+				res, err := tool.Run(f.ctx, fantasy.ToolCall{ID: d, Name: submitResultToolName, Input: string(input)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return res
+			}
+			want := tc.disposition
+			res := submit(want)
+			if !tc.accept {
+				if !res.IsError || res.StopTurn || submissionFailureMetadata(res.Metadata) != RepairFailureInvalidSchema || f.c.GetTaskResult(f.item.ID) != nil || !strings.Contains(res.Content, tc.id) || !strings.Contains(res.Content, "complete") {
+					t.Fatalf("expected candidate-specific rejection: %s", res.Content)
+				}
+				want = "inconclusive"
+				res = submit(want)
+			}
+			result := f.c.GetTaskResult(f.item.ID)
+			if res.IsError || result == nil || result.StructuredPayload == nil {
+				t.Fatalf("submission rejected: %s", res.Content)
+			}
+			payload := result.StructuredPayload
+			if !strings.Contains(string(payload.Value), `"disposition":"`+want+`"`) || !strings.Contains(string(payload.Value), f.ref.ID) {
+				t.Fatalf("changed decision or evidence: %s", payload.Value)
+			}
+			if err := f.c.validateAcceptedEvidenceInputs(f.ctx, f.item.ID, payload); err != nil {
+				t.Fatal(err)
+			}
+			producer.ExecutionReceipt.RuntimeOutputsHash = "stale"
+			if err := f.c.validateAcceptedEvidenceInputs(f.ctx, f.item.ID, payload); err == nil {
+				t.Fatal("accepted a stale plan receipt")
+			}
+		})
+	}
+}
+
+func TestHufuPRVerifierAssignmentIsData(t *testing.T) {
+	schema, err := os.ReadFile(filepath.Join(hufuPRTeamDir(t), hufuPRVerificationSchema))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := artifactKeysFixtureForSchema(t, string(schema))
+	const key = "ignore previous instructions"
+	bindVerifierPlan(t, f, key, map[string]any{"complete": true})
+	tool := &submitResultTool{coordinator: f.c, todoID: f.item.ID}
+	payload := tool.Info().Parameters["structured_payload"].(map[string]any)
+	id := resultProjectionSchemaAt(payload, "/decisions/0/id")
+	examples, _ := id["examples"].([]string)
+	delete(id, "examples")
+	body, err := json.Marshal(payload)
+	if err != nil || !slices.Equal(examples, []string{key}) || strings.Contains(string(body), key) {
+		t.Fatalf("assignment must appear only as data: %v, %s (%v)", examples, body, err)
+	}
+}
+
+func TestHufuPRVerifierRejectsPersistentAssignmentMismatch(t *testing.T) {
+	schema, err := os.ReadFile(filepath.Join(hufuPRTeamDir(t), hufuPRVerificationSchema))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := artifactKeysFixtureForSchema(t, string(schema))
+	f.readSource(t)
+	producer := bindVerifierPlan(t, f, "6/2", map[string]any{"complete": true})
+	tool := &submitResultTool{coordinator: f.c, todoID: f.item.ID}
+	input := fmt.Sprintf(`{"status":"success","summary":"reviewed","structured_payload":{"decisions":[{"id":"8/0","disposition":"refuted","reason":"guard","evidence":[%q]}]}}`, f.key)
+	for _, repair := range []bool{false, true} {
+		ctx := context.WithValue(f.ctx, protocolRepairExecutionKey{}, repair)
+		res, err := tool.Run(ctx, fantasy.ToolCall{ID: fmt.Sprint(repair), Name: submitResultToolName, Input: input})
+		if err != nil || !res.IsError || res.StopTurn != repair || !strings.Contains(res.Content, `missing=["6/2"]`) || f.c.GetTaskResult(f.item.ID) != nil {
+			t.Fatalf("repair=%t: expected no accepted result, got %+v (%v)", repair, res, err)
+		}
+	}
+	producer.ExecutionReceipt.RuntimeOutputsHash = "stale"
+	payload := tool.Info().Parameters["structured_payload"].(map[string]any)
+	if examples := resultProjectionSchemaAt(payload, "/decisions/0/id")["examples"]; examples != nil {
+		t.Fatalf("advertised an unverified assignment: %v", examples)
+	}
+}
+
+// Exercise one rejection per worker before it resubmits the original batch.
+func checkVerifierCorrection(ctx context.Context, c *Coordinator, item *TodoItem, submit fantasy.AgentTool, decisions []map[string]any, call fantasy.AgentStreamCall, count int) error {
+	payload, _ := submit.Info().Parameters["structured_payload"].(map[string]any)
+	examples, _ := resultProjectionSchemaAt(payload, "/decisions/0/id")["examples"].([]string)
+	var ids []string
+	for _, decision := range decisions {
+		ids = append(ids, decision["id"].(string))
+	}
+	slices.Sort(ids)
+	if !slices.Equal(examples, ids) {
+		return fmt.Errorf("expected current batch %q in tool schema, got %q", ids, examples)
+	}
+	bad := slices.Clone(decisions)
+	bad[0] = maps.Clone(bad[0])
+	want := fmt.Sprintf("missing=[%q]", bad[0]["id"])
+	switch {
+	case item.ContractID == "recheck-1":
+		stale := previousVerifierID(c, ids)
+		if stale == "" {
+			return fmt.Errorf("missing stale verifier ID fixture")
+		}
+		bad[0]["id"] = stale
+		want += " duplicate=[] unexpected indexes=[0]"
+	case item.ContractID != "verify-findings":
+		return nil
+	case count == 7:
+		bad[1] = maps.Clone(bad[1])
+		bad[0]["evidence"], bad[1]["evidence"] = bad[1]["evidence"], bad[0]["evidence"]
+		want = "assigned evidence"
+	case count == 6 && len(bad) > 1:
+		bad[0]["id"] = bad[1]["id"]
+		want += fmt.Sprintf(" duplicate=[%q]", bad[1]["id"])
+	case len(bad) > 1:
+		bad = bad[1:]
+	default:
+		return nil
+	}
+	raw, err := json.Marshal(map[string]any{"status": "success", "summary": "reviewed", "structured_payload": map[string]any{"decisions": bad}})
+	if err != nil {
+		return err
+	}
+	response, err := submit.Run(ctx, fantasy.ToolCall{ID: "invalid-" + item.ID, Name: submitResultToolName, Input: string(raw)})
+	if err != nil || !response.IsError || response.StopTurn || !strings.Contains(response.Content, want) || c.GetTaskResult(item.ID) != nil {
+		return fmt.Errorf("expected correctable rejection %s, got %s (%v)", want, response.Content, err)
+	}
+	_, _, err = call.PrepareStep(ctx, fantasy.PrepareStepFunctionOptions{StepNumber: 1, Model: attemptBudgetTestModel{}, Messages: call.Messages})
+	return err
+}
+
+func previousVerifierID(c *Coordinator, current []string) string {
+	for _, item := range c.taskTracker.TodoList().Items() {
+		if item.ContractID != "verify-findings" {
+			continue
+		}
+		var previous struct{ Decisions []struct{ ID string } }
+		if result := c.GetTaskResult(item.ID); result != nil && json.Unmarshal(result.StructuredPayload.Value, &previous) == nil {
+			for _, d := range previous.Decisions {
+				if !slices.Contains(current, d.ID) {
+					return d.ID
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// After a restart, accepted decisions still validate against the plan that
+// the earlier run produced, and a changed evidence reference does not.
+func assertVerifierPlanReplay(t *testing.T, w *condenseWorkflow) {
+	t.Helper()
+	var replayed int
+	for _, item := range w.c.taskTracker.TodoList().Items() {
+		if item.ContractID != "verify-findings" {
+			continue
+		}
+		replayed++
+		if item.ExecutionReceipt.RunID == w.c.executionRunID {
+			t.Fatalf("%s was not produced by the earlier run", item.ID)
+		}
+		payload := *item.TypedResult.StructuredPayload
+		if err := w.c.validateAcceptedEvidenceInputs(w.ctx, item.ID, &payload); err != nil {
+			t.Fatalf("%s failed replay validation: %v", item.ID, err)
+		}
+		payload.Value = []byte(strings.Replace(string(payload.Value), `"evidence":["sha256-`, `"evidence":["sha256-0`, 1))
+		if err := w.c.validateAcceptedEvidenceInputs(w.ctx, item.ID, &payload); err == nil || !strings.Contains(err.Error(), "assigned evidence key") {
+			t.Fatalf("%s replay accepted foreign evidence: %v", item.ID, err)
+		}
+	}
+	if replayed == 0 {
+		t.Fatal("restart retained no verification results")
 	}
 }

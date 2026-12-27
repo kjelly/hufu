@@ -702,6 +702,56 @@ leaves the subject root mid-apply, the next admission records it as an
 `external_drift` workspace version snapshot before recovery completes the
 apply, exactly as for any interrupted run.
 
+### Internal isolated phase policy
+
+Public YAML still rejects isolated phase workflows. The internal
+`on-phase-verified` policy freezes the supplied group of admitted occurrences,
+their contracts, dependencies and resolved tools against one managed-file
+manifest. It accepts only built-in LLM workers with bounded file tools.
+Writers require `workspace_write`. Readers use `none` and get their own
+private copy of the same baseline unless they depend on a phase writer.
+
+At the internal dispatch boundary, a dependent reader waits for every writer
+in the frozen group. The coordinator reopens their private worlds in task ID
+order and checks the deltas against staged evidence. It applies the changes
+to a fresh private copy using the existing path preconditions. Equivalent
+edits converge. Conflicting edits or missing evidence leave the reader
+without a world. The read-only scope identifies the completed candidate by
+its file manifest digest. Replay requires the original worlds and evidence.
+A resumed invocation has a new run ID, so replay looks up staged evidence by
+the run in the writer's receipt. Recovery keeps those worlds.
+The subject stays unchanged.
+
+Before dispatch, the caller must construct file tools with the private root
+as their working directory and use the bounded path context from
+`bindWorld`. Binding checks world ownership, the private copy and the current
+subject against the frozen baseline. The initial policy rejects managed
+symlinks and, in a Git project, nested repositories. These checks provide no
+OS sandbox or continuous monitoring of external edits. Scheduling, candidate
+verification and publication remain unwired.
+
+### Staged work-item evidence
+
+The internal contribution contract records local verification for a single
+exclusive work-item attempt. It leaves the task in verification. Acceptance
+requires a separate decision. No team policy selects staging yet, and the
+existing `on-verified` path continues to apply verified changes directly.
+
+The coordinator checks the live writer lease and the delta against the
+original sealed verification checkpoint. The content-addressed artifact
+binds the run, branch, task, occurrence attempt, frozen work-item digest
+(including the contract and dependencies), delta and manifest digests, and
+the execution receipt digest including the verifier result. The staging
+event also records a digest of the admitting lease. A fresh fence does
+not change the identity of unchanged verified work.
+
+The `contribution_staged` event and its task-journal projection commit in
+one transaction. Before commit, a retry with the same verified evidence
+can reuse an orphan artifact. After commit, replay checks the canonical
+event, receipt, verification seal and artifact even if cache compaction
+has removed the journal projection. Missing or inconsistent evidence
+blocks reuse. Neither operation invokes the worker, verifier or apply path.
+
 ## Stable dynamic MCP tool surface
 
 `ResolvedWorkerTools` distinguishes the provider surface (`Tools` / `Names`)

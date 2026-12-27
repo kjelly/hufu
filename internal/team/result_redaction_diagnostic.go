@@ -229,7 +229,13 @@ func (r redactionInstability) describe() string {
 	var out strings.Builder
 	fmt.Fprintf(&out, "attribution=%s", r.Attribution)
 	if len(r.Locations) > 0 {
-		fmt.Fprintf(&out, ", locations=%s", strings.Join(r.Locations, ","))
+		locations := slices.Clone(r.Locations)
+		for i, pointer := range locations {
+			if pointer == "" {
+				locations[i] = "<root>"
+			}
+		}
+		fmt.Fprintf(&out, ", locations=%s", strings.Join(locations, ","))
 		if r.Total > len(r.Locations) {
 			fmt.Fprintf(&out, " (+%d more)", r.Total-len(r.Locations))
 		}

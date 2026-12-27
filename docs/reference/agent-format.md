@@ -1591,7 +1591,19 @@ SHA-256 為值的物件。每個群組沿用 `max-sources` 上限，同一來源
 - `move` 只搬移診斷指出的錯置欄位，保留欄名與完整值；不得覆寫不同值。
   缺少的目的 object 容器只可依 schema 與缺欄位診斷建立，不生成任何語意值。
 - `add` 只補診斷指出的缺少欄位。未啟用 pinned repair 的 schema 保留原有的純量型別與 enum 修正。對超過 `maxLength` 的字串，只接受移除原值前後空白後的精確內容，且結果必須符合長度上限。若仍超長，保留原候選並拒絕修改，不自動摘要或刪節。若同一份候選的成功狀態與項目數不符，只接受契約依原陣列推導的狀態值。
-- 使用 `x-hufu-pinned-candidate-repair: true` 的結果 schema：候選一經保存即結束完整交件回合；後續只能提交局部修正，不得以整份報告覆蓋候選。`replace` 僅允許精確移除首尾空白或使用 runtime 推導的狀態，不得依型別或 enum 錯誤猜測其他值。若被拒絕的交件無法保存為候選（例如超過保存上限，或 canonical schema 拒絕但 portable schema 沒有對應診斷），停止修復並保留原始拒絕原因，不重新開放完整交件。未啟用此選項的 schema 保留原有的完整交件修正流程。
+- 使用 `x-hufu-pinned-candidate-repair: true` 的結果 schema：候選一經保存即結束完整交件回合；後續只能提交局部修正，不得以整份報告覆蓋候選。`replace` 僅允許精確移除首尾空白或使用 runtime 推導的狀態，不得依型別或 enum 錯誤猜測其他值。例外限於下列各項。若被拒絕的交件無法保存為候選（例如超過保存上限，或 canonical schema 拒絕但 portable schema 沒有對應診斷），停止修復並保留原始拒絕原因，不重新開放完整交件。未啟用此選項的 schema 保留原有的完整交件修正流程。
+- 單筆證據引用：啟用 pinned repair 且 `x-hufu-evidence-keys` 設定
+  `runtime_owned_files_read: true` 時，若指定的引用陣列要求
+  `minItems: 1` 和 `maxItems: 1`，超量會回報 `max_items`、欄位路徑及上限。
+  原提交者須依原始觀察以 `replace` 從原陣列選出一筆足以支持完整主張的引用。
+  仍須驗證來源及完整契約。無法以一筆表達時，應指出缺口並停止。
+- 空陣列衝突：綁定契約的頂層 `allOf` 規則以單一 enum 欄位的 `const` 為條件，
+  `then` 要求某陣列至少一項，`else` 要求同一陣列為空，而提交選了前者卻送出 `[]`
+  時，診斷會同時列出 `array_choice`（該 enum 欄位與其他可選值）及 `empty_array`
+  （該陣列與最少項數）。需啟用 `x-hufu-pinned-candidate-repair`，且契約須宣告
+  `x-hufu-runtime-inputs`。原提交者依既有證據以一筆 `replace` 填入陣列，或改選
+  列出的值。已有項目的陣列、一般 `minItems` 錯誤及 runtime-owned 欄位不適用。
+  修正後仍須通過完整契約驗證，不增加修復次數，也不由 runtime 代選。
 - `x-hufu-condensable-fields`：列出修復時可以改寫成較短文字的模型欄位，例如
   `["/counter_evidence/*/summary"]`。指標相對於 `structured_payload`，`*` 選擇
   陣列元素。需同時啟用 `x-hufu-pinned-candidate-repair`，欄位必須是有 `maxLength`
@@ -1615,7 +1627,14 @@ SHA-256 為值的物件。每個群組沿用 `max-sources` 上限，同一來源
   空白、截取開頭、照抄 `[REDACTED` 或再次觸發遮蔽的內容會被拒絕。之後由
   `runtime_result_restatement` 決策核對語意，規則與上一項相同。額度沿用既有的一次
   結構修正，用完或取消後不重置，也不接受 `--repair-model`。
-- 每回合最多 16 個互不重疊的修改。禁止刪除、重排陣列、重命名集合 key、
+- 唯一錯誤若是 `structured_payload` 直屬的未宣告字串，且沒有同名搬移位置，
+  原提交者可從既有的頂層 `x-hufu-restatable-fields` 文字欄位選擇目的地。
+  `move` 保留目的地原文，換行後附上完整備註。純格式雜訊可提議 `remove`。
+  兩者都不得提供新值，且必須有可用目的地。獨立的 `runtime_result_note` 核對
+  欄名與文字，只有確認語意等同才保存。不能將結構化發現或證據藏入文字。
+  備註已被遮蔽時不提供此修復，已被遮蔽的欄位也不能當目的地。
+  未確認、超長或來源失效時保留原候選，不再增加修復回合。
+- 每回合最多 16 個互不重疊的修改。禁止任意刪除、重排陣列、重命名集合 key、
   修改有效判定、寫入 runtime-owned 欄位或重交整份報告。
 
 仍有結構錯誤時保存下一版候選及 parent hash。修補完成後走原本的完整

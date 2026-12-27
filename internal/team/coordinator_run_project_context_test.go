@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"charm.land/fantasy"
+
 	"github.com/kjelly/hufu/internal/agent"
 	"github.com/kjelly/hufu/internal/sidecar"
 )
@@ -117,5 +119,31 @@ func TestCompactProjectContextUsesTextCompactionForLargeAgentsMD(t *testing.T) {
 	}
 	if strings.Contains(got, `"goal"`) || strings.Contains(got, `"completed_tasks"`) {
 		t.Fatalf("legacy project context must not be a structured conversation summary: %q", got)
+	}
+}
+
+func TestCoordinatorProjectContextCompactionFinishReason(t *testing.T) {
+	const required = "Do not publish. Candidate C7 cites evidence E9."
+	source := strings.Repeat("project convention ", 300) + required
+	for _, reason := range []fantasy.FinishReason{fantasy.FinishReasonStop, fantasy.FinishReasonLength} {
+		t.Run(string(reason), func(t *testing.T) {
+			const prefix = "Model summary. "
+			response, want := prefix+required, prefix+required
+			if reason == fantasy.FinishReasonLength {
+				response, want = prefix, source
+			}
+			worker := scriptWorker(scriptedTurn{stream: func(context.Context, fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
+				result := textAgentResult(response)
+				result.Response.FinishReason = reason
+				return result, nil
+			}})
+			compiled, err := CompileCoordinatorContext(t.Context(), CoordinatorContextInput{
+				CorePrompt: "coordinate", ProjectContext: source, SidecarCompacter: sidecar.NewSidecarForTest("test", worker),
+			})
+			if err != nil || worker.Calls() != 1 || !strings.Contains(compiled.Prompt, want) ||
+				(reason == fantasy.FinishReasonLength && strings.Contains(compiled.Prompt, prefix)) {
+				t.Fatalf("calls=%d err=%v prompt length=%d, missing expected project context or leaked partial summary", worker.Calls(), err, len(compiled.Prompt))
+			}
+		})
 	}
 }

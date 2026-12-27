@@ -302,11 +302,32 @@ mise exec -- go test -p 2 ./internal/team -run '^(TestHufuPRFindingReview|TestPi
 
 ### Running shards locally
 
-`-shard-index` and `-shard-count` also work locally. By default the runner assigns each
-package/test-name pair using FNV-1a 64-bit modulo the shard count. Assignment is
-independent of discovery order and unrelated test additions. Changing the count
-can repartition tests. Default count 1 preserves the original unfiltered
-short/full commands and integration selection.
+`-shard-index` and `-shard-count` also work locally. Default count 1 preserves
+the original unfiltered short/full commands and integration selection. With
+more shards the runner assigns each package/test-name pair in one of two ways.
+
+- A test recorded in `scripts/testlayers/weights.json` is placed by predicted
+  wall time. The file holds, for every top-level test predicted to add at
+  least 1 s, the seconds it adds to its package's wall time (see the model
+  below). The runner takes packages heaviest first and, within a package,
+  tests heaviest first. Each test goes to the shard that so far holds the
+  least of that package, then the least in total, then the lowest index.
+  `go test` runs a shard's packages concurrently, so every package is spread
+  evenly, not only the shard totals. Short and integration tests are balanced
+  separately, so each layer is balanced by itself.
+- Any other test uses FNV-1a 64-bit modulo the shard count.
+
+For one checkout, shard count and scope the assignment is reproducible and
+independent of discovery order. Adding or removing a test without a recorded
+weight moves no other test. Changing the count, the scope, the weights file or
+the set of recorded tests present can repartition the recorded tests.
+
+`-exclude-test <name>` removes a top-level test from the inventory before
+sharding, and may be repeated. The ordinary team partitions pass the bounded
+review lifecycle test, which the `team-bounded-parts-*` jobs own, so its
+duration does not occupy an ordinary partition. The flag does not filter an
+unsharded short or full run, which has no name filter; pair it with
+`go test -skip` there.
 
 Sharded commands use exact test-name filters. Examples and fuzz seeds run only
 on shard zero for short/full layers, including packages with no assigned `Test`
@@ -315,18 +336,62 @@ filters fall back to separate package commands when a name could select a test
 assigned to another layer or shard. Tests verify disjoint/complete assignment
 and run a real Go fixture to check example and fuzz-seed execution.
 
-For six shards, the two slowest ordinary `internal/team` tests are
-`TestHufuPRFindingReview` (416 to 520 s) and
-`TestHufuPRLegacyRuntimeCollection` (408 to 459 s on an ordinary runner, 585 s
-on a slow one). The first hashes to shard 2 and stays there. The second hashes
-to shard 0, which would then be among the heaviest, so one fixed exception
-assigns it to shard 1, the lightest. Replaying the per-test times of three successful
-`main` runs (51626642207, 51639684901 and 51671070733) through this allocation
-gives 719 to 1,232 s of top-level test time per shard, against 1,615 to 1,761 s
-on the former shard 3. The exception lowers the heaviest shard in one of the
-three runs and leaves it unchanged in the others. Projected from those runs, a
-shard needs 14 to 16 minutes on an ordinary runner and up to about 24 minutes,
-80% of the deadline, on a runner 1.5 times slower.
+#### Wall-time model
+
+Summed elapsed time does not predict a shard's duration. Elapsed times of
+tests that call `t.Parallel()` overlap, and a parent's elapsed time excludes
+its parallel subtests. `internal/team` has both in quantity, so a first
+allocation that balanced summed top-level elapsed time left the shards as
+uneven as before: in [run 51778365895](https://github.com/kjelly/hufu/actions/runs/51778365895)
+the six ordinary team packages took 624 to 1,066 s.
+
+The weights therefore use this prediction of a package's elapsed time:
+
+```text
+package seconds = Σ elapsed(sequential top-level tests)
+                + Σ elapsed(parallel tests and parallel subtests) / 3.0
+```
+
+A test or subtest is parallel when `go test -json` reports a `pause` event for
+it. A sequential top-level test counts in full, including its sequential
+subtests. The divisor is fitted to four race runs (51756880390, 51763989360,
+51767650328 and 51778365895) on four-CPU runners with `-parallel 4`. Over the
+97 package results of at least 30 s in their short and integration artifacts,
+the mean absolute error is 1.7%. The 24 ordinary team packages are within
+3.6%. The largest error is 13.8%, on an integration team package of about
+240 s, where a few long parallel tests bound the wall time. Fitting on three
+runs and predicting the fourth gives a divisor of 2.94 to 3.02 and a largest
+error of 15.2%. Summing elapsed time without the divisor overestimates the
+same team packages by up to 48%.
+
+The recorded weights average four later `main` runs (52065368090, 52086923774,
+52099104073 and 52115743151), because slow tests added after the first four
+runs had no weight. The divisor was kept: over the 86 package results of at
+least 30 s in the later runs the mean absolute error is 1.6% and the largest is
+8.6%. Replaying the later runs gives these predicted package seconds for the
+heaviest shard, as a range over the runs:
+
+| Allocation | Hashed | Weights from the first four runs | Recorded weights |
+| --- | --- | --- | --- |
+| Six ordinary team shards | 1,227 to 1,632 | 1,075 to 1,534 | 1,084 to 1,241 |
+| Three integration shards | 444 to 549 | 311 to 365 | 310 to 367 |
+| Four full shards | 4,612 to 5,102 | 3,453 to 3,685 | 2,715 to 3,055 |
+
+For a shard with several packages the figure is the larger of its largest
+package and half the sum of its packages, because the runner passes `-p 2`.
+The recorded weights were fitted to the runs they are replayed against, so
+the last column shows the fit, not a measurement of a later run. Weights from
+the first three of these runs, replayed against the fourth, gave a heaviest
+team shard of 1,375 s, against 1,511 s hashed: slow tests that landed in between
+were still hashed. Expect the balance to decay in the same way until the file
+is regenerated. Runner speed alone moves a shard by 40 to
+50%, so a single run cannot confirm or refute the balance. The full-layer
+figures use race timings; `cgo-free` runs without the race detector and
+publishes no per-test artifact. `TestHufuPRReviewsBoundedPartsForEveryModel`
+alone is recorded at about 2,450 s, about a fifth of the recorded total, so with
+four full shards its shard stays the heaviest. Tests below the 1 s
+threshold stay hashed; they add 78 to 125 predicted seconds to each ordinary
+team shard.
 
 Each short and integration job prints a `::warning::` annotation and a summary
 row when a package uses more than 75% of its deadline. Treat that warning on a
@@ -334,18 +399,34 @@ team shard on an ordinary runner as the signal to recalibrate. It stays
 non-blocking because runner speed alone moves a shard by 40 to 50%, so a slow
 runner can still raise it under the six-shard allocation.
 
-To recalibrate, sum the top-level test pass events' `Elapsed` values from the
-ordinary team JSONL artifacts by shard, using `scripts/testlayers -list` with
-the candidate count for the assignment. Parallel tests overlap, so these sums
-exceed the package's elapsed time; compare allocations with each other and
-with the sum a timed-out run had completed. Add shards when the mean per shard
-is the problem, and add a fixed exception only when one or two tests make a
-single shard an outlier.
+To recalibrate, download the `short-*` and `integration-*` artifacts of a few
+recent successful runs into one directory per run and regenerate the weights:
+
+```bash
+gh run download <run-id> -R kjelly/hufu -D work/weights/<run-id> -p 'short-*' -p 'integration-*'
+mise exec -- go run ./scripts/testlayers -write-weights scripts/testlayers/weights.json work/weights/<run-id>...
+```
+
+Each argument is one run. Within a run the command applies the wall-time model
+to every passing top-level test across all `tests.jsonl` files, so a test
+split over several jobs counts with its total. It then averages over the runs
+that executed the test and keeps those of at least 1 s, rounded to 0.1 s. A
+stale entry for a removed or renamed test is ignored, and a new slow test is
+hashed until the file is regenerated. Refit the divisor, `parallelSpeedup` in
+`scripts/testlayers/weights.go`, if the runner CPU count or `-parallel`
+changes: compare each package's elapsed time (the `pass` event without a
+test name) with the prediction above.
+
+To compare allocations, apply the model per shard using
+`scripts/testlayers -list` with the candidate count, and compare the predicted
+package seconds with each other and with the package elapsed time of a
+timed-out run. Regenerate the weights when one shard has become an outlier on
+ordinary runners, and add shards when the mean per shard is the problem.
 
 For example, execute the second ordinary team partition from the repository root:
 
 ```bash
-mise exec -- go run ./scripts/testlayers -layer short -scope team -shard-index 1 -shard-count 6 -- -race -timeout 30m -skip '^TestHufuPRReviewsBoundedPartsForEveryModel$'
+mise exec -- go run ./scripts/testlayers -layer short -scope team -shard-index 1 -shard-count 6 -exclude-test TestHufuPRReviewsBoundedPartsForEveryModel -- -race -timeout 30m -skip '^TestHufuPRReviewsBoundedPartsForEveryModel$'
 ```
 
 Each CI partition uploads the complete `inventory.json` plus its selected
@@ -516,7 +597,7 @@ and child user/system seconds, and Go build-cache size before/after testing.
 Artifacts last 14 days. Each integration runner restores its own Go
 cache and compiles/links its selected test packages, even when those packages
 also run in short. Cache size is a storage observation, not a cache-hit ratio,
-transfer duration, or CPU saving. setup-go logs supply cache restore/save timing.
+transfer duration, or CPU saving. The cache step logs supply restore/save timing.
 
 Each race job also publishes `package-budget.json` and a summary table of terminal
 Go package `Elapsed` divided by that job's actual package timeout. Test/subtest
@@ -544,18 +625,52 @@ The JSON retains all observed top-level tests; `--top` only limits the summary.
 Deltas are unavailable when no matching baseline measurement exists. CI emits
 rankings automatically; it does not silently choose a historical comparison.
 
-CI pins setup-go v5.6.0, which bundles the cache v4 client instead of v5.0.0's
-cache v3 client. Ordinary team and bounded-parts runners all compile
-`./internal/team` with `-race` and use the same `go-race-team` cache path.
-Each runner restores its own copy. A successful save can warm later runs for
-all team partitions, including new shards. Cold jobs still compile independently,
-and each runner still transfers the archive. Go test uses `-count=1` so every
-selected case executes. Other short scopes, integration shards and CGO-free
-jobs retain separate paths, which participate in the cache version.
-Module-cache paths stay unchanged. The summary/artifact records setup-go's
-`cache-hit`; a hit does not prove every compilation action was cached. The first
-run with the new client/paths may miss, and transfer results must be checked in
-the logs before claiming the historical HTTP 400 problem is resolved.
+The `test`, `integration` and `cgo-free` jobs disable setup-go's cache and use
+`actions/cache` v4.3.0 restore and save steps. setup-go keys its archive on
+`go.sum` alone and never replaces a saved key, so a cache stayed as old as the
+last dependency change and every job recompiled the tree. `lint` keeps
+setup-go's cache and the golangci-lint action's own. `checks` keeps setup-go's
+cache too: a push that lands a pull request skips it, so no `main` run would
+refresh an archive for it.
+
+Each archive holds the job's `GOCACHE` and the module cache `~/go/pkg/mod`.
+The key is `go-<os>-<Go version>-<name>-<go.sum hash>-<commit>`. A job restores
+that key, otherwise the newest archive with the same name and `go.sum` hash,
+otherwise the newest with the same name. The names follow the `GOCACHE` paths:
+`race-cli`, `race-improver`, `race-other`, `race-team`,
+`race-integration-<shard>` and `cgo-free`. Ordinary team and bounded-parts
+runners all compile `./internal/team` with `-race`, so they share `race-team`.
+The four `cgo-free` shards compile the same packages and share `cgo-free`. Go
+test uses `-count=1` so every selected case executes whatever the cache holds.
+
+Only a push to `main` saves, also after a test failure but not after a
+cancellation or an exact key hit. Pull requests restore `main`'s archives and
+save nothing, so they no longer spend the repository's 10 GB cache quota. Of
+the nine jobs sharing `race-team`, only `team-0` uploads.
+
+Pull requests run `cgo-free` but cannot save, and a push that lands a pull
+request skips `cgo-free`. The `warm-plain-cache` job fills that gap: on every
+push to `main` it builds `cmd/hufu` and every `cgo-free` test binary with
+`CGO_ENABLED=0` (`go run ./scripts/testlayers -layer full -- -run '^$'` runs no
+test) and saves the `cgo-free` archive. It is not a dependency of `ci-success` and uses
+`continue-on-error`, so its failure only costs later runs a warm start.
+`cgo-free` itself never saves.
+
+A `main` push that runs the race matrices therefore saves eight archives: four
+short scopes, three integration shards and `cgo-free`. A documentation-only
+push saves `cgo-free` alone. Before this change the per-job archives
+measured 287 to 518 MB, so eight take roughly 3 GB, the quota holds about three
+pushes, and GitHub evicts the least recently used archives. A restored archive is then at most a
+few commits old instead of as old as `go.sum`.
+
+An archive starts from the one it restored. The Go command deletes build-cache
+entries unused for five days, at most once a day, which bounds that growth; no
+workflow step trims the cache.
+
+The summary and `package-budget.json` record the restored key as
+`go_cache_restored_key`, or none after a miss. A restored key does not prove
+every compilation action was cached. The first runs after this change miss,
+because no archive exists under the new keys until a `main` push saves one.
 
 For a completed CI comparison report both critical path (workflow wall time,
 including setup/queue where relevant) and total runner seconds (sum of all job

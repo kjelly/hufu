@@ -23,6 +23,9 @@ import (
 	"github.com/kjelly/hufu/internal/config"
 )
 
+const reviewLocation = `{"line":1,"path":"example.go","side":"new"}`
+const reviewContextPath = "/structured_payload/findings/0/context"
+
 const paddedReviewDetail = "The patch ignores the cleanup error and loses its diagnostic. 原文末尾"
 
 func TestHufuPRReviewerUsesBoundSubmissionContractWithIndependentEffort(t *testing.T) {
@@ -30,6 +33,12 @@ func TestHufuPRReviewerUsesBoundSubmissionContractWithIndependentEffort(t *testi
 		t.Skip("fixture GitHub CLI uses a POSIX shell")
 	}
 	const deepseek = "deepseek-v4.1-flash:cloud"
+	const minimax = "minimax-m3.1-flash:cloud"
+	for _, mode := range []string{"context", "context-side", "context-source"} {
+		t.Run(mode, func(t *testing.T) {
+			testHufuPRReviewerSubmissions(t, []string{minimax, deepseek}, map[string]string{minimax: "low", deepseek: "none"}, false, mode)
+		})
+	}
 	const glm = "glm-5.3-flash:cloud"
 	const namespaced = "vendor/reviewer:tag"
 	t.Run("repeated empty output uses only the final repair slot", func(t *testing.T) {
@@ -70,7 +79,8 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 	repairLength, rejectFullRepair := repairMode == "length", repairMode == "type" || repairMode == "status"
 	rejectSeverity := repairMode == `"critical"` || repairMode == `5`
 	rejectCanonicalLimit := repairMode == "max_items"
-	rejectRepair := rejectFullRepair || rejectSeverity || rejectCanonicalLimit
+	checkContext := strings.HasPrefix(repairMode, "context")
+	rejectRepair := repairMode == "context-side" || repairMode == "context-source" || rejectFullRepair || rejectSeverity || rejectCanonicalLimit
 	checkout, _ := fakePRLookupCheckout(t, nil)
 	var coordinator atomic.Pointer[Coordinator]
 	var requestsMu sync.Mutex
@@ -188,7 +198,7 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 				}
 			}
 		case 3:
-			if repairMode == "" {
+			if repairMode == "" || checkContext {
 				var wire struct {
 					Tools []any `json:"tools"`
 				}
@@ -204,6 +214,22 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 			}
 			if !strings.Contains(string(request.Messages), "review-call-1") {
 				t.Error("the submission turn did not retain the artifact read")
+			}
+			if checkContext {
+				key := regexp.MustCompile(`ev_[0-9a-f]{12}`).FindString(string(request.Messages))
+				location := reviewLocation
+				if request.Model == models[1] && repairMode == "context-side" {
+					location = "[" + reviewLocation + "]"
+				} else if request.Model == models[1] {
+					location = "[" + reviewLocation + `,{"path":"example.go","side":"old","match":"package example"}]`
+				} else if repairMode == "context-side" {
+					location = `[{"path":"example.go","side":"wrong","line":1}]`
+				} else if repairMode == "context-source" {
+					key = "ev_000000000000"
+				}
+				raw := strings.Replace(reviewerSubmission(t, TaskResultStatusSuccess, nil), `"findings":[]`, fmt.Sprintf(`"findings":[{"path":"example.go","side":"new","line":1,"severity":"warning","summary":"review evidence","detail":%q,"evidence":[%q],"context":%s}]`, paddedReviewDetail, key, location), 1)
+				writePRCoordinatorTool(t, w, request.Model, submitResultToolName, raw, int64(turn))
+				return
 			}
 			if rejectCanonicalLimit && request.Model == models[0] {
 				tooMany := make([]string, 31)
@@ -250,6 +276,20 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 			writePRCoordinatorTool(t, w, request.Model, "view_artifact", `{"byte_offset":"invalid"}`, 2)
 			return
 		case 4, 5:
+			if checkContext {
+				pointer := reviewContextPath
+				if repairMode == "context-side" {
+					pointer += "/0/side"
+				}
+				if request.Model != models[0] || !slices.Equal(request.Tools[0].Function.Parameters.Required, []string{"edits"}) || !strings.Contains(string(request.Messages), pointer) {
+					t.Errorf("unexpected repair for %s, want edits at %s", request.Model, pointer)
+				}
+				if repairMode == "context" && (!strings.Contains(string(request.Messages), "invalid_type") || !strings.Contains(string(request.Messages), jsonStringContent(`"value":[`+reviewLocation+`]`))) {
+					t.Error("missing invalid_type or exact singleton repair example")
+				}
+				writePRCoordinatorTool(t, w, request.Model, submitResultToolName, `{"edits":[{"operation":"replace","path":"`+reviewContextPath+`","value":[`+reviewLocation+`]}]}`, int64(turn))
+				return
+			}
 			if rejectCanonicalLimit && request.Model == models[0] {
 				writePRCoordinatorTool(t, w, request.Model, submitResultToolName, reviewerSubmission(t, TaskResultStatusSuccess, []string{}), int64(turn))
 				return
@@ -367,9 +407,24 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 		if needsRepair || repairLength {
 			wantCalls, wantStatus = 4, TaskResultStatusCompletedWithGaps
 		}
+		if checkContext && needsRepair {
+			wantCalls, wantStatus = 3, TaskResultStatusSuccess
+		}
 		if rejectCanonicalLimit && !needsRepair {
 			if item.Status != TaskBlocked || c.GetTaskResult(item.ID) != nil || observations[item.ID] != 2 || settlements[item.ID] != 3 {
 				t.Fatalf("canonical rejection reopened submission: status=%s candidate=%v reads=%d calls=%d", item.Status, item.ResultCandidate != nil, observations[item.ID], settlements[item.ID])
+			}
+			continue
+		}
+		if repairMode == "context-source" && !needsRepair {
+			if item.Status != TaskBlocked || item.TypedResult != nil && taskResultStatusIsSuccessful(item.TypedResult.Status) || item.ResultCandidate == nil ||
+				!item.ResultCandidate.Prepared || item.ResultCandidate.Version != 2 || observations[item.ID] != 2 || settlements[item.ID] != 4 {
+				t.Fatalf("unknown evidence after structural edit: status=%s candidate=%+v reads=%d calls=%d", item.Status, item.ResultCandidate, observations[item.ID], settlements[item.ID])
+			}
+			doc, err := c.loadResultCandidate(ctx, item, item.ResultCandidate)
+			key, keyErr := resolveJSONPointer(doc, "/structured_payload/findings/0/evidence/0")
+			if err != nil || keyErr != nil || key != "ev_000000000000" {
+				t.Fatalf("rejected source changed: %v, %v, %v", key, err, keyErr)
 			}
 			continue
 		}
@@ -396,19 +451,23 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 			continue
 		}
 
-		if repairLength && !needsRepair {
+		if (repairLength || checkContext) && !needsRepair {
 			var payload struct {
 				Findings []map[string]any `json:"findings"`
 			}
 			expected := []map[string]any{{"path": "example.go", "severity": "warning", "summary": "review evidence",
 				"detail": paddedReviewDetail, "evidence": []any{item.WorksetBinding.Inputs[0].ID}}}
+			if checkContext {
+				expected[0]["side"], expected[0]["line"] = "new", 1
+				expected[0]["context"] = []any{map[string]any{"path": "example.go", "side": "new", "line": 1}}
+			}
 			if item.TypedResult.StructuredPayload == nil || json.Unmarshal(item.TypedResult.StructuredPayload.Value, &payload) != nil ||
 				!sameCanonicalEvidence(expected, payload.Findings) {
 				t.Errorf("task %s repaired finding or source changed: %v", item.ID, payload.Findings)
 			}
 		}
 
-		if needsRepair || repairLength {
+		if !checkContext && (needsRepair || repairLength) {
 			var payload struct {
 				Limitations []map[string]string `json:"limitations"`
 			}
@@ -481,6 +540,7 @@ func assertPRReviewerPrompt(t *testing.T, messages jsontext.Value, info fantasy.
 		jsonStringContent(`use status "completed_with_gaps" when the array at "/structured_payload/limitations" has any item and "success" when it is empty`),
 		"Pass `structured_payload` as a JSON object.",
 		jsonStringContent("Inside `structured_payload.report` (and other string fields), escape literal double quotes as `\\\"` (for example, `case \\\"$*\\\" in`) rather than quoting `structured_payload` as a string."),
+		jsonStringContent(`"context":[{"path":"internal/example.go","side":"new","line":42}]`),
 		jsonStringContent("Keep each limitation to\none concise sentence."),
 		jsonStringContent("state their count and effect instead of listing\npaths."),
 	} {
@@ -661,118 +721,5 @@ func TestHufuPRReviewerContextLocatorExclusivity(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestHufuPRReviewerStringifiedUnescapedQuotesStopsSafely(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("fixture GitHub CLI uses a POSIX shell")
-	}
-	const deepseek = "deepseek-v4.1-flash:cloud"
-	const glm = "glm-5.3-flash:cloud"
-	const secretNote = "secret-review-note"
-	checkout, _ := fakePRLookupCheckout(t, nil)
-	var coordinator atomic.Pointer[Coordinator]
-	var requestsMu sync.Mutex
-	requests := map[string]int{}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/chat/completions" {
-			_, _ = fmt.Fprint(w, `{"parameters":"num_ctx 131072","capabilities":["completion","tools"]}`)
-			return
-		}
-		var request struct {
-			Model    string         `json:"model"`
-			Messages jsontext.Value `json:"messages"`
-		}
-		if err := json.UnmarshalRead(r.Body, &request); err != nil {
-			t.Error(err)
-			http.Error(w, "invalid request", http.StatusBadRequest)
-			return
-		}
-		requestsMu.Lock()
-		requests[request.Model]++
-		turn := requests[request.Model]
-		requestsMu.Unlock()
-		switch turn {
-		case 1, 2:
-			for _, item := range coordinator.Load().taskTracker.TodoList().Items() {
-				if item.WorksetBinding != nil && len(item.WorksetBinding.Inputs) > 0 {
-					offset, limit := 0, 64
-					if turn == 2 {
-						offset, limit = 64, 16384
-					}
-					args := fmt.Sprintf(`{"artifact_ref":%q,"byte_offset":%d,"byte_limit":%d}`, item.WorksetBinding.Inputs[0].ID, offset, limit)
-					writePRCoordinatorTool(t, w, request.Model, "view_artifact", args, int64(turn))
-					return
-				}
-			}
-		case 3:
-			if request.Model == deepseek {
-				bad := `{"status":"success","summary":"Reviewed the assigned source part","structured_payload":"{\"requests\":[],\"context_status\":\"sufficient\",\"report\":\"` + secretNote + ` case \"$*\" in\",\"findings\":[],\"limitations\":[]}"}`
-				writePRCoordinatorTool(t, w, request.Model, submitResultToolName, bad, int64(turn))
-				return
-			}
-			valid := `{"status":"success","summary":"Reviewed the assigned source part","structured_payload":{"requests":[],"context_status":"sufficient","report":"Reviewed shell snippet: case \"$*\" in","findings":[],"limitations":[]}}`
-			writePRCoordinatorTool(t, w, request.Model, submitResultToolName, valid, int64(turn))
-		default:
-			t.Errorf("unexpected turn %d for %s", turn, request.Model)
-			http.Error(w, "unexpected turn", http.StatusBadRequest)
-		}
-	}))
-	t.Cleanup(server.Close)
-	selectors := []string{"ollama/" + deepseek, "ollama/" + glm}
-	c := newPRReviewCoordinatorForModels(t, checkout, server.URL, 0, 0, nil, selectors)
-	coordinator.Store(c)
-	ctx, _ := startPRReviewTestRun(t, c)
-	if _, err := c.ExecuteTasks(ctx, []TaskDef{{Agent: "reviewer", ContractID: "fetch-pr", Goal: "fetch-pr"}}); err != nil {
-		t.Fatalf("fetch-pr: %v", err)
-	}
-	if _, err := c.ExecuteTasks(ctx, []TaskDef{{Agent: "reviewer", ContractID: "analyze-pr", Goal: "analyze-pr"}}); err == nil {
-		t.Fatal("analyze-pr unexpectedly succeeded with unparseable stringified structured_payload")
-	}
-	events, err := c.EventJournal().ReadEvents(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	observations, settlements := map[string]int{}, map[string]int{}
-	for _, event := range events {
-		switch event.Type {
-		case string(EventArtifactReadCoverageObserved):
-			observations[event.TaskID]++
-		case string(EventProviderInvocationSettled):
-			settlements[event.TaskID]++
-		}
-	}
-	for _, item := range c.taskTracker.TodoList().Items() {
-		if item.ContractID != "analyze-pr" {
-			continue
-		}
-		if item.WorksetBinding.Bindings["review_model"] == selectors[0] {
-			if item.Status != TaskBlocked || item.FailureEvent == nil || item.FailureEvent.FailureClass != FailureProtocol ||
-				item.ResultCandidate != nil || observations[item.ID] != 2 || settlements[item.ID] != 3 {
-				t.Fatalf("blocked reviewer task state: status=%s failure=%+v candidate=%v reads=%d calls=%d", item.Status, item.FailureEvent, item.ResultCandidate != nil, observations[item.ID], settlements[item.ID])
-			}
-			prov := item.ExecutionReceipt.RepairProvenance
-			if prov == nil || prov.FailureReason != RepairFailureSource || prov.Error != unparseableStringRuntimePayload ||
-				strings.Contains(prov.Error, secretNote) || strings.Contains(prov.Error, "$*") {
-				t.Fatalf("unexpected repair provenance: %+v", prov)
-			}
-			if validateResultRepairTarget(item) == nil {
-				t.Fatal("unparseable stringified payload unexpectedly allowed repair")
-			}
-			if grant, grantErr := c.directRepairGrant(ctx, item); grant != nil || grantErr == nil {
-				t.Fatalf("unexpected repair grant for unparseable stringified payload: %+v, %v", grant, grantErr)
-			}
-			continue
-		}
-		if item.Status != TaskDone || item.TypedResult == nil || item.TypedResult.Status != TaskResultStatusSuccess || observations[item.ID] != 2 {
-			t.Fatalf("valid reviewer task failed: status=%s result=%+v reads=%d", item.Status, item.TypedResult, observations[item.ID])
-		}
-		var payload struct {
-			Report string `json:"report"`
-		}
-		if err := json.Unmarshal(item.TypedResult.StructuredPayload.Value, &payload); err != nil || !strings.Contains(payload.Report, `case "$*" in`) {
-			t.Fatalf("valid reviewer report lost escaped shell quotes: %v %+v", err, payload)
-		}
 	}
 }

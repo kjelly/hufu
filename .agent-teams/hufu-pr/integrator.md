@@ -82,7 +82,13 @@ existing candidate in `claims`, record an entry in `structured_payload.counter_e
 with `candidate` (exact ID from `claims`), `summary` (concise rationale),
 `locations` (1–2 source locations with `path`, `side` (`new` or `old`), and
 `line` or exact unique `match`), and `evidence` (1 observed discovery
-artifact key). `counter_evidence` supplies structured source
+artifact key). Each `counter_evidence[].evidence` must contain exactly one
+observed discovery key from this task, even with two locations. Check every
+entry before submitting. Never repeat a key or combine keys in that array.
+Cite the fragment supporting the entire rebuttal. If corrected, preserve
+the candidate, rationale and locations. Never pick by order or drop a
+contradiction. If no single source suffices, state the gap and stop.
+`counter_evidence` supplies structured source
 locations and an integration opinion for `finding-verifier` to verify
 independently; it never auto-dismisses a candidate.
 Aim for at most 300 characters in each `counter_evidence[].summary`. The hard

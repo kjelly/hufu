@@ -3,8 +3,8 @@
 `hufu` is a command-line tool written in Go that coordinates teams of multiple LLM agents (via Ollama), enabling them to work together on complex tasks through division of labor. Teams are discovered by name from configured search paths, and a single prompt can switch between multiple teams or invoke specific agents directly.
 
 - **Module**: `github.com/kjelly/hufu`
-- **Go language version**: 1.27.0
-- **Go toolchain**: 1.27.5
+- **Minimum Go version to build**: 1.27.5 ([`go.mod`](go.mod))
+- **Development Go toolchain**: 1.27.5 ([`.mise.toml`](.mise.toml))
 - **CLI framework**: [cobra](https://github.com/spf13/cobra)
 - **LLM framework**: [charm.land/fantasy](https://charm.land/fantasy)
 - **MCP client**: [github.com/mark3labs/mcp-go](https://github.com/mark3labs/mcp-go)

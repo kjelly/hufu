@@ -102,6 +102,37 @@ compares it with the redacted original. That decision follows the rules above.
 Automatic repair was rejected because the runtime cannot tell a quoted source
 line from a leaked credential.
 
+### Amendment: an empty array may be reconciled with its selector (2026-12-27)
+
+In a PR #255 re-review, a reviewer submitted `context_status=insufficient`
+with `requests=[]`. The bound contract requires a request for that status, so
+the review stopped (#389). Neither field is wrong alone: the reviewer either
+omitted a location or chose the wrong status. The runtime cannot tell which.
+
+When a top-level contract rule requires entries for one enum value and forbids
+them for the others, the rejection now names both fields. The original reviewer
+may fill the empty array or select another declared enum value, using the
+evidence it already read. This is an exception to the enum rule above, limited
+to that conflict. The array holds no entries, so filling it overwrites no claim.
+Changing the selector does replace a submitted judgment. It is allowed because
+that judgment contradicts the rest of the submission, and the original stays in
+the candidate chain. The runtime never picks a value. Populated arrays, ordinary
+minimums and runtime-owned selectors remain closed. The complete contract is
+validated again and the existing repair budget applies. Validation cannot prove
+that the new choice is right, so verification and acceptance still apply.
+
+## Single observed reference
+
+A portable array schema omits item counts. In #390 this left a rejected
+citation array without a repair diagnostic. For pinned contracts with
+runtime-owned reads, restore the upper bound locally when an evidence
+selector names the elements of an array requiring exactly one reference.
+The original worker sees the unchanged entry and its read observations.
+It may replace only that array with one of its submitted references when
+the reference supports the entire entry. If none suffices, report the gap
+and stop. Normal source validation and independent verification still apply.
+The runtime neither chooses by position nor removes duplicate citations.
+
 ## Confirmation
 
 Offline tests exercise unrelated and truncated text, invalid collection types,

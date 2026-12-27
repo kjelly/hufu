@@ -116,8 +116,7 @@ Set the model with --model <name> (highest priority), in team.yaml, or in hufu.y
 	rootCmd.Flags().BoolVar(&opts.think, "think", false, "Show coordinator decision reasoning (skills, agents, tasks, system prompt)")
 	rootCmd.Flags().StringArrayVar(&opts.varFlags, "var", nil, "Set a prompt/config template variable (key=value); this does not provide typed execution semantics")
 	rootCmd.Flags().StringArrayVar(&opts.varFiles, "var-file", nil, "Read template variables from a file (.yaml/.yml or KEY=VALUE format). Can be specified multiple times; later files override earlier ones")
-	rootCmd.Flags().StringArrayVar(&opts.inputFlags, "input", nil, "Set a typed run input (name=json-or-typed-scalar); repeatable")
-	rootCmd.Flags().StringArrayVar(&opts.inputFiles, "input-file", nil, "Read typed run inputs from a JSON or YAML mapping; repeatable")
+	registerRunInputFlags(rootCmd.Flags(), &opts.inputFlags, &opts.inputFiles)
 	rootCmd.Flags().StringArrayVar(&opts.imagePaths, "image", nil, "Attach an image to one coordinator or explicit worker task; repeatable, ordered, preserves duplicates")
 	rootCmd.Flags().Lookup("image").Annotations = map[string][]string{profileCommandLocalFlag: {"true"}}
 	rootCmd.Flags().StringArrayVar(&opts.forcedSkills, "skill", nil, "Force-load specific skills (repeatable, e.g. --skill code-review --skill tdd)")

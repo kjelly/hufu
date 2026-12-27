@@ -182,7 +182,7 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 	fetchIDs := taskIDs("fetch-pr")
 	workers := make(chan *TodoItem, 2)
 	release := make(chan struct{})
-	c.workerAgentOverride = scriptWorker(scriptedTurn{stream: func(ctx context.Context, _ fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
+	c.workerAgentOverride = scriptWorker(scriptedTurn{stream: func(ctx context.Context, call fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
 		id, _ := ctx.Value(todoIDKey{}).(string)
 		item := c.todoItemByID(id)
 		if item.ContractID == "analyze-pr" {
@@ -268,6 +268,11 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 		submit := c.gatePolicyTools([]fantasy.AgentTool{&submitResultTool{coordinator: c, todoID: id}})[0]
 		if item.ContractID == "integrate-pr" || item.ContractID == "integrate-followup" {
 			if err := checkPRIntegratorSubmissionContract(c, item, submit.Info()); err != nil {
+				return nil, err
+			}
+		}
+		if decisions, ok := payload["decisions"].([]map[string]any); ok && (wantCount == 7 || wantCount == 9 || wantCount == 6) {
+			if err := checkVerifierCorrection(ctx, c, item, submit, decisions, call, wantCount); err != nil {
 				return nil, err
 			}
 		}

@@ -1,6 +1,7 @@
 package team
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -19,6 +20,33 @@ const redactionDiagnosticSchema = `{
   "x-hufu-submission-fields": ["status", "summary", "structured_payload"],
   "x-hufu-runtime-inputs": [{"target": "/sources", "source_task": "fetch", "output": "sources"}]
 }`
+
+func TestRedactionInstabilityDiagnosticRootString(t *testing.T) {
+	t.Parallel()
+	compiled, err := compileResultContractDocument("schemas/string.json", []byte(`{"type":"string"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := compiled.ref(true)
+	if _, err := validateStructuredResultPayload(compiled, ref, []byte(`"ordinary"`)); err != nil {
+		t.Fatalf("ordinary root string rejected: %v", err)
+	}
+
+	payload, err := json.Marshal(redactionSecretText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = validateStructuredResultPayload(compiled, ref, payload)
+	if err == nil || !strings.Contains(err.Error(), structuredPayloadInvalidCode) {
+		t.Fatal("expected invalid structured payload for a secret at the root")
+	}
+	if strings.Contains(err.Error(), "sk-live") || strings.Contains(err.Error(), "abcdef123456") {
+		t.Fatal("root diagnostic leaked credential text")
+	}
+	if !strings.Contains(err.Error(), "locations=<root>") {
+		t.Fatalf("missing root location: %v", err)
+	}
+}
 
 func TestRedactionInstabilityDiagnosticNamesSafeLocation(t *testing.T) {
 	t.Parallel()

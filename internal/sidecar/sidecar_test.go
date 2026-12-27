@@ -702,3 +702,40 @@ func TestProfilePreservesResponsesOptions(t *testing.T) {
 		t.Fatalf("options=%+v original=%+v", options, old)
 	}
 }
+
+func TestCompactorRequiresCompleteOutput(t *testing.T) {
+	const summary = `{"goal":"review"}`
+	source := strings.Repeat("source ", 100) + "keep evidence E7"
+	for _, reason := range []fantasy.FinishReason{fantasy.FinishReasonStop, fantasy.FinishReasonLength} {
+		t.Run(string(reason), func(t *testing.T) {
+			capture := &callCapturingAgent{response: summary, finishReason: reason}
+			s := &Sidecar{agent: capture}
+			s.SetProjectionPromptPreparer(func(_ context.Context, _, prompt string) (string, error) {
+				return prompt, nil
+			})
+			observed := 0
+			s.SetUsageObserver(func(*fantasy.AgentResult) { observed++ })
+			want := summary
+			if reason == fantasy.FinishReasonLength {
+				want = source
+			}
+			if got, err := s.Summarize(t.Context(), source, 100); err != nil || got != want {
+				t.Errorf("Summarize returned %q, %v", got, err)
+			}
+			for _, compact := range []func(context.Context, string, string, string) (string, error){s.CompactStructured, s.CompactStructuredTransient} {
+				got, err := compact(t.Context(), source, "", "review")
+				if reason == fantasy.FinishReasonLength {
+					var incomplete *IncompleteOutputError
+					if got != "" || !errors.As(err, &incomplete) || incomplete.ReservedTokens != 4096 {
+						t.Errorf("expected incomplete output, got %q, %v", got, err)
+					}
+				} else if err != nil || got != summary {
+					t.Errorf("expected complete summary, got %q, %v", got, err)
+				}
+			}
+			if observed != 2 {
+				t.Errorf("got %d durable observations, want 2", observed)
+			}
+		})
+	}
+}

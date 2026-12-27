@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 )
@@ -326,4 +327,71 @@ func TestDAGScanOrder(t *testing.T) {
 			t.Fatalf("final states %v", s.states)
 		}
 	})
+}
+
+func TestDAGScanSkipsOnlyModelTasksAfterReservationRefusal(t *testing.T) {
+	provider := &recordingActionProvider{result: ActionResult{Outputs: map[string]any{"applied": true}}}
+	c, session := newActionProviderCoordinator(t, provider, "scan-admission")
+	c.reportStatus = func(StatusEvent) {}
+	c.sessionData = NewSession()
+	c.taskCache = newDefaultTaskCache(taskCacheDependencies{})
+	c.maxConcurrent = 2
+	c.sessionTime = time.Now()
+	c.SetBudget(0, 160)
+	// The first two holds cannot coexist. The smaller third one would fit
+	// alongside either, so a simple continue would let it jump the queue.
+	session.Agents["preparer"].Generation.MaxTokens = "100"
+	session.Agents["auditor"].Generation.MaxTokens = "100"
+	session.Agents["verifier"].Generation.MaxTokens = "20"
+	worker := &gatedWorker{release: make(chan struct{})}
+	c.workerAgentOverride = worker
+	tasks := []TaskDef{
+		{Agent: "preparer", Goal: "first"},
+		{Agent: "auditor", Goal: "second"},
+		{Agent: "verifier", Goal: "small"},
+		structuredActionTask(),
+	}
+	specs := make([]TodoSpec, len(tasks))
+	for i, task := range tasks {
+		specs[i] = TodoSpec{Agent: task.Agent, Desc: task.Goal, Phase: task.Phase, Action: task.Action}
+	}
+	specs[3].PlanTaskID, specs[3].ContractID = "execute", "execute"
+	items := c.taskTracker.TodoList().AddBatch(specs)
+	s := mustNewDAGScheduler(t, c, tasks, items, nil)
+	defer s.drainInProgress()
+	release := sync.OnceFunc(func() { close(worker.release) })
+	defer release()
+	ctx := t.Context()
+	s.launchReady(ctx)
+	waitForStarted(t, worker, 1)
+	if s.pendingFrom != 1 || !slices.Equal(s.states, []TaskStatus{TaskInProgress, TaskPending, TaskPending, TaskInProgress}) {
+		t.Fatalf("before release: pendingFrom=%d states=%v", s.pendingFrom, s.states)
+	}
+	// Consume the action's completion to force a second scan with one
+	// available slot and the first worker still holding its reservation.
+	for done := range tasks {
+		select {
+		case res := <-s.eventCh:
+			s.handleEvent(ctx, res)
+			if res.err != nil {
+				t.Fatalf("task %d: %v", res.idx, res.err)
+			}
+			if done == 0 {
+				if res.idx != 3 || s.pendingFrom != 1 || items[1].Status != TaskPending || s.states[2] != TaskPending || c.Budget().Reserved() != 102 {
+					t.Fatalf("after action: completion=%d pendingFrom=%d states=%v reserved=%d", res.idx, s.pendingFrom, s.states, c.Budget().Reserved())
+				}
+				release()
+			}
+		case <-time.After(30 * time.Second):
+			t.Fatalf("missing completion, states=%v", s.states)
+		}
+	}
+	for i, item := range items {
+		if item.Status != TaskDone {
+			t.Fatalf("task %d status=%v", i, item.Status)
+		}
+	}
+	if worker.started.Load() != 3 || provider.executed != 1 || s.inProgress != 0 || len(s.teamSlots) != 0 || len(s.sem) != 0 || len(s.dispatchHolds) != 0 || c.Budget().Reserved() != 0 {
+		t.Fatalf("workers=%d actions=%d running=%d slots=%d permits=%d holds=%d reserved=%d", worker.started.Load(), provider.executed, s.inProgress, len(s.teamSlots), len(s.sem), len(s.dispatchHolds), c.Budget().Reserved())
+	}
 }

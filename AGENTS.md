@@ -7,8 +7,8 @@
 **hufu** is a Go CLI tool that orchestrates teams of LLM agents (via Ollama) to collaboratively accomplish tasks. Teams are discovered by name from configured search paths, and a single prompt can switch between multiple teams or invoke specific agents directly.
 
 - **Module**: `github.com/kjelly/hufu`
-- **Go language version**: 1.27.5
-- **Go toolchain**: 1.27.5
+- **Minimum Go version to build**: 1.27.5 ([`go.mod`](go.mod))
+- **Development Go toolchain**: 1.27.5 ([`.mise.toml`](.mise.toml))
 - **CLI framework**: cobra
 - **LLM framework**: `charm.land/fantasy` (Charm's agent/LLM abstraction)
 - **MCP client**: `github.com/mark3labs/mcp-go`
@@ -52,7 +52,9 @@ Run `mise run <task>` or `mise exec -- <command>` from the repository root;
 do not rely on the shell's bare `go`/`golangci-lint`, hardcode installed tool
 paths or `GOROOT`, or fall back to a different toolchain. `.mise.toml` is the
 source of truth for tool versions; use `mise install` if they are missing.
-Keep its Go version aligned with `go.mod` when intentionally upgrading.
+When upgrading Go, keep `.mise.toml` aligned with `go.mod`. Check the minimum
+build version against `go.mod` and the development toolchain against `.mise.toml`
+in `README.md`, `README.tw.md`, and `AGENTS.md`.
 `GOTOOLCHAIN=local` prevents Go from silently switching away from mise's version.
 Preserve the operator's Go/build/lint caches and `GOTMPDIR`.
 

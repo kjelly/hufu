@@ -2,6 +2,7 @@ package team
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -233,7 +235,7 @@ func TestHufuPRReviewerRequestHypothesisLengthBoundary(t *testing.T) {
 	}
 	const deepseek = "deepseek-v4.1-flash:cloud"
 	const glm = "glm-5.3-flash:cloud"
-	const pointer = "/structured_payload/requests/0/hypothesis"
+	const pointer = "/structured_payload/requests/1/hypothesis"
 
 	submitWithHypothesis := func(hypothesis *string) string {
 		req := `{"path":"example.go","side":"new","line":1`
@@ -241,18 +243,22 @@ func TestHufuPRReviewerRequestHypothesisLengthBoundary(t *testing.T) {
 			req += fmt.Sprintf(`,"hypothesis":%q`, *hypothesis)
 		}
 		req += `}`
-		return fmt.Sprintf(`{"status":"completed_with_gaps","summary":"Reviewed the assigned source part","structured_payload":{"requests":[%s],"context_status":"insufficient","report":"The caller outside this patch must be checked.","findings":[],"limitations":[{"kind":"missing_context","impact":"External caller is not in the patch."}]}}`, req)
+		return fmt.Sprintf(`{"status":"completed_with_gaps","summary":"Reviewed the assigned source part","structured_payload":{"requests":[{"path":"example.go","side":"new","line":2,"hypothesis":"Check the caller."},%s],"context_status":"insufficient","report":"The caller outside this patch must be checked.","findings":[],"limitations":[{"kind":"missing_context","impact":"External caller is not in the patch."}]}}`, req)
 	}
 
 	cases := []struct {
 		name       string
 		hypothesis *string
+		revision   string
+		verdict    string
 		wantPass   bool
 	}{
 		{name: "omitted", wantPass: true},
-		{name: "180 chars", hypothesis: new(strings.Repeat("h", 180)), wantPass: true},
-		{name: "181 chars", hypothesis: new(strings.Repeat("h", 181)), wantPass: false},
-		{name: "189 chars", hypothesis: new(strings.Repeat("h", 189)), wantPass: false},
+		{name: "180 chars", hypothesis: new(strings.Repeat("界", 180)), wantPass: true},
+		{name: "181 chars", hypothesis: new(condensationText(181)), revision: condensedSummary, verdict: reviewerEquivalent, wantPass: true},
+		{name: "196 chars", hypothesis: new(condensationText(196)), revision: condensedSummary, verdict: reviewerEquivalent, wantPass: true},
+		{name: "trim", hypothesis: new(" " + strings.Repeat("界", 180)), revision: strings.Repeat("界", 180), wantPass: true},
+		{name: "meaning lost", hypothesis: new(condensationText(196)), revision: "The guard always works.", verdict: reviewerChanged},
 	}
 
 	for _, tc := range cases {
@@ -262,6 +268,7 @@ func TestHufuPRReviewerRequestHypothesisLengthBoundary(t *testing.T) {
 			turns := map[string]int{}
 			var coordinator *Coordinator
 			var checkedWire bool
+			var reviews atomic.Int32
 
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/v1/chat/completions" {
@@ -269,8 +276,9 @@ func TestHufuPRReviewerRequestHypothesisLengthBoundary(t *testing.T) {
 					return
 				}
 				var rawReq struct {
-					Model string `json:"model"`
-					Tools []struct {
+					Model    string         `json:"model"`
+					Messages jsontext.Value `json:"messages"`
+					Tools    []struct {
 						Function struct {
 							Name       string         `json:"name"`
 							Parameters map[string]any `json:"parameters"`
@@ -280,6 +288,15 @@ func TestHufuPRReviewerRequestHypothesisLengthBoundary(t *testing.T) {
 				if err := json.UnmarshalRead(r.Body, &rawReq); err != nil {
 					t.Error(err)
 					http.Error(w, "invalid request", http.StatusBadRequest)
+					return
+				}
+				if len(rawReq.Tools) == 0 {
+					reviews.Add(1)
+					if tc.verdict == "" || !strings.Contains(string(rawReq.Messages), *tc.hypothesis) {
+						t.Error("unexpected review or lost original")
+					}
+					w.Header().Set("Content-Type", "application/json")
+					fmt.Fprintf(w, `{"id":"review","object":"chat.completion","created":1,"model":%q,"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":%q}}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`, rawReq.Model, tc.verdict)
 					return
 				}
 				mu.Lock()
@@ -322,6 +339,13 @@ func TestHufuPRReviewerRequestHypothesisLengthBoundary(t *testing.T) {
 						}
 					}
 				}
+				if turn == 4 && rawReq.Model == deepseek && tc.revision != "" {
+					if len(rawReq.Tools) != 1 || rawReq.Tools[0].Function.Name != submitResultToolName {
+						t.Error("expected edits only")
+					}
+					writePRCoordinatorTool(t, w, rawReq.Model, submitResultToolName, fmt.Sprintf(`{"edits":[{"operation":"replace","path":%q,"value":%q}]}`, pointer, tc.revision), 4)
+					return
+				}
 				if turn > 3 {
 					t.Errorf("unexpected model turn %d for %s", turn, rawReq.Model)
 					http.Error(w, "unexpected turn", http.StatusBadRequest)
@@ -350,7 +374,6 @@ func TestHufuPRReviewerRequestHypothesisLengthBoundary(t *testing.T) {
 
 			c := newPRReviewCoordinatorForModels(t, checkout, server.URL, 0, 0, nil, []string{"ollama/" + deepseek, "ollama/" + glm})
 			coordinator = c
-
 			// Verify projectResultGuidanceSchema preserves maxLength 180 alongside the updated description.
 			compiled := c.session.ResultContracts["schemas/pr-report-v2.json"]
 			guidance := visibleResultPayloadSchema(ResultContractRef{ID: "schemas/pr-report-v2.json", SchemaSHA256: compiled.SchemaSHA256, RequireStructured: true}, compiled, true)
@@ -395,8 +418,20 @@ func TestHufuPRReviewerRequestHypothesisLengthBoundary(t *testing.T) {
 					}
 					continue
 				}
-				if observations[item.ID] != 2 || settlements[item.ID] != 3 {
-					t.Fatalf("reads=%d calls=%d, want 2 reads and 3 calls", observations[item.ID], settlements[item.ID])
+				wantCalls := 3
+				if tc.revision != "" {
+					wantCalls++
+				}
+				var wantReviews int32
+				if tc.verdict != "" {
+					wantReviews = 1
+					wantCalls++
+				}
+				if reviews.Load() != wantReviews {
+					t.Fatalf("unexpected reviews: %d", reviews.Load())
+				}
+				if observations[item.ID] != 2 || settlements[item.ID] != wantCalls {
+					t.Fatalf("reads=%d calls=%d, want 2 reads and %d calls", observations[item.ID], settlements[item.ID], wantCalls)
 				}
 				if tc.wantPass {
 					if item.Status != TaskDone || item.TypedResult == nil || item.TypedResult.Status != TaskResultStatusCompletedWithGaps {
@@ -405,13 +440,17 @@ func TestHufuPRReviewerRequestHypothesisLengthBoundary(t *testing.T) {
 					var payload struct {
 						Requests []map[string]any `json:"requests"`
 					}
-					if err := json.Unmarshal(item.TypedResult.StructuredPayload.Value, &payload); err != nil || len(payload.Requests) != 1 {
+					if err := json.Unmarshal(item.TypedResult.StructuredPayload.Value, &payload); err != nil || len(payload.Requests) != 2 || payload.Requests[0]["hypothesis"] != "Check the caller." {
 						t.Fatalf("payload decode = %v, requests=%+v", err, payload.Requests)
 					}
-					gotHyp, exists := payload.Requests[0]["hypothesis"]
+					gotHyp, exists := payload.Requests[1]["hypothesis"]
 					if tc.hypothesis == nil {
 						if exists {
 							t.Fatalf("omitted hypothesis unexpectedly present: %v", gotHyp)
+						}
+					} else if tc.revision != "" {
+						if gotHyp != tc.revision || item.ExecutionReceipt == nil || item.ExecutionReceipt.RepairProvenance == nil || item.ExecutionReceipt.RepairProvenance.RepairAttempts != 1 {
+							t.Fatalf("repair did not commit expected hypothesis: %v", gotHyp)
 						}
 					} else if gotHyp != *tc.hypothesis {
 						t.Fatalf("hypothesis len=%d, want %d", len(fmt.Sprint(gotHyp)), len(*tc.hypothesis))
@@ -439,7 +478,7 @@ func TestHufuPRReviewerRequestHypothesisLengthBoundary(t *testing.T) {
 				}
 				if item.ExecutionReceipt == nil || item.ExecutionReceipt.RepairProvenance == nil ||
 					!strings.Contains(item.ExecutionReceipt.RepairProvenance.Error, "candidate_requires_review") ||
-					!strings.Contains(item.ExecutionReceipt.RepairProvenance.Error, "cannot be shortened without review") {
+					!strings.Contains(item.ExecutionReceipt.RepairProvenance.Error, "meaning review answered changed") {
 					t.Fatalf("repair provenance = %+v", item.ExecutionReceipt)
 				}
 				hint := item.FailureEvent.Hint
@@ -448,8 +487,8 @@ func TestHufuPRReviewerRequestHypothesisLengthBoundary(t *testing.T) {
 						t.Errorf("hint lacks %q: %s", want, hint)
 					}
 				}
-				if err := validateResultRepairTarget(item); err == nil || !strings.Contains(err.Error(), "stopped during preparation before using the schema correction") || strings.Contains(err.Error(), "already consumed") {
-					t.Fatalf("repair preflight err = %v, want preparation stop without consumed claim", err)
+				if err := validateResultRepairTarget(item); err == nil {
+					t.Fatal("permitted another repair")
 				}
 			}
 		})
@@ -465,11 +504,11 @@ func TestHufuPRReviewerNullExtraFieldExplicitWithdrawal(t *testing.T) {
 	const pointer = "/structured_payload/requests_note_omitted"
 
 	for _, tc := range []struct {
-		name         string
-		extraField   string
-		repairInput  string
-		wantDone     bool
-		wantCalls    int
+		name          string
+		extraField    string
+		repairInput   string
+		wantDone      bool
+		wantCalls     int
 		wantPreflight string
 		notPreflight  string
 	}{

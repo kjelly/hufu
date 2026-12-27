@@ -99,12 +99,12 @@ def render_tests(rows, top):
     return '\n'.join(output) + '\n'
 
 
-def render(rows, deadline, malformed, cache_hit):
+def render(rows, deadline, malformed, restored_key):
     output = ['### Package timeout budget', '',
               f'Package deadline: {deadline:g}s; warning above 75%.', '',
-              f'setup-go cache-hit: {cache_hit or "unavailable"}. '
+              f'Go cache restored from: {restored_key or "none"}. '
               'Cache KiB and command wall/user/system seconds are recorded above; '
-              'restore/save transfers remain in setup-go logs.', '',
+              'restore/save transfers remain in the cache step logs.', '',
               '| Package | Result | Elapsed (s) | Timeout used |',
               '| --- | --- | ---: | ---: |']
     warnings = []
@@ -144,13 +144,13 @@ def main():
     with source.open() if source.exists() else open(os.devnull) as stream:
         rows, malformed = packages_from_jsonl(stream, args.timeout, tests)
     timings = test_timings(tests, baseline)
-    cache_hit = os.environ.get('GO_CACHE_HIT', '')
+    restored_key = os.environ.get('GO_CACHE_RESTORED_KEY', '')
     result = {'timeout_seconds': args.timeout, 'warning_ratio': 0.75,
-              'setup_go_cache_hit': cache_hit or None, 'packages': rows,
+              'go_cache_restored_key': restored_key or None, 'packages': rows,
               'malformed_lines': malformed, 'tests': timings,
               'baseline': str(args.baseline) if args.baseline else None}
     (args.evidence / 'package-budget.json').write_text(json.dumps(result, indent=2) + '\n')
-    summary, warnings = render(rows, args.timeout, malformed, cache_hit)
+    summary, warnings = render(rows, args.timeout, malformed, restored_key)
     with args.summary.open('a') as stream:
         stream.write(summary)
         stream.write(render_tests(timings, args.top))

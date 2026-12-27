@@ -27,7 +27,7 @@ type resultCandidateEdit struct {
 
 func resultPatchToolInfo(candidate *ResultCandidate) fantasy.ToolInfo {
 	errors, _ := json.Marshal(candidate.Issues)
-	return fantasy.ToolInfo{Name: submitResultToolName, Description: "Repair the runtime-pinned rejected candidate. Submit only edits, never regenerate the report. Move preserves an existing value; add fills a missing property; replace corrects an invalid scalar; remove withdraws only an undeclared additional_property whose value is null. No deleting non-null values or overwriting valid fields. Runtime revalidates the complete result and evidence before committing. Issues: " + string(errors), Required: []string{"edits"}, Parameters: map[string]any{
+	return fantasy.ToolInfo{Name: submitResultToolName, Description: "Repair the runtime-pinned rejected candidate. Submit only edits, never regenerate the report. Move preserves an existing value; add fills a missing property; replace selects one original reference for an explicitly offered citation correction, fills an explicitly rejected empty_array or corrects its conflicting array_choice, corrects an invalid scalar or wraps an object unchanged in a singleton array when explicitly offered; remove withdraws only an undeclared additional_property whose value is null. Only for explicitly offered undeclared text, move appends verbatim or remove proposes withdrawal of formatting noise, subject to independent review. Never overwrite valid fields. Runtime revalidates the complete result and evidence before committing. Issues: " + string(errors), Required: []string{"edits"}, Parameters: map[string]any{
 		"edits": map[string]any{"type": "array", "minItems": 1, "maxItems": 16, "items": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"operation", "path"}, "properties": map[string]any{
 			"operation": map[string]any{"type": "string", "enum": []string{"add", "replace", "move", "remove"}},
 			"path":      map[string]any{"type": "string", "description": "Destination or target JSON Pointer in the COMPLETE submit_result arguments."},
@@ -52,6 +52,11 @@ func (t *submitResultTool) Run(ctx context.Context, call fantasy.ToolCall) (fant
 		return *splitRejection, nil
 	}
 	response, err := t.runFull(ctx, call)
+	// A schema-valid judgment can be reconsidered in the next bounded
+	// worker step. There is no structural edit to pin.
+	if _, mismatch := err.(*evidencePlanMismatch); mismatch {
+		return response, nil
+	}
 	if err != nil || !response.IsError || t.coordinator == nil {
 		return response, err
 	}
@@ -163,9 +168,18 @@ func (t *submitResultTool) runPatch(ctx context.Context, call fantasy.ToolCall) 
 	}
 	pinnedRepair := c.usesPinnedCandidateRepair(item.ResultContract)
 	schema := submissionSchema(t.candidateValidationInfo())
+	note := reviewableNote(compiled, schema, value, t.candidate.Issues)
+	if note != nil && len(patch.Edits) != 1 {
+		return fantasy.NewTextErrorResponse("invalid_patch: expected exactly one note edit"), nil
+	}
 	var condensed []resultCondensation
 	for _, edit := range patch.Edits {
-		field, err := restateMaskedField(value, edit, t.candidate.Issues)
+		var field *resultCondensation
+		if note != nil {
+			field, err = note.apply(value, edit)
+		} else {
+			field, err = restateMaskedField(value, edit, t.candidate.Issues)
+		}
 		if err == nil && field == nil {
 			field, err = condenseCandidateField(value, edit, t.candidate.Issues, schema, compiled)
 		}
@@ -174,6 +188,14 @@ func (t *submitResultTool) runPatch(ctx context.Context, call fantasy.ToolCall) 
 		}
 		if field != nil {
 			condensed = append(condensed, *field)
+			continue
+		}
+		if slices.ContainsFunc(t.candidate.Issues, func(issue ResultSubmissionIssue) bool {
+			return issue.Pointer == edit.Path && singleEvidenceIssue(compiled, issue)
+		}) {
+			if err := replaceCandidateEvidence(value, edit); err != nil {
+				return fantasy.NewTextErrorResponse("invalid_patch: " + err.Error()), nil
+			}
 			continue
 		}
 		if err := applyResultCandidateEdit(value, edit, t.candidate.Issues, schema, pinnedRepair); err != nil {
@@ -309,10 +331,86 @@ func moveResultCandidateValue(document map[string]any, edit resultCandidateEdit,
 	return nil
 }
 
+// A singleton wrapper changes only the container. The normal submission
+// checks still validate the item and its evidence against the bound contract.
+func candidateArrayWrapper(issue ResultSubmissionIssue, node map[string]any, value any) []any {
+	items, _ := node["items"].(map[string]any)
+	object, ok := value.(map[string]any)
+	if issue.Code != "invalid_type" || node["type"] != "array" || items["type"] != "object" || !ok {
+		return nil
+	}
+	return []any{object}
+}
+
+func singleEvidenceIssue(compiled *CompiledResultContract, issue ResultSubmissionIssue) bool {
+	return runtimeOwnsFilesRead(compiled) && compiled.pinnedCandidateRepair &&
+		issue.Code == "max_items" && slices.Equal(issue.Expected, []string{"1"}) &&
+		selectsPayloadField(compiled.evidenceKeys.Pointers, issue.Pointer+"/0")
+}
+
+// Preserve the entire entry. Only the original worker chooses the citation;
+// normal submission still authenticates it against the task's observations.
+func replaceCandidateEvidence(document map[string]any, edit resultCandidateEdit) error {
+	parent, key, err := candidateObjectParent(document, edit.Path)
+	if err != nil {
+		return err
+	}
+	original, _ := parent[key].([]any)
+	var refs []string
+	if edit.Operation != "replace" || edit.From != "" || len(original) < 2 ||
+		json.Unmarshal(edit.Value, &refs) != nil || len(refs) != 1 || !slices.Contains(original, any(refs[0])) {
+		return fmt.Errorf("candidate_requires_review: %s requires exactly one original evidence reference supporting the entire entry (maximum 1)", edit.Path)
+	}
+	parent[key] = []any{refs[0]}
+	return nil
+}
+
+func repairArrayConflict(document map[string]any, edit resultCandidateEdit, issue ResultSubmissionIssue, schema map[string]any) error {
+	if issue.Code == "array_choice" {
+		var choice string
+		if json.Unmarshal(edit.Value, &choice) != nil || !slices.Contains(issue.Expected, choice) {
+			return fmt.Errorf("use an offered alternative for the conflicting array choice")
+		}
+		return replaceJSONPointer(document, fixedCollectionPointerTokens(edit.Path), choice)
+	}
+	parent, key, err := candidateObjectParent(document, edit.Path)
+	if err != nil {
+		return err
+	}
+	current, ok := parent[key].([]any)
+	proposed, err := decodeResultContractJSON(edit.Value)
+	items, array := proposed.([]any)
+	if !ok || len(current) != 0 || candidateSchemaAt(schema, edit.Path)["type"] != "array" ||
+		err != nil || !array || len(items) == 0 {
+		return fmt.Errorf("empty_array repair may only fill a rejected empty array")
+	}
+	parent[key] = items
+	return nil
+}
+
 func correctResultCandidateValue(document map[string]any, edit resultCandidateEdit, issues []ResultSubmissionIssue, schema map[string]any, pinnedRepair bool) error {
 	if edit.Operation == "replace" && edit.From == "" {
 		for _, issue := range issues {
-			if issue.Pointer == edit.Path && issue.Code == "projected_status" {
+			if issue.Pointer != edit.Path {
+				continue
+			}
+			if pinnedRepair && (issue.Code == "array_choice" || issue.Code == "empty_array") {
+				return repairArrayConflict(document, edit, issue, schema)
+			}
+			if pinnedRepair && issue.Code == "invalid_type" {
+				parent, key, err := candidateObjectParent(document, edit.Path)
+				if err != nil {
+					return err
+				}
+				wrapped := candidateArrayWrapper(issue, candidateSchemaAt(schema, edit.Path), parent[key])
+				proposed, err := decodeResultContractJSON(edit.Value)
+				if wrapped == nil || err != nil || !reflect.DeepEqual(proposed, wrapped) {
+					return fmt.Errorf("pinned type repair must wrap the unchanged object in a single-element array")
+				}
+				parent[key] = wrapped
+				return nil
+			}
+			if issue.Code == "projected_status" {
 				var status string
 				if len(issue.Expected) != 1 || json.Unmarshal(edit.Value, &status) != nil || status != issue.Expected[0] {
 					return fmt.Errorf("status must match the declared items projection")
@@ -320,7 +418,7 @@ func correctResultCandidateValue(document map[string]any, edit resultCandidateEd
 				document["status"] = status
 				return nil
 			}
-			if issue.Pointer == edit.Path && issue.Code == "max_length" {
+			if issue.Code == "max_length" {
 				return trimResultCandidateString(document, edit, issue, candidateSchemaAtPath(schema, edit.Path, true))
 			}
 		}
@@ -410,7 +508,7 @@ func candidateMoveSourceAllowed(pointer string, issues []ResultSubmissionIssue) 
 	}
 	for _, issue := range issues {
 		switch issue.Code {
-		case "missing_property", "max_length", "projected_status", "one_of_overlap", maskedTextIssue:
+		case "missing_property", "max_items", "empty_array", "array_choice", "max_length", "projected_status", "one_of_overlap", maskedTextIssue:
 			continue
 		}
 		if issue.Pointer == pointer || strings.HasPrefix(issue.Pointer, pointer+"/") {

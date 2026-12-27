@@ -34,6 +34,7 @@ func assertPRIntegratorCounterEvidenceGuidance(t *testing.T, messages []byte) {
 	}
 	guidance := strings.Join(strings.Fields(system.String()), " ")
 	for _, want := range []string{
+		"must contain exactly one observed discovery key from this task",
 		"Aim for at most 300 characters in each `counter_evidence[].summary`.",
 		"The hard limit is 400 characters per entry",
 		"Keep the reason the candidate is wrong and the conditions under which that holds.",
@@ -378,5 +379,66 @@ func TestHufuPRIntegratorCounterEvidenceExample(t *testing.T) {
 				t.Fatalf("stored counter evidence = %+v", stored.CounterEvidence)
 			}
 		})
+	}
+}
+
+func TestHufuPRIntegratorRepairsCounterEvidenceCitation(t *testing.T) {
+	for _, stop := range []bool{false, true} {
+		t.Run(fmt.Sprintf("unresolved=%t", stop), func(t *testing.T) {
+			testPRCitationRepair(t, stop)
+		})
+	}
+}
+
+func testPRCitationRepair(t *testing.T, stop bool) {
+	const path = "/structured_payload/counter_evidence/0/evidence"
+	w := startCondenseWorkflow(t)
+	w.dispatchUntilIntegration(t)
+	parts := w.acceptedParts(t)
+	w.repairPrompt = "exactly one observed"
+	w.integrate = func(_ *TodoItem, read string) (map[string]any, string, error) {
+		payload, err := prCounterEvidencePayload(w.c, read)
+		if err != nil {
+			return nil, "", err
+		}
+		entry := &payload["counter_evidence"].([]prCounterEvidence)[0]
+		key := entry.Evidence[0]
+		entry.Evidence = []string{key, key}
+		w.edits = fmt.Sprintf(`{"edits":[{"operation":"replace","path":%q,"value":[%q]}]}`, path, key)
+		if stop {
+			w.edits = fmt.Sprintf(`{"edits":[{"operation":"replace","path":%q,"value":[]}]}`, path)
+		}
+		return payload, "success", nil
+	}
+	err := w.dispatch("integrate-pr")
+	if stop {
+		item := w.item("integrate-pr")
+		if err == nil || item.Status != TaskBlocked || item.ResultCandidate == nil || item.ResultCandidate.Version != 1 ||
+			item.ResultCandidate.Prepared || !strings.Contains(candidateReviewHint(item), path) || !maps.Equal(parts, w.acceptedParts(t)) || w.counts() != [4]int32{2, 1, 1, 0} {
+			t.Fatalf("unresolved evidence: status=%s, candidate=%+v, calls=%v, err=%v", item.Status, item.ResultCandidate, w.counts(), err)
+		}
+		original, err := resolveJSONPointer(candidateArguments(t, w.c, item.ResultCandidate), path)
+		keys, ok := original.([]any)
+		if err != nil || !ok || len(keys) != 2 || keys[0] != keys[1] {
+			t.Fatalf("lost original references: %v (%v)", original, err)
+		}
+		w.assertNoDownstream(t)
+		return
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(w.requests) != 1 || !strings.Contains(w.requests[0], path) || !strings.Contains(w.requests[0], "preserve()") {
+		t.Fatal("missing repair context")
+	}
+	w.restart(t)
+	w.finish(t)
+	assertPRCounterEvidenceHandoff(t, w.c)
+	calls := githubCalls(t, w.logPath)
+	w.restart(t)
+	assertVerifierPlanReplay(t, w)
+	assertPRCounterEvidenceHandoff(t, w.c)
+	if !maps.Equal(parts, w.acceptedParts(t)) || w.counts() != [4]int32{2, 1, 1, 0} || calls != githubCalls(t, w.logPath) {
+		t.Fatalf("changed or repeated accepted work: %v", w.counts())
 	}
 }

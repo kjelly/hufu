@@ -15,7 +15,8 @@ description: 將 kjelly/hufu 的單一 GitHub Issue 從根因分析、實作與�
 
 ## 實作與交付
 
-1. 單一 writer 在隔離分支實作，涵蓋根因及相應回歸。依共用流程驗證候選 commit，安排獨立 reviewer 審查完整 diff 與驗收證據。修正證實的阻擋項後，針對新 commit 重驗並更新審查。
+1. 單一 writer 在隔離分支實作，涵蓋根因及相應回歸。依共用流程先核對整合條件，再驗證候選 commit，安排獨立 reviewer 審查完整 diff 與驗收證據。修正證實的阻擋項後，針對新 commit 重驗並更新審查。
 2. push 前重新查 Issue、現有 PR、遠端分支與 base tip。範圍、base 或 head 移動時重新驗證，再做正常 push。建立 PR 前再查該 head/base 是否已有 PR，避免重跑或併行操作重複建立。命令逾時後先查遠端實際狀態。
 3. 明確建立 **Draft PR**（例如 `gh pr create --repo kjelly/hufu --draft`，明確給定 base／head）。PR 說明包含 Issue 連結（完整交付時用 `Closes #N`）、根因或需求、改動、驗證和限制，以及適用的 fix evidence。讀回 PR 確認編號、draft、head 與 base。
-4. 讀取專案的 `.agents/skills/pr-ready/SKILL.md`，依其驗證及 Ready gate 完成同一個 Draft。CI 失敗時查看原始 job 診斷並修正範圍內的問題。若必要驗證、獨立審查或權限尚缺，保留 Draft 並回報阻礙。轉 Ready 後讀回狀態及 SHA。這個流程在同一個 PR 停止，合併由 `pr-review-merge` 處理。
+4. 依[本機驗證交接](../hufu-pr-workflow/SKILL.md#本機驗證交接)保存已通過的結果，核對推送版本並回報尚缺項目。即使派工只做到 Draft，也在交棒前完成這一步。
+5. 讀取專案的 `.agents/skills/pr-ready/SKILL.md`，依其驗證及 Ready gate 完成同一個 Draft。CI 失敗時查看原始 job 診斷並修正範圍內的問題。若必要驗證、獨立審查或權限尚缺，保留 Draft 並回報阻礙。轉 Ready 後讀回狀態及 SHA。這個流程在同一個 PR 停止，合併由 `pr-review-merge` 處理。

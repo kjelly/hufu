@@ -43,14 +43,27 @@ func main() {
 	list := flag.Bool("list", false, "print selected active top-level Test inventory as JSON without executing tests")
 	shardIndex := flag.Int("shard-index", 0, "zero-based test shard index")
 	shardCount := flag.Int("shard-count", 1, "number of deterministic test shards")
+	var excluded []string
+	flag.Func("exclude-test", "top-level test name to remove before sharding; repeatable. Pair it with go test -skip when the run is not sharded", func(name string) error {
+		excluded = append(excluded, name)
+		return nil
+	})
+	weightsOutput := flag.String("write-weights", "", "write measured test weights to this file from the CI run directories given as arguments, then exit")
 	flag.Parse()
-	if err := run(*layer, *scope, *list, flag.Args(), testShard{Index: *shardIndex, Count: *shardCount}); err != nil {
+	if *weightsOutput != "" {
+		if err := writeWeights(*weightsOutput, flag.Args()); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if err := run(*layer, *scope, *list, flag.Args(), testShard{Index: *shardIndex, Count: *shardCount}, excluded); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run(layer, scope string, list bool, extra []string, shard testShard) error {
+func run(layer, scope string, list bool, extra []string, shard testShard, excluded []string) error {
 	if err := shard.validate(); err != nil {
 		return err
 	}
@@ -71,6 +84,7 @@ func run(layer, scope string, list bool, extra []string, shard testShard) error 
 	if len(selected) == 0 {
 		return fmt.Errorf("no packages selected for %s", scope)
 	}
+	selected = excludeTests(selected, excluded)
 	if list {
 		return json.NewEncoder(os.Stdout).Encode(shard.inventory(selected))
 	}

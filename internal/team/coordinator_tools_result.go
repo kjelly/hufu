@@ -181,6 +181,10 @@ func (t *submitResultTool) fullInfo() fantasy.ToolInfo {
 func localResultSubmissionInfo(coordinator *Coordinator, todoID string) fantasy.ToolInfo {
 	ref, compiled, _ := coordinator.boundResultContract(todoID)
 	info := modelFacingSubmitResultInfo(localResultSubmissionContract(coordinator, todoID), compiled)
+	if compiled != nil && ref.Normalizer == "" {
+		payload, _ := info.Parameters["structured_payload"].(map[string]any)
+		coordinator.advertiseEvidencePlan(todoID, payload, compiled.evidenceKeys.plan())
+	}
 	if coordinator != nil && ref != nil && compiled != nil && ref.Normalizer == "" && len(compiled.fixedCollections) > 0 {
 		if plans, err := coordinator.fixedCollectionPlans(todoID); err == nil {
 			if payload, _ := info.Parameters["structured_payload"].(map[string]any); payload != nil {
@@ -667,7 +671,8 @@ func (t *submitResultTool) runFull(ctx context.Context, call fantasy.ToolCall) (
 				return submissionFailureResponse(RepairFailureInvalidSchema, err.Error()+"\n"+buildToolSchemaValidationPrompt(submitResultToolName, violation, info)), nil
 			}
 		}
-		return submissionRejectionResponse(t.preserveMaskedText(ctx, original, call.Input, contract, err)), nil
+		err = t.preserveMaskedText(ctx, original, call.Input, contract, err)
+		return submissionRejectionResponse(err), t.correctablePlanMismatch(err, stopOnSchemaFailure)
 	}
 	return fantasy.NewTextResponse(submitResultSuccessText), nil
 }

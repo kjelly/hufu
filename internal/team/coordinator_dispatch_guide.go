@@ -28,10 +28,20 @@ func (c *Coordinator) dispatchGuide() string {
 	}
 	done := make(map[string]bool)
 	accepted := make(map[string]*TaskResult)
-	for _, item := range c.taskTracker.TodoList().Items() {
+	// Use the same snapshot for individual results and receipt coverage.
+	// A completed child prevents redispatch but cannot unlock a consumer alone.
+	items := c.taskTracker.TodoList().Items()
+	complete := make(map[string]bool)
+	for _, group := range worksetGroupStates(items) {
+		complete[group.WorksetID] = group.State == "complete" || group.State == "completed"
+	}
+	for _, item := range items {
 		key := contractEdgeKey(item.ContractID)
 		if item.Status == TaskDone {
 			done[key] = true
+			if binding := item.WorksetBinding; binding != nil && !complete[binding.WorksetID] {
+				continue
+			}
 			if item.TypedResult != nil && taskResultStatusIsSuccessful(item.TypedResult.Status) {
 				accepted[key] = item.TypedResult
 			}

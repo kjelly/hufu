@@ -297,3 +297,56 @@ func TestPinnedCandidateUnboundedNamedPropertyShieldedFromNestedMapping(t *testi
 		}
 	})
 }
+
+func TestPinnedCandidateEmptyArray(t *testing.T) {
+	t.Parallel()
+	const schema = `{
+		"type":"object","additionalProperties":false,
+		"required":["bound","selection","sources","notes"],
+		"properties":{
+			"bound":{"type":"boolean","const":true},
+			"selection":{"type":"string","enum":["cite","skip"]},
+			"sources":{"type":"array","items":{"type":"string"}},
+			"notes":{"type":"array","items":{"type":"string"}}
+		},
+		"allOf":[{"if":{"properties":{"selection":{"const":"cite"}}},
+		"then":{"properties":{"sources":{"minItems":2}}},
+		"else":{"properties":{"sources":{"maxItems":0}}}}],
+		"x-hufu-pinned-candidate-repair":true,
+		"x-hufu-runtime-inputs":[{"target":"/bound","source_kind":"const"}]
+	}`
+	const raw = `{"status":"success","summary":"audit","structured_payload":{"selection":"cite","sources":[],"notes":[]}}`
+	for _, tc := range []struct {
+		name, field, value string
+		accept             bool
+	}{
+		{"correct choice", "selection", `"skip"`, true},
+		{"unoffered choice", "selection", `"other"`, false},
+		{"fill missing entries", "sources", `["a","b"]`, true},
+		{"empty", "sources", `[]`, false},
+		{"wrong item type", "sources", `["a",2]`, false},
+		{"below minimum", "sources", `["a"]`, false},
+		{"unrelated empty array", "notes", `["a","b"]`, false},
+		{"runtime input", "bound", `["a","b"]`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, item, ctx, _ := resultCandidateFixtureWithSchema(t, schema)
+			candidate := rejectCandidate(t, c, item, ctx, raw)
+			if len(candidate.Issues) != 2 || candidate.Issues[0].Code != "array_choice" || candidate.Issues[1].Code != "empty_array" || candidate.Issues[1].Pointer != "/structured_payload/sources" {
+				t.Fatalf("issues = %+v", candidate.Issues)
+			}
+			repair := &submitResultTool{coordinator: c, todoID: item.ID, candidate: candidate}
+			patch := fmt.Sprintf(`{"edits":[{"operation":"replace","path":"/structured_payload/%s","value":%s}]}`, tc.field, tc.value)
+			resp, err := repair.Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: patch})
+			if err != nil || resp.IsError == tc.accept || (c.GetTaskResult(item.ID) != nil) != tc.accept {
+				t.Fatalf("accept=%t, response=%s err=%v", tc.accept, resp.Content, err)
+			}
+		})
+	}
+	c, item, ctx, _ := resultCandidateFixtureWithSchema(t, schema)
+	tool := &submitResultTool{coordinator: c, todoID: item.ID}
+	issues, truncated, err := tool.candidateIssues(ctx, strings.Replace(raw, `"sources":[]`, `"sources":["keep"]`, 1))
+	if err != nil || truncated || len(issues) != 0 {
+		t.Fatalf("nonempty array offered for replacement: %v %v", issues, err)
+	}
+}

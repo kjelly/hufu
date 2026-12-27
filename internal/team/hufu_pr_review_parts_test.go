@@ -280,6 +280,12 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 			}
 			stage := call
 			if call == 4 {
+				want := "prepare-discovery"
+				if exhaustOnePart {
+					// The scripted premature call below must still be refused.
+					want = ""
+				}
+				assertPRDispatchCandidate(t, request.Messages, want)
 				writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("prepare-discovery", "Prepare discovery"), call)
 				return
 			}
@@ -287,12 +293,14 @@ func testHufuPRReviewParts(t *testing.T, scenario string) {
 				stage--
 				if !readiness && !largeInventory {
 					if call == 5 {
+						assertPRDispatchCandidate(t, request.Messages, "integrate-pr")
 						writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("integrate-pr", "Review interactions"), call)
 						return
 					}
 					stage--
 				}
 				if stage == 4 {
+					assertPRDispatchCandidate(t, request.Messages, "prepare-followup")
 					writePRCoordinatorTool(t, w, request.Model, "agent", agentTask("prepare-followup", "Check integration requests"), call)
 					return
 				}

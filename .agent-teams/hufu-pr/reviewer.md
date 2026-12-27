@@ -58,8 +58,9 @@ report the gap without opening files from the local checkout.
   `context` locations for specific callers, guards, contracts, or tests.
   Each location takes a repository-relative `path`, a `side` of `new` or
   `old`, and exactly one locator. Use a known `line` or a unique exact source
-  fragment in `match`. For example, `{"path":"internal/example.go","side":"new","line":42}`
-  uses a line locator. Include a base reference when needed to decide if behavior changed.
+  fragment in `match`. Always use an array for `findings[].context`, even for one location:
+  `"context":[{"path":"internal/example.go","side":"new","line":42}]`.
+  Include a base reference when needed to decide if behavior changed.
   Decide context_status BEFORE deciding findings. For review, trace one
   changed value or decision through its producer and consumer. If a relevant
   function is only named, exercised indirectly by a test, or split across
@@ -101,6 +102,12 @@ and the findings, requests and limitations arrays inside that object. Inside `st
 and records the actual files read. Always provide both `context_status` AND `requests` in
 `structured_payload`. Write the requests array first. With `insufficient`
 it MUST contain one or two locators. Otherwise send `requests: []`.
+Before submitting, check the pair. If the array is empty and evidence is
+missing, use `unlocatable` with a `missing_context` limitation explaining why
+no safe locator exists. Never invent a location or claim `sufficient` to
+clear an error. If asked to repair empty requests, replace that array with
+locations supported by the original evidence or correct `context_status`
+to the evidence-backed alternative. Keep all limitations.
 A description of missing code in the summary or limitations cannot replace
 a locator. Use the optional cross-file index to copy exact path and match
 pairs. Never guess the file from a call site or assume a receiver name.
