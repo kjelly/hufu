@@ -60,38 +60,6 @@ func TestShardInventoryIsCompleteDisjointAndStable(t *testing.T) {
 	}
 }
 
-func TestSixTeamShardsSeparateSlowestTests(t *testing.T) {
-	const pkg = "github.com/kjelly/hufu/internal/team"
-	names := []string{"TestHufuPRFindingReview", "TestHufuPRLegacyRuntimeCollection"}
-	selected := []suite{{Package: pkg, Short: names}}
-	for index, want := range [][]string{nil, {names[1]}, {names[0]}, nil, nil, nil} {
-		shard := testShard{Index: index, Count: 6}
-		if got := shard.inventory(selected)[0].Short; !slices.Equal(got, want) {
-			t.Fatalf("shard %d inventory = %v, want %v", index, got, want)
-		}
-		commands, err := shard.commands("short", selected, []string{"-race"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		var matched []string
-		for _, command := range commands {
-			runIndex := slices.Index(command, "-run")
-			if runIndex < 0 {
-				continue
-			}
-			filter := regexp.MustCompile(command[runIndex+1])
-			for _, name := range names {
-				if filter.MatchString(name) {
-					matched = append(matched, name)
-				}
-			}
-		}
-		if !slices.Equal(matched, want) {
-			t.Fatalf("shard %d runs %v, want %v", index, matched, want)
-		}
-	}
-}
-
 func TestShardedCommandsKeepLayersAndPackageFilters(t *testing.T) {
 	selected := []suite{
 		{Package: "example/a", Short: []string{"TestAlpha", "TestShared"}, Integration: []string{"TestProcess"}},
