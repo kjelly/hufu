@@ -8,6 +8,8 @@ import (
 	"github.com/kjelly/hufu/internal/agent"
 	"github.com/kjelly/hufu/internal/cost"
 	"github.com/kjelly/hufu/internal/execution"
+	"github.com/kjelly/hufu/internal/toolpolicy"
+	"github.com/kjelly/hufu/internal/tools"
 )
 
 type externalCostTestProvider struct {
@@ -280,5 +282,20 @@ func TestAgentExecutionBackendSettlementFailurePreservesProviderResultAndLatches
 	}
 	if provider.calls != 1 {
 		t.Fatalf("provider calls = %d, want no retry after settlement failure", provider.calls)
+	}
+}
+
+func TestAgentExecutionBackendRequiresToolInterceptionBeforeLaunch(t *testing.T) {
+	manager := newExternalCostManager(t, cost.PriceConfig{BillingMode: cost.BillingMetered, OpaqueMaxUSDPerInvocation: "0.75"}, cost.PolicyConfig{MaxRunUSD: "2"})
+	provider := &externalCostTestProvider{name: "codex"}
+	backend, _, store := newExternalCostBackend(t, manager, provider)
+	ctx := tools.WithOperationPolicy(t.Context(), tools.OperationPolicy{Rules: func(bool) toolpolicy.Evaluator {
+		return operationVote(func(toolpolicy.Operation) toolpolicy.Decision { return toolpolicy.Allow })
+	}})
+	if _, err := backend.RunAttempt(ctx, externalCostAttempt()); err == nil || provider.calls != 0 || len(readCostEvents(t, store)) != 0 {
+		t.Fatalf("enforced: err=%v calls=%d", err, provider.calls)
+	}
+	if _, err := backend.RunAttempt(t.Context(), externalCostAttempt()); err != nil || provider.calls != 1 {
+		t.Fatalf("default: err=%v calls=%d", err, provider.calls)
 	}
 }

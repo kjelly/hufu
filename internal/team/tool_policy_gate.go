@@ -11,6 +11,7 @@ import (
 	"charm.land/fantasy"
 
 	"github.com/kjelly/hufu/internal/agent"
+	"github.com/kjelly/hufu/internal/mcp"
 	"github.com/kjelly/hufu/internal/sshpolicy"
 	"github.com/kjelly/hufu/internal/toolpolicy"
 	"github.com/kjelly/hufu/internal/tools"
@@ -598,9 +599,19 @@ func (t *policyGatedTool) Run(ctx context.Context, call fantasy.ToolCall) (respo
 	if tools.OperationPolicyEnabled(ctx) {
 		attempt, _ := ctx.Value(executionAttemptKey{}).(int)
 		trace := toolpolicy.Trace{TaskID: disciplineTodoID, AttemptID: fmt.Sprint(attempt), CallID: call.ID}
-		response, err = tools.RunWithOperationPolicy(ctx, t.inner, call, trace, func() {
-			recordExecutedToolCall(ctx, t.Info().Name, call.Input)
-		})
+		record := func() { recordExecutedToolCall(ctx, t.Info().Name, call.Input) }
+		// A gateway call is an envelope. Only its resolved MCP operation
+		// should consume an approval or be recorded as executed.
+		_, gateway := t.inner.(*dynamicToolGateway)
+		if gateway {
+			request, _, parseErr := parseDynamicGatewayRequest(call.Input)
+			gateway = parseErr == nil && request.Action == "call"
+		}
+		if gateway || mcp.IsManagerTool(t.inner) {
+			response, err = t.inner.Run(mcp.WithOperation(ctx, trace, "", record), call)
+		} else {
+			response, err = tools.RunWithOperationPolicy(ctx, t.inner, call, trace, record)
+		}
 		if response.IsError && len(denials.snapshot()) > 0 {
 			t.coordinator.setToolPolicyVerdict(call.ID, "denied")
 			sequence.markFailedAt(reservedSlot, t.Info().Name, response.Content)

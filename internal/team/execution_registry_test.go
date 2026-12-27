@@ -10,6 +10,7 @@ import (
 	"github.com/kjelly/hufu/internal/agent"
 	"github.com/kjelly/hufu/internal/config"
 	"github.com/kjelly/hufu/internal/execution"
+	"github.com/kjelly/hufu/internal/tools"
 )
 
 type fakeExecutionBackend struct {
@@ -255,5 +256,44 @@ func TestAdmittedExecutionTargetForExtraModelUsesFrozenMixedBackendLeaf(t *testi
 	want := execution.ExecutionTarget{Backend: "codex", Model: "extra"}
 	if target != want {
 		t.Fatalf("target = %#v, want %#v", target, want)
+	}
+}
+
+type recordingAgentBackend struct {
+	fakeExecutionBackend
+	calls int
+}
+
+func (b *recordingAgentBackend) RunAttempt(context.Context, AttemptRequest) (AttemptResult, error) {
+	b.calls++
+	return AttemptResult{}, nil
+}
+
+func TestRegisteredBackendToolInterception(t *testing.T) {
+	for _, tc := range []struct {
+		supported bool
+		calls     int
+	}{{false, 0}, {true, 1}} {
+		registry := NewExecutionRegistry()
+		backend := &recordingAgentBackend{fakeExecutionBackend: fakeExecutionBackend{
+			name: "external", kind: execution.BackendKindAgent,
+			caps: execution.BackendCapabilities{InterceptsToolCalls: tc.supported},
+		}}
+		if err := registry.Register(backend); err != nil {
+			t.Fatal(err)
+		}
+		resolved, err := registry.ResolveBackend(backend.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := tools.WithOperationPolicy(t.Context(), tools.OperationPolicy{})
+		_, err = runBackendAttempt(ctx, resolved, AttemptRequest{})
+		if (err == nil) != tc.supported || backend.calls != tc.calls {
+			t.Fatalf("supported=%v err=%v calls=%d", tc.supported, err, backend.calls)
+		}
+		before := backend.calls
+		if _, err := runBackendAttempt(t.Context(), resolved, AttemptRequest{}); err != nil || backend.calls != before+1 {
+			t.Fatalf("default: err=%v calls=%d", err, backend.calls)
+		}
 	}
 }

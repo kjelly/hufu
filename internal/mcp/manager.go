@@ -459,7 +459,7 @@ func (m *MCPToolManager) ExecuteAuthorizedToolResult(ctx context.Context, logica
 			return RuntimeToolResult{}, &toolAuthorizationError{cause: err}
 		}
 	}
-	return callMCPToolResult(ctx, t, cli, input)
+	return m.dispatchAuthorized(ctx, t, cli, fingerprint, input, false)
 }
 
 func (m *MCPToolManager) resolveToolForExecution(toolName string) (MCPTool, *client.Client, error) {

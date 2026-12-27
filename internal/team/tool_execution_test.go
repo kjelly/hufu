@@ -11,6 +11,7 @@ import (
 	"charm.land/fantasy"
 
 	"github.com/kjelly/hufu/internal/hooks"
+	"github.com/kjelly/hufu/internal/mcp"
 	"github.com/kjelly/hufu/internal/toolpolicy"
 	"github.com/kjelly/hufu/internal/tools"
 )
@@ -177,6 +178,83 @@ func TestDeclaredToolFinalOperation(t *testing.T) {
 				}
 			} else if len(entries) != 0 || result.ExitCode == 0 || result.PolicyVerdict != "denied" || name == "changed target" && checks != 0 {
 				t.Fatalf("result=%+v files=%v checks=%d", result, entries, checks)
+			}
+		})
+	}
+}
+
+func TestMCPFinalOperation(t *testing.T) {
+	for _, path := range []string{"static", "gateway", "runtime"} {
+		t.Run(path, func(t *testing.T) {
+			fake := newMCPActionFake(collectDebugTool("v1"))
+			c := gateTestCoordinator()
+			var invoke func(context.Context, string) bool
+			var name, digest string
+			if path == "runtime" {
+				coord, _, provider := newMCPCatalogActionRuntime(t, fake, true)
+				binding, _ := provider.boundTarget()
+				name, digest = binding.logicalName, binding.descriptorSHA256
+				invoke = func(ctx context.Context, payload string) bool {
+					task, item := addCatalogActionTodo(coord, mcpCatalogActionTask(payload))
+					_, err := coord.executeRuntimeAction(ctx, task, item.ID)
+					return err == nil
+				}
+			} else {
+				manager := newMCPActionManager(t, fake)
+				descriptor := manager.SnapshotToolDescriptors()[0]
+				name = descriptor.Name
+				var err error
+				digest, err = mcp.MCPToolDescriptorSHA256(descriptor)
+				if err != nil {
+					t.Fatal(err)
+				}
+				tool := manager.AsAgentTools()[0]
+				if path == "gateway" {
+					tool = newDynamicToolGateway(c, manager, []DynamicToolTarget{{Name: name, Server: descriptor.ServerName, NativeName: descriptor.OrigName, InputSchema: descriptor.InputSchema, DescriptorSHA256: digest}})
+				}
+				gated := c.gatePolicyTools([]fantasy.AgentTool{tool})[0]
+				invoke = func(ctx context.Context, payload string) bool {
+					ctx = context.WithValue(ctx, tools.AgentNameKey, "worker")
+					ctx = context.WithValue(ctx, todoIDKey{}, "task")
+					ctx = context.WithValue(ctx, executionAttemptKey{}, 1)
+					ctx = tools.SetToolsAllowed(ctx, []string{name, dynamicToolGatewayName})
+					if path == "gateway" {
+						payload = `{"action":"call","target":"` + name + `","arguments":` + payload + `}`
+					}
+					resp, err := gated.Run(ctx, fantasy.ToolCall{ID: "call", Name: tool.Info().Name, Input: payload})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if resp.IsError {
+						t.Log(resp.Content)
+					}
+					return !resp.IsError
+				}
+			}
+			checks := 0
+			var approved [32]byte
+			ctx := tools.WithOperationPolicy(t.Context(), tools.OperationPolicy{Version: "v1", Rules: func(bool) toolpolicy.Evaluator {
+				return operationVote(func(op toolpolicy.Operation) toolpolicy.Decision {
+					checks++
+					s := op.Scope()
+					if s.LogicalTool != name || s.Subject == "" || s.Destination != "diagnostics/collect_debug@"+digest || !s.Effects.Send || !s.Effects.Unknown || op.Trace().CallID == "" || op.Trace().TaskID == "" {
+						t.Fatalf("scope=%+v trace=%+v", s, op.Trace())
+					}
+					if op.Arguments() == `{"service":"api"}` {
+						approved = op.Fingerprint()
+						return toolpolicy.Allow
+					}
+					if op.Arguments() != `{"service":"other"}` || op.Fingerprint() == approved {
+						t.Fatalf("unexpected operation %s", op.Arguments())
+					}
+					return toolpolicy.Deny
+				})
+			}})
+			if !invoke(ctx, `{"service":"api"}`) || fake.calls.Load() != 1 || checks != 1 {
+				t.Fatalf("allow: calls=%d checks=%d", fake.calls.Load(), checks)
+			}
+			if invoke(ctx, `{"service":"other"}`) || fake.calls.Load() != 1 || checks != 2 {
+				t.Fatalf("changed payload: calls=%d checks=%d", fake.calls.Load(), checks)
 			}
 		})
 	}

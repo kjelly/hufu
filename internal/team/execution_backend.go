@@ -8,6 +8,7 @@ import (
 	"charm.land/fantasy"
 	"github.com/kjelly/hufu/internal/agent"
 	"github.com/kjelly/hufu/internal/execution"
+	"github.com/kjelly/hufu/internal/tools"
 )
 
 // ExecutionBackend runs one already-authorized Hufu worker attempt. Hufu
@@ -106,7 +107,7 @@ func (b *LLMExecutionBackend) Name() string { return b.name }
 func (*LLMExecutionBackend) Kind() execution.BackendKind { return execution.BackendKindLLM }
 
 func (*LLMExecutionBackend) Capabilities() execution.BackendCapabilities {
-	return execution.BackendCapabilities{DirectLanguageModel: true, NativeImageInput: true, StructuredResult: true, WorkspaceRead: true, WorkspaceWrite: true, Shell: true}
+	return execution.BackendCapabilities{DirectLanguageModel: true, InterceptsToolCalls: true, NativeImageInput: true, StructuredResult: true, WorkspaceRead: true, WorkspaceWrite: true, Shell: true}
 }
 
 func (b *LLMExecutionBackend) ValidateTarget(_ context.Context, target execution.ExecutionTarget) error {
@@ -228,7 +229,7 @@ func (b *AgentExecutionBackend) Capabilities() execution.BackendCapabilities {
 	return execution.BackendCapabilities{NativeImageInput: images, StructuredResult: caps.SupportsTypedResult, WorkspaceRead: true, WorkspaceWrite: true, Resume: caps.SupportsResumeToken}
 }
 
-func (b *AgentExecutionBackend) ValidateTarget(_ context.Context, target execution.ExecutionTarget) error {
+func (b *AgentExecutionBackend) ValidateTarget(ctx context.Context, target execution.ExecutionTarget) error {
 	if b == nil || b.provider == nil || b.costBoundary == nil {
 		return fmt.Errorf("agent execution backend is unavailable")
 	}
@@ -238,7 +239,23 @@ func (b *AgentExecutionBackend) ValidateTarget(_ context.Context, target executi
 	if target.Backend != b.name {
 		return fmt.Errorf("execution target %q does not belong to agent backend %q", target, b.name)
 	}
+	return checkToolInterception(ctx, b)
+}
+
+// Check every registered backend before dispatch. The external adapter also
+// checks direct invocations before reserving cost.
+func checkToolInterception(ctx context.Context, b ExecutionBackend) error {
+	if tools.OperationPolicyEnabled(ctx) && !b.Capabilities().InterceptsToolCalls {
+		return fmt.Errorf("backend %q does not support per-call tool authorization", b.Name())
+	}
 	return nil
+}
+
+func runBackendAttempt(ctx context.Context, b ExecutionBackend, request AttemptRequest) (AttemptResult, error) {
+	if err := checkToolInterception(ctx, b); err != nil {
+		return AttemptResult{}, err
+	}
+	return b.RunAttempt(ctx, request)
 }
 
 func (b *AgentExecutionBackend) RunAttempt(ctx context.Context, request AttemptRequest) (AttemptResult, error) {
