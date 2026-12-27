@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -93,21 +94,50 @@ func (c *Coordinator) verifiedEvidencePlan(ctx context.Context, taskID string, p
 // eligible for edits-only repair or a failure to authenticate the source.
 type evidencePlanMismatch struct{ error }
 
+// Keep assignment guidance descriptive. An enum or an exact array bound
+// would reject the call before the worker can receive the complete ID diff.
+func (c *Coordinator) advertiseEvidencePlan(taskID string, schema map[string]any, p *resultEvidencePlan) {
+	if p == nil {
+		return
+	}
+	rows, err := c.verifiedEvidencePlan(context.Background(), taskID, p)
+	if err != nil {
+		return // Admission independently requires an authenticated plan.
+	}
+	array := resultProjectionSchemaAt(schema, p.Items)
+	appendPortableDescription(array, fmt.Sprintf("Submit exactly %d entries, one per assigned %s in any order. Assigned IDs: %q.", len(rows), p.ID, slices.Sorted(maps.Keys(rows))))
+}
+
 func (p *resultEvidencePlan) validate(value any, rows map[string]any) error {
 	raw, _ := resolveJSONPointer(value, p.Items)
 	items, _ := raw.([]any)
-	if len(items) != len(rows) {
-		return fmt.Errorf("%s requires one entry for each of %d assigned IDs", p.Items, len(rows))
-	}
-	seen := make(map[string]bool, len(items))
+	counts := make(map[string]int, len(rows))
+	var unexpected []int
 	for i, item := range items {
 		key, _ := resolveJSONPointer(item, p.ID)
 		id, _ := key.(string)
-		row, ok := rows[id]
-		if !ok || seen[id] {
-			return fmt.Errorf("%s/%d%s must be a unique assigned ID", p.Items, i, p.ID)
+		if _, ok := rows[id]; !ok {
+			// Report positions instead of copying model-controlled text.
+			unexpected = append(unexpected, i)
+			continue
 		}
-		seen[id] = true
+		counts[id]++
+	}
+	var missing, duplicate []string
+	for _, id := range slices.Sorted(maps.Keys(rows)) {
+		if counts[id] == 0 {
+			missing = append(missing, id)
+		} else if counts[id] > 1 {
+			duplicate = append(duplicate, id)
+		}
+	}
+	if len(missing)+len(duplicate)+len(unexpected) != 0 {
+		return fmt.Errorf("%s requires one entry for each of %d assigned IDs: missing=%q duplicate=%q unexpected indexes=%v. Resubmit the full batch, preserving valid entries and their evidence", p.Items, len(rows), missing, duplicate, unexpected)
+	}
+	for i, item := range items {
+		key, _ := resolveJSONPointer(item, p.ID)
+		id, _ := key.(string)
+		row := rows[id]
 		ref, _ := resolveJSONPointer(row, p.Artifact)
 		evidence, _ := resolveJSONPointer(item, p.Evidence)
 		refs, _ := evidence.([]any)

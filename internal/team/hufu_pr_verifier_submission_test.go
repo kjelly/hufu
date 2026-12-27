@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -243,24 +244,94 @@ func TestHufuPRVerifierFrozenDecisions(t *testing.T) {
 	}
 }
 
-// The worker already read both artifacts. Reject a cross-candidate swap
-// before the same worker submits the original report.
-func checkSwappedVerifierEvidence(ctx context.Context, c *Coordinator, id string, submit fantasy.AgentTool, payload map[string]any, call fantasy.AgentStreamCall) error {
-	decisions := payload["decisions"].([]map[string]any)
-	if len(decisions) < 2 {
-		return fmt.Errorf("expected a multi-candidate batch")
+func TestHufuPRVerifierRejectsPersistentAssignmentMismatch(t *testing.T) {
+	schema, err := os.ReadFile(filepath.Join(hufuPRTeamDir(t), hufuPRVerificationSchema))
+	if err != nil {
+		t.Fatal(err)
 	}
-	decisions[0]["evidence"], decisions[1]["evidence"] = decisions[1]["evidence"], decisions[0]["evidence"]
-	bad, err := json.Marshal(map[string]any{"status": "success", "summary": "reviewed", "structured_payload": payload})
+	f := artifactKeysFixtureForSchema(t, string(schema))
+	f.readSource(t)
+	producer := bindVerifierPlan(t, f, "6/2", map[string]any{"complete": true})
+	tool := &submitResultTool{coordinator: f.c, todoID: f.item.ID}
+	input := fmt.Sprintf(`{"status":"success","summary":"reviewed","structured_payload":{"decisions":[{"id":"8/0","disposition":"refuted","reason":"guard","evidence":[%q]}]}}`, f.key)
+	for _, repair := range []bool{false, true} {
+		ctx := context.WithValue(f.ctx, protocolRepairExecutionKey{}, repair)
+		res, err := tool.Run(ctx, fantasy.ToolCall{ID: fmt.Sprint(repair), Name: submitResultToolName, Input: input})
+		if err != nil || !res.IsError || res.StopTurn != repair || !strings.Contains(res.Content, `missing=["6/2"]`) || f.c.GetTaskResult(f.item.ID) != nil {
+			t.Fatalf("repair=%t: expected no accepted result, got %+v (%v)", repair, res, err)
+		}
+	}
+	producer.ExecutionReceipt.RuntimeOutputsHash = "stale"
+	payload := tool.Info().Parameters["structured_payload"].(map[string]any)
+	if description, _ := resultProjectionSchemaAt(payload, "/decisions")["description"].(string); strings.Contains(description, "6/2") {
+		t.Fatalf("advertised an unverified assignment: %s", description)
+	}
+}
+
+// Exercise one rejection per worker before it resubmits the original batch.
+func checkVerifierCorrection(ctx context.Context, c *Coordinator, item *TodoItem, submit fantasy.AgentTool, decisions []map[string]any, call fantasy.AgentStreamCall, count int) error {
+	payload, _ := submit.Info().Parameters["structured_payload"].(map[string]any)
+	description, _ := resultProjectionSchemaAt(payload, "/decisions")["description"].(string)
+	var ids []string
+	for _, decision := range decisions {
+		ids = append(ids, decision["id"].(string))
+	}
+	slices.Sort(ids)
+	if !strings.Contains(description, fmt.Sprintf("%q", ids)) {
+		return fmt.Errorf("expected current batch %q in tool description: %s", ids, description)
+	}
+	bad := slices.Clone(decisions)
+	bad[0] = maps.Clone(bad[0])
+	want := fmt.Sprintf("missing=[%q]", bad[0]["id"])
+	switch {
+	case item.ContractID == "recheck-1":
+		stale := previousVerifierID(c, ids)
+		if stale == "" {
+			return fmt.Errorf("missing stale verifier ID fixture")
+		}
+		bad[0]["id"] = stale
+		want += " duplicate=[] unexpected indexes=[0]"
+	case item.ContractID != "verify-findings":
+		return nil
+	case count == 7:
+		bad[1] = maps.Clone(bad[1])
+		bad[0]["evidence"], bad[1]["evidence"] = bad[1]["evidence"], bad[0]["evidence"]
+		want = "assigned evidence"
+	case count == 6 && len(bad) > 1:
+		bad[0]["id"] = bad[1]["id"]
+		want += fmt.Sprintf(" duplicate=[%q]", bad[1]["id"])
+	case len(bad) > 1:
+		bad = bad[1:]
+	default:
+		return nil
+	}
+	raw, err := json.Marshal(map[string]any{"status": "success", "summary": "reviewed", "structured_payload": map[string]any{"decisions": bad}})
 	if err != nil {
 		return err
 	}
-	response, err := submit.Run(ctx, fantasy.ToolCall{ID: "swapped-" + id, Name: submitResultToolName, Input: string(bad)})
-	if err != nil || !response.IsError || response.StopTurn || !strings.Contains(response.Content, "assigned evidence") || c.GetTaskResult(id) != nil {
-		return fmt.Errorf("expected swapped evidence rejection, got %s (%v)", response.Content, err)
+	response, err := submit.Run(ctx, fantasy.ToolCall{ID: "invalid-" + item.ID, Name: submitResultToolName, Input: string(raw)})
+	if err != nil || !response.IsError || response.StopTurn || !strings.Contains(response.Content, want) || c.GetTaskResult(item.ID) != nil {
+		return fmt.Errorf("expected correctable rejection %s, got %s (%v)", want, response.Content, err)
 	}
 	_, _, err = call.PrepareStep(ctx, fantasy.PrepareStepFunctionOptions{StepNumber: 1, Model: attemptBudgetTestModel{}, Messages: call.Messages})
 	return err
+}
+
+func previousVerifierID(c *Coordinator, current []string) string {
+	for _, item := range c.taskTracker.TodoList().Items() {
+		if item.ContractID != "verify-findings" {
+			continue
+		}
+		var previous struct{ Decisions []struct{ ID string } }
+		if result := c.GetTaskResult(item.ID); result != nil && json.Unmarshal(result.StructuredPayload.Value, &previous) == nil {
+			for _, d := range previous.Decisions {
+				if !slices.Contains(current, d.ID) {
+					return d.ID
+				}
+			}
+		}
+	}
+	return ""
 }
 
 // After a restart, accepted decisions still validate against the plan that
