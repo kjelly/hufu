@@ -147,9 +147,10 @@
       }
     },
     "report": {"type": "string", "pattern": "\\S", "minLength": 1, "maxLength": 8000},
-    "context_status": {"type": "string", "enum": ["sufficient", "insufficient", "unlocatable"]},
+    "context_status": {"type": "string", "description": "insufficient requires 1-2 source requests. With requests=[] use unlocatable for a missing_context limitation without a safe locator, or sufficient only when the patch answers the question.", "enum": ["sufficient", "insufficient", "unlocatable"]},
     "requests": {
       "type": "array",
+      "description": "For context_status=insufficient supply 1-2 evidence-backed locations (path, side and exactly one of line or match). Never invent a location. For unlocatable or sufficient send [].",
       "maxItems": 2,
       "items": {
         "type": "object",

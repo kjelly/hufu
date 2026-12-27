@@ -27,7 +27,7 @@ type resultCandidateEdit struct {
 
 func resultPatchToolInfo(candidate *ResultCandidate) fantasy.ToolInfo {
 	errors, _ := json.Marshal(candidate.Issues)
-	return fantasy.ToolInfo{Name: submitResultToolName, Description: "Repair the runtime-pinned rejected candidate. Submit only edits, never regenerate the report. Move preserves an existing value; add fills a missing property; replace corrects an invalid scalar or wraps an object unchanged in a singleton array when explicitly offered; remove withdraws only an undeclared additional_property whose value is null. Only for explicitly offered undeclared text, move appends verbatim or remove proposes withdrawal of formatting noise, subject to independent review. Never overwrite valid fields. Runtime revalidates the complete result and evidence before committing. Issues: " + string(errors), Required: []string{"edits"}, Parameters: map[string]any{
+	return fantasy.ToolInfo{Name: submitResultToolName, Description: "Repair the runtime-pinned rejected candidate. Submit only edits, never regenerate the report. Move preserves an existing value; add fills a missing property; replace fills an explicitly rejected empty_array or corrects its conflicting array_choice, corrects an invalid scalar or wraps an object unchanged in a singleton array when explicitly offered; remove withdraws only an undeclared additional_property whose value is null. Only for explicitly offered undeclared text, move appends verbatim or remove proposes withdrawal of formatting noise, subject to independent review. Never overwrite valid fields. Runtime revalidates the complete result and evidence before committing. Issues: " + string(errors), Required: []string{"edits"}, Parameters: map[string]any{
 		"edits": map[string]any{"type": "array", "minItems": 1, "maxItems": 16, "items": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"operation", "path"}, "properties": map[string]any{
 			"operation": map[string]any{"type": "string", "enum": []string{"add", "replace", "move", "remove"}},
 			"path":      map[string]any{"type": "string", "description": "Destination or target JSON Pointer in the COMPLETE submit_result arguments."},
@@ -334,10 +334,39 @@ func candidateArrayWrapper(issue ResultSubmissionIssue, node map[string]any, val
 	return []any{object}
 }
 
+func repairArrayConflict(document map[string]any, edit resultCandidateEdit, issue ResultSubmissionIssue, schema map[string]any) error {
+	if issue.Code == "array_choice" {
+		var choice string
+		if json.Unmarshal(edit.Value, &choice) != nil || !slices.Contains(issue.Expected, choice) {
+			return fmt.Errorf("use an offered alternative for the conflicting array choice")
+		}
+		return replaceJSONPointer(document, fixedCollectionPointerTokens(edit.Path), choice)
+	}
+	parent, key, err := candidateObjectParent(document, edit.Path)
+	if err != nil {
+		return err
+	}
+	current, ok := parent[key].([]any)
+	proposed, err := decodeResultContractJSON(edit.Value)
+	items, array := proposed.([]any)
+	if !ok || len(current) != 0 || candidateSchemaAt(schema, edit.Path)["type"] != "array" ||
+		err != nil || !array || len(items) == 0 {
+		return fmt.Errorf("empty_array repair may only fill a rejected empty array")
+	}
+	parent[key] = items
+	return nil
+}
+
 func correctResultCandidateValue(document map[string]any, edit resultCandidateEdit, issues []ResultSubmissionIssue, schema map[string]any, pinnedRepair bool) error {
 	if edit.Operation == "replace" && edit.From == "" {
 		for _, issue := range issues {
-			if pinnedRepair && issue.Pointer == edit.Path && issue.Code == "invalid_type" {
+			if issue.Pointer != edit.Path {
+				continue
+			}
+			if pinnedRepair && (issue.Code == "array_choice" || issue.Code == "empty_array") {
+				return repairArrayConflict(document, edit, issue, schema)
+			}
+			if pinnedRepair && issue.Code == "invalid_type" {
 				parent, key, err := candidateObjectParent(document, edit.Path)
 				if err != nil {
 					return err
@@ -350,7 +379,7 @@ func correctResultCandidateValue(document map[string]any, edit resultCandidateEd
 				parent[key] = wrapped
 				return nil
 			}
-			if issue.Pointer == edit.Path && issue.Code == "projected_status" {
+			if issue.Code == "projected_status" {
 				var status string
 				if len(issue.Expected) != 1 || json.Unmarshal(edit.Value, &status) != nil || status != issue.Expected[0] {
 					return fmt.Errorf("status must match the declared items projection")
@@ -358,7 +387,7 @@ func correctResultCandidateValue(document map[string]any, edit resultCandidateEd
 				document["status"] = status
 				return nil
 			}
-			if issue.Pointer == edit.Path && issue.Code == "max_length" {
+			if issue.Code == "max_length" {
 				return trimResultCandidateString(document, edit, issue, candidateSchemaAtPath(schema, edit.Path, true))
 			}
 		}
@@ -448,7 +477,7 @@ func candidateMoveSourceAllowed(pointer string, issues []ResultSubmissionIssue) 
 	}
 	for _, issue := range issues {
 		switch issue.Code {
-		case "missing_property", "max_length", "projected_status", "one_of_overlap", maskedTextIssue:
+		case "missing_property", "empty_array", "array_choice", "max_length", "projected_status", "one_of_overlap", maskedTextIssue:
 			continue
 		}
 		if issue.Pointer == pointer || strings.HasPrefix(issue.Pointer, pointer+"/") {
