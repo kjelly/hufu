@@ -294,12 +294,10 @@ func TestRetryTaskKeepsFrozenStaticToolCeiling(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(seen) == 0 {
-		t.Fatal("the retried worker never ran")
+	if len(seen) != 1 {
+		t.Fatalf("retried worker calls = %d, want 1", len(seen))
 	}
-	for _, allowed := range seen {
-		if slices.Contains(allowed, "bash") || !slices.Contains(allowed, "view") {
-			t.Fatalf("retried attempt allowlist = %v, want the frozen ceiling without bash", allowed)
-		}
+	if allowed := seen[0]; slices.Contains(allowed, "bash") || !slices.Contains(allowed, "view") {
+		t.Fatalf("retried attempt allowlist = %v, want the frozen ceiling without bash", allowed)
 	}
 }
