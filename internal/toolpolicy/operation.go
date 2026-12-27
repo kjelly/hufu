@@ -4,7 +4,9 @@ package toolpolicy
 
 import (
 	"crypto/sha256"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"fmt"
 	"slices"
 )
 
@@ -37,10 +39,11 @@ type Operation struct {
 
 // New takes normalized JSON values. Only the trusted adapter supplies scope.
 // External metadata can add effects but cannot establish that an effect is known.
+// Invalid UTF-8 is an error: replacing it would merge distinct targets.
 func New(trace Trace, scope Scope, arguments map[string]any, external Effects) (Operation, error) {
-	args, err := json.Marshal(arguments)
+	args, err := json.Marshal(arguments, json.Deterministic(true))
 	if err != nil {
-		return Operation{}, err
+		return Operation{}, fmt.Errorf("encoding operation arguments: %w", err)
 	}
 	scope.Reads = sortedSet(scope.Reads)
 	scope.Writes = sortedSet(scope.Writes)
@@ -58,10 +61,10 @@ func New(trace Trace, scope Scope, arguments map[string]any, external Effects) (
 	}
 	identity, err := json.Marshal(struct {
 		Scope     Scope
-		Arguments json.RawMessage
+		Arguments jsontext.Value
 	}{scope, args})
 	if err != nil {
-		return Operation{}, err
+		return Operation{}, fmt.Errorf("encoding operation identity: %w", err)
 	}
 	return Operation{trace: trace, scope: scope, arguments: string(args), fingerprint: sha256.Sum256(identity)}, nil
 }

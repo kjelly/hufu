@@ -60,6 +60,32 @@ func TestOperationSnapshot(t *testing.T) {
 	}
 }
 
+func TestOperationRejectsUnencodableInput(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		scope toolpolicy.Scope
+		args  map[string]any
+		ok    bool
+	}{
+		{"valid non-ASCII", toolpolicy.Scope{Destination: "/tmp/檔案"}, map[string]any{"path": "檔案"}, true},
+		{"no arguments", toolpolicy.Scope{}, nil, true},
+		{"destination", toolpolicy.Scope{Destination: "/tmp/\xff"}, nil, false},
+		{"resource", toolpolicy.Scope{Writes: []string{"/tmp/\xff"}}, nil, false},
+		{"nested argument", toolpolicy.Scope{}, map[string]any{"paths": []any{"\xff"}}, false},
+		{"not JSON", toolpolicy.Scope{}, map[string]any{"f": func() {}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			op, err := toolpolicy.New(toolpolicy.Trace{}, tc.scope, tc.args, toolpolicy.Effects{Read: true})
+			if (err == nil) != tc.ok {
+				t.Fatalf("New error = %v, want success %v", err, tc.ok)
+			}
+			if got := toolpolicy.Resolve(op, toolpolicy.Allow).CanExecute(); got != tc.ok {
+				t.Errorf("CanExecute = %v, want %v", got, tc.ok)
+			}
+		})
+	}
+}
+
 func TestExternalEffects(t *testing.T) {
 	for _, tc := range []struct {
 		name                    string
