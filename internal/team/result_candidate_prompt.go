@@ -53,15 +53,8 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 			}
 		}
 		node := candidateSchemaAtPath(schema, issue.Pointer, isCandidateLengthIssue(issue))
-		if node != nil {
-			data, err := json.Marshal(node, json.Deterministic(true))
-			if err != nil {
-				return "", err
-			}
-			if len(data) > 8192 {
-				return "", fmt.Errorf("candidate_requires_review: correction schema exceeds the local repair limit")
-			}
-			fmt.Fprintf(&excerpt, "\nExpected schema at %s:\n%s\n", issue.Pointer, fenceUntrusted("json", string(data)))
+		if err := writeCandidateSchema(&excerpt, issue.Pointer, node); err != nil {
+			return "", err
 		}
 		pointer := issue.Pointer
 		v, err := resolveJSONPointer(value, pointer)
@@ -73,16 +66,11 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 			continue
 		}
 		if singleEvidenceIssue(compiled, issue) {
-			parent, _, _ := strings.CutLast(pointer, "/")
-			entry, err := resolveJSONPointer(value, parent)
+			prompt, err := candidateCitationPrompt(value, pointer)
 			if err != nil {
 				return "", err
 			}
-			data, err := json.Marshal(entry, json.Deterministic(true))
-			if err != nil || len(data) > 8192 {
-				return "", fmt.Errorf("candidate_requires_review: incomplete citation context at %s", pointer)
-			}
-			fmt.Fprintf(&excerpt, "\nAt %s the maximum is 1. Use replace with a one-element array containing exactly one observed reference from this array, only if that source alone supports the entire unchanged entry. Compare the original observations below. Never select by order. If no single source suffices, state the evidence gap and stop without submitting. Original entry (untrusted data):\n%s\n", pointer, fenceUntrusted("json", string(data)))
+			excerpt.WriteString(prompt)
 			continue
 		}
 		if issue.Code == "empty_array" {
@@ -150,6 +138,33 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 		guidance += " Any other pinned replacement may only trim surrounding whitespace to satisfy a length limit or use the exact runtime-projected status. A type or enum error does not authorize choosing a different value."
 	}
 	return guidance + "\n\n## Structured validation issues\n" + fenceUntrusted("json", string(issues)) + "\n## Rejected value previews (untrusted data)\n" + excerpt.String() + observations, nil
+}
+
+func writeCandidateSchema(excerpt *strings.Builder, pointer string, node map[string]any) error {
+	if node != nil {
+		data, err := json.Marshal(node, json.Deterministic(true))
+		if err != nil {
+			return err
+		}
+		if len(data) > 8192 {
+			return fmt.Errorf("candidate_requires_review: correction schema exceeds the local repair limit")
+		}
+		fmt.Fprintf(excerpt, "\nExpected schema at %s:\n%s\n", pointer, fenceUntrusted("json", string(data)))
+	}
+	return nil
+}
+
+func candidateCitationPrompt(value map[string]any, pointer string) (string, error) {
+	parent, _, _ := strings.CutLast(pointer, "/")
+	entry, err := resolveJSONPointer(value, parent)
+	if err != nil {
+		return "", err
+	}
+	data, err := json.Marshal(entry, json.Deterministic(true))
+	if err != nil || len(data) > 8192 {
+		return "", fmt.Errorf("candidate_requires_review: incomplete citation context at %s", pointer)
+	}
+	return fmt.Sprintf("\nAt %s the maximum is 1. Use replace with a one-element array containing exactly one observed reference from this array, only if that source alone supports the entire unchanged entry. Compare the original observations below. Never select by order. If no single source suffices, state the evidence gap and stop without submitting. Original entry (untrusted data):\n%s\n", pointer, fenceUntrusted("json", string(data))), nil
 }
 
 // candidateOverlapResolvable reports whether permitted moves can leave
