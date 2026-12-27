@@ -334,32 +334,39 @@ func candidateArrayWrapper(issue ResultSubmissionIssue, node map[string]any, val
 	return []any{object}
 }
 
+func repairArrayConflict(document map[string]any, edit resultCandidateEdit, issue ResultSubmissionIssue, schema map[string]any) error {
+	if issue.Code == "array_choice" {
+		var choice string
+		if json.Unmarshal(edit.Value, &choice) != nil || !slices.Contains(issue.Expected, choice) {
+			return fmt.Errorf("use an offered alternative for the conflicting array choice")
+		}
+		return replaceJSONPointer(document, fixedCollectionPointerTokens(edit.Path), choice)
+	}
+	parent, key, err := candidateObjectParent(document, edit.Path)
+	if err != nil {
+		return err
+	}
+	current, ok := parent[key].([]any)
+	proposed, err := decodeResultContractJSON(edit.Value)
+	items, array := proposed.([]any)
+	if !ok || len(current) != 0 || candidateSchemaAt(schema, edit.Path)["type"] != "array" ||
+		err != nil || !array || len(items) == 0 {
+		return fmt.Errorf("empty_array repair may only fill a rejected empty array")
+	}
+	parent[key] = items
+	return nil
+}
+
 func correctResultCandidateValue(document map[string]any, edit resultCandidateEdit, issues []ResultSubmissionIssue, schema map[string]any, pinnedRepair bool) error {
 	if edit.Operation == "replace" && edit.From == "" {
 		for _, issue := range issues {
-			if pinnedRepair && issue.Pointer == edit.Path && issue.Code == "array_choice" {
-				var choice string
-				if json.Unmarshal(edit.Value, &choice) != nil || !slices.Contains(issue.Expected, choice) {
-					return fmt.Errorf("use an offered alternative for the conflicting array choice")
-				}
-				return replaceJSONPointer(document, fixedCollectionPointerTokens(edit.Path), choice)
+			if issue.Pointer != edit.Path {
+				continue
 			}
-			if pinnedRepair && issue.Pointer == edit.Path && issue.Code == "empty_array" {
-				parent, key, err := candidateObjectParent(document, edit.Path)
-				if err != nil {
-					return err
-				}
-				current, ok := parent[key].([]any)
-				proposed, err := decodeResultContractJSON(edit.Value)
-				items, array := proposed.([]any)
-				if !ok || len(current) != 0 || candidateSchemaAt(schema, edit.Path)["type"] != "array" ||
-					err != nil || !array || len(items) == 0 {
-					return fmt.Errorf("empty_array repair may only fill a rejected empty array")
-				}
-				parent[key] = items
-				return nil
+			if pinnedRepair && (issue.Code == "array_choice" || issue.Code == "empty_array") {
+				return repairArrayConflict(document, edit, issue, schema)
 			}
-			if pinnedRepair && issue.Pointer == edit.Path && issue.Code == "invalid_type" {
+			if pinnedRepair && issue.Code == "invalid_type" {
 				parent, key, err := candidateObjectParent(document, edit.Path)
 				if err != nil {
 					return err
@@ -372,7 +379,7 @@ func correctResultCandidateValue(document map[string]any, edit resultCandidateEd
 				parent[key] = wrapped
 				return nil
 			}
-			if issue.Pointer == edit.Path && issue.Code == "projected_status" {
+			if issue.Code == "projected_status" {
 				var status string
 				if len(issue.Expected) != 1 || json.Unmarshal(edit.Value, &status) != nil || status != issue.Expected[0] {
 					return fmt.Errorf("status must match the declared items projection")
@@ -380,7 +387,7 @@ func correctResultCandidateValue(document map[string]any, edit resultCandidateEd
 				document["status"] = status
 				return nil
 			}
-			if issue.Pointer == edit.Path && issue.Code == "max_length" {
+			if issue.Code == "max_length" {
 				return trimResultCandidateString(document, edit, issue, candidateSchemaAtPath(schema, edit.Path, true))
 			}
 		}

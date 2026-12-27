@@ -72,7 +72,7 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 		if err != nil {
 			continue
 		}
-		if pinned && issue.Code == "empty_array" {
+		if issue.Code == "empty_array" {
 			fmt.Fprintf(&excerpt, "\nResolve the conflict with ONE replace edit. Fill %s with entries supported by the original evidence OR replace the array_choice with an offered alternative justified by that evidence. Never invent entries. Preserve other fields.\n", pointer)
 		}
 		if wrapped := candidateArrayWrapper(issue, node, v); pinned && wrapped != nil {
