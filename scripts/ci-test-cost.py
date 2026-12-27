@@ -104,7 +104,7 @@ def main():
         stream.write(f"- Total runner time so far: {result['runner_seconds_so_far']:.3f}s across {result['job_records']} jobs.\n")
         stream.write(f"- Attempts: {result['attempts']}; jobs still running: {result['in_progress_jobs']}.\n")
         stream.write('- These are observations at the aggregate gate; its remaining execution/cleanup is excluded.\n')
-        stream.write('- Per-layer command timings, inventories and cache KiB are in the test artifacts; setup-go logs contain cache transfer diagnostics.\n')
+        stream.write('- Per-layer command timings, inventories and cache KiB are in the test artifacts; cache step logs contain cache transfer diagnostics.\n')
 
 
 if __name__ == '__main__':
