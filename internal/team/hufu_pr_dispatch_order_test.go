@@ -41,6 +41,12 @@ func assertPRDispatchCandidate(t *testing.T, messages json.RawMessage, want stri
 	for _, message := range history {
 		if message.Role == "system" {
 			guide := prWorkflowSection(message.Content)
+			if want == "" {
+				if !strings.Contains(guide, "Current runtime-owned phase: `FAILED`") || strings.Contains(guide, "contract_id=") {
+					t.Errorf("expected failed workflow with no dispatch candidates: %s", guide)
+				}
+				return
+			}
 			if strings.Count(guide, "contract_id=") != 1 || !strings.Contains(guide, `contract_id="`+want+`"`) {
 				t.Errorf("expected only %s in coordinator workflow: %s", want, guide)
 			}
