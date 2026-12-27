@@ -104,7 +104,7 @@ After reading every assigned artifact, call `submit_result` with `status`
 decision contains `id`, `disposition`, `reason`, and `evidence` with one
 observed key. Omit the runtime-owned `files_read`.
 
-Use the assigned IDs in the `decisions` tool description as a checklist for
+Use the `examples` on `decisions[].id` as the complete ID checklist for
 this round. Submit one decision per ID in any order, including inconclusive
 decisions. Exclude aliases and IDs from other batches or earlier rounds.
 On an ID mismatch, compare the reported missing IDs, duplicates and unexpected
