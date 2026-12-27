@@ -245,8 +245,21 @@ func (t *submitResultTool) appendBoundMissingValueIssues(ctx context.Context, ra
 	for _, field := range missing {
 		field.Pointer = "/structured_payload" + field.Pointer
 		node := candidateSchemaAt(root, field.Pointer)
-		if node == nil || field.Code == "empty_array" && (!compiled.pinnedCandidateRepair || node["type"] != "array") {
+		if node == nil {
 			continue
+		}
+		if field.Code == "empty_array" {
+			if !compiled.pinnedCandidateRepair || node["type"] != "array" {
+				continue
+			}
+			choice, ok := emptyArrayChoice(compiled.schema, root, doc, field.Pointer)
+			if !ok {
+				continue
+			}
+			if len(issues)+2 > maxResultIssues {
+				return issues, true
+			}
+			issues = append(issues, choice)
 		}
 		if slices.ContainsFunc(issues, func(issue ResultSubmissionIssue) bool {
 			return issue.Code == field.Code && issue.Pointer == field.Pointer
@@ -294,4 +307,41 @@ func collectCanonicalMissingValues(e *jsonschema.ValidationError, issues *[]Resu
 			*issues = append(*issues, ResultSubmissionIssue{Code: "missing_property", Pointer: pointer + "/" + escapeJSONPointerToken(field)})
 		}
 	}
+}
+
+// Only a two-way collection rule identifies a conflicting choice. An ordinary
+// minimum, a runtime selector or a partially populated list grants no edit.
+func emptyArrayChoice(schema *jsonschema.Schema, root map[string]any, doc any, pointer string) (ResultSubmissionIssue, bool) {
+	tokens := fixedCollectionPointerTokens(pointer)
+	fields, ok := doc.(map[string]any)
+	if !ok || len(tokens) != 2 {
+		return ResultSubmissionIssue{}, false
+	}
+	for _, rule := range schema.AllOf {
+		if rule.If == nil || len(rule.If.Properties) != 1 || rule.Then == nil || rule.Else == nil {
+			continue
+		}
+		required, forbidden := rule.Then.Properties[tokens[1]], rule.Else.Properties[tokens[1]]
+		if required == nil || required.MinItems == nil || *required.MinItems < 1 ||
+			forbidden == nil || forbidden.MaxItems == nil || *forbidden.MaxItems != 0 || rule.If.Validate(doc) != nil {
+			continue
+		}
+		for key, condition := range rule.If.Properties {
+			path := "/structured_payload/" + escapeJSONPointerToken(key)
+			selector := schema.Properties[key]
+			current, present := fields[key].(string)
+			if !present || condition.Const == nil || *condition.Const != current || selector == nil || selector.Enum == nil ||
+				candidateSchemaAt(root, path)["type"] != "string" {
+				continue
+			}
+			choice := ResultSubmissionIssue{Code: "array_choice", Pointer: path}
+			for _, raw := range selector.Enum.Values {
+				if value, ok := raw.(string); ok && value != current {
+					choice.Expected = append(choice.Expected, value)
+				}
+			}
+			return choice, len(choice.Expected) > 0
+		}
+	}
+	return ResultSubmissionIssue{}, false
 }

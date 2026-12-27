@@ -105,8 +105,9 @@ it MUST contain one or two locators. Otherwise send `requests: []`.
 Before submitting, check the pair. If the array is empty and evidence is
 missing, use `unlocatable` with a `missing_context` limitation explaining why
 no safe locator exists. Never invent a location or claim `sufficient` to
-clear an error. If asked to repair empty requests, replace only that array
-using locations supported by the original evidence. Keep all limitations.
+clear an error. If asked to repair empty requests, replace that array with
+locations supported by the original evidence or correct `context_status`
+to the evidence-backed alternative. Keep all limitations.
 A description of missing code in the summary or limitations cannot replace
 a locator. Use the optional cross-file index to copy exact path and match
 pairs. Never guess the file from a call site or assume a receiver name.

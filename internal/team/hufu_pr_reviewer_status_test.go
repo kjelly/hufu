@@ -77,13 +77,16 @@ func startStatusReview(t *testing.T, status string, limitations, findings []map[
 		}
 		if s.payload["context_status"] == "insufficient" && request.only(submitResultToolName) {
 			if s.submissions == 0 {
+				if !strings.Contains(string(request.Messages), "subprocess()") {
+					t.Error("the requested symbol was absent from the reviewer's evidence")
+				}
 				for _, term := range []string{"insufficient", "unlocatable", "sufficient", "requests=[]"} {
 					if !strings.Contains(request.Tools[0].Function.Parameters.Properties["structured_payload"].Properties["context_status"].Description, term) {
 						t.Errorf("provider context guidance omitted %q", term)
 					}
 				}
 			} else {
-				for _, term := range []string{"context_status=insufficient", "/structured_payload/requests", "replace", "1-2"} {
+				for _, term := range []string{"context_status=insufficient", "/structured_payload/requests", "/structured_payload/context_status", "unlocatable", "replace", "1-2"} {
 					if !strings.Contains(string(request.Messages), term) {
 						t.Errorf("repair omitted %q", term)
 					}
@@ -95,7 +98,7 @@ func startStatusReview(t *testing.T, status string, limitations, findings []map[
 	t.Cleanup(server.Close)
 	checkout, logPath := fakePRLookupCheckout(t, nil)
 	pages := filepath.Join(t.TempDir(), "files.json")
-	if err := os.WriteFile(pages, []byte(`[[{"filename":"source.go","status":"modified","additions":1,"deletions":1,"patch":"@@ -1,1 +1,1 @@\n-old\n+new"}]]`), 0o600); err != nil {
+	if err := os.WriteFile(pages, []byte(`[[{"filename":"source.go","status":"modified","additions":1,"deletions":1,"patch":"@@ -1,1 +1,1 @@\n-old\n+subprocess()"}]]`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PR_LOOKUP_CHANGED_FILES", "1")
@@ -269,7 +272,7 @@ func TestHufuPRReviewerLimitationReachesReport(t *testing.T) {
 }
 
 func TestHufuPRReviewerEmptyRequestsRepair(t *testing.T) {
-	const edits = `{"edits":[{"operation":"replace","path":"/structured_payload/requests","value":[{"path":"source.go","side":"new","line":2}]}]}`
+	const edits = `{"edits":[{"operation":"replace","path":"/structured_payload/requests","value":[{"path":"source.go","side":"new","match":"subprocess()"}]}]}`
 	s := startStatusReview(t, "", []map[string]any{gap("missing_context", reviewerGapImpact)}, []map[string]any{}, edits)
 	s.payload["context_status"] = "insufficient"
 	for _, step := range []string{"fetch-pr", "analyze-pr"} {
@@ -280,7 +283,7 @@ func TestHufuPRReviewerEmptyRequestsRepair(t *testing.T) {
 	if s.submissions != 1 || s.repairs != 1 || s.parts.Load() != 1 {
 		t.Fatalf("submissions=%d repairs=%d reads=%d", s.submissions, s.repairs, s.parts.Load())
 	}
-	s.payload["requests"] = []any{map[string]any{"path": "source.go", "side": "new", "line": 2}}
+	s.payload["requests"] = []any{map[string]any{"path": "source.go", "side": "new", "match": "subprocess()"}}
 	s.assertPayloadKept(t, s.c.GetTaskResult(s.item("analyze-pr").ID))
 	s.integrate = func(_ *TodoItem, evidence string) (map[string]any, string, error) {
 		if !strings.Contains(evidence, "preserve()") {
@@ -302,4 +305,28 @@ func TestHufuPRReviewerEmptyRequestsRepair(t *testing.T) {
 		t.Error("report lost original gap")
 	}
 	assertPRPublicationCalls(t, s.logPath, false)
+}
+
+func TestHufuPRReviewerCorrectsContextChoice(t *testing.T) {
+	for _, choice := range []string{"unlocatable", "sufficient"} {
+		t.Run(choice, func(t *testing.T) {
+			edits := fmt.Sprintf(`{"edits":[{"operation":"replace","path":"/structured_payload/context_status","value":%q}]}`, choice)
+			limitations := []map[string]any{}
+			if choice == "unlocatable" {
+				limitations = append(limitations, gap("missing_context", reviewerGapImpact))
+			}
+			s := startStatusReview(t, "", limitations, []map[string]any{}, edits)
+			s.payload["context_status"] = "insufficient"
+			for _, step := range []string{"fetch-pr", "analyze-pr"} {
+				if err := s.dispatch(step); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if s.submissions != 1 || s.repairs != 1 || s.parts.Load() != 1 {
+				t.Fatalf("submissions=%d repairs=%d reads=%d", s.submissions, s.repairs, s.parts.Load())
+			}
+			s.payload["context_status"] = choice
+			s.assertPayloadKept(t, s.c.GetTaskResult(s.item("analyze-pr").ID))
+		})
+	}
 }

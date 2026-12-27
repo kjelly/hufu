@@ -302,22 +302,26 @@ func TestPinnedCandidateEmptyArray(t *testing.T) {
 	t.Parallel()
 	const schema = `{
 		"type":"object","additionalProperties":false,
-		"required":["bound","sources","notes"],
+		"required":["bound","selection","sources","notes"],
 		"properties":{
 			"bound":{"type":"boolean","const":true},
+			"selection":{"type":"string","enum":["cite","skip"]},
 			"sources":{"type":"array","items":{"type":"string"}},
 			"notes":{"type":"array","items":{"type":"string"}}
 		},
-		"if":{"properties":{"bound":{"const":true}}},
+		"allOf":[{"if":{"properties":{"selection":{"const":"cite"}}},
 		"then":{"properties":{"sources":{"minItems":2}}},
+		"else":{"properties":{"sources":{"maxItems":0}}}}],
 		"x-hufu-pinned-candidate-repair":true,
 		"x-hufu-runtime-inputs":[{"target":"/bound","source_kind":"const"}]
 	}`
-	const raw = `{"status":"success","summary":"audit","structured_payload":{"sources":[],"notes":[]}}`
+	const raw = `{"status":"success","summary":"audit","structured_payload":{"selection":"cite","sources":[],"notes":[]}}`
 	for _, tc := range []struct {
 		name, field, value string
 		accept             bool
 	}{
+		{"correct choice", "selection", `"skip"`, true},
+		{"unoffered choice", "selection", `"other"`, false},
 		{"fill missing entries", "sources", `["a","b"]`, true},
 		{"empty", "sources", `[]`, false},
 		{"wrong item type", "sources", `["a",2]`, false},
@@ -328,7 +332,7 @@ func TestPinnedCandidateEmptyArray(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c, item, ctx, _ := resultCandidateFixtureWithSchema(t, schema)
 			candidate := rejectCandidate(t, c, item, ctx, raw)
-			if len(candidate.Issues) != 1 || candidate.Issues[0].Code != "empty_array" || candidate.Issues[0].Pointer != "/structured_payload/sources" {
+			if len(candidate.Issues) != 2 || candidate.Issues[0].Code != "array_choice" || candidate.Issues[1].Code != "empty_array" || candidate.Issues[1].Pointer != "/structured_payload/sources" {
 				t.Fatalf("issues = %+v", candidate.Issues)
 			}
 			repair := &submitResultTool{coordinator: c, todoID: item.ID, candidate: candidate}

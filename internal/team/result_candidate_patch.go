@@ -27,7 +27,7 @@ type resultCandidateEdit struct {
 
 func resultPatchToolInfo(candidate *ResultCandidate) fantasy.ToolInfo {
 	errors, _ := json.Marshal(candidate.Issues)
-	return fantasy.ToolInfo{Name: submitResultToolName, Description: "Repair the runtime-pinned rejected candidate. Submit only edits, never regenerate the report. Move preserves an existing value; add fills a missing property; replace fills an explicitly rejected empty_array, corrects an invalid scalar or wraps an object unchanged in a singleton array when explicitly offered; remove withdraws only an undeclared additional_property whose value is null. Only for explicitly offered undeclared text, move appends verbatim or remove proposes withdrawal of formatting noise, subject to independent review. Never overwrite valid fields. Runtime revalidates the complete result and evidence before committing. Issues: " + string(errors), Required: []string{"edits"}, Parameters: map[string]any{
+	return fantasy.ToolInfo{Name: submitResultToolName, Description: "Repair the runtime-pinned rejected candidate. Submit only edits, never regenerate the report. Move preserves an existing value; add fills a missing property; replace fills an explicitly rejected empty_array or corrects its conflicting array_choice, corrects an invalid scalar or wraps an object unchanged in a singleton array when explicitly offered; remove withdraws only an undeclared additional_property whose value is null. Only for explicitly offered undeclared text, move appends verbatim or remove proposes withdrawal of formatting noise, subject to independent review. Never overwrite valid fields. Runtime revalidates the complete result and evidence before committing. Issues: " + string(errors), Required: []string{"edits"}, Parameters: map[string]any{
 		"edits": map[string]any{"type": "array", "minItems": 1, "maxItems": 16, "items": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"operation", "path"}, "properties": map[string]any{
 			"operation": map[string]any{"type": "string", "enum": []string{"add", "replace", "move", "remove"}},
 			"path":      map[string]any{"type": "string", "description": "Destination or target JSON Pointer in the COMPLETE submit_result arguments."},
@@ -337,6 +337,13 @@ func candidateArrayWrapper(issue ResultSubmissionIssue, node map[string]any, val
 func correctResultCandidateValue(document map[string]any, edit resultCandidateEdit, issues []ResultSubmissionIssue, schema map[string]any, pinnedRepair bool) error {
 	if edit.Operation == "replace" && edit.From == "" {
 		for _, issue := range issues {
+			if pinnedRepair && issue.Pointer == edit.Path && issue.Code == "array_choice" {
+				var choice string
+				if json.Unmarshal(edit.Value, &choice) != nil || !slices.Contains(issue.Expected, choice) {
+					return fmt.Errorf("use an offered alternative for the conflicting array choice")
+				}
+				return replaceJSONPointer(document, fixedCollectionPointerTokens(edit.Path), choice)
+			}
 			if pinnedRepair && issue.Pointer == edit.Path && issue.Code == "empty_array" {
 				parent, key, err := candidateObjectParent(document, edit.Path)
 				if err != nil {
@@ -463,7 +470,7 @@ func candidateMoveSourceAllowed(pointer string, issues []ResultSubmissionIssue) 
 	}
 	for _, issue := range issues {
 		switch issue.Code {
-		case "missing_property", "empty_array", "max_length", "projected_status", "one_of_overlap", maskedTextIssue:
+		case "missing_property", "empty_array", "array_choice", "max_length", "projected_status", "one_of_overlap", maskedTextIssue:
 			continue
 		}
 		if issue.Pointer == pointer || strings.HasPrefix(issue.Pointer, pointer+"/") {
