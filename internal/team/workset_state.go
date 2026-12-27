@@ -8,7 +8,10 @@ func (c *Coordinator) WorksetGroupStates() []WorksetGroupState {
 	if c == nil || c.taskTracker == nil || c.taskTracker.TodoList() == nil {
 		return nil
 	}
-	items := c.taskTracker.TodoList().Items()
+	return worksetGroupStates(c.taskTracker.TodoList().Items())
+}
+
+func worksetGroupStates(items []*TodoItem) []WorksetGroupState {
 	visible := make([]*WorksetExpansionReceipt, 0, len(items))
 	byID := make(map[string]*TodoItem, len(items))
 	for _, item := range items {
