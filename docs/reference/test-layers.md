@@ -578,10 +578,11 @@ exceeded the deadline with four. Under heavier load from other jobs on that
 host, the serial test also exceeded it once.
 
 The recorded weights of the two changed tests come from serial runs, so they
-overstate both until the weights file is regenerated. After that the bounded
-lifecycle stays overestimated: a scenario's elapsed time includes its wait for
-one of the two slots. Its CI partitions are fixed by scenario, so this only
-affects the allocation of unpartitioned full shards.
+are stale until the weights file is regenerated. The wall-time model is also not
+fitted to the bounded lifecycle: a scenario's elapsed time includes its wait for
+one of the two slots. In one local race run of partition 0 the model gave 832 s
+for a package that took 959 s. The CI partitions of the lifecycle are fixed by
+scenario, so its weight only affects the allocation of unpartitioned full shards.
 
 ## Measurement and CI cost
 
