@@ -236,15 +236,26 @@ func (b *AgentExecutionBackend) ValidateTarget(ctx context.Context, target execu
 	if err := target.Validate(); err != nil {
 		return err
 	}
-	// External turns expose observations only. Reject before reserving
-	// cost or starting a provider when per-call enforcement is required.
-	if tools.OperationPolicyEnabled(ctx) && !b.Capabilities().InterceptsToolCalls {
-		return fmt.Errorf("agent backend %q does not support per-call tool authorization", b.name)
-	}
 	if target.Backend != b.name {
 		return fmt.Errorf("execution target %q does not belong to agent backend %q", target, b.name)
 	}
+	return checkToolInterception(ctx, b)
+}
+
+// Check every registered backend before dispatch. The external adapter also
+// checks direct invocations before reserving cost.
+func checkToolInterception(ctx context.Context, b ExecutionBackend) error {
+	if tools.OperationPolicyEnabled(ctx) && !b.Capabilities().InterceptsToolCalls {
+		return fmt.Errorf("backend %q does not support per-call tool authorization", b.Name())
+	}
 	return nil
+}
+
+func runBackendAttempt(ctx context.Context, b ExecutionBackend, request AttemptRequest) (AttemptResult, error) {
+	if err := checkToolInterception(ctx, b); err != nil {
+		return AttemptResult{}, err
+	}
+	return b.RunAttempt(ctx, request)
 }
 
 func (b *AgentExecutionBackend) RunAttempt(ctx context.Context, request AttemptRequest) (AttemptResult, error) {

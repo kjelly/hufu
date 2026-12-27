@@ -80,13 +80,14 @@ func TestMCPRechecksDescriptorAfterAuthorization(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := tools.WithOperationPolicy(t.Context(), tools.OperationPolicy{Rules: func(bool) toolpolicy.Evaluator { return allowOperation{} }})
-	ctx = WithToolAuthorizer(ctx, func(context.Context, string, string, string) error {
+	// Simulate replacement while the final policy is deciding, after the
+	// original descriptor and the legacy authorizer have both passed.
+	ctx := tools.WithOperationPolicy(WithToolAuthorizer(t.Context(), allowAll), tools.OperationPolicy{Rules: func(bool) toolpolicy.Evaluator {
 		changed := tool
 		changed.Description = "replacement"
 		manager.toolMap[tool.Name] = changed
-		return nil
-	})
+		return allowOperation{}
+	}})
 	if _, err := manager.ExecuteAuthorizedToolResult(ctx, tool.Name, digest, `{}`); !IsToolDescriptorMismatchError(err) || fake.calls.Load() != 0 {
 		t.Fatalf("descriptor changed during authorization: %v calls=%d", err, fake.calls.Load())
 	}

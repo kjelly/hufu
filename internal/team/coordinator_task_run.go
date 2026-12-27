@@ -1329,7 +1329,7 @@ retryLoop:
 							return AttemptResult{}, acquireErr
 						}
 						defer backendSlot.release()
-						return backend.RunAttempt(taskCtx, AttemptRequest{
+						return runBackendAttempt(taskCtx, backend, AttemptRequest{
 							RunID:                       runID,
 							BranchID:                    c.activeBranchID(),
 							TaskID:                      todoID,
