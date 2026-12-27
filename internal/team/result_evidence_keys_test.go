@@ -727,3 +727,58 @@ func TestArtifactEvidenceKeysSearchUsesTheSameAuthorizedObservation(t *testing.T
 		t.Fatalf("result=%+v", result)
 	}
 }
+
+func TestArtifactEvidenceKeysPinnedSelection(t *testing.T) {
+	const path = "/structured_payload/claims/0/evidence"
+	schema := strings.Replace(artifactKeysTestSchema, `"minItems":1`, `"minItems":1,"maxItems":1`, 1)
+	schema = strings.Replace(schema, `"x-hufu-evidence-keys":{`, `"x-hufu-pinned-candidate-repair":true,"x-hufu-evidence-keys":{"runtime_owned_files_read":true,`, 1)
+	for _, tc := range []struct {
+		name        string
+		replacement string
+		accept      bool
+	}{
+		{"choose second", `["%s"]`, true},
+		{"repeat", `["%s","%[1]s"]`, false},
+		{"foreign", `["ev_000000000000"]`, false},
+		{"withdraw", `[]`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := artifactKeysFixtureForSchema(t, schema)
+			f.readSource(t)
+			first := f.key
+			store, err := NewFileArtifactStore(f.c.session.Workspace, f.c.projectDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			second, err := store.Put(t.Context(), PutArtifactRequest{Kind: "test", Path: "other.txt", Content: []byte("different evidence"), TaskID: "producer"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			scope, _ := artifactAccessScopeFromContext(f.ctx)
+			scope.AuthorizedRefs = append(scope.AuthorizedRefs, second.ArtifactRef)
+			f.read(t, fmt.Sprintf(`{"artifact_ref":%q,"byte_limit":8}`, second.ID), "read-other")
+			tool := &submitResultTool{coordinator: f.c, todoID: f.item.ID}
+			raw := fmt.Sprintf(`{"status":"success","summary":"reviewed","structured_payload":{"claims":[{"note":"keep","evidence":[%q,%q]}]}}`, first, f.key)
+			res, err := tool.Run(f.ctx, fantasy.ToolCall{Name: submitResultToolName, Input: raw})
+			pin := f.c.todoItemByID(f.item.ID).ResultCandidate
+			if err != nil || !res.IsError || !res.StopTurn || pin == nil || len(pin.Issues) != 1 || pin.Issues[0].Pointer != path ||
+				!strings.Contains(res.Content, `"expected":["1"]`) || f.c.GetTaskResult(f.item.ID) != nil {
+				t.Fatalf("missing citation rejection: %s (%v)", res.Content, err)
+			}
+			tool.candidate = pin
+			value := tc.replacement
+			if strings.Contains(value, "%s") {
+				value = fmt.Sprintf(value, f.key)
+			}
+			edit := fmt.Sprintf(`{"edits":[{"operation":"replace","path":%q,"value":%s}]}`, path, value)
+			res, err = tool.Run(f.ctx, fantasy.ToolCall{Name: submitResultToolName, Input: edit})
+			result := f.c.GetTaskResult(f.item.ID)
+			if err != nil || res.IsError == tc.accept || (result != nil) != tc.accept {
+				t.Fatalf("unexpected repair: %s (%v)", res.Content, err)
+			}
+			if tc.accept && (!strings.Contains(string(result.StructuredPayload.Value), `"evidence":["`+second.ID+`"]`) || !strings.Contains(string(result.StructuredPayload.Value), `"note":"keep"`)) {
+				t.Fatalf("changed claim or selected wrong source: %s", result.StructuredPayload.Value)
+			}
+		})
+	}
+}

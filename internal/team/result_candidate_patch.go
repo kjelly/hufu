@@ -27,7 +27,7 @@ type resultCandidateEdit struct {
 
 func resultPatchToolInfo(candidate *ResultCandidate) fantasy.ToolInfo {
 	errors, _ := json.Marshal(candidate.Issues)
-	return fantasy.ToolInfo{Name: submitResultToolName, Description: "Repair the runtime-pinned rejected candidate. Submit only edits, never regenerate the report. Move preserves an existing value; add fills a missing property; replace fills an explicitly rejected empty_array or corrects its conflicting array_choice, corrects an invalid scalar or wraps an object unchanged in a singleton array when explicitly offered; remove withdraws only an undeclared additional_property whose value is null. Only for explicitly offered undeclared text, move appends verbatim or remove proposes withdrawal of formatting noise, subject to independent review. Never overwrite valid fields. Runtime revalidates the complete result and evidence before committing. Issues: " + string(errors), Required: []string{"edits"}, Parameters: map[string]any{
+	return fantasy.ToolInfo{Name: submitResultToolName, Description: "Repair the runtime-pinned rejected candidate. Submit only edits, never regenerate the report. Move preserves an existing value; add fills a missing property; replace selects one original reference for an explicitly offered citation correction, fills an explicitly rejected empty_array or corrects its conflicting array_choice, corrects an invalid scalar or wraps an object unchanged in a singleton array when explicitly offered; remove withdraws only an undeclared additional_property whose value is null. Only for explicitly offered undeclared text, move appends verbatim or remove proposes withdrawal of formatting noise, subject to independent review. Never overwrite valid fields. Runtime revalidates the complete result and evidence before committing. Issues: " + string(errors), Required: []string{"edits"}, Parameters: map[string]any{
 		"edits": map[string]any{"type": "array", "minItems": 1, "maxItems": 16, "items": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"operation", "path"}, "properties": map[string]any{
 			"operation": map[string]any{"type": "string", "enum": []string{"add", "replace", "move", "remove"}},
 			"path":      map[string]any{"type": "string", "description": "Destination or target JSON Pointer in the COMPLETE submit_result arguments."},
@@ -190,6 +190,14 @@ func (t *submitResultTool) runPatch(ctx context.Context, call fantasy.ToolCall) 
 			condensed = append(condensed, *field)
 			continue
 		}
+		if slices.ContainsFunc(t.candidate.Issues, func(issue ResultSubmissionIssue) bool {
+			return issue.Pointer == edit.Path && singleEvidenceIssue(compiled, issue)
+		}) {
+			if err := replaceCandidateEvidence(value, edit); err != nil {
+				return fantasy.NewTextErrorResponse("invalid_patch: " + err.Error()), nil
+			}
+			continue
+		}
 		if err := applyResultCandidateEdit(value, edit, t.candidate.Issues, schema, pinnedRepair); err != nil {
 			return fantasy.NewTextErrorResponse("invalid_patch: " + err.Error()), nil
 		}
@@ -332,6 +340,29 @@ func candidateArrayWrapper(issue ResultSubmissionIssue, node map[string]any, val
 		return nil
 	}
 	return []any{object}
+}
+
+func singleEvidenceIssue(compiled *CompiledResultContract, issue ResultSubmissionIssue) bool {
+	return runtimeOwnsFilesRead(compiled) && compiled.pinnedCandidateRepair &&
+		issue.Code == "max_items" && slices.Equal(issue.Expected, []string{"1"}) &&
+		selectsPayloadField(compiled.evidenceKeys.Pointers, issue.Pointer+"/0")
+}
+
+// Preserve the entire entry. Only the original worker chooses the citation;
+// normal submission still authenticates it against the task's observations.
+func replaceCandidateEvidence(document map[string]any, edit resultCandidateEdit) error {
+	parent, key, err := candidateObjectParent(document, edit.Path)
+	if err != nil {
+		return err
+	}
+	original, _ := parent[key].([]any)
+	var refs []string
+	if edit.Operation != "replace" || edit.From != "" || len(original) < 2 ||
+		json.Unmarshal(edit.Value, &refs) != nil || len(refs) != 1 || !slices.Contains(original, any(refs[0])) {
+		return fmt.Errorf("candidate_requires_review: %s requires exactly one original evidence reference supporting the entire entry (maximum 1)", edit.Path)
+	}
+	parent[key] = []any{refs[0]}
+	return nil
 }
 
 func repairArrayConflict(document map[string]any, edit resultCandidateEdit, issue ResultSubmissionIssue, schema map[string]any) error {
@@ -477,7 +508,7 @@ func candidateMoveSourceAllowed(pointer string, issues []ResultSubmissionIssue) 
 	}
 	for _, issue := range issues {
 		switch issue.Code {
-		case "missing_property", "empty_array", "array_choice", "max_length", "projected_status", "one_of_overlap", maskedTextIssue:
+		case "missing_property", "max_items", "empty_array", "array_choice", "max_length", "projected_status", "one_of_overlap", maskedTextIssue:
 			continue
 		}
 		if issue.Pointer == pointer || strings.HasPrefix(issue.Pointer, pointer+"/") {

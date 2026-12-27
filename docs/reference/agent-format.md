@@ -1592,6 +1592,11 @@ SHA-256 為值的物件。每個群組沿用 `max-sources` 上限，同一來源
   缺少的目的 object 容器只可依 schema 與缺欄位診斷建立，不生成任何語意值。
 - `add` 只補診斷指出的缺少欄位。未啟用 pinned repair 的 schema 保留原有的純量型別與 enum 修正。對超過 `maxLength` 的字串，只接受移除原值前後空白後的精確內容，且結果必須符合長度上限。若仍超長，保留原候選並拒絕修改，不自動摘要或刪節。若同一份候選的成功狀態與項目數不符，只接受契約依原陣列推導的狀態值。
 - 使用 `x-hufu-pinned-candidate-repair: true` 的結果 schema：候選一經保存即結束完整交件回合；後續只能提交局部修正，不得以整份報告覆蓋候選。`replace` 僅允許精確移除首尾空白或使用 runtime 推導的狀態，不得依型別或 enum 錯誤猜測其他值。例外限於下列各項。若被拒絕的交件無法保存為候選（例如超過保存上限，或 canonical schema 拒絕但 portable schema 沒有對應診斷），停止修復並保留原始拒絕原因，不重新開放完整交件。未啟用此選項的 schema 保留原有的完整交件修正流程。
+- 單筆證據引用：啟用 pinned repair 且 `x-hufu-evidence-keys` 設定
+  `runtime_owned_files_read: true` 時，若指定的引用陣列要求
+  `minItems: 1` 和 `maxItems: 1`，超量會回報 `max_items`、欄位路徑及上限。
+  原提交者須依原始觀察以 `replace` 從原陣列選出一筆足以支持完整主張的引用。
+  仍須驗證來源及完整契約。無法以一筆表達時，應指出缺口並停止。
 - 空陣列衝突：綁定契約的頂層 `allOf` 規則以單一 enum 欄位的 `const` 為條件，
   `then` 要求某陣列至少一項，`else` 要求同一陣列為空，而提交選了前者卻送出 `[]`
   時，診斷會同時列出 `array_choice`（該 enum 欄位與其他可選值）及 `empty_array`

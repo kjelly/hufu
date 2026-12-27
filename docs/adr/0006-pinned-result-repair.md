@@ -121,6 +121,18 @@ minimums and runtime-owned selectors remain closed. The complete contract is
 validated again and the existing repair budget applies. Validation cannot prove
 that the new choice is right, so verification and acceptance still apply.
 
+## Single observed reference
+
+A portable array schema omits item counts. In #390 this left a rejected
+citation array without a repair diagnostic. For pinned contracts with
+runtime-owned reads, restore the upper bound locally when an evidence
+selector names the elements of an array requiring exactly one reference.
+The original worker sees the unchanged entry and its read observations.
+It may replace only that array with one of its submitted references when
+the reference supports the entire entry. If none suffices, report the gap
+and stop. Normal source validation and independent verification still apply.
+The runtime neither chooses by position nor removes duplicate citations.
+
 ## Confirmation
 
 Offline tests exercise unrelated and truncated text, invalid collection types,
