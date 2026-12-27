@@ -345,6 +345,9 @@ The read-only assessment cannot establish the outcome of a pre-receive hook.
 
 ## Measuring review stability on real pull requests
 
+For the phase-two length events and how to check individual provider calls,
+see the [compactor investigation](compactor.md).
+
 The probes below measure one tool submission. The `stability` command
 measures whether a read-only review of a real pull request runs from start
 to a valid saved report. Its statistics are computed offline from recorded
