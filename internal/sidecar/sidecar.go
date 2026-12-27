@@ -81,8 +81,8 @@ var (
 	// while retaining the small output budget for a single candidate token.
 	DecisionProfile = Profile{MaxOutputTokens: 512, MaxInputRunes: 64 << 10, Temperature: 0, ReasoningEffort: "none"}
 	// CompactorProfile is for summarization/compaction, which needs enough
-	// headroom to reproduce a condensed version of its input.
-	CompactorProfile = Profile{MaxOutputTokens: 4096, MaxInputRunes: 32_000, Temperature: 0.1, ReasoningEffort: "low"}
+	// headroom to condense its input. A partial answer must never replace the source.
+	CompactorProfile = Profile{MaxOutputTokens: 4096, RequireCompleteOutput: true, MaxInputRunes: 32_000, Temperature: 0.1, ReasoningEffort: "low"}
 	// JudgeProfile is for picking the best of several full candidate
 	// outputs, which needs more than classifier headroom for its reasoning
 	// and any grafted content, but nowhere near a full worker's budget.
