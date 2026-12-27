@@ -364,26 +364,33 @@ runs and predicting the fourth gives a divisor of 2.94 to 3.02 and a largest
 error of 15.2%. Summing elapsed time without the divisor overestimates the
 same team packages by up to 48%.
 
-Replaying the four runs through the model gives these predicted package
-seconds for the heaviest shard, as a range over the runs:
+The recorded weights average four later `main` runs (52065368090, 52086923774,
+52099104073 and 52115743151), because slow tests added after the first four
+runs had no weight. The divisor was kept: over the 86 package results of at
+least 30 s in the later runs the mean absolute error is 1.6% and the largest is
+8.6%. Replaying the later runs gives these predicted package seconds for the
+heaviest shard, as a range over the runs:
 
-| Allocation | Hashed | Summed elapsed (first version) | Wall-time weights |
+| Allocation | Hashed | Weights from the first four runs | Recorded weights |
 | --- | --- | --- | --- |
-| Six ordinary team shards | 1,029 to 1,143 | 855 to 1,058 | 810 to 936 |
-| Three integration shards | 489 to 580 | 519 to 575 | 339 to 374 |
-| Two full shards | 6,186 to 6,458 | 4,434 to 4,730 | 4,278 to 4,538 |
-| Four full shards | 4,932 to 5,264 | 3,136 to 3,440 | 3,074 to 3,399 |
+| Six ordinary team shards | 1,227 to 1,632 | 1,075 to 1,534 | 1,084 to 1,241 |
+| Three integration shards | 444 to 549 | 311 to 365 | 310 to 367 |
+| Four full shards | 4,612 to 5,102 | 3,453 to 3,685 | 2,715 to 3,055 |
 
 For a shard with several packages the figure is the larger of its largest
 package and half the sum of its packages, because the runner passes `-p 2`.
-The weights were fitted to the same four runs, so these figures show the fit,
-not a measurement of a later run. Runner speed alone moves a shard by 40 to
+The recorded weights were fitted to the runs they are replayed against, so
+the last column shows the fit, not a measurement of a later run. Weights from
+the first three of these runs, replayed against the fourth, gave a heaviest
+team shard of 1,375 s, against 1,511 s hashed: slow tests that landed in between
+were still hashed. Expect the balance to decay in the same way until the file
+is regenerated. Runner speed alone moves a shard by 40 to
 50%, so a single run cannot confirm or refute the balance. The full-layer
 figures use race timings; `cgo-free` runs without the race detector and
 publishes no per-test artifact. `TestHufuPRReviewsBoundedPartsForEveryModel`
-alone is recorded at about 2,770 s, about a quarter of the full layer, so with
+alone is recorded at about 2,450 s, about a fifth of the recorded total, so with
 four full shards its shard stays the heaviest. Tests below the 1 s
-threshold stay hashed; they add 85 to 126 predicted seconds to each ordinary
+threshold stay hashed; they add 78 to 125 predicted seconds to each ordinary
 team shard.
 
 Each short and integration job prints a `::warning::` annotation and a summary
