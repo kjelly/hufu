@@ -334,8 +334,17 @@ func TestArtifactEvidenceKeysWorksetPlan(t *testing.T) {
 	if err := validate(b, a); err != nil {
 		t.Fatal(err)
 	}
-	if validate(a) == nil || validate(a, a) == nil || validate(a, map[string]any{"name": "unknown", "refs": []any{"two"}}) == nil {
-		t.Fatal("missing, duplicated or unknown asset accepted")
+	for _, tc := range []struct {
+		items []any
+		want  string
+	}{
+		{[]any{a}, `missing=["b"]`},
+		{[]any{a, a}, `missing=["b"] duplicate=["a"]`},
+		{[]any{a, map[string]any{"name": "unknown", "refs": []any{"two"}}}, `missing=["b"] duplicate=[] unexpected indexes=[1]`},
+	} {
+		if err := validate(tc.items...); err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "unknown") {
+			t.Fatalf("expected %s without reflecting untrusted identifiers, got %v", tc.want, err)
+		}
 	}
 	rows["a"] = map[string]any{"file": "one"}
 	if err := validate(a, b); err == nil || !strings.Contains(err.Error(), "asset unavailable") {
