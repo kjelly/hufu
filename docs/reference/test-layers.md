@@ -577,6 +577,12 @@ six-CPU host it took 3.6 to 4 s alone, 6.7 to 10.8 s with two lifecycles and
 exceeded the deadline with four. Under heavier load from other jobs on that
 host, the serial test also exceeded it once.
 
+The recorded weights of the two changed tests come from serial runs, so they
+overstate both until the weights file is regenerated. After that the bounded
+lifecycle stays overestimated: a scenario's elapsed time includes its wait for
+one of the two slots. Its CI partitions are fixed by scenario, so this only
+affects the allocation of unpartitioned full shards.
+
 ## Measurement and CI cost
 
 Use the [baseline procedure](test-performance-baseline.md) for equal-runner,
