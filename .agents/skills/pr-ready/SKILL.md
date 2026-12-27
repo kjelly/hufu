@@ -13,7 +13,7 @@ description: 修正 kjelly/hufu 的單一既有 Draft PR，處理已證實的 re
 
 1. 核實 PR 仍是 open Draft 且 head 可寫。已 Ready、closed 或 merged 則回報現況。讀完整 diff、Issue、reviews、所有未解決 threads 和 CI。對每個 review 意見記錄證實／反證／缺少證據、觸發、根因、修正及回歸。不同意時保留具體反證供審查者確認。
 2. 從核實的 PR head SHA 建隔離 worktree。若有 conflict、PR 與 live base 修改同一檔需驗證整合，或分支規則要求更新，正常合併 live base，重新核對整體 diff 與回歸，再驗證合併結果。fork 同樣只寫回核實的 head。修正根因，不跳過測試或放寬驗收。
-3. 將修正凍結成候選 commit，針對完整 diff 執行 Hufu 驗證與獨立審查，記錄候選 head 與 live base。正常 push 後讀回 SHA，更新 PR 說明中的行為、證據、已驗證的相關歷史回歸與限制。只有具修復證據且獲授權時才處理相應 review thread。未解除的 changes requested 交由原 reviewer 重審。
+3. 若有修正，先凍結成候選 commit。依[本機驗證交接](../hufu-pr-workflow/SKILL.md#本機驗證交接)逐項核對當前版本，沿用已證實的結果，補跑缺項並更新紀錄。回報沿用、補跑項目與原因。另依共用流程核實完整 diff 的獨立審查，記錄候選 head 與 live base。正常 push 後讀回 SHA，更新 PR 說明中的行為、證據、已驗證的相關歷史回歸與限制。只有具修復證據且獲授權時才處理相應 review thread。未解除的 changes requested 交由原 reviewer 重審。
 
 ## CI 跟進與轉 Ready
 
