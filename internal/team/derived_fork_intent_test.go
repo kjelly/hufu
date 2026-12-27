@@ -125,7 +125,11 @@ func TestSessionTreeReadOnlySchemaBeforeDerivation(t *testing.T) {
 	}
 	// Build the released schema-5 layout without editing any migration's
 	// contents or checksum. Only this disposable fixture is downgraded.
-	_, err = store.store.DB().ExecContext(t.Context(), `DROP INDEX events_derived_fork; ALTER TABLE session_branches DROP COLUMN derivation; DELETE FROM schema_migrations WHERE version=6`)
+	_, err = store.store.DB().ExecContext(t.Context(), `
+		DROP TABLE task_authorizations;
+		DROP INDEX events_derived_fork;
+		ALTER TABLE session_branches DROP COLUMN derivation;
+		DELETE FROM schema_migrations WHERE version > 5`)
 	if err != nil {
 		_ = store.Close()
 		t.Fatal(err)
