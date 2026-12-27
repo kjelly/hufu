@@ -101,6 +101,12 @@ CREATE TABLE historical_grant_cycles (
 	{Version: 6, Name: "derived fork branch intent", SQL: `
 ALTER TABLE session_branches ADD COLUMN derivation BLOB;
 CREATE UNIQUE INDEX events_derived_fork ON events(branch_id) WHERE type = 'derived_fork_created';`},
+	{Version: 7, Name: "task authorization heads", SQL: `
+CREATE TABLE task_authorizations (
+  scope TEXT PRIMARY KEY NOT NULL,
+  event_id TEXT NOT NULL UNIQUE REFERENCES events(id),
+  event_hash TEXT NOT NULL
+);`},
 }
 
 func verifyReadOnlySchema(ctx context.Context, db *sql.DB) error {

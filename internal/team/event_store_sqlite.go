@@ -13,6 +13,7 @@ const eventColumns = `sequence, id, schema_version, previous_id, invocation_id, 
 branch_id, task_id, attempt, actor, type, timestamp, idempotency_key, payload, previous_hash, hash`
 
 type eventStoreState struct {
+	authorizations  authorizationHistory // populated only for a full journal load
 	lastEventID     string
 	lastHash        string
 	sequence        int
@@ -81,6 +82,11 @@ func eventChainEntry(event RunEvent) eventchain.Entry {
 func acceptLoadedEvent(state *eventStoreState, verifier *eventchain.Verifier, event RunEvent) error {
 	if err := verifier.Verify(eventChainEntry(event)); err != nil {
 		return err
+	}
+	if event.Type == string(EventTaskAuthorization) {
+		if _, err := decodeTaskAuthorization(event); err != nil {
+			return err
+		}
 	}
 	if event.Type == string(EventHistoricalResultsGranted) {
 		if _, err := decodeHistoricalResultGrants(event); err != nil {
@@ -180,6 +186,10 @@ func loadFullState(ctx context.Context, q runtimestore.Queryer, runID, sessionID
 	state.rewrites = rewrites
 	var verifier eventchain.Verifier
 	if err := loadEvents(ctx, q, &state, &verifier); err != nil {
+		return eventStoreState{}, err
+	}
+	state.authorizations, err = replayTaskAuthorizations(state.events)
+	if err != nil {
 		return eventStoreState{}, err
 	}
 	return state, nil
