@@ -233,6 +233,7 @@ func TestReviewBundlePublicationFailuresLeaveNoPartialDestination(t *testing.T) 
 func TestReviewBundleSyntheticLessonAndInvalidEvidence(t *testing.T) {
 	for _, invalid := range []bool{false, true} {
 		t.Run(map[bool]string{false: "synthetic_lesson", true: "missing_reference"}[invalid], func(t *testing.T) {
+			t.Parallel()
 			prepared := testRefinementPrepared(t, "compose", false)
 			sentinel := filepath.Join(t.TempDir(), "must-not-exist")
 			lesson := paired.ContrastLesson{

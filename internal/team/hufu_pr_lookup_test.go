@@ -3,6 +3,7 @@ package team
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -132,6 +133,64 @@ func TestHufuPRResolvesCheckoutTargets(t *testing.T) {
 	}
 }
 
+// prLookupSettings is the per-checkout file the fake GitHub CLI sources when a
+// parent test shares one command with its parallel subtests.
+const prLookupSettings = "pr-lookup.env"
+
+var prLookupVariables = []string{"PR_LOOKUP_LOG", "PR_LOOKUP_STATE", "PR_LOOKUP_CHANGED_FILES", "PR_LOOKUP_FILE_PAGES",
+	"PR_LOOKUP_SOURCE_FAILURES", "PR_LOOKUP_SOURCE_FILE", "PR_LOOKUP_LOST_PUBLICATION", "PR_LOOKUP_EXISTING_COMMENT"}
+
+// sharePRLookupCommand puts one fake GitHub CLI on PATH for a serial parent
+// test, so its subtests can run in parallel without changing the process
+// environment. Each subtest's fakePRLookupCheckout then records its settings
+// next to its own checkout, and the command reads them through the
+// HUFU_REPOSITORY the runtime passes to every action.
+func sharePRLookupCommand(t *testing.T) {
+	t.Helper()
+	bin := t.TempDir()
+	writeFakePRLookupCommand(t, bin)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("PR_LOOKUP_SHARED", "1")
+	for _, name := range prLookupVariables {
+		t.Setenv(name, "")
+	}
+}
+
+// prReviewScenarioSlots bounds how many scripted review lifecycles run at
+// once. Each lifecycle already runs its reviewer models and action
+// subprocesses concurrently, so two leave half of a four-CPU runner to them.
+var prReviewScenarioSlots = make(chan struct{}, 2)
+
+// parallelPRReviewScenario runs a subtest of a serial parent that called
+// sharePRLookupCommand in parallel with its siblings, within the bound above.
+func parallelPRReviewScenario(t *testing.T) {
+	t.Helper()
+	t.Parallel()
+	prReviewScenarioSlots <- struct{}{}
+	t.Cleanup(func() { <-prReviewScenarioSlots })
+}
+
+// setPRLookupEnv sets one fake GitHub CLI variable for the checkout's test:
+// in its settings file under a shared command, otherwise in the environment.
+func setPRLookupEnv(t *testing.T, checkout, name, value string) {
+	t.Helper()
+	if !slices.Contains(prLookupVariables, name) {
+		t.Fatalf("unknown fake GitHub CLI variable %q", name)
+	}
+	if os.Getenv("PR_LOOKUP_SHARED") == "" {
+		t.Setenv(name, value)
+		return
+	}
+	settings, err := os.OpenFile(filepath.Join(filepath.Dir(checkout), prLookupSettings), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = fmt.Fprintf(settings, "%s='%s'\n", name, strings.ReplaceAll(value, "'", `'\''`))
+	if closeErr := settings.Close(); err != nil || closeErr != nil {
+		t.Fatal(errors.Join(err, closeErr))
+	}
+}
+
 func fakePRLookupCheckout(t *testing.T, remotes []string) (string, string) {
 	t.Helper()
 	root := t.TempDir()
@@ -158,7 +217,31 @@ func fakePRLookupCheckout(t *testing.T, remotes []string) (string, string) {
 	if err := os.WriteFile(logPath, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if os.Getenv("PR_LOOKUP_SHARED") != "" {
+		if err := os.WriteFile(filepath.Join(root, prLookupSettings), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		setPRLookupEnv(t, dir, "PR_LOOKUP_LOG", logPath)
+		return dir, logPath
+	}
+	writeFakePRLookupCommand(t, root)
+	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("PR_LOOKUP_LOG", logPath)
+	t.Setenv("PR_LOOKUP_CHANGED_FILES", "")
+	t.Setenv("PR_LOOKUP_FILE_PAGES", "")
+	t.Setenv("PR_LOOKUP_SOURCE_FAILURES", "")
+	t.Setenv("PR_LOOKUP_LOST_PUBLICATION", "")
+	t.Setenv("PR_LOOKUP_EXISTING_COMMENT", "")
+	return dir, logPath
+}
+
+func writeFakePRLookupCommand(t *testing.T, bin string) {
+	t.Helper()
 	const fake = `#!/bin/sh
+# A shared command reads the calling test's settings from beside its checkout.
+if [ -n "$PR_LOOKUP_SHARED" ]; then
+  . "$HUFU_REPOSITORY/../pr-lookup.env" || exit 97
+fi
 printf '%s\n' "$*" >> "$PR_LOOKUP_LOG"
 # PR_LOOKUP_SOURCE_FAILURES makes the first N frozen source reads answer 502.
 case "$*" in
@@ -272,17 +355,9 @@ case "$*" in
   *) exit 1 ;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(root, "gh"), []byte(fake), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(fake), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("PR_LOOKUP_LOG", logPath)
-	t.Setenv("PR_LOOKUP_CHANGED_FILES", "")
-	t.Setenv("PR_LOOKUP_FILE_PAGES", "")
-	t.Setenv("PR_LOOKUP_SOURCE_FAILURES", "")
-	t.Setenv("PR_LOOKUP_LOST_PUBLICATION", "")
-	t.Setenv("PR_LOOKUP_EXISTING_COMMENT", "")
-	return dir, logPath
 }
 
 func assertPRLookupEvidence(t *testing.T, c *Coordinator, repo, logPath string) {
