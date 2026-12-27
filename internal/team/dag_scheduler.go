@@ -458,6 +458,7 @@ type dispatchRefusalAction int
 const (
 	dispatchRefusalProceed dispatchRefusalAction = iota
 	dispatchRefusalContinue
+	dispatchRefusalSkipModels
 	dispatchRefusalReturn
 )
 
@@ -480,6 +481,9 @@ func (s *dagScheduler) handleDispatchRefusal(ctx context.Context, idx int, teamS
 		teamSlot.release()
 		if isBudget && budgetErr.reviewReserve {
 			return dispatchRefusalContinue
+		}
+		if isBudget && !budgetErr.hardBoundary {
+			return dispatchRefusalSkipModels
 		}
 		return dispatchRefusalReturn
 	}
@@ -517,6 +521,7 @@ func (s *dagScheduler) launchReady(ctx context.Context) {
 		return
 	}
 	var deferredWrapUpRefusal *budgetAdmissionError
+	skipModels := false
 	for i := s.pendingFrom; i < len(s.tasks); i++ {
 		if s.dispatchHalted(ctx) {
 			return
@@ -526,6 +531,9 @@ func (s *dagScheduler) launchReady(ctx context.Context) {
 			continue
 		}
 		if s.wrapUpOnly && dispatchPriorityForTask(s.tasks[i]) != dispatchPriorityReview {
+			continue
+		}
+		if skipModels && s.coord.dispatchUsesModelOutput(s.tasks[i]) {
 			continue
 		}
 		if !s.readyToLaunch(i) {
@@ -566,6 +574,11 @@ func (s *dagScheduler) launchReady(ctx context.Context) {
 		admission := s.coord.admitDispatch(t, s.taskDesc(i))
 		if admission != nil {
 			switch s.handleDispatchRefusal(ctx, i, teamSlot, admission.refusal, &deferredWrapUpRefusal) {
+			case dispatchRefusalSkipModels:
+				// Keep the refused task at the frontier. Only tasks needing
+				// no hold may pass it until the next scan.
+				skipModels = true
+				continue
 			case dispatchRefusalContinue:
 				continue
 			case dispatchRefusalReturn:

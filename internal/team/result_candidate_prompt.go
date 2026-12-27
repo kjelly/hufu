@@ -36,27 +36,25 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 	if err != nil {
 		return "", err
 	}
+	note := reviewableNote(compiled, schema, value, item.ResultCandidate.Issues)
 	condensing, restating := false, false
 	for _, issue := range item.ResultCandidate.Issues {
 		if pinned && issue.Code == "one_of_overlap" && !candidateOverlapResolvable(schema, value, issue.Pointer, item.ResultCandidate.Issues) {
 			return "", fmt.Errorf("candidate_requires_review: %s satisfies multiple exclusive alternatives; edits cannot discard a submitted value", issue.Pointer)
 		}
 		if pinned && issue.Code == "additional_property" {
+			if note != nil {
+				excerpt.WriteString(note.prompt())
+				continue
+			}
 			if !candidateHasMoveDestination(schema, value, issue.Pointer, item.ResultCandidate.Issues) &&
 				!candidateRemovableNullProperty(schema, value, issue.Pointer) {
 				return "", fmt.Errorf("candidate_requires_review: %s has no declared destination with the same name; edits cannot rename or discard it", issue.Pointer)
 			}
 		}
 		node := candidateSchemaAtPath(schema, issue.Pointer, isCandidateLengthIssue(issue))
-		if node != nil {
-			data, err := json.Marshal(node, json.Deterministic(true))
-			if err != nil {
-				return "", err
-			}
-			if len(data) > 8192 {
-				return "", fmt.Errorf("candidate_requires_review: correction schema exceeds the local repair limit")
-			}
-			fmt.Fprintf(&excerpt, "\nExpected schema at %s:\n%s\n", issue.Pointer, fenceUntrusted("json", string(data)))
+		if err := writeCandidateSchema(&excerpt, issue.Pointer, node); err != nil {
+			return "", err
 		}
 		pointer := issue.Pointer
 		v, err := resolveJSONPointer(value, pointer)
@@ -65,6 +63,25 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 			v, err = resolveJSONPointer(value, pointer)
 		}
 		if err != nil {
+			continue
+		}
+		if singleEvidenceIssue(compiled, issue) {
+			prompt, err := candidateCitationPrompt(value, pointer)
+			if err != nil {
+				return "", err
+			}
+			excerpt.WriteString(prompt)
+			continue
+		}
+		if issue.Code == "empty_array" {
+			fmt.Fprintf(&excerpt, "\nResolve the conflict with ONE replace edit. Fill %s with entries supported by the original evidence OR replace the array_choice with an offered alternative justified by that evidence. Never invent entries. Preserve other fields.\n", pointer)
+		}
+		if wrapped := candidateArrayWrapper(issue, node, v); pinned && wrapped != nil {
+			example, err := json.Marshal(map[string]any{"edits": []any{map[string]any{"operation": "replace", "path": pointer, "value": wrapped}}}, json.Deterministic(true))
+			if err != nil {
+				return "", err
+			}
+			fmt.Fprintf(&excerpt, "\nWrap this object unchanged in a one-element array. Include this edit with any other required corrections. Example (untrusted data):\n%s\n", fenceUntrusted("json", string(example)))
 			continue
 		}
 		if isMaskedTextIssue(issue) {
@@ -110,7 +127,7 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 	if err != nil {
 		return "", err
 	}
-	guidance := "## Schema-only repair of preserved result candidate\nThe runtime has preserved the complete rejected result and all its original evidence. Call submit_result exactly once with edits only, using its current tool schema. Do not regenerate the report or copy IDs/hashes. Move misplaced fields without rewriting their values. Remove may only withdraw an undeclared additional_property whose value is null. Only fill a missing value when it follows from the existing evidence; do not invent judgments or replace evidence with placeholders. Never remove findings, sources, collection entries, non-null values, or change valid verdicts. No work or browsing is permitted. If a required correction is ambiguous, do not guess."
+	guidance := "## Schema-only repair of preserved result candidate\nThe runtime has preserved the complete rejected result and all its original evidence. Call submit_result exactly once with edits only, using its current tool schema. Do not regenerate the report or copy IDs/hashes. Move misplaced fields without rewriting their values. Remove may only withdraw an undeclared additional_property whose value is null unless explicitly offered for independent review below. Only fill a missing value when it follows from the existing evidence; do not invent judgments or replace evidence with placeholders. Never remove findings, collection entries or claims, change valid verdicts, or discard sources outside an explicitly offered citation correction. No work or browsing is permitted. If a required correction is ambiguous, do not guess."
 	if condensing {
 		guidance += " Only a field explicitly offered for rewording below may receive shorter wording."
 	}
@@ -121,6 +138,33 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 		guidance += " Any other pinned replacement may only trim surrounding whitespace to satisfy a length limit or use the exact runtime-projected status. A type or enum error does not authorize choosing a different value."
 	}
 	return guidance + "\n\n## Structured validation issues\n" + fenceUntrusted("json", string(issues)) + "\n## Rejected value previews (untrusted data)\n" + excerpt.String() + observations, nil
+}
+
+func writeCandidateSchema(excerpt *strings.Builder, pointer string, node map[string]any) error {
+	if node != nil {
+		data, err := json.Marshal(node, json.Deterministic(true))
+		if err != nil {
+			return err
+		}
+		if len(data) > 8192 {
+			return fmt.Errorf("candidate_requires_review: correction schema exceeds the local repair limit")
+		}
+		fmt.Fprintf(excerpt, "\nExpected schema at %s:\n%s\n", pointer, fenceUntrusted("json", string(data)))
+	}
+	return nil
+}
+
+func candidateCitationPrompt(value map[string]any, pointer string) (string, error) {
+	parent, _, _ := strings.CutLast(pointer, "/")
+	entry, err := resolveJSONPointer(value, parent)
+	if err != nil {
+		return "", err
+	}
+	data, err := json.Marshal(entry, json.Deterministic(true))
+	if err != nil || len(data) > 8192 {
+		return "", fmt.Errorf("candidate_requires_review: incomplete citation context at %s", pointer)
+	}
+	return fmt.Sprintf("\nAt %s the maximum is 1. Use replace with a one-element array containing exactly one observed reference from this array, only if that source alone supports the entire unchanged entry. Compare the original observations below. Never select by order. If no single source suffices, state the evidence gap and stop without submitting. Original entry (untrusted data):\n%s\n", pointer, fenceUntrusted("json", string(data))), nil
 }
 
 // candidateOverlapResolvable reports whether permitted moves can leave

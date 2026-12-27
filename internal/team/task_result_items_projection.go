@@ -3,6 +3,7 @@ package team
 import (
 	"encoding/json/v2"
 	"fmt"
+	"strings"
 )
 
 // The contract owns both labels. Missing, null or non-array references never
@@ -32,6 +33,28 @@ func decodeTaskResultItemsProjection(value any) (taskResultItemsProjection, erro
 		return projection, fmt.Errorf("equals_by_items requires explicit empty and non_empty string values")
 	}
 	return projection, nil
+}
+
+// statusItemsGuidance states each declared status rule in terms of the fields a
+// worker submits. The canonical document nests the payload under "value", which
+// the submission schema does not have.
+func (contract taskResultSubmissionContract) statusItemsGuidance() []string {
+	var rules []string
+	for _, assertion := range contract.SubmissionTaskResultAssertions {
+		if assertion.Pointer != "/status" || assertion.Op != "equals_by_items" {
+			continue
+		}
+		projection, err := decodeTaskResultItemsProjection(assertion.Value)
+		if err != nil {
+			continue
+		}
+		source := projection.Pointer
+		if field, ok := strings.CutPrefix(source, "/structured_payload/value/"); ok {
+			source = "/structured_payload/" + field
+		}
+		rules = append(rules, fmt.Sprintf("For completed work, use status %q when the array at %q has any item and %q when it is empty. Decide the array first and preserve every item in it.", *projection.NonEmpty, source, *projection.Empty))
+	}
+	return rules
 }
 
 func evaluateTaskResultItemsProjection(document, value any, resolveErr error, policy any) error {

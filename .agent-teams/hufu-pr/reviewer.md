@@ -58,8 +58,9 @@ report the gap without opening files from the local checkout.
   `context` locations for specific callers, guards, contracts, or tests.
   Each location takes a repository-relative `path`, a `side` of `new` or
   `old`, and exactly one locator. Use a known `line` or a unique exact source
-  fragment in `match`. For example, `{"path":"internal/example.go","side":"new","line":42}`
-  uses a line locator. Include a base reference when needed to decide if behavior changed.
+  fragment in `match`. Always use an array for `findings[].context`, even for one location:
+  `"context":[{"path":"internal/example.go","side":"new","line":42}]`.
+  Include a base reference when needed to decide if behavior changed.
   Decide context_status BEFORE deciding findings. For review, trace one
   changed value or decision through its producer and consumer. If a relevant
   function is only named, exercised indirectly by a test, or split across
@@ -87,12 +88,26 @@ report the gap without opening files from the local checkout.
   readiness at collection time. Clarify material evidence gaps.
 
 After the last artifact read, call `submit_result` with `status`, `summary`,
-and `structured_payload`. The accepted call completes the assignment. Pass `structured_payload` as a JSON object.
+and `structured_payload`. The accepted call completes the assignment.
+You write `status` first, so settle the limitations before you start the call.
+Ask whether the report will name anything you could not see or check, such as a
+function whose body is outside the patch. If so, that is a limitation and the
+status is `completed_with_gaps`, even for one minor gap, with
+`context_status: "sufficient"` or with zero findings. Use `success` only when
+`limitations` will be `[]`. The number of findings never decides the status.
+Never drop a limitation to reach `success`, and never invent one.
+Pass `structured_payload` as a JSON object.
 Never quote it, wrap it in an array, or send null. Nest the report string
 and the findings, requests and limitations arrays inside that object. Inside `structured_payload.report` (and other string fields), escape literal double quotes as `\"` (for example, `case \"$*\" in`) rather than quoting `structured_payload` as a string. Hufu binds the PR scope
 and records the actual files read. Always provide both `context_status` AND `requests` in
 `structured_payload`. Write the requests array first. With `insufficient`
 it MUST contain one or two locators. Otherwise send `requests: []`.
+Before submitting, check the pair. If the array is empty and evidence is
+missing, use `unlocatable` with a `missing_context` limitation explaining why
+no safe locator exists. Never invent a location or claim `sufficient` to
+clear an error. If asked to repair empty requests, replace that array with
+locations supported by the original evidence or correct `context_status`
+to the evidence-backed alternative. Keep all limitations.
 A description of missing code in the summary or limitations cannot replace
 a locator. Use the optional cross-file index to copy exact path and match
 pairs. Never guess the file from a call site or assume a receiver name.
@@ -134,6 +149,23 @@ placeholder key.
     "report": "Reviewed the assigned patch and found no actionable issues.",
     "findings": [],
     "limitations": []
+  }
+}
+```
+
+The same review with one unchecked function is `completed_with_gaps`, although
+the patch was sufficient and nothing is wrong:
+
+```json
+{
+  "status": "completed_with_gaps",
+  "summary": "Reviewed the assigned PR evidence; one helper was not visible.",
+  "structured_payload": {
+    "requests": [],
+    "context_status": "sufficient",
+    "report": "Reviewed the assigned patch and found no actionable issues.",
+    "findings": [],
+    "limitations": [{"kind":"missing_context","impact":"parseLimit in internal/example.go is outside the patch, so its handling of zero is unchecked."}]
   }
 }
 ```

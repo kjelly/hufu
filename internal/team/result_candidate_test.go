@@ -762,3 +762,25 @@ func TestPinnedCandidateRemoveNullAdditionalProperty(t *testing.T) {
 		t.Fatalf("expected review stop when non-null additional_property accompanies null key, got: %v", err)
 	}
 }
+
+func TestResultCandidateWrapsOnlyUnchangedObject(t *testing.T) {
+	t.Parallel()
+	c, item, ctx, journal := resultCandidateFixture(t)
+	const finding = `{"claim":"keep me","verdict":"unverified"}`
+	candidate := rejectCandidate(t, c, item, ctx, `{"status":"success","summary":"audit","structured_payload":{"summary":"review","findings":`+finding+`}}`)
+	replayed := ReduceToTodoList(journal.events)
+	if len(replayed) != 1 || replayed[0].ResultCandidate == nil || replayed[0].ResultCandidate.SHA256 != candidate.SHA256 {
+		t.Fatal("lost rejected object on replay")
+	}
+	tool := &submitResultTool{coordinator: c, todoID: item.ID, candidate: replayed[0].ResultCandidate}
+	for _, value := range []string{`[]`, `[{"claim":"keep me","verdict":"supported"}]`, "[" + finding + "," + finding + "]", "[" + finding + "]"} {
+		response, err := tool.Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: `{"edits":[{"operation":"replace","path":"/structured_payload/findings","value":` + value + `}]}`})
+		wantSuccess := value == "["+finding+"]"
+		if err != nil || response.IsError == wantSuccess || (c.GetTaskResult(item.ID) != nil) != wantSuccess {
+			t.Fatalf("wrap %s: %s %v", value, response.Content, err)
+		}
+		if !wantSuccess && c.todoItemByID(item.ID).ResultCandidate.SHA256 != candidate.SHA256 {
+			t.Fatal("invalid wrapper changed the preserved candidate")
+		}
+	}
+}

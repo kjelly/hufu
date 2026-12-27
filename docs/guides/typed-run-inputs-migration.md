@@ -10,6 +10,34 @@ Typed run inputs replace prompt/config template variables when a value changes
 execution authority, scope, or provider payloads. Ordinary `--var` templating
 remains supported for prose and non-authoritative configuration.
 
+## Passing typed inputs
+
+Use `-i` or `--input` once per assignment or file. For example, suppose the
+default profile selects a team that declares integer `replicas` and string
+`env`. With a file named `vars.yaml` containing only `replicas: 3`, run
+
+```sh
+hufu run -i @vars.yaml -i env=staging "執行任務"
+```
+
+The team receives the integer `3` from the file and the string `staging`
+from the CLI. If the file also sets `env: production`, Hufu stops before
+execution with `input_explicit_conflict`.
+
+A leading `@` on the whole argument reads a YAML or JSON mapping, just like
+`--input-file`. Repeat or mix either form to replace the profile's entire
+`input-file` list. Direct assignments alone keep the profile files.
+`-i env=@value` passes the literal string `@value`. Prompt mentions such as
+`@agent` still work.
+
+Use `team::name` to qualify an input. For a team that declares an object
+named `review.scope`, pass its JSON value as one shell argument.
+
+```sh
+hufu run --input @vars.yaml -i env=staging \
+  --input 'review.scope={"kind":"last_n","count":5}' "執行任務"
+```
+
 ## Operator migration
 
 The bundled review team now declares `review.scope`. Its default and prompt

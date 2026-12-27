@@ -24,6 +24,7 @@ func TestWorkerWorkspaceSpecDecodesStrictly(t *testing.T) {
 		{name: "isolated", yaml: "mode: isolated\nintegrate: on-verified\n"},
 		{name: "shared", yaml: "mode: shared\n"},
 		{name: "unknown key", yaml: "mode: isolated\nintegrate: on-verified\nisolation: true\n", want: "unknown key"},
+		{name: "internal phase policy", yaml: "mode: isolated\nintegrate: on-phase-verified\n", want: "requires integrate"},
 		{name: "isolated without integrate", yaml: "mode: isolated\n", want: "requires integrate"},
 		{name: "shared with integrate", yaml: "mode: shared\nintegrate: on-verified\n", want: "applies only"},
 		{name: "unknown mode", yaml: "mode: sandbox\n", want: "unknown mode"},

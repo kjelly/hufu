@@ -69,9 +69,10 @@ Option 2 keeps the expensive execution on the path people wait for.
 - Each push to `main` keeps its own run, so a race failure is attributed to the
   push that introduced it. Pushes in quick succession run their race matrices at
   the same time and can queue behind each other.
-- Landed pushes do not save the Go build caches of `lint`, `checks` and
-  `cgo-free` on `main`. After `go.sum` or the Go version changes, each pull
-  request starts those jobs cold until a manual run on `main` saves them.
+- Landed pushes do not save the Go build caches of `lint` and `checks` on
+  `main`. After `go.sum` or the Go version changes, each pull request starts
+  those jobs cold until a manual run on `main` saves them. The
+  `warm-plain-cache` job saves the `cgo-free` cache on every push to `main`.
 - A green `ci-success` on a pull request no longer implies a race-detector
   receipt. [Fix evidence](../reference/fix-evidence.md) records this.
 - Tests guarded by `testing.Short()` still run on the pull request, because the

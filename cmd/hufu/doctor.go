@@ -33,6 +33,10 @@ var doctorCmd = &cobra.Command{
   - static task and acceptance verifier contracts are asserting and resolvable
   - existing event history and unresolved recovery tasks are safe to inspect
 
+Doctor exits with status 1 if it cannot find an active managed workspace.
+Before your first team run, use hufu doctor --workspace <dir> to check a
+writable directory. To check the managed workspace, run a team first.
+
 Most "the agent did nothing" failures are a provider/model misconfiguration.
 Run this first to find them in seconds instead of waiting for a timeout.`,
 	RunE: runDoctorReport,

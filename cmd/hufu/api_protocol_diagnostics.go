@@ -52,13 +52,14 @@ func resolveProtocolDiagnostics(providers map[string]config.ProviderConfig) ([]p
 	return result, nil
 }
 
-func collectDoctorAPIProtocols(report *doctorReport, cfg *config.Config) {
+func collectDoctorAPIProtocols(report *doctorReport, cfg *config.Config) *team.TeamSession {
 	session := new(team.TeamSession)
 	if err := applyConfiguredBackends(session, cfg); err != nil {
 		report.add("provider.api_protocol.configuration", "", "fail", "provider protocol configuration could not be resolved; inspect backend configuration")
-		return
+		return session
 	}
 	appendDoctorAPIProtocols(report, "", session.Config.Providers)
+	return session
 }
 
 func appendDoctorAPIProtocols(report *doctorReport, scope string, providers map[string]config.ProviderConfig) {

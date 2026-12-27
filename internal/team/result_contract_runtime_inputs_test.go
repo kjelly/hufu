@@ -497,6 +497,43 @@ func TestRuntimeResultInputsAllowLocalFailureWithoutSuccessfulReceipt(t *testing
 	}
 }
 
+func TestRuntimeResultInputsPayloadFraming(t *testing.T) {
+	for _, tc := range []struct {
+		name, wire string
+		want       RepairFailureReason
+	}{
+		{"object", `{"decision":true}`, ""},
+		{"encoded object", `"{\"decision\":true}"`, ""},
+		{"missing separator", `"{\"decision\":true \"note\":1}"`, RepairFailureInvalidSchema},
+		{"trailing data", `"{\"decision\":true} extra"`, RepairFailureInvalidSchema},
+		{"override before error", `"{\"observation\":{} \"decision\":true}"`, RepairFailureSource},
+		{"override after error", `"{\"decision\":true \"obser\\u0076ation\":[]}"`, RepairFailureSource},
+		{"stale receipt", `"{\"decision\":true} extra"`, RepairFailureSource},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, source, item, _ := runtimeInputResultFixture(t)
+			setRuntimeInputObservation(t, c, source, map[string]any{"count": 1, "literal": "verified"})
+			if tc.name == "stale receipt" {
+				source.ExecutionReceipt.RuntimeOutputsHash = "changed"
+			}
+			tool := &submitResultTool{coordinator: c, todoID: item.ID}
+			raw := `{"status":"success","summary":"demo","structured_payload":` + tc.wire + `}`
+			resp, err := tool.Run(occurrenceTestContext(c, item.ID, 1), fantasy.ToolCall{Name: submitResultToolName, ID: "review", Input: raw})
+			got := c.GetTaskResult(item.ID)
+			if err != nil || resp.IsError != (tc.want != "") || submissionFailureMetadata(resp.Metadata) != tc.want {
+				t.Fatalf("response = %+v, err = %v", resp, err)
+			}
+			if tc.want == "" {
+				if got == nil || got.StructuredPayload == nil || string(got.StructuredPayload.Value) != `{"decision":true,"observation":{"count":1,"literal":"verified"}}` {
+					t.Fatalf("result = %+v", got)
+				}
+			} else if got != nil || item.ResultCandidate != nil || tc.want == RepairFailureInvalidSchema && (!resp.StopTurn || !strings.Contains(resp.Content, "structured_payload") || !strings.Contains(resp.Content, "byte")) {
+				t.Fatalf("result = %+v, rejection = %+v", got, resp)
+			}
+		})
+	}
+}
+
 func TestRuntimeResultInputsTruncatedSubmission(t *testing.T) {
 	for _, tc := range []struct {
 		name, payload string

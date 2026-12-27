@@ -559,3 +559,78 @@ func TestHufuPRReviewerDescribesMaskedGoAssignment(t *testing.T) {
 		})
 	}
 }
+
+func TestHufuPRIntegrationUndeclaredNote(t *testing.T) {
+	const pointer = "/structured_payload/findings_note"
+	const claim = "The guard applies only to the cold-cache path."
+	const withdraw = `{"edits":[{"operation":"remove","path":"` + pointer + `"}]}`
+	const move = `{"edits":[{"operation":"move","from":"` + pointer + `","path":"/structured_payload/report"}]}`
+	for _, tc := range []struct {
+		name, note, edits, verdict string
+		blocked                    bool
+	}{
+		{"valid", "", "", "", false},
+		{"preserve claim", claim, move, reviewerEquivalent, false},
+		{"formatting", "---", withdraw, reviewerEquivalent, false},
+		{"lost claim", claim, withdraw, reviewerChanged, true},
+		{"ambiguous", claim, move, reviewerUncertain, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := startCondenseWorkflow(t)
+			w.edits, w.repairPrompt, w.revision, w.verdict = tc.edits, pointer, tc.note, tc.verdict
+			var report string
+			w.integrate = func(_ *TodoItem, read string) (map[string]any, string, error) {
+				payload, err := prCounterEvidencePayload(w.c, read)
+				if err == nil {
+					report, _ = payload["report"].(string)
+				}
+				if err == nil && tc.note != "" {
+					payload["findings_note"] = tc.note
+				}
+				return payload, "success", err
+			}
+			w.dispatchUntilIntegration(t)
+			parts := w.acceptedParts(t)
+			err := w.dispatch("integrate-pr")
+			if (err != nil) != tc.blocked {
+				t.Fatalf("integration: %v", err)
+			}
+			want := [4]int32{2, 1, 1, 1}
+			if tc.note == "" {
+				want = [4]int32{2, 1, 0, 0}
+			}
+			if w.counts() != want {
+				t.Fatalf("calls %v want %v", w.counts(), want)
+			}
+			item := w.item("integrate-pr")
+			if tc.blocked {
+				if item.Status != TaskBlocked || item.ResultCandidate == nil || item.ResultCandidate.Prepared || validateResultRepairTarget(item) == nil {
+					t.Fatal("missing bounded review stop")
+				}
+				doc := candidateArguments(t, w.c, item.ResultCandidate)
+				if got, err := resolveJSONPointer(doc, pointer); err != nil || got != tc.note {
+					t.Fatalf("lost original: %v %v", got, err)
+				}
+			} else {
+				if item.Status != TaskDone || !isVerifySuccess(item.VerifyResult) {
+					t.Fatal("unverified integration")
+				}
+				if tc.edits == move {
+					report += "\n" + claim
+				}
+				var payload map[string]any
+				if err := json.Unmarshal(item.TypedResult.StructuredPayload.Value, &payload); err != nil {
+					t.Fatal(err)
+				}
+				if _, present := payload["findings_note"]; present || payload["report"] != report {
+					t.Fatalf("bad repaired payload %v", payload)
+				}
+				w.finish(t)
+			}
+			w.restart(t)
+			if !maps.Equal(parts, w.acceptedParts(t)) || w.counts() != want || w.item("integrate-pr").Status != item.Status {
+				t.Fatal("replay changed accepted work")
+			}
+		})
+	}
+}

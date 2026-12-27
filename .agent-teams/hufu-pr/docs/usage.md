@@ -134,7 +134,11 @@ reads and truncation. The integrator can link equivalent reviewer limitations
 to earlier visible notes. Scope facts remain mandatory.
 Each limitation has a `kind` and an `impact`. The report appends unique
 impacts of `patch_redaction` and `evidence_redaction` to their corresponding
-verified notices. Unmatched impacts remain visible as separate limitations. Original candidates
+verified notices. Each summary line is limited to 440 bytes of encoded text. When
+that shortens or omits impacts, the next line states how many are not shown in
+full and gives the `hufu results report` command for the detailed record. That
+record lists every distinct impact in full on its own row, within its 60 KiB limit.
+Unmatched impacts remain visible as separate limitations. Original candidates
 and new cross-file candidates go through the same independent verification.
 The integrator receives up to 8 KiB of complete candidate claims. It may
 link candidates through `candidate_duplicates` when they describe the
@@ -173,7 +177,10 @@ The read-only `finding-verifier` tests each candidate independently.
 Up to four candidates get one task each so that each worker sees only its
 own evidence key. Larger inventories use batches of at most four candidates
 within the existing fifteen-task limit. Every decision must still cite the
-artifact assigned to its own candidate ID. When
+artifact assigned to its own candidate ID. At submission, the initial
+verification and both rechecks compare each decision with the frozen plan
+for that batch. A mismatch goes back to the same verifier within its step
+budget. Collection checks the accepted decisions again. When
 a material premise needs another caller, callee, guard, producer or test,
 an `inconclusive` decision can request up to two additional locations.
 Two local actions, `collect-more-1` and `collect-more-2`, record the
@@ -321,8 +328,10 @@ verified result from every model assigned to each part or batch.
 `ollama/deepseek-v4.1-flash:cloud` uses `reasoning-effort: none` by default. Its
 reasoning stream can otherwise exhaust the output budget before it submits a
 report. `ollama/glm-5.3-flash:cloud` and other reviewer targets use `low`.
-`--var PR_REVIEW_DISABLE_THINKING=true` requests `none` for all selected reviewer
-models. Ollama translates this to disabled thinking on supported models.
+The `integrator` follows the same settings. Without them either model could
+spend its whole 16,384-token budget on reasoning after the last read.
+`--var PR_REVIEW_DISABLE_THINKING=true` requests `none` for every reviewer and
+integrator model. Ollama translates this to disabled thinking on supported models.
 Inspect the run trace for `provider_invocation_settled` events to see the
 finish reason and token usage when the provider reports them.
 
@@ -335,6 +344,9 @@ GitHub's `HAS_HOOKS` state remains `undetermined` when its other signals pass.
 The read-only assessment cannot establish the outcome of a pre-receive hook.
 
 ## Measuring review stability on real pull requests
+
+For the phase-two length events and how to check individual provider calls,
+see the [compactor investigation](compactor.md).
 
 The probes below measure one tool submission. The `stability` command
 measures whether a read-only review of a real pull request runs from start

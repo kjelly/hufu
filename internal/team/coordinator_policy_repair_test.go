@@ -377,3 +377,43 @@ func TestCoordinatorDispatchGuideKeepsStaticPeersTogether(t *testing.T) {
 		})
 	}
 }
+
+func TestCoordinatorDispatchGuideWaitsForEveryWorksetChild(t *testing.T) {
+	t.Parallel()
+	c := newTestCoordinator(t)
+	w := &runtimeWorkflow{enabled: true, state: PhaseExecute}
+	c.phaseWorkflow = w
+	c.session.ContractTasks = []TaskDef{
+		{ID: "collect", Agent: "worker", Phase: PhaseExecute, Optional: true},
+		{ID: "check", Agent: "worker", Phase: PhaseExecute, Optional: true, FanOut: &FanOutSpec{SourceArtifact: FactRef{TaskID: "collect", Artifact: "parts"}}},
+		{ID: "close", Agent: "worker", Phase: PhaseExecute, Optional: true, EvidenceInventory: &EvidenceInventorySpec{Contracts: []string{"collect", "check"}}},
+	}
+	for _, task := range c.session.ContractTasks {
+		w.addPhaseContractHint(task)
+	}
+	receipt := &WorksetExpansionReceipt{WorksetID: "parts", ItemCount: 2, Children: map[string]string{"a": "2", "b": "3"}}
+	success := &TaskResult{Status: TaskResultStatusSuccess}
+	producer := &TaskResult{Status: TaskResultStatusSuccess, Artifacts: []ArtifactRef{{ID: "manifest", Description: "parts"}}}
+	items := []*TodoItem{{ID: "1", ContractID: "collect", Status: TaskDone, TypedResult: producer}}
+	for _, key := range []string{"a", "b"} {
+		items = append(items, &TodoItem{ID: receipt.Children[key], ContractID: "check", Status: TaskDone, TypedResult: success,
+			WorksetBinding: &WorksetBinding{WorksetID: receipt.WorksetID, ItemKey: key}, WorksetReceipt: receipt})
+	}
+	for _, tc := range []struct {
+		name   string
+		count  int
+		status TaskStatus
+		want   bool
+	}{
+		{"missing", 2, TaskPending, false},
+		{"pending", 3, TaskPending, false},
+		{"accepted", 3, TaskDone, true},
+	} {
+		items[2].Status = tc.status
+		c.taskTracker.TodoList().Restore(items[:tc.count])
+		guide := c.dispatchGuide()
+		if strings.Contains(guide, `contract_id="close"`) != tc.want {
+			t.Errorf("%s child: %s", tc.name, guide)
+		}
+	}
+}

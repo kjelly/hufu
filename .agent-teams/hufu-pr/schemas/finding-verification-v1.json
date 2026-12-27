@@ -52,6 +52,32 @@
   "x-hufu-submission-fields": ["status", "summary", "structured_payload"],
   "x-hufu-evidence-keys": {
     "runtime_owned_files_read": true,
+    "workset_plan": {
+      "output": "finding_plan",
+      "manifest_pointer": "/manifest_id",
+      "batches_pointer": "/batches",
+      "items_pointer": "/decisions",
+      "id_pointer": "/id",
+      "artifact_pointer": "/artifact_id",
+      "evidence_pointer": "/evidence",
+      "message": "actionable and low_priority require complete evidence. With incomplete evidence, refuted requires verified counter-evidence or a verified anchor directly disproving the claim with refutes_anchor=true. Reassess the cited evidence and preserve unresolved gaps.",
+      "rule": {
+        "anyOf": [
+          {"properties": {"source": {"required": ["complete"], "properties": {"complete": {"const": true}}}}},
+          {"properties": {"item": {"properties": {"disposition": {"const": "inconclusive"}}}}},
+          {
+            "properties": {"item": {"properties": {"disposition": {"const": "refuted"}}}},
+            "anyOf": [
+              {"properties": {"source": {"required": ["counter_evidence_verified"], "properties": {"counter_evidence_verified": {"const": true}}}}},
+              {"properties": {
+                "source": {"required": ["anchor_verified"], "properties": {"anchor_verified": {"const": true}}},
+                "item": {"required": ["refutes_anchor"], "properties": {"refutes_anchor": {"const": true}}}
+              }}
+            ]
+          }
+        ]
+      }
+    },
     "pointers": ["/decisions/*/evidence/*"]
   }
 }

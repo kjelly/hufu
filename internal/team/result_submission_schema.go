@@ -83,16 +83,27 @@ func (t *submitResultTool) candidateValidationInfo() fantasy.ToolInfo {
 	advertiseResultEvidenceKeys(guidance, compiled.evidenceKeys)
 	advertiseResultWorksetPaths(guidance, compiled.worksetPaths)
 	payload, _ := info.Parameters["structured_payload"].(map[string]any)
-	copyCandidateConstraints(payload, guidance)
+	var evidence []string
+	if runtimeOwnsFilesRead(compiled) {
+		evidence = compiled.evidenceKeys.Pointers
+	}
+	copyCandidateConstraints(payload, guidance, evidence, "")
 	return info
 }
 
 // Keep the provider-portable shape, including omitted runtime-owned fields and
 // keyed collections. Add local constraints that operate on that same shape:
-// string bounds and exclusive choices based solely on visible field presence.
-func copyCandidateConstraints(target, source map[string]any) {
+// string bounds, single observed references and visible exclusive choices.
+func copyCandidateConstraints(target, source map[string]any, evidence []string, path string) {
 	if target == nil || source == nil {
 		return
+	}
+	if target["type"] == "array" && slices.Contains(evidence, path+"/*") {
+		minimum, _ := schemaInt(source["minItems"])
+		maximum, _ := schemaInt(source["maxItems"])
+		if minimum == 1 && maximum == 1 {
+			target["maxItems"] = 1
+		}
 	}
 	if target["type"] == "string" {
 		copyCandidateStringBounds(target, source)
@@ -111,11 +122,11 @@ func copyCandidateConstraints(target, source map[string]any) {
 	for name, raw := range properties {
 		child, _ := raw.(map[string]any)
 		other, _ := sources[name].(map[string]any)
-		copyCandidateConstraints(child, other)
+		copyCandidateConstraints(child, other, evidence, path+"/"+escapeJSONPointerToken(name))
 	}
 	items, _ := target["items"].(map[string]any)
 	sourceItems, _ := source["items"].(map[string]any)
-	copyCandidateConstraints(items, sourceItems)
+	copyCandidateConstraints(items, sourceItems, evidence, path+"/*")
 }
 
 // candidateMappingStringBounds restores only the paths to bounded strings in

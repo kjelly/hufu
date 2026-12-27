@@ -312,6 +312,46 @@ func TestHufuPRMaskedEvidenceDescriptionsReachTheReport(t *testing.T) {
 	}
 }
 
+// Two impacts of one masked patch share a line of the delivered report. When
+// the first fills that line, the reply says so and the report read back from
+// storage still has both in full. The accepted integration is not rewritten.
+func TestHufuPRMergedImpactsReachTheSavedReport(t *testing.T) {
+	r := startMaskedEvidenceReview(t, true)
+	first := "The masked test values cannot be checked: " + strings.Repeat("the expected usage is not readable, ", 15) + "so the assertions stay unverified."
+	second := "The masked fields in PrepareStep leave it open whether admission and settlement use the same estimate."
+	r.alterIntegration = func(payload map[string]any) {
+		payload["limitations"] = []map[string]string{{"kind": "patch_redaction", "impact": first}, {"kind": "patch_redaction", "impact": second}}
+	}
+	r.dispatchAll(t, "fetch-pr", "analyze-pr", "prepare-discovery", "integrate-pr", "prepare-followup", "integrate-followup")
+	r.finishAfter(t, "collect-finding-context", "verify-findings")
+
+	for _, contract := range []string{"integrate-pr", "integrate-followup"} {
+		var stored struct {
+			Limitations []struct{ Kind, Impact string }
+		}
+		r.storedPayload(t, contract, &stored)
+		if len(stored.Limitations) != 2 || stored.Limitations[0].Impact != first || stored.Limitations[1].Impact != second {
+			t.Fatalf("%s stored %+v, want both impacts as submitted", contract, stored.Limitations)
+		}
+	}
+	run := r.c.LastRunResult()
+	if !strings.Contains(run.Response, "Impacts not shown in full: 2 of 2 · `hufu results report --team hufu-pr") {
+		t.Errorf("delivered report does not say that it shortened the impacts: %s", run.Response)
+	}
+	if !strings.Contains(run.Response, "Inconclusive candidates: 1") {
+		t.Errorf("delivered report changed the review conclusion: %s", run.Response)
+	}
+	saved := savedReviewDetailSection(t, r.c.session.Workspace, run.RunID)
+	for _, impact := range []string{first, second} {
+		if strings.Count(saved, "\n  - "+impact+"\n") != 1 {
+			t.Errorf("saved report does not list %q once in full: %s", impact, saved)
+		}
+	}
+	if strings.Contains(run.Response+saved, maskedOperand) {
+		t.Fatal("the report restores the masked operand")
+	}
+}
+
 // A description that masking would rewrite is refused at its field even though
 // the runtime bound the task's sources, without its value in a diagnostic or
 // an event. A safe description that cites evidence the task never read is

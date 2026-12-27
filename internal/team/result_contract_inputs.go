@@ -187,7 +187,7 @@ func (c *Coordinator) validateEvidenceInputBindings(ctx context.Context, todoID 
 }
 
 func hasResultSourceBindings(compiled *CompiledResultContract) bool {
-	return compiled.evidenceInputs != nil || compiled.evidenceReferences != nil || compiled.worksetInputs != nil || compiled.worksetPaths != nil ||
+	return compiled.evidenceKeys.plan() != nil || compiled.evidenceInputs != nil || compiled.evidenceReferences != nil || compiled.worksetInputs != nil || compiled.worksetPaths != nil ||
 		len(compiled.fixedCollections) != 0 || len(compiled.runtimeInputs) != 0
 }
 
@@ -239,6 +239,15 @@ func (c *Coordinator) validateResultSourceBindings(ctx context.Context, item *To
 	}
 	if err := c.validatePayloadReferenceSources(ctx, todoID, compiled, value, item.EvidenceFrom, results, reads); err != nil {
 		return err
+	}
+	if plan := compiled.evidenceKeys.plan(); plan != nil {
+		rows, err := c.verifiedEvidencePlan(ctx, todoID, plan)
+		if err != nil {
+			return err
+		}
+		if err := plan.validate(value, rows); err != nil {
+			return rejectLocalResult(RepairFailureInvalidSchema, &evidencePlanMismatch{err})
+		}
 	}
 	return worksetOmission
 }

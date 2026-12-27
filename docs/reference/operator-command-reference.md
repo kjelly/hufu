@@ -45,6 +45,12 @@ hufu run --team dev-team -- "review this codebase"
 hufu run --profile coding -- "implement the feature"
 ```
 
+### Typed run inputs
+
+```sh
+hufu run -i @vars.yaml -i env=staging "執行任務"
+```
+
 ### Model selection
 
 ```sh

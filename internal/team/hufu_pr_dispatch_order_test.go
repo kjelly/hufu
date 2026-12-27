@@ -1,6 +1,7 @@
 package team
 
 import (
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -11,14 +12,48 @@ import (
 // system prompt as the next coordinator request carries it.
 func firstRequestWorkflowSection(t *testing.T, c *Coordinator) string {
 	t.Helper()
-	_, sections := splitCoordinatorPromptSections(c.refreshWorkflowPrompt(c.BuildOrchestratorPrompt()))
+	section := prWorkflowSection(c.refreshWorkflowPrompt(c.BuildOrchestratorPrompt()))
+	if section == "" {
+		t.Fatal("system prompt has no Runtime Workflow section")
+	}
+	return section
+}
+
+func prWorkflowSection(prompt string) string {
+	_, sections := splitCoordinatorPromptSections(prompt)
 	for _, section := range sections {
 		if strings.EqualFold(section.heading, "runtime workflow") {
 			return section.body
 		}
 	}
-	t.Fatal("system prompt has no Runtime Workflow section")
 	return ""
+}
+
+// Check the current provider request, excluding previous tool results and
+// the team's static table of all future steps.
+func assertPRDispatchCandidate(t *testing.T, messages json.RawMessage, want string) {
+	t.Helper()
+	var history []struct{ Role, Content string }
+	if err := json.Unmarshal(messages, &history); err != nil {
+		t.Errorf("decode coordinator messages: %v", err)
+		return
+	}
+	for _, message := range history {
+		if message.Role == "system" {
+			guide := prWorkflowSection(message.Content)
+			if want == "" {
+				if !strings.Contains(guide, "Current runtime-owned phase: `FAILED`") || strings.Contains(guide, "contract_id=") {
+					t.Errorf("expected failed workflow with no dispatch candidates: %s", guide)
+				}
+				return
+			}
+			if strings.Count(guide, "contract_id=") != 1 || !strings.Contains(guide, `contract_id="`+want+`"`) {
+				t.Errorf("expected only %s in coordinator workflow: %s", want, guide)
+			}
+			return
+		}
+	}
+	t.Error("coordinator request has no system message")
 }
 
 func prTodoCount(c *Coordinator) int {
@@ -37,7 +72,7 @@ func TestHufuPRCoordinatorRequestNamesOnlyTheDueStep(t *testing.T) {
 	// The tool cannot carry the order: it offers every contract in every phase.
 	items := (&runAgentsTool{coordinator: c}).Info().Parameters["tasks"].(map[string]any)["items"].(map[string]any)
 	offered := items["properties"].(map[string]any)["contract_id"].(map[string]any)["enum"].([]string)
-	for _, id := range []string{"fetch-pr", "analyze-pr", "prepare-discovery"} {
+	for _, id := range []string{"fetch-pr", "analyze-pr", "prepare-discovery", "prepare-followup"} {
 		if !slices.Contains(offered, id) {
 			t.Fatalf("agent tool offers %v, without %s", offered, id)
 		}
@@ -46,34 +81,40 @@ func TestHufuPRCoordinatorRequestNamesOnlyTheDueStep(t *testing.T) {
 	const required = "Required batch together: "
 	// label is how the guide introduces the step: prepare-discovery is declared
 	// optional, so the guide lists it as the one candidate ahead of the rest.
-	due := func(step, label string) {
+	due := func(step, agent, label string) {
 		t.Helper()
 		section := firstRequestWorkflowSection(t, c)
-		if !strings.Contains(section, label+`contract_id="`+step+`" agent="reviewer"`) {
+		if !strings.Contains(section, label+`contract_id="`+step+`" agent="`+agent+`"`) {
 			t.Errorf("request before %s does not name it as the due batch:\n%s", step, section)
 		}
 		if got := strings.Count(section, "contract_id="); got != 1 {
 			t.Errorf("request before %s names %d contracts:\n%s", step, got, section)
 		}
 	}
-	due("fetch-pr", required)
+	due("fetch-pr", "reviewer", required)
 	if err := w.dispatch("fetch-pr"); err != nil {
 		t.Fatal(err)
 	}
 	if c.coordinatorPolicyRepairsAttempt.Load() != 0 {
 		t.Fatal("the first dispatch needed a policy repair")
 	}
-	due("analyze-pr", required)
+	due("analyze-pr", "reviewer", required)
 	if err := w.dispatch("analyze-pr"); err != nil {
 		t.Fatal(err)
 	}
 	if parts := len(w.acceptedParts(t)); parts < 2 {
 		t.Fatalf("the review has %d accepted parts; the fixture should span several", parts)
 	}
-	due("prepare-discovery", "Optional batch (dispatch all members together): ")
+	const optional = "Optional batch (dispatch all members together): "
+	due("prepare-discovery", "reviewer", optional)
 	if err := w.dispatch("prepare-discovery"); err != nil {
 		t.Fatal(err)
 	}
+	due("integrate-pr", "integrator", optional)
+	if err := w.dispatch("integrate-pr"); err != nil {
+		t.Fatal(err)
+	}
+	due("prepare-followup", "reviewer", optional)
 	if c.coordinatorPolicyRepairsAttempt.Load() != 0 {
 		t.Fatal("the ordered path needed a policy repair")
 	}
@@ -98,6 +139,12 @@ func TestHufuPRRejectsStepsAheadOfTheDueOne(t *testing.T) {
 		var violation *delegationPolicyViolation
 		if !errors.As(err, &violation) {
 			t.Fatalf("%s: %v was not refused as a delegation policy violation: %v", when, ids, err)
+		}
+		if slices.Contains(ids, "prepare-followup") {
+			prompt, exhausted := c.coordinatorPolicyRepairPrompt(violation)
+			if exhausted || !strings.Contains(prompt, c.dispatchGuide()) || strings.Contains(c.dispatchGuide(), `contract_id="prepare-followup"`) {
+				t.Errorf("%s: repair lacks the current dispatch guide", when)
+			}
 		}
 		if got := prTodoCount(c); got != todos {
 			t.Errorf("%s: refusing %v left %d tasks, want %d", when, ids, got, todos)
@@ -132,8 +179,19 @@ func TestHufuPRRejectsStepsAheadOfTheDueOne(t *testing.T) {
 	}
 	parts := w.acceptedParts(t)
 	rejected("before prepare-discovery", "publish-pr-review")
+	rejected("before prepare-discovery", "prepare-followup")
+	rejected("before prepare-discovery", "prepare-discovery", "prepare-followup")
 	if err := w.dispatch("prepare-discovery"); err != nil {
 		t.Fatal(err)
+	}
+	discovery := w.item("prepare-discovery").ID
+	rejected("before integrate-pr", "prepare-followup")
+	if err := w.dispatch("integrate-pr"); err != nil {
+		t.Fatal(err)
+	}
+	w.finish(t)
+	if got := w.item("prepare-discovery").ID; got != discovery {
+		t.Errorf("prepare-discovery was repeated: task %s replaced %s", got, discovery)
 	}
 	if got := w.item("fetch-pr").ID; got != fetched {
 		t.Errorf("fetch-pr was repeated: task %s replaced %s", got, fetched)

@@ -12,6 +12,14 @@ The default rendering writes human-readable diagnostics to stderr. Use
 `hufu doctor --output json` to write exactly one versioned JSON object to stdout,
 including when a check fails and the command exits nonzero. `--json` is an alias.
 
+Doctor needs a workspace to test writes and inspect session history. Before
+your first team run, use `hufu doctor --workspace <dir>` with a writable
+directory you intend to use. This checks that directory only. To check the
+default managed workspace, run a team first, then run `hufu doctor` again.
+If no active workspace can be resolved and you omit `--workspace`, doctor
+exits with status 1. In both formats, `workspace.writable` fails and
+`events.integrity` and `recovery.unresolved` are `unknown`.
+
 ```json
 {
   "schema_version": 1,
@@ -55,8 +63,19 @@ Each `models.resolved` check also includes `model_state`: `configured` means
 there is a target at the inspected CLI/global configuration level; `deferred`
 means the team or agent may select it later. A deferred check remains `pass`
 because omission at this level is valid. It does not certify that an effective
-model has been selected or that a model call will succeed. A configured target
-is compared with the provider's model list only when that list is nonempty.
+model has been selected or that a model call will succeed. For a target such as
+`other/foo`, doctor checks `foo` against backend `other`. Bare names use
+`default-llm-backend`, which defaults to `ollama`. Agent targets such as
+`codex/foo` skip model checks.
+
+Doctor fetches each required list once and directs single-model lookups to
+the same backend. An unavailable endpoint or failed list request produces
+a `model_unconfirmed` warning for that role. A successful empty list still
+skips comparison. The separate `provider.reachable` check always tests the
+built-in provider and can fail even when a named backend serves the worker.
+List requests and lookups share a 15-second budget by default, with a
+5-second default per request. The `timeouts.provider` setting overrides
+both defaults.
 
 A provider's model list does not bound what it serves. Ollama, for example,
 serves cloud models that its list omits. When a configured target is not in
@@ -70,9 +89,9 @@ model carries none.
 | --- | --- | --- |
 | `model_served_unlisted` | `pass` | The provider answered the lookup with HTTP 200 although its list omits the model. |
 | `model_not_found` | `fail` for worker and coordinator, `warning` for other roles | The provider answered the lookup with HTTP 404. |
-| `model_unconfirmed` | `warning` | The lookup gave any other result, for example a timeout, a server error or a rejected model name. |
+| `model_unconfirmed` | `warning` | The endpoint or list was unavailable, or the lookup gave another result, for example a timeout, a server error or a rejected model name. |
 
-The `model_not_found` and `model_unconfirmed` messages name the flag or
+After a single-model lookup, `model_not_found` and `model_unconfirmed` messages name the flag or
 configuration key that set the target, or the role it falls back to.
 
 HTTP 404 also covers a provider that has no single-model endpoint and a name
@@ -91,7 +110,7 @@ readiness, while doctor only warns.
 | `provider.reachable` | Configured provider responds and reports model availability. |
 | `models.configuration` | Model override configuration can be resolved; emitted on failure. |
 | `models.resolved` | Role model configuration, provider-list comparison and single-model lookup; `subject` names the role. |
-| `workspace.writable` | Active managed workspace admits an exclusive, temporary write probe. |
+| `workspace.writable` | The active managed workspace or explicit `--workspace` directory admits an exclusive, temporary write probe. |
 | `teams.discovery` | Team search paths can be scanned. |
 | `teams.contract` | Loaded team execution targets and verifier contracts are valid; `subject` identifies a team or finding. |
 | `runtime.store` | `runtime.sqlite` opens read-only with a known schema, or does not exist yet. A retired file-based workspace (`session.json` or `logs/event_store.jsonl` without `runtime.sqlite`) fails; when this check fails, `events.integrity` and `recovery.unresolved` are `unknown`. |
