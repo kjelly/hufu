@@ -87,7 +87,8 @@ func TestHufuPRMissingGapLabelsFieldRepair(t *testing.T) {
 						Function struct {
 							Name       string `json:"name"`
 							Parameters struct {
-								Required []string `json:"required"`
+								Required   []string       `json:"required"`
+								Properties map[string]any `json:"properties"`
 							} `json:"parameters"`
 						} `json:"function"`
 					} `json:"tools"`
@@ -108,6 +109,15 @@ func TestHufuPRMissingGapLabelsFieldRepair(t *testing.T) {
 						iturn := int(integrateTurns.Add(1))
 						if iturn == 1 {
 							assertPRIntegratorCounterEvidenceGuidance(t, request.Messages)
+							var citation map[string]any
+							for _, tool := range request.Tools {
+								if tool.Function.Name == submitResultToolName {
+									citation = candidateSchemaAt(map[string]any{"properties": tool.Function.Parameters.Properties}, "/structured_payload/counter_evidence/0/evidence")
+								}
+							}
+							if citation["type"] != "array" || !strings.Contains(fmt.Sprint(citation["description"]), "Exactly one observed discovery key from this task") {
+								t.Errorf("provider citation schema = %v", citation)
+							}
 						}
 						if iturn <= len(item.WorksetBinding.RequiredReads) {
 							req := item.WorksetBinding.RequiredReads[iturn-1]

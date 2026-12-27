@@ -113,6 +113,12 @@ func collectResultIssues(e *jsonschema.ValidationError, issues *[]ResultSubmissi
 		}
 	case *kind.Type:
 		appendIssue("invalid_type", pointer, k.Want)
+	case *kind.MaxItems:
+		if candidate {
+			appendIssue("max_items", pointer, []string{strconv.Itoa(k.Want)})
+		} else {
+			appendIssue("invalid_schema", pointer, []string{fmt.Sprint(k.KeywordPath())})
+		}
 	case *kind.MaxLength:
 		if candidate {
 			appendIssue("max_length", pointer, []string{strconv.Itoa(k.Want)})
