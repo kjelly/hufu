@@ -4,6 +4,7 @@ package tools
 
 import (
 	"context"
+	"os"
 	"strings"
 	"testing"
 
@@ -220,6 +221,53 @@ func TestCoreToolUnresolvedWorkspaceResources(t *testing.T) {
 		resp, err := tool.Run(ctx, fantasy.ToolCall{Name: "view", Input: input})
 		if err != nil || !resp.IsError || !strings.Contains(resp.Content, "operation_denied") || calls != 0 {
 			t.Fatalf("input=%s response=%+v err=%v calls=%d", input, resp, err, calls)
+		}
+	}
+}
+
+func TestCoreToolRejectsFoldedParameter(t *testing.T) {
+	for _, tc := range []struct {
+		name, input string
+		wantCalls   int
+	}{
+		{"exact", `{"file_path":"allowed","content":"x"}`, 1},
+		{"unrelated extra key", `{"file_path":"allowed","content":"x","note":"y"}`, 1},
+		{"folded target", `{"file_path":"allowed","content":"x","FILE_PATH":"other"}`, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			ctx := SetToolsAllowed(t.Context(), []string{"write"})
+			ctx = context.WithValue(ctx, AgentAllowedPathsKey, []string{dir})
+			checks := 0
+			ctx = WithOperationPolicy(ctx, OperationPolicy{Rules: func(bool) toolpolicy.Evaluator {
+				return operationRule(func(toolpolicy.Operation) toolpolicy.Decision {
+					checks++
+					return toolpolicy.Allow
+				})
+			}})
+			resp, err := NewWriteTool(WithWorkDir(dir)).Run(ctx, fantasy.ToolCall{Name: "write", Input: tc.input})
+			entries, readErr := os.ReadDir(dir)
+			if err != nil || readErr != nil || checks != tc.wantCalls || len(entries) != tc.wantCalls || resp.IsError != (tc.wantCalls == 0) ||
+				resp.IsError && !strings.Contains(resp.Content, "operation_invalid_input") {
+				t.Fatalf("response=%+v err=%v read=%v checks=%d files=%v", resp, err, readErr, checks, entries)
+			}
+		})
+	}
+}
+
+func TestOperationScopeCommandEffects(t *testing.T) {
+	for _, tc := range []struct {
+		tool          fantasy.AgentTool
+		execute, send bool
+	}{
+		{NewBashTool(), true, false},
+		{NewWaitForTool(), true, false},
+		{NewSshTool(), true, true},
+		{NewScpTool(), false, true},
+	} {
+		effects := operationScope(t.Context(), tc.tool, "", nil).Effects
+		if !effects.Unknown || effects.Execute != tc.execute || effects.Send != tc.send {
+			t.Errorf("%s effects %+v", tc.tool.Info().Name, effects)
 		}
 	}
 }

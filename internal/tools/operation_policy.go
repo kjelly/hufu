@@ -82,6 +82,9 @@ func checkOperation(ctx context.Context, tool fantasy.AgentTool, call fantasy.To
 	if !jsontext.Value(input).IsValid() || decoder.Decode(&args) != nil || args == nil {
 		return "operation_invalid_input"
 	}
+	if IsBuiltInTool(tool) && hasFoldedParameter(args, tool.Info().Parameters) {
+		return "operation_invalid_input"
+	}
 	scope := operationScope(ctx, tool, p.Version, args)
 	op, err := toolpolicy.New(trace, scope, args, toolpolicy.Effects{})
 	if err != nil {
@@ -124,6 +127,23 @@ func checkOperation(ctx context.Context, tool fantasy.AgentTool, call fantasy.To
 	}
 }
 
+// hasFoldedParameter finds keys that differ from a parameter only in case.
+// Built-in handlers decode them as that parameter, so they could redirect the
+// call away from the target the policy evaluated.
+func hasFoldedParameter(args, parameters map[string]any) bool {
+	for key := range args {
+		if _, exact := parameters[key]; exact {
+			continue
+		}
+		for name := range parameters {
+			if strings.EqualFold(key, name) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func operationScope(ctx context.Context, tool fantasy.AgentTool, version string, args map[string]any) toolpolicy.Scope {
 	subject, _ := ctx.Value(AgentNameKey).(string)
 	scope := toolpolicy.Scope{Subject: subject, LogicalTool: tool.Info().Name, PolicyVersion: version, Capabilities: GetToolsAllowed(ctx)}
@@ -145,8 +165,15 @@ func operationScope(ctx context.Context, tool fantasy.AgentTool, version string,
 			scope.Writes = []string{path}
 		}
 		switch scope.LogicalTool {
-		case "bash", "sudo", "golang", "ssh":
+		case "bash", "sudo", "golang", "wait_for":
 			scope.Effects.Execute = true
+			scope.Effects.Unknown = true
+		case "ssh":
+			scope.Effects.Execute = true
+			scope.Effects.Send = true
+			scope.Effects.Unknown = true
+		case "scp":
+			scope.Effects.Send = true
 			scope.Effects.Unknown = true
 		case "fetch", "download", "agentic_fetch", "web_fetch", "web_search":
 			scope.Effects.Send = true
