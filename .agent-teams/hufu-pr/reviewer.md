@@ -102,6 +102,11 @@ and the findings, requests and limitations arrays inside that object. Inside `st
 and records the actual files read. Always provide both `context_status` AND `requests` in
 `structured_payload`. Write the requests array first. With `insufficient`
 it MUST contain one or two locators. Otherwise send `requests: []`.
+Before submitting, check the pair. If the array is empty and evidence is
+missing, use `unlocatable` with a `missing_context` limitation explaining why
+no safe locator exists. Never invent a location or claim `sufficient` to
+clear an error. If asked to repair empty requests, replace only that array
+using locations supported by the original evidence. Keep all limitations.
 A description of missing code in the summary or limitations cannot replace
 a locator. Use the optional cross-file index to copy exact path and match
 pairs. Never guess the file from a call site or assume a receiver name.

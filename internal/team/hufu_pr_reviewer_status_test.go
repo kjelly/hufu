@@ -18,12 +18,16 @@ const reviewerGapImpact = "The caller of source.go is outside this patch, so its
 
 // reviewerTurn is what one reviewer request offers the model.
 type reviewerTurn struct {
-	Tools []struct {
+	Messages json.RawMessage `json:"messages"`
+	Tools    []struct {
 		Function struct {
 			Name       string `json:"name"`
 			Parameters struct {
 				Properties map[string]struct {
 					Description string `json:"description"`
+					Properties  map[string]struct {
+						Description string `json:"description"`
+					} `json:"properties"`
 				} `json:"properties"`
 				Required []string `json:"required"`
 			} `json:"parameters"`
@@ -70,6 +74,21 @@ func startStatusReview(t *testing.T, status string, limitations, findings []map[
 			t.Error(err)
 			http.Error(rw, "invalid request", http.StatusBadRequest)
 			return
+		}
+		if s.payload["context_status"] == "insufficient" && request.only(submitResultToolName) {
+			if s.submissions == 0 {
+				for _, term := range []string{"insufficient", "unlocatable", "sufficient", "requests=[]"} {
+					if !strings.Contains(request.Tools[0].Function.Parameters.Properties["structured_payload"].Properties["context_status"].Description, term) {
+						t.Errorf("provider context guidance omitted %q", term)
+					}
+				}
+			} else {
+				for _, term := range []string{"context_status=insufficient", "/structured_payload/requests", "replace", "1-2"} {
+					if !strings.Contains(string(request.Messages), term) {
+						t.Errorf("repair omitted %q", term)
+					}
+				}
+			}
 		}
 		s.serve(t, rw, request)
 	}))
@@ -245,6 +264,42 @@ func TestHufuPRReviewerLimitationReachesReport(t *testing.T) {
 	}
 	if detail := savedReviewDetailSection(t, s.c.session.Workspace, s.c.executionRunID); !strings.Contains(detail, reviewerGapImpact) {
 		t.Errorf("saved report omitted the limitation:\n%s", detail)
+	}
+	assertPRPublicationCalls(t, s.logPath, false)
+}
+
+func TestHufuPRReviewerEmptyRequestsRepair(t *testing.T) {
+	const edits = `{"edits":[{"operation":"replace","path":"/structured_payload/requests","value":[{"path":"source.go","side":"new","line":2}]}]}`
+	s := startStatusReview(t, "", []map[string]any{gap("missing_context", reviewerGapImpact)}, []map[string]any{}, edits)
+	s.payload["context_status"] = "insufficient"
+	for _, step := range []string{"fetch-pr", "analyze-pr"} {
+		if err := s.dispatch(step); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if s.submissions != 1 || s.repairs != 1 || s.parts.Load() != 1 {
+		t.Fatalf("submissions=%d repairs=%d reads=%d", s.submissions, s.repairs, s.parts.Load())
+	}
+	s.payload["requests"] = []any{map[string]any{"path": "source.go", "side": "new", "line": 2}}
+	s.assertPayloadKept(t, s.c.GetTaskResult(s.item("analyze-pr").ID))
+	s.integrate = func(_ *TodoItem, evidence string) (map[string]any, string, error) {
+		if !strings.Contains(evidence, "preserve()") {
+			t.Error("integration missing requested source")
+		}
+		return map[string]any{"report": "Compared the accepted report.", "requests": []any{}, "findings": []any{}, "limitations": []any{}}, TaskResultStatusSuccess, nil
+	}
+	s.c.workerAgentOverride = s.worker()
+	for _, step := range []string{"prepare-discovery", "integrate-pr"} {
+		if err := s.dispatch(step); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !strings.Contains(githubCalls(t, s.logPath), "contents/source.go?ref=") {
+		t.Error("collector did not read repaired request")
+	}
+	s.finishAfter(t, "prepare-followup", "collect-finding-context")
+	if !strings.Contains(savedReviewDetailSection(t, s.c.session.Workspace, s.c.executionRunID), reviewerGapImpact) {
+		t.Error("report lost original gap")
 	}
 	assertPRPublicationCalls(t, s.logPath, false)
 }

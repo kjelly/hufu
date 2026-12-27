@@ -72,6 +72,9 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 		if err != nil {
 			continue
 		}
+		if pinned && issue.Code == "empty_array" {
+			fmt.Fprintf(&excerpt, "\nUse replace at %s with a nonempty array supported by the original evidence. Preserve all other fields. If no entry is supported, do not invent one.\n", pointer)
+		}
 		if wrapped := candidateArrayWrapper(issue, node, v); pinned && wrapped != nil {
 			example, err := json.Marshal(map[string]any{"edits": []any{map[string]any{"operation": "replace", "path": pointer, "value": wrapped}}}, json.Deterministic(true))
 			if err != nil {

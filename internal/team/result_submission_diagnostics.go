@@ -147,7 +147,7 @@ func (t *submitResultTool) candidateIssues(ctx context.Context, raw string) ([]R
 	if err != nil || truncated {
 		return issues, truncated, err
 	}
-	issues, truncated = t.appendRuntimeInputMissingPropertyIssues(ctx, raw, root, issues)
+	issues, truncated = t.appendBoundMissingValueIssues(ctx, raw, root, issues)
 	if truncated {
 		return issues, true, nil
 	}
@@ -200,11 +200,9 @@ func (t *submitResultTool) candidateIssues(ctx context.Context, raw string) ([]R
 	return issues, false, nil
 }
 
-// appendRuntimeInputMissingPropertyIssues surfaces required model fields whose
-// condition depends on runtime-owned inputs (omitted from the portable schema),
-// while leaving non-repairable canonical limits and model override rejections
-// unpinnable.
-func (t *submitResultTool) appendRuntimeInputMissingPropertyIssues(ctx context.Context, raw string, root map[string]any, issues []ResultSubmissionIssue) ([]ResultSubmissionIssue, bool) {
+// appendBoundMissingValueIssues surfaces omissions from the bound contract that
+// portable schemas cannot express. Never authorize replacing existing entries.
+func (t *submitResultTool) appendBoundMissingValueIssues(ctx context.Context, raw string, root map[string]any, issues []ResultSubmissionIssue) ([]ResultSubmissionIssue, bool) {
 	if t.coordinator == nil || ctx == nil {
 		return issues, false
 	}
@@ -241,23 +239,24 @@ func (t *submitResultTool) appendRuntimeInputMissingPropertyIssues(ctx context.C
 	if !ok {
 		return issues, false
 	}
-	var missingPointers []string
-	collectCanonicalMissingProperties(validation, &missingPointers)
+	var missing []ResultSubmissionIssue
+	collectCanonicalMissingValues(validation, &missing)
 	added := false
-	for _, pointer := range missingPointers {
-		fullPointer := "/structured_payload" + pointer
-		if candidateSchemaAt(root, fullPointer) == nil {
+	for _, field := range missing {
+		field.Pointer = "/structured_payload" + field.Pointer
+		node := candidateSchemaAt(root, field.Pointer)
+		if node == nil || field.Code == "empty_array" && (!compiled.pinnedCandidateRepair || node["type"] != "array") {
 			continue
 		}
 		if slices.ContainsFunc(issues, func(issue ResultSubmissionIssue) bool {
-			return issue.Code == "missing_property" && issue.Pointer == fullPointer
+			return issue.Code == field.Code && issue.Pointer == field.Pointer
 		}) {
 			continue
 		}
 		if len(issues) >= maxResultIssues {
 			return issues, true
 		}
-		issues = append(issues, ResultSubmissionIssue{Code: "missing_property", Pointer: fullPointer})
+		issues = append(issues, field)
 		added = true
 	}
 	if added {
@@ -268,27 +267,31 @@ func (t *submitResultTool) appendRuntimeInputMissingPropertyIssues(ctx context.C
 	return issues, false
 }
 
-func collectCanonicalMissingProperties(e *jsonschema.ValidationError, pointers *[]string) {
-	if len(*pointers) > maxResultIssues {
+func collectCanonicalMissingValues(e *jsonschema.ValidationError, issues *[]ResultSubmissionIssue) {
+	if len(*issues) > maxResultIssues {
 		return
 	}
 	if len(e.Causes) > 0 {
 		for _, cause := range e.Causes {
-			collectCanonicalMissingProperties(cause, pointers)
+			collectCanonicalMissingValues(cause, issues)
 		}
-		return
-	}
-	required, ok := e.ErrorKind.(*kind.Required)
-	if !ok {
 		return
 	}
 	pointer := ""
 	for _, token := range e.InstanceLocation {
 		pointer += "/" + escapeJSONPointerToken(token)
 	}
+	if limit, ok := e.ErrorKind.(*kind.MinItems); ok && limit.Got == 0 {
+		*issues = append(*issues, ResultSubmissionIssue{Code: "empty_array", Pointer: pointer, Expected: []string{strconv.Itoa(limit.Want)}})
+		return
+	}
+	required, ok := e.ErrorKind.(*kind.Required)
+	if !ok {
+		return
+	}
 	for _, field := range slices.Sorted(slices.Values(required.Missing)) {
-		if len(*pointers) <= maxResultIssues {
-			*pointers = append(*pointers, pointer+"/"+escapeJSONPointerToken(field))
+		if len(*issues) <= maxResultIssues {
+			*issues = append(*issues, ResultSubmissionIssue{Code: "missing_property", Pointer: pointer + "/" + escapeJSONPointerToken(field)})
 		}
 	}
 }
