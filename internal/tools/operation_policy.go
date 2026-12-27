@@ -131,7 +131,13 @@ func operationScope(ctx context.Context, tool fantasy.AgentTool, version string,
 		workspace := DescribeToolWorkspaceScope(tool)
 		scope.Effects.Read = workspace.MayReadWorkspace
 		scope.Effects.Write = workspace.MayWriteWorkspace
-		path, _ := args["file_path"].(string)
+		// A workspace capability alone does not identify a resource. Only
+		// project a single path when the built-in schema owns that argument.
+		var path string
+		if _, ok := tool.Info().Parameters["file_path"]; ok {
+			path, _ = args["file_path"].(string)
+		}
+		scope.Effects.Unknown = path == "" && (workspace.MayReadWorkspace || workspace.MayWriteWorkspace)
 		if path != "" && workspace.MayReadWorkspace {
 			scope.Reads = []string{path}
 		}
@@ -145,6 +151,7 @@ func operationScope(ctx context.Context, tool fantasy.AgentTool, version string,
 		case "fetch", "download", "agentic_fetch", "web_fetch", "web_search":
 			scope.Effects.Send = true
 			scope.Destination, _ = args["url"].(string)
+			scope.Effects.Unknown = scope.Effects.Unknown || scope.Destination == ""
 		}
 	}
 	return scope

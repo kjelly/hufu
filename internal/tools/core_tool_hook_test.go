@@ -199,3 +199,27 @@ func TestCoreToolRejectsOperationDrift(t *testing.T) {
 		t.Fatalf("response=%+v err=%v calls=%d", resp, err, calls)
 	}
 }
+
+func TestCoreToolUnresolvedWorkspaceResources(t *testing.T) {
+	for _, input := range []string{`{"artifact_ref":"source"}`, `{"items":[{"file_path":"a"},{"file_path":"b"}]}`} {
+		tool := newViewTool()
+		calls := 0
+		tool.handler = func(context.Context, fantasy.ToolCall) (fantasy.ToolResponse, error) {
+			calls++
+			return fantasy.NewTextResponse("ok"), nil
+		}
+		ctx := SetToolsAllowed(t.Context(), []string{"view"})
+		ctx = WithOperationPolicy(ctx, OperationPolicy{Rules: func(bool) toolpolicy.Evaluator {
+			return operationRule(func(op toolpolicy.Operation) toolpolicy.Decision {
+				if effects := op.Scope().Effects; effects.Read && effects.Unknown {
+					return toolpolicy.Deny
+				}
+				return toolpolicy.Allow
+			})
+		}})
+		resp, err := tool.Run(ctx, fantasy.ToolCall{Name: "view", Input: input})
+		if err != nil || !resp.IsError || !strings.Contains(resp.Content, "operation_denied") || calls != 0 {
+			t.Fatalf("input=%s response=%+v err=%v calls=%d", input, resp, err, calls)
+		}
+	}
+}
