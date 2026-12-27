@@ -271,8 +271,8 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 				return nil, err
 			}
 		}
-		if wantCount == 7 && item.ContractID == "verify-findings" {
-			if err := checkSwappedVerifierEvidence(ctx, c, id, submit, payload, call); err != nil {
+		if decisions, ok := payload["decisions"].([]map[string]any); ok && (wantCount == 7 || wantCount == 9 || wantCount == 6) {
+			if err := checkVerifierCorrection(ctx, c, item, submit, decisions, call, wantCount); err != nil {
 				return nil, err
 			}
 		}

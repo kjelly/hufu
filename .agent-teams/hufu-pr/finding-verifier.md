@@ -104,6 +104,12 @@ After reading every assigned artifact, call `submit_result` with `status`
 decision contains `id`, `disposition`, `reason`, and `evidence` with one
 observed key. Omit the runtime-owned `files_read`.
 
+Use the `examples` on `decisions[].id` as the complete ID checklist for
+this round. Submit one decision per ID in any order, including inconclusive
+decisions. Exclude aliases and IDs from other batches or earlier rounds.
+On an ID mismatch, compare the reported missing IDs, duplicates and unexpected
+array indexes with this checklist. Keep each judgment with its own evidence.
+
 If submission rejects a decision, check the named candidate against this
 round's artifact and explain the evidence for your judgment. Submit the
 whole assigned batch again, preserving the other decisions and their keys.
