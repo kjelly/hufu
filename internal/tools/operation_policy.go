@@ -67,11 +67,22 @@ func (bound workerOperation) authorize(ctx context.Context, tool fantasy.AgentTo
 }
 
 func checkOperation(ctx context.Context, tool fantasy.AgentTool, call fantasy.ToolCall, trace toolpolicy.Trace) string {
+	var parameters map[string]any
+	if IsBuiltInTool(tool) {
+		parameters = tool.Info().Parameters
+	}
+	return CheckOperation(ctx, trace, call.Input, parameters, func(version string, args map[string]any) toolpolicy.Scope {
+		return operationScope(ctx, tool, version, args)
+	})
+}
+
+// CheckOperation evaluates a final input and rechecks its trusted scope after
+// approval. Only built-ins need the case-insensitive parameter guard.
+func CheckOperation(ctx context.Context, trace toolpolicy.Trace, input string, builtinParameters map[string]any, scope func(string, map[string]any) toolpolicy.Scope) string {
 	p, _ := ctx.Value(operationPolicyKey{}).(OperationPolicy)
 	if p.Rules == nil || ctx.Err() != nil {
 		return "operation_error"
 	}
-	input := call.Input
 	if input == "" {
 		input = "{}"
 	}
@@ -82,11 +93,13 @@ func checkOperation(ctx context.Context, tool fantasy.AgentTool, call fantasy.To
 	if !jsontext.Value(input).IsValid() || decoder.Decode(&args) != nil || args == nil {
 		return "operation_invalid_input"
 	}
-	if IsBuiltInTool(tool) && hasFoldedParameter(args, tool.Info().Parameters) {
+	if builtinParameters != nil && hasFoldedParameter(args, builtinParameters) {
 		return "operation_invalid_input"
 	}
-	scope := operationScope(ctx, tool, p.Version, args)
-	op, err := toolpolicy.New(trace, scope, args, toolpolicy.Effects{})
+	snapshot := func() (toolpolicy.Operation, error) {
+		return toolpolicy.New(trace, scope(p.Version, args), args, toolpolicy.Effects{})
+	}
+	op, err := snapshot()
 	if err != nil {
 		return "operation_error"
 	}
@@ -113,7 +126,7 @@ func checkOperation(ctx context.Context, tool fantasy.AgentTool, call fantasy.To
 	switch decision {
 	case toolpolicy.Allow:
 		// Approval applies only to the exact operation that was evaluated.
-		current, err := toolpolicy.New(trace, operationScope(ctx, tool, p.Version, args), args, toolpolicy.Effects{})
+		current, err := snapshot()
 		if err != nil || current.Fingerprint() != op.Fingerprint() {
 			return "operation_changed"
 		}

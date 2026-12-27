@@ -14,6 +14,8 @@ const (
 // permission to use the corresponding capability.
 type BackendCapabilities struct {
 	DirectLanguageModel bool
+	// InterceptsToolCalls means the host can authorize each final tool input.
+	InterceptsToolCalls bool `json:"-"`
 	// NativeImageInput describes backend transport support only. The current
 	// model, concrete adapter and occurrence policy need independent admission.
 	NativeImageInput bool

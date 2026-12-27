@@ -130,7 +130,7 @@ func (m *MCPToolManager) ExecuteRuntimeTool(ctx context.Context, logicalName, ex
 	if err := authorize(ctx, t.ServerName, t.OrigName, arguments); err != nil {
 		return RuntimeToolResult{}, &toolAuthorizationError{cause: err}
 	}
-	return callMCPToolResult(ctx, t, cli, arguments)
+	return m.dispatchAuthorized(ctx, t, cli, fingerprint, arguments, true)
 }
 
 func callMCPToolResult(ctx context.Context, tool MCPTool, cli *client.Client, arguments string) (RuntimeToolResult, error) {

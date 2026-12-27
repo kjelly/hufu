@@ -9,6 +9,10 @@ import (
 	"charm.land/fantasy"
 
 	"github.com/mark3labs/mcp-go/client"
+	"github.com/mark3labs/mcp-go/mcp"
+
+	"github.com/kjelly/hufu/internal/toolpolicy"
+	"github.com/kjelly/hufu/internal/tools"
 )
 
 func authorizedExecutionTestManager(t *testing.T) (*MCPToolManager, MCPTool, string) {
@@ -60,5 +64,30 @@ func TestExecuteAuthorizedToolPreservesAuthorizerForDirectAndGatewayPath(t *test
 	response, runErr := direct.Run(ctx, fantasy.ToolCall{Input: `{"a":1}`})
 	if runErr != nil || !response.IsError || calls != 2 {
 		t.Fatalf("direct response=%#v err=%v calls=%d", response, runErr, calls)
+	}
+}
+
+type allowOperation struct{}
+
+func (allowOperation) Evaluate(toolpolicy.Operation) toolpolicy.Decision { return toolpolicy.Allow }
+
+func TestMCPRechecksDescriptorAfterAuthorization(t *testing.T) {
+	manager := NewMCPToolManager("", "")
+	fake := newRuntimeTestServer(t, map[string]func(mcp.CallToolRequest) *mcp.CallToolResult{"tool": textResult("ok")})
+	attachRuntimeTestServer(t, manager, "server", MCPServerConfig{}, fake)
+	tool := manager.SnapshotToolDescriptors()[0]
+	digest, err := MCPToolDescriptorSHA256(tool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := tools.WithOperationPolicy(t.Context(), tools.OperationPolicy{Rules: func(bool) toolpolicy.Evaluator { return allowOperation{} }})
+	ctx = WithToolAuthorizer(ctx, func(context.Context, string, string, string) error {
+		changed := tool
+		changed.Description = "replacement"
+		manager.toolMap[tool.Name] = changed
+		return nil
+	})
+	if _, err := manager.ExecuteAuthorizedToolResult(ctx, tool.Name, digest, `{}`); !IsToolDescriptorMismatchError(err) || fake.calls.Load() != 0 {
+		t.Fatalf("descriptor changed during authorization: %v calls=%d", err, fake.calls.Load())
 	}
 }

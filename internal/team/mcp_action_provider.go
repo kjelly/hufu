@@ -11,6 +11,8 @@ import (
 
 	"github.com/kjelly/hufu/internal/agent"
 	"github.com/kjelly/hufu/internal/mcp"
+	"github.com/kjelly/hufu/internal/toolpolicy"
+	"github.com/kjelly/hufu/internal/tools"
 	"github.com/kjelly/hufu/internal/utils"
 )
 
@@ -183,6 +185,10 @@ func (p *mcpActionProvider) Execute(ctx context.Context, action Action) (interfa
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, p.timeout)
 		defer cancel()
+	}
+	if tools.OperationPolicyEnabled(ctx) {
+		trace := toolpolicy.Trace{TaskID: env.TaskID, AttemptID: fmt.Sprint(env.Attempt), CallID: env.ActionInvocationID}
+		ctx = mcp.WithOperation(ctx, trace, p.capability, nil)
 	}
 	result, err := binding.manager.ExecuteRuntimeTool(ctx, binding.logicalName, binding.descriptorSHA256, action.Payload, authorize)
 	switch {
