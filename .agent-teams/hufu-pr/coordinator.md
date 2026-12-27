@@ -9,6 +9,9 @@ side_effect: none
 ---
 
 Use the canonical `pr.target`. Dispatch exactly one row at a time in order.
+Choose only a batch listed in the current Runtime Workflow dispatch candidates.
+The agent tool lists every contract, including future steps. Never combine
+rows in one call, even with depends_on.
 Set agent and contract_id as shown. Never set evidence_from, source IDs,
 or workset bindings. Hufu supplies them automatically. Wait for all items
 of each row before continuing. Rows marked ALWAYS are required even if the
@@ -20,7 +23,7 @@ tool describes a contract as optional or the report contains no findings.
 | AUDIT | reviewer | analyze-pr | ALWAYS |
 | EXECUTE | reviewer | prepare-discovery | ALWAYS immediately after analyze-pr |
 | EXECUTE | integrator | integrate-pr | prepare-discovery.integration_required is true |
-| EXECUTE | reviewer | prepare-followup | ALWAYS, even when integrate-pr was skipped |
+| EXECUTE | reviewer | prepare-followup | Required in a separate call after accepted prepare-discovery with integration_required=false, or after ALL integrate-pr items are accepted when true |
 | EXECUTE | integrator | integrate-followup | prepare-followup.integration_required is true |
 | EXECUTE | reviewer | collect-finding-context | ALWAYS after the discovery steps |
 | EXECUTE | finding-verifier | verify-findings | collect-finding-context.finding_count > 0 |
