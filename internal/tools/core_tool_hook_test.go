@@ -4,11 +4,13 @@ package tools
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"charm.land/fantasy"
 
 	"github.com/kjelly/hufu/internal/hooks"
+	"github.com/kjelly/hufu/internal/toolpolicy"
 )
 
 // Exercise the real hook dispatcher and permission/guard ordering without a model.
@@ -56,6 +58,114 @@ func TestCoreToolReviewsHookReplacement(t *testing.T) {
 			resp, err := tool.Run(ctx, fantasy.ToolCall{Name: "probe", Input: original})
 			if err != nil || resp.IsError == tc.approve || hookCalls != 1 || reviews != 1 || calls != tc.wantCalls {
 				t.Fatalf("response=%+v err=%v hooks=%d reviews=%d calls=%d", resp, err, hookCalls, reviews, calls)
+			}
+		})
+	}
+}
+
+func TestCoreToolFinalPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name, replacement, rule string
+		reviewer                GuardReviewFn
+		wantCalls               int
+	}{
+		{"normalized replacement", `{"count":"2"}`, "", nil, 1},
+		{"invalid replacement", `{"count":"wrong"}`, "", nil, 0},
+		{"missing reviewer", `{"count":2}`, "review count", nil, 0},
+		{"invalid rule", `{"count":2}`, "deny_tool_input_regex: [", nil, 0},
+		{"timeout", `{"count":2}`, "review count", func(context.Context, string, string, []string) (bool, string, error) {
+			return false, "", context.DeadlineExceeded
+		}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			registry := hooks.NewHookRegistry()
+			registry.Register("before_tool_call", func(context.Context, hooks.HookPayload) hooks.HookResponse {
+				return hooks.HookResponse{Result: hooks.HookReplace, Replacement: []byte(tc.replacement)}
+			})
+			calls := 0
+			tool := &coreTool{info: fantasy.ToolInfo{Name: "probe", Parameters: map[string]any{"count": map[string]any{"type": "number"}}}, hooks: registry, guardReviewer: tc.reviewer, handler: func(_ context.Context, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+				calls++
+				if call.Input != `{"count":2}` {
+					t.Errorf("handler got %s", call.Input)
+				}
+				return fantasy.NewTextResponse("ok"), nil
+			}}
+			ctx := SetToolsAllowed(t.Context(), []string{"probe"})
+			if tc.rule != "" {
+				ctx = context.WithValue(ctx, GuardRulesKey, []string{tc.rule})
+			}
+			checks := 0
+			ctx = WithOperationPolicy(ctx, OperationPolicy{Rules: func(bool) toolpolicy.Evaluator {
+				return operationRule(func(op toolpolicy.Operation) toolpolicy.Decision {
+					checks++
+					if op.Arguments() != `{"count":2}` {
+						t.Errorf("evaluated %s", op.Arguments())
+					}
+					return toolpolicy.Allow
+				})
+			}})
+			resp, err := tool.Run(ctx, fantasy.ToolCall{Name: "probe", Input: `{"count":1}`})
+			if err != nil || resp.IsError != (tc.wantCalls == 0) || checks != tc.wantCalls || calls != tc.wantCalls {
+				t.Fatalf("response=%+v err=%v calls=%d", resp, err, calls)
+			}
+		})
+	}
+}
+
+type operationRule func(toolpolicy.Operation) toolpolicy.Decision
+
+func (r operationRule) Evaluate(op toolpolicy.Operation) toolpolicy.Decision { return r(op) }
+
+func TestCoreToolOperationApproval(t *testing.T) {
+	for _, tc := range []struct {
+		name                   string
+		first, second          toolpolicy.Decision
+		unattended             bool
+		wantReviews, wantCalls int
+		wantReason             string
+	}{
+		{"allow", toolpolicy.Allow, 0, false, 0, 1, ""},
+		{"invalid", 0, 0, false, 0, 0, "operation_error"},
+		{"deny", toolpolicy.Deny, 0, false, 0, 0, "operation_denied"},
+		{"approved", toolpolicy.Ask, toolpolicy.Allow, false, 1, 1, ""},
+		{"revoked", toolpolicy.Ask, toolpolicy.Deny, false, 1, 0, "operation_denied"},
+		{"still asks", toolpolicy.Ask, toolpolicy.Ask, false, 1, 0, "operation_blocked"},
+		{"unattended", toolpolicy.Ask, toolpolicy.Allow, true, 0, 0, "operation_blocked"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls, reviews, checks int
+			var fingerprint [32]byte
+			tool := &coreTool{info: fantasy.ToolInfo{Name: "probe"}, handler: func(context.Context, fantasy.ToolCall) (fantasy.ToolResponse, error) {
+				calls++
+				return fantasy.NewTextResponse("ok"), nil
+			}}
+			ctx := SetToolsAllowed(t.Context(), []string{"probe"})
+			ctx = context.WithValue(ctx, UnattendedKey, tc.unattended)
+			ctx = WithOperationPolicy(ctx, OperationPolicy{
+				Rules: func(approved bool) toolpolicy.Evaluator {
+					return operationRule(func(op toolpolicy.Operation) toolpolicy.Decision {
+						checks++
+						if approved {
+							if op.Fingerprint() != fingerprint || reviews != 1 {
+								t.Fatal("wrong approval binding")
+							}
+							return tc.second
+						}
+						fingerprint = op.Fingerprint()
+						return tc.first
+					})
+				},
+				Approve: func(_ context.Context, op toolpolicy.Operation) (bool, error) {
+					reviews++
+					if fingerprint != op.Fingerprint() {
+						t.Fatal("wrong review target")
+					}
+					return true, nil
+				},
+			})
+			resp, err := tool.Run(ctx, fantasy.ToolCall{Name: "probe", Input: `{}`})
+			if err != nil || resp.IsError != (tc.wantCalls == 0) || calls != tc.wantCalls || reviews != tc.wantReviews || checks != 1+tc.wantReviews || !strings.Contains(resp.Content, tc.wantReason) {
+				t.Fatalf("response=%+v err=%v checks=%d reviews=%d calls=%d", resp, err, checks, reviews, calls)
 			}
 		})
 	}

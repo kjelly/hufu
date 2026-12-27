@@ -12,6 +12,7 @@ import (
 
 	"github.com/kjelly/hufu/internal/agent"
 	"github.com/kjelly/hufu/internal/sshpolicy"
+	"github.com/kjelly/hufu/internal/toolpolicy"
 	"github.com/kjelly/hufu/internal/tools"
 )
 
@@ -584,7 +585,6 @@ func (t *policyGatedTool) Run(ctx context.Context, call fantasy.ToolCall) (respo
 		return fantasy.NewTextErrorResponse(denial), nil
 	}
 
-	recordExecutedToolCall(ctx, t.Info().Name, call.Input)
 	// Offload is bound only now, after every authorization, sequence,
 	// checkpoint, and commit-gate check has admitted this exact call.
 	ctx = contextArtifactServiceFromContext(ctx).withToolOffloader(ctx, t.Info().Name, call.ID)
@@ -594,7 +594,21 @@ func (t *policyGatedTool) Run(ctx context.Context, call fantasy.ToolCall) (respo
 			ctx = context.WithValue(ctx, originalSubmitResultInputKey{}, originalInput)
 		}
 	}
-	response, err := t.inner.Run(ctx, call)
+	var err error
+	if tools.OperationPolicyEnabled(ctx) {
+		attempt, _ := ctx.Value(executionAttemptKey{}).(int)
+		trace := toolpolicy.Trace{TaskID: disciplineTodoID, AttemptID: fmt.Sprint(attempt), CallID: call.ID}
+		response, err = tools.RunWithOperationPolicy(ctx, t.inner, call, trace, func() {
+			recordExecutedToolCall(ctx, t.Info().Name, call.Input)
+		})
+		if response.IsError && len(denials.snapshot()) > 0 {
+			t.coordinator.setToolPolicyVerdict(call.ID, "denied")
+			sequence.markFailedAt(reservedSlot, t.Info().Name, response.Content)
+		}
+	} else {
+		recordExecutedToolCall(ctx, t.Info().Name, call.Input)
+		response, err = t.inner.Run(ctx, call)
+	}
 	var captureErr error
 	if err == nil && !response.IsError {
 		sourceResponse := response

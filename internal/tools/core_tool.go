@@ -14,6 +14,7 @@ import (
 	"charm.land/fantasy"
 
 	"github.com/kjelly/hufu/internal/hooks"
+	"github.com/kjelly/hufu/internal/toolpolicy"
 )
 
 type coreTool struct {
@@ -76,6 +77,10 @@ func extractHookContext(ctx context.Context) hooks.HookContext {
 }
 
 func (t *coreTool) Run(ctx context.Context, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+	return t.run(ctx, call, nil)
+}
+
+func (t *coreTool) run(ctx context.Context, call fantasy.ToolCall, bound *workerOperation) (fantasy.ToolResponse, error) {
 	ctx = context.WithValue(ctx, toolExecutionIdentityKey{}, toolExecutionIdentity{name: t.info.Name, callID: call.ID})
 	if t.pathReviewer != nil {
 		ctx = context.WithValue(ctx, PathReviewerKey, t.pathReviewer)
@@ -105,6 +110,12 @@ func (t *coreTool) Run(ctx context.Context, call fantasy.ToolCall) (fantasy.Tool
 		case hooks.HookReplace:
 			if resp.Replacement != nil {
 				call.Input = string(resp.Replacement)
+				if OperationPolicyEnabled(ctx) {
+					call.Input, _ = CanonicalToolArguments(call.Input, t.info)
+					if err := validateToolInput(call.Input, t.info); err != nil {
+						return fantasy.NewTextErrorResponse(err.Error()), nil
+					}
+				}
 			}
 		}
 	}
@@ -191,6 +202,14 @@ func (t *coreTool) Run(ctx context.Context, call fantasy.ToolCall) (fantasy.Tool
 		return fantasy.NewTextErrorResponse(guardError), nil
 	}
 
+	if OperationPolicyEnabled(ctx) {
+		if bound == nil {
+			bound = &workerOperation{trace: toolpolicy.Trace{CallID: call.ID}, name: t.info.Name, input: call.Input}
+		}
+		if denial, denied := bound.authorize(ctx, t, call); denied {
+			return denial, nil
+		}
+	}
 	toolResp, err := t.handler(ctx, call)
 
 	if t.hooks != nil && t.hooks.HasHooks("after_tool_call") {
@@ -245,6 +264,13 @@ func (t *coreTool) guardError(ctx context.Context, input string) string {
 	}
 
 	if t.guardReviewer == nil {
+		if OperationPolicyEnabled(ctx) {
+			for _, rule := range rules {
+				if rule = strings.TrimSpace(rule); rule != "" && !strings.HasPrefix(rule, deterministicGuardRulePrefix) {
+					return "Guard review unavailable: required reviewer is missing"
+				}
+			}
+		}
 		return ""
 	}
 	approved, reason, reviewErr := t.guardReviewer(ctx, t.info.Name, input, rules)

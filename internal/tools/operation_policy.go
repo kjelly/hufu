@@ -1,0 +1,150 @@
+//go:build linux || darwin
+
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"encoding/json/jsontext"
+	"strings"
+
+	"charm.land/fantasy"
+
+	"github.com/kjelly/hufu/internal/toolpolicy"
+)
+
+// OperationPolicy is injected per execution. Rules selects pure evaluators for
+// the initial check and for the same operation after one explicit approval.
+type OperationPolicy struct {
+	Version string
+	Rules   func(approved bool) toolpolicy.Evaluator
+	Approve func(context.Context, toolpolicy.Operation) (bool, error)
+}
+
+type operationPolicyKey struct{}
+
+func WithOperationPolicy(ctx context.Context, p OperationPolicy) context.Context {
+	return context.WithValue(ctx, operationPolicyKey{}, p)
+}
+
+func OperationPolicyEnabled(ctx context.Context) bool {
+	return ctx.Value(operationPolicyKey{}) != nil
+}
+
+type workerOperation struct {
+	trace       toolpolicy.Trace
+	name, input string
+	record      func()
+}
+
+// RunWithOperationPolicy binds the input already admitted by the worker gate.
+// Only coreTool can defer its check until after before_tool_call and guards.
+func RunWithOperationPolicy(ctx context.Context, tool fantasy.AgentTool, call fantasy.ToolCall, trace toolpolicy.Trace, record func()) (fantasy.ToolResponse, error) {
+	bound := workerOperation{trace: trace, name: tool.Info().Name, input: call.Input, record: record}
+	if core, ok := tool.(*coreTool); ok {
+		return core.run(ctx, call, &bound)
+	}
+	if denial, denied := bound.authorize(ctx, tool, call); denied {
+		return denial, nil
+	}
+	return tool.Run(ctx, call)
+}
+
+func (bound workerOperation) authorize(ctx context.Context, tool fantasy.AgentTool, call fantasy.ToolCall) (fantasy.ToolResponse, bool) {
+	reason := "operation_changed"
+	// Never replay the outer gate: it has already reserved the sequence slot.
+	if bound.input == call.Input && bound.name == tool.Info().Name {
+		reason = checkOperation(ctx, tool, call, bound.trace)
+	}
+	if reason != "" {
+		ReportToolExecutionDisposition(ctx, ToolExecutionDisposition{Kind: "policy_denied", ReasonCode: reason, ToolName: bound.name, ToolCallID: call.ID})
+		return fantasy.NewTextErrorResponse(reason + ": tool was not executed"), true
+	}
+	if bound.record != nil {
+		bound.record()
+	}
+	return fantasy.ToolResponse{}, false
+}
+
+func checkOperation(ctx context.Context, tool fantasy.AgentTool, call fantasy.ToolCall, trace toolpolicy.Trace) string {
+	p, _ := ctx.Value(operationPolicyKey{}).(OperationPolicy)
+	if p.Rules == nil || ctx.Err() != nil {
+		return "operation_error"
+	}
+	input := call.Input
+	if input == "" {
+		input = "{}"
+	}
+	// Reject duplicate keys and preserve integer precision in the snapshot.
+	var args map[string]any
+	decoder := json.NewDecoder(strings.NewReader(input))
+	decoder.UseNumber()
+	if !jsontext.Value(input).IsValid() || decoder.Decode(&args) != nil || args == nil {
+		return "operation_invalid_input"
+	}
+	scope := operationScope(ctx, tool, p.Version, args)
+	op, err := toolpolicy.New(trace, scope, args, toolpolicy.Effects{})
+	if err != nil {
+		return "operation_error"
+	}
+	evaluate := func(approved bool) toolpolicy.Decision {
+		return toolpolicy.Rules{p.Rules(approved)}.Evaluate(op)
+	}
+	decision := evaluate(false)
+	if decision == toolpolicy.Ask {
+		if p.Approve == nil || IsUnattended(ctx) || processUnattended.Load() || !IsInteractiveEnvironment() || ctx.Err() != nil {
+			return "operation_blocked"
+		}
+		ok, err := p.Approve(ctx, op)
+		if err != nil || ctx.Err() != nil {
+			return "operation_error"
+		}
+		if !ok {
+			return "operation_denied"
+		}
+		current, err := toolpolicy.New(trace, operationScope(ctx, tool, p.Version, args), args, toolpolicy.Effects{})
+		if err != nil || current.Fingerprint() != op.Fingerprint() {
+			return "operation_changed"
+		}
+		decision = evaluate(true)
+	}
+	if ctx.Err() != nil || tool.Info().Name != scope.LogicalTool {
+		return "operation_changed"
+	}
+	switch decision {
+	case toolpolicy.Allow:
+		return ""
+	case toolpolicy.Ask:
+		return "operation_blocked"
+	case toolpolicy.Deny:
+		return "operation_denied"
+	default:
+		return "operation_error"
+	}
+}
+
+func operationScope(ctx context.Context, tool fantasy.AgentTool, version string, args map[string]any) toolpolicy.Scope {
+	subject, _ := ctx.Value(AgentNameKey).(string)
+	scope := toolpolicy.Scope{Subject: subject, LogicalTool: tool.Info().Name, PolicyVersion: version, Capabilities: GetToolsAllowed(ctx)}
+	if IsBuiltInTool(tool) {
+		workspace := DescribeToolWorkspaceScope(tool)
+		scope.Effects.Read = workspace.MayReadWorkspace
+		scope.Effects.Write = workspace.MayWriteWorkspace
+		path, _ := args["file_path"].(string)
+		if path != "" && workspace.MayReadWorkspace {
+			scope.Reads = []string{path}
+		}
+		if path != "" && workspace.MayWriteWorkspace {
+			scope.Writes = []string{path}
+		}
+		switch scope.LogicalTool {
+		case "bash", "sudo", "golang", "ssh":
+			scope.Effects.Execute = true
+			scope.Effects.Unknown = true
+		case "fetch", "download", "agentic_fetch", "web_fetch", "web_search":
+			scope.Effects.Send = true
+			scope.Destination, _ = args["url"].(string)
+		}
+	}
+	return scope
+}
