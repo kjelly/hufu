@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/kjelly/hufu/internal/eventchain"
 	"github.com/kjelly/hufu/internal/runtimestore"
@@ -115,6 +116,11 @@ func ImportEventLog(ctx context.Context, workspace string, r io.Reader) (int, er
 			head, err := history.apply(event)
 			if err != nil {
 				return fmt.Errorf("%w: %w", ErrEventLogInvalid, err)
+			}
+			// Audit imports may replay history in another workspace. An
+			// external log cannot introduce authority for its destination.
+			if strings.HasPrefix(head.Scope, authorizationDigest(store.Path())+":") {
+				return fmt.Errorf("%w: imported task authorization targets this workspace", ErrEventLogInvalid)
 			}
 			return head.persist(ctx, tx)
 		})

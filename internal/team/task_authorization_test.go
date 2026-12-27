@@ -2,6 +2,7 @@ package team
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -34,7 +35,7 @@ func TestTaskAuthorizationScope(t *testing.T) {
 			es := newBorrowTestStore(t, workspace)
 			const secret = "private-sentinel"
 			target := authorizationTarget(t, secret, secret, secret, secret, secret)
-			change := TaskAuthorizationChange{ID: secret, Source: "operator", Action: action}
+			change := TaskAuthorizationChange{ID: secret, issuer: operatorSetting, Action: action}
 			if err := es.RecordTaskAuthorization(ctx, target, change); err != nil {
 				t.Fatal(err)
 			}
@@ -67,7 +68,7 @@ func TestTaskAuthorizationScope(t *testing.T) {
 				t.Fatalf("import %d: %v", n, err)
 			}
 			checkAuthorization(t, newBorrowTestStore(t, other), target, "")
-			if err := es.RecordTaskAuthorization(ctx, target, TaskAuthorizationChange{ID: "other", Action: TaskGrant, Source: "approval"}); !errors.Is(err, ErrTaskAuthorization) {
+			if err := es.RecordTaskAuthorization(ctx, target, TaskAuthorizationChange{ID: "other", Action: TaskGrant, issuer: trustedApproval}); !errors.Is(err, ErrTaskAuthorization) {
 				t.Fatalf("overwrite: %v", err)
 			}
 			if err := es.RebuildTaskAuthorizationIndex(ctx); err != nil {
@@ -82,11 +83,11 @@ func TestOneTimeApprovalConcurrentSpend(t *testing.T) {
 	ctx, workspace := t.Context(), t.TempDir()
 	a, b := newBorrowTestStore(t, workspace), newBorrowTestStore(t, workspace)
 	target := authorizationTarget(t, "family", "user", "policy", "dest", "trace")
-	issue := TaskAuthorizationChange{ID: "one", Action: TaskApproval, Source: "approval", Expires: time.Now().Add(time.Hour)}
+	issue := TaskAuthorizationChange{ID: "one", Action: TaskApproval, issuer: trustedApproval, Expires: time.Now().Add(time.Hour)}
 	if err := a.RecordTaskAuthorization(ctx, target, issue); err != nil {
 		t.Fatal(err)
 	}
-	spend := TaskAuthorizationChange{ID: issue.ID, Action: TaskConsumption, Source: "runtime"}
+	spend := TaskAuthorizationChange{ID: issue.ID, Action: TaskConsumption, issuer: runtimeSpend}
 	start := make(chan struct{})
 	results := make(chan error, 2)
 	for _, es := range []*EventStore{a, b} {
@@ -128,11 +129,12 @@ func TestTaskAuthorizationExpiryAndRevocation(t *testing.T) {
 	ctx := t.Context()
 	es := newBorrowTestStore(t, t.TempDir())
 	target := authorizationTarget(t, "family", "user", "policy", "dest", "trace")
-	issue := TaskAuthorizationChange{ID: "approval", Source: "approval", Action: TaskApproval, Expires: time.Now().UTC().Add(time.Hour)}
-	spend := TaskAuthorizationChange{ID: issue.ID, Source: "runtime", Action: TaskConsumption}
+	issue := TaskAuthorizationChange{ID: "approval", issuer: trustedApproval, Action: TaskApproval, Expires: time.Now().UTC().Add(time.Hour)}
+	spend := TaskAuthorizationChange{ID: issue.ID, issuer: runtimeSpend, Action: TaskConsumption}
 	for _, bad := range []TaskAuthorizationChange{
-		{ID: "untrusted", Source: "model", Action: TaskGrant},
-		{ID: "expired", Source: "operator", Action: TaskApproval, Expires: time.Now().Add(-time.Hour)},
+		{ID: "temporary refusal", issuer: operatorSetting, Action: TaskRefusal, Expires: time.Now().Add(time.Hour)},
+		{ID: "untrusted", issuer: 0, Action: TaskGrant},
+		{ID: "expired", issuer: operatorSetting, Action: TaskApproval, Expires: time.Now().Add(-time.Hour)},
 		spend,
 	} {
 		if err := es.RecordTaskAuthorization(ctx, target, bad); !errors.Is(err, ErrTaskAuthorization) {
@@ -154,7 +156,7 @@ func TestTaskAuthorizationExpiryAndRevocation(t *testing.T) {
 	if err := es.RecordTaskAuthorization(ctx, authorizationTarget(t, "other", "user", "policy", "dest", "trace"), spend); !errors.Is(err, ErrTaskAuthorization) {
 		t.Fatalf("wrong scope: %v", err)
 	}
-	revoke := TaskAuthorizationChange{ID: issue.ID, Source: "operator", Action: TaskRevocation}
+	revoke := TaskAuthorizationChange{ID: issue.ID, issuer: operatorSetting, Action: TaskRevocation}
 	if err := es.RecordTaskAuthorization(ctx, target, revoke); err != nil {
 		t.Fatal(err)
 	}
@@ -194,8 +196,8 @@ func TestTaskAuthorizationIndexIntegrity(t *testing.T) {
 	es := newBorrowTestStore(t, t.TempDir())
 	db := es.store.DB()
 	target := authorizationTarget(t, "family", "user", "policy", "dest", "trace")
-	issue := TaskAuthorizationChange{ID: "one", Action: TaskApproval, Source: "approval"}
-	spend := TaskAuthorizationChange{ID: issue.ID, Action: TaskConsumption, Source: "runtime"}
+	issue := TaskAuthorizationChange{ID: "one", Action: TaskApproval, issuer: trustedApproval}
+	spend := TaskAuthorizationChange{ID: issue.ID, Action: TaskConsumption, issuer: runtimeSpend}
 	if err := es.RecordTaskAuthorization(ctx, target, issue); err != nil {
 		t.Fatal(err)
 	}
@@ -230,4 +232,37 @@ func TestTaskAuthorizationIndexIntegrity(t *testing.T) {
 	if _, err := es.LookupTaskAuthorization(ctx, target); err == nil {
 		t.Fatal("trusted broken chain")
 	}
+}
+
+func TestTaskAuthorizationRejectsImportedAuthority(t *testing.T) {
+	ctx, workspace := t.Context(), t.TempDir()
+	es := newBorrowTestStore(t, workspace)
+	target := authorizationTarget(t, "family", "user", "policy", "destination", "trace")
+	var forged TaskAuthorizationChange
+	if err := json.Unmarshal([]byte(`{"id":"one","action":"grant","issuer":1,"source":"operator"}`), &forged); err != nil {
+		t.Fatal(err)
+	}
+	if err := es.RecordTaskAuthorization(ctx, target, forged); !errors.Is(err, ErrTaskAuthorization) {
+		t.Fatalf("untrusted issuer: %v", err)
+	}
+	scope, err := es.authorizationScope(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(taskAuthorization{Version: 1, Scope: scope, Decision: authorizationDigest("one"), Source: "operator", Reason: "explicit_setting", Action: TaskGrant})
+	if err != nil {
+		t.Fatal(err)
+	}
+	event, err := es.prepareEvent(RunEvent{Type: string(EventTaskAuthorization), Actor: "runtime", Payload: payload})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	if err := json.NewEncoder(&log).Encode(event); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ImportEventLog(ctx, workspace, &log); !errors.Is(err, ErrEventLogInvalid) {
+		t.Fatalf("matching import: %v", err)
+	}
+	checkAuthorization(t, es, target, "")
 }

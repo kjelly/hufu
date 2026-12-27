@@ -44,7 +44,30 @@ func (es *EventStore) authorizationScope(target TaskAuthorizationTarget) (string
 	}
 	// Fingerprint already includes subject and policy. Frame each additional
 	// component at fixed width so arbitrary identifiers cannot alias.
-	return authorizationDigest(authorizationDigest(es.path) + authorizationDigest(target.Family) + fmt.Sprintf("%x", op.Fingerprint())), nil
+	targetDigest := authorizationDigest(authorizationDigest(target.Family) + fmt.Sprintf("%x", op.Fingerprint()))
+	return authorizationDigest(es.path) + ":" + targetDigest, nil
+}
+
+// Only the trusted adapter in this package can select an issuer. Neither
+// deserializing a change nor a caller outside team can supply this field.
+type authorizationIssuer uint8
+
+const (
+	operatorSetting authorizationIssuer = iota + 1
+	trustedApproval
+	runtimeSpend
+)
+
+func (issuer authorizationIssuer) source() string {
+	switch issuer {
+	case operatorSetting:
+		return "operator"
+	case trustedApproval:
+		return "approval"
+	case runtimeSpend:
+		return "runtime"
+	}
+	return ""
 }
 
 // TaskAuthorizationChange is trusted input, never a model-facing schema.
@@ -53,7 +76,7 @@ func (es *EventStore) authorizationScope(target TaskAuthorizationTarget) (string
 type TaskAuthorizationChange struct {
 	ID      string
 	Action  TaskAuthorizationAction
-	Source  string
+	issuer  authorizationIssuer
 	Expires time.Time
 }
 
@@ -74,7 +97,7 @@ func (es *EventStore) RecordTaskAuthorization(ctx context.Context, target TaskAu
 	if err != nil || strings.TrimSpace(change.ID) == "" {
 		return ErrTaskAuthorization
 	}
-	a := taskAuthorization{Version: 1, Scope: scope, Decision: authorizationDigest(change.ID), Action: change.Action, Source: change.Source, Expires: change.Expires.UTC()}
+	a := taskAuthorization{Version: 1, Scope: scope, Decision: authorizationDigest(change.ID), Action: change.Action, Source: change.issuer.source(), Expires: change.Expires.UTC()}
 	a.Reason = a.reasonCode()
 	if a.Reason == "" {
 		return ErrTaskAuthorization
@@ -91,6 +114,9 @@ func (es *EventStore) RecordTaskAuthorization(ctx context.Context, target TaskAu
 }
 
 func (a taskAuthorization) reasonCode() string {
+	if a.Action == TaskRefusal && !a.Expires.IsZero() {
+		return ""
+	}
 	switch a.Action {
 	case TaskGrant, TaskRefusal, TaskApproval:
 		switch a.Source {
@@ -116,8 +142,9 @@ func decodeTaskAuthorization(event RunEvent) (taskAuthorization, error) {
 	if err := json.Unmarshal(event.Payload, &a, json.RejectUnknownMembers(true)); err != nil {
 		return a, fmt.Errorf("%w: malformed payload", ErrTaskAuthorization)
 	}
+	workspace, target, _ := strings.Cut(a.Scope, ":")
 	if event.SchemaVersion != eventStoreSchemaVersion || event.Actor != "runtime" || event.IdempotencyKey != "" ||
-		a.Version != 1 || !historicalGrantSHA256(a.Scope) || !historicalGrantSHA256(a.Decision) ||
+		a.Version != 1 || !historicalGrantSHA256(workspace) || !historicalGrantSHA256(target) || !historicalGrantSHA256(a.Decision) ||
 		a.Reason == "" || a.Reason != a.reasonCode() {
 		return a, ErrTaskAuthorization
 	}
@@ -172,10 +199,12 @@ func (h authorizationHistory) apply(event RunEvent) (authorizationHead, error) {
 	default:
 		// Refusal can narrow an existing grant. Replacing a live refusal
 		// or issuing a second grant requires explicit revocation first.
-		if h.issued[a.Decision] || !a.active(at) || (prior.active(at) && (prior.Action == TaskRefusal || a.Action != TaskRefusal)) {
+		workspace, _, _ := strings.Cut(a.Scope, ":")
+		key := workspace + ":" + a.Decision
+		if h.issued[key] || !a.active(at) || (prior.active(at) && (prior.Action == TaskRefusal || a.Action != TaskRefusal)) {
 			return authorizationHead{}, ErrTaskAuthorization
 		}
-		h.issued[a.Decision] = true
+		h.issued[key] = true
 	}
 	h.heads[a.Scope] = authorizationHead{a, event.ID, event.Hash}
 	return h.heads[a.Scope], nil
