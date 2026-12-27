@@ -203,14 +203,17 @@ A writable open uses the existing checksum-verified migration lifecycle.
 Migration 5 applies to the entire `runtime.sqlite`, even when no inherited
 result flag has been used. Migration 6 adds immutable derived-fork intent to
 branch rows and a unique native initialization event per derived branch.
-It stores provenance and task-ID bounds, not inherited result bodies. A binary
+It stores provenance and task-ID bounds, not inherited result bodies. Migration
+7 adds `task_authorizations`, a rebuildable index of the latest
+`task_authorization` event per scope; no execution path consults it yet. A binary
 supporting only earlier migrations must reject an upgraded database. There is
 no down-migration.
 
-New read-only opens retain support for schemas 3, 4 and 5. They validate the
+New read-only opens retain support for schemas 3 through 6. They validate the
 original migration names and checksums and do not migrate or rewrite the
 source. Schemas 3 and 4 contain no grant references, and schema 5 contains no
-derived-fork intent; the reader does not infer missing authority from history.
+derived-fork intent. Schema 6 has no task authorization index, so an
+authorization lookup on it returns an error; the reader does not infer missing authority from history.
 A new schema whose required grant table is missing is an
 error, rather than an old-format fallback.
 

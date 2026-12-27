@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -12,14 +13,14 @@ import (
 func (h authorizationHistory) verify(ctx context.Context, tx *sql.Tx) error {
 	rows, err := tx.QueryContext(ctx, "SELECT scope,event_id,event_hash FROM task_authorizations")
 	if err != nil {
-		return err
+		return fmt.Errorf("read task authorization index: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 	count := 0
 	for rows.Next() {
 		var scope, id, hash string
 		if err := rows.Scan(&scope, &id, &hash); err != nil {
-			return err
+			return fmt.Errorf("decode task authorization index: %w", err)
 		}
 		head, ok := h.heads[scope]
 		if !ok || head.eventID != id || head.hash != hash {
@@ -28,7 +29,7 @@ func (h authorizationHistory) verify(ctx context.Context, tx *sql.Tx) error {
 		count++
 	}
 	if err := rows.Err(); err != nil {
-		return err
+		return fmt.Errorf("read task authorization index: %w", err)
 	}
 	if count != len(h.heads) {
 		return ErrTaskAuthorizationIndex
@@ -39,7 +40,10 @@ func (h authorizationHistory) verify(ctx context.Context, tx *sql.Tx) error {
 func (a authorizationHead) persist(ctx context.Context, tx *sql.Tx) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO task_authorizations(scope,event_id,event_hash) VALUES(?,?,?)
  ON CONFLICT(scope) DO UPDATE SET event_id=excluded.event_id,event_hash=excluded.event_hash`, a.Scope, a.eventID, a.hash)
-	return err
+	if err != nil {
+		return fmt.Errorf("write task authorization index: %w", err)
+	}
+	return nil
 }
 
 // The caller holds the immediate write transaction and has synchronized
@@ -90,7 +94,7 @@ func (es *EventStore) RebuildTaskAuthorizationIndex(ctx context.Context) error {
 	}
 	return es.withTaskAuthorizationHistory(ctx, func(tx *sql.Tx, h authorizationHistory) error {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM task_authorizations"); err != nil {
-			return err
+			return fmt.Errorf("clear task authorization index: %w", err)
 		}
 		for _, head := range h.heads {
 			if err := head.persist(ctx, tx); err != nil {
@@ -114,7 +118,7 @@ func (es *EventStore) withTaskAuthorizationHistory(ctx context.Context, fn func(
 	}
 	tx, err := es.store.DB().BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return fmt.Errorf("begin task authorization read: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 	state, err := loadFullState(ctx, tx, "", "")
@@ -124,5 +128,8 @@ func (es *EventStore) withTaskAuthorizationHistory(ctx context.Context, fn func(
 	if err := fn(tx, state.authorizations); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit task authorization index: %w", err)
+	}
+	return nil
 }

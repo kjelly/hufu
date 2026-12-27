@@ -104,6 +104,10 @@ func ImportEventLog(ctx context.Context, workspace string, r io.Reader) (int, er
 		if existing > 0 {
 			return fmt.Errorf("journal already has %d events", existing)
 		}
+		destination, err := authorizationWorkspace(store.Path())
+		if err != nil {
+			return err
+		}
 		history := newAuthorizationHistory()
 		var decodeErr error
 		count, decodeErr = decodeEventLog(r, func(sequence int, event RunEvent) error {
@@ -119,7 +123,7 @@ func ImportEventLog(ctx context.Context, workspace string, r io.Reader) (int, er
 			}
 			// Audit imports may replay history in another workspace. An
 			// external log cannot introduce authority for its destination.
-			if strings.HasPrefix(head.Scope, authorizationDigest(store.Path())+":") {
+			if strings.HasPrefix(head.Scope, destination+":") {
 				return fmt.Errorf("%w: imported task authorization targets this workspace", ErrEventLogInvalid)
 			}
 			return head.persist(ctx, tx)

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -77,6 +79,32 @@ func TestTaskAuthorizationScope(t *testing.T) {
 			checkAuthorization(t, es, target, action)
 		})
 	}
+}
+
+// A symlink names the same database, so it must select the same decisions.
+func TestTaskAuthorizationWorkspaceAlias(t *testing.T) {
+	ctx, workspace := t.Context(), t.TempDir()
+	alias := workspaceAlias(t, workspace)
+	target := authorizationTarget(t, "family", "user", "policy", "dest", "trace")
+	refuse := TaskAuthorizationChange{ID: "one", Action: TaskRefusal, issuer: operatorSetting}
+	if err := newBorrowTestStore(t, workspace).RecordTaskAuthorization(ctx, target, refuse); err != nil {
+		t.Fatal(err)
+	}
+	es := newBorrowTestStore(t, alias)
+	checkAuthorization(t, es, target, TaskRefusal)
+	grant := TaskAuthorizationChange{ID: "two", Action: TaskGrant, issuer: operatorSetting}
+	if err := es.RecordTaskAuthorization(ctx, target, grant); !errors.Is(err, ErrTaskAuthorization) {
+		t.Fatalf("grant over refusal through alias: %v", err)
+	}
+}
+
+func workspaceAlias(t *testing.T, workspace string) string {
+	t.Helper()
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(workspace, alias); err != nil {
+		t.Fatal(err)
+	}
+	return alias
 }
 
 func TestOneTimeApprovalConcurrentSpend(t *testing.T) {
@@ -261,8 +289,10 @@ func TestTaskAuthorizationRejectsImportedAuthority(t *testing.T) {
 	if err := json.NewEncoder(&log).Encode(event); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ImportEventLog(ctx, workspace, &log); !errors.Is(err, ErrEventLogInvalid) {
-		t.Fatalf("matching import: %v", err)
+	for _, destination := range []string{workspace, workspaceAlias(t, workspace)} {
+		if _, err := ImportEventLog(ctx, destination, bytes.NewReader(log.Bytes())); !errors.Is(err, ErrEventLogInvalid) {
+			t.Fatalf("matching import through %s: %v", destination, err)
+		}
 	}
 	checkAuthorization(t, es, target, "")
 }

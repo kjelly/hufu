@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -34,18 +35,32 @@ type TaskAuthorizationTarget struct {
 	Operation toolpolicy.Operation
 }
 
+// authorizationWorkspace identifies the workspace by the database file its
+// path resolves to. An alias must not hide a refusal or an imported grant.
+func authorizationWorkspace(path string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", fmt.Errorf("resolve authorization workspace: %w", err)
+	}
+	return authorizationDigest(resolved), nil
+}
+
 func (es *EventStore) authorizationScope(target TaskAuthorizationTarget) (string, error) {
 	op := target.Operation
 	scope := op.Scope()
-	for _, field := range []string{es.path, target.Family, scope.Subject, scope.LogicalTool, scope.PolicyVersion} {
+	for _, field := range []string{target.Family, scope.Subject, scope.LogicalTool, scope.PolicyVersion} {
 		if strings.TrimSpace(field) == "" {
 			return "", ErrTaskAuthorization
 		}
 	}
+	workspace, err := authorizationWorkspace(es.path)
+	if err != nil {
+		return "", err
+	}
 	// Fingerprint already includes subject and policy. Frame each additional
 	// component at fixed width so arbitrary identifiers cannot alias.
 	targetDigest := authorizationDigest(authorizationDigest(target.Family) + fmt.Sprintf("%x", op.Fingerprint()))
-	return authorizationDigest(es.path) + ":" + targetDigest, nil
+	return workspace + ":" + targetDigest, nil
 }
 
 // Only the trusted adapter in this package can select an issuer. Neither
@@ -94,7 +109,10 @@ func authorizationDigest(id string) string { return fmt.Sprintf("%x", sha256.Sum
 
 func (es *EventStore) RecordTaskAuthorization(ctx context.Context, target TaskAuthorizationTarget, change TaskAuthorizationChange) error {
 	scope, err := es.authorizationScope(target)
-	if err != nil || strings.TrimSpace(change.ID) == "" {
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(change.ID) == "" {
 		return ErrTaskAuthorization
 	}
 	a := taskAuthorization{Version: 1, Scope: scope, Decision: authorizationDigest(change.ID), Action: change.Action, Source: change.issuer.source(), Expires: change.Expires.UTC()}
@@ -104,7 +122,7 @@ func (es *EventStore) RecordTaskAuthorization(ctx context.Context, target TaskAu
 	}
 	payload, err := json.Marshal(a)
 	if err != nil {
-		return err
+		return fmt.Errorf("encode task authorization: %w", err)
 	}
 	// No generic idempotency key: replay of a spend must fail, never
 	// return the previous successful append to a second caller.
