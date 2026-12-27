@@ -98,7 +98,8 @@ class PackageBudgetTests(unittest.TestCase):
         self.assertIn('    continue-on-error: true\n', warm)
         self.assertNotIn('needs:', warm)
         self.assertNotIn('warm-plain-cache', workflow.split('\n  ci-success:\n', 1)[1].split('    steps:\n', 1)[0])
-        self.assertIn("CGO_ENABLED=0 go test -p 2 -count=1 -run '^$' ./...\n", warm)
+        # The same runner as cgo-free, so .agent-teams packages are compiled too.
+        self.assertIn("CGO_ENABLED=0 go run ./scripts/testlayers -layer full -- -run '^$'\n", warm)
         for line in ('      CGO_ENABLED: "0"\n', '      GOCACHE: ${{ github.workspace }}/.cache/go-cgo-free\n'):
             self.assertIn(line, warm)
             self.assertIn(line, plain)

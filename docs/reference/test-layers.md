@@ -528,8 +528,8 @@ otherwise the newest with the same name. The names follow the `GOCACHE` paths:
 `race-cli`, `race-improver`, `race-other`, `race-team`,
 `race-integration-<shard>` and `cgo-free`. Ordinary team and bounded-parts
 runners all compile `./internal/team` with `-race`, so they share `race-team`.
-The four `cgo-free` shards compile the same packages and share `cgo-free`. Go test uses `-count=1` so every selected case executes whatever
-the cache holds.
+The four `cgo-free` shards compile the same packages and share `cgo-free`. Go
+test uses `-count=1` so every selected case executes whatever the cache holds.
 
 Only a push to `main` saves, also after a test failure but not after a
 cancellation or an exact key hit. Pull requests restore `main`'s archives and
@@ -538,14 +538,15 @@ the nine jobs sharing `race-team`, only `team-0` uploads.
 
 Pull requests run `cgo-free` but cannot save, and a push that lands a pull
 request skips `cgo-free`. The `warm-plain-cache` job fills that gap: on every
-push to `main` it builds `cmd/hufu` and every test binary with `CGO_ENABLED=0`
-(`go test -run '^$' ./...` runs no test) and saves the
-`cgo-free` archive. It is not a dependency of `ci-success` and uses
+push to `main` it builds `cmd/hufu` and every `cgo-free` test binary with
+`CGO_ENABLED=0` (`go run ./scripts/testlayers -layer full -- -run '^$'` runs no
+test) and saves the `cgo-free` archive. It is not a dependency of `ci-success` and uses
 `continue-on-error`, so its failure only costs later runs a warm start.
 `cgo-free` itself never saves.
 
-One `main` push therefore saves eight archives: four short scopes, three
-integration shards and `cgo-free`. Before this change the per-job archives
+A `main` push that runs the race matrices therefore saves eight archives: four
+short scopes, three integration shards and `cgo-free`. A documentation-only
+push saves `cgo-free` alone. Before this change the per-job archives
 measured 287 to 518 MB, so eight take roughly 3 GB, the quota holds about three
 pushes, and GitHub evicts the least recently used archives. A restored archive is then at most a
 few commits old instead of as old as `go.sum`.

@@ -585,12 +585,12 @@ jobs:
             go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ env.GO_CACHE_NAME }}-${{ hashFiles('go.sum') }}-
             go-${{ runner.os }}-${{ env.GO_VERSION }}-${{ env.GO_CACHE_NAME }}-
 
-      # An empty -run filter builds and links every test binary and runs none
-      # of its tests.
+      # testlayers selects the packages, so this list cannot drift from
+      # cgo-free. The -run filter matches no test: binaries build and link only.
       - name: Compile the plain suite
         run: |
           CGO_ENABLED=0 go build ./cmd/hufu
-          CGO_ENABLED=0 go test -p 2 -count=1 -run '^$' ./...
+          CGO_ENABLED=0 go run ./scripts/testlayers -layer full -- -run '^$'
 
       - name: Save Go caches
         if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outcome == 'success' && steps.go-cache.outputs.cache-hit != 'true' }}
