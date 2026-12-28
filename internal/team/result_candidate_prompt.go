@@ -65,12 +65,12 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 		if err != nil {
 			continue
 		}
-		if issue.Code == unknownEvidenceIssue || singleEvidenceIssue(compiled, issue) {
-			prompt, err := candidateCitationPrompt(value, issue)
-			if err != nil {
-				return "", err
-			}
-			excerpt.WriteString(prompt)
+		citation, err := candidateCitationPrompt(compiled, value, issue)
+		if err != nil {
+			return "", err
+		}
+		if citation != "" {
+			excerpt.WriteString(citation)
 			continue
 		}
 		if issue.Code == "empty_array" {
@@ -154,7 +154,10 @@ func writeCandidateSchema(excerpt *strings.Builder, pointer string, node map[str
 	return nil
 }
 
-func candidateCitationPrompt(value map[string]any, issue ResultSubmissionIssue) (string, error) {
+func candidateCitationPrompt(compiled *CompiledResultContract, value map[string]any, issue ResultSubmissionIssue) (string, error) {
+	if issue.Code != unknownEvidenceIssue && !singleEvidenceIssue(compiled, issue) {
+		return "", nil
+	}
 	pointer := issue.Pointer
 	if issue.Code == unknownEvidenceIssue {
 		pointer, _, _ = strings.CutLast(pointer, "/")
