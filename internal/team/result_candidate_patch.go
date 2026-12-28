@@ -225,15 +225,8 @@ func (t *submitResultTool) runPatch(ctx context.Context, call fantasy.ToolCall) 
 	if err != nil {
 		return fantasy.ToolResponse{}, err
 	}
-	// An append and its projected status are one correction. Never pin a
-	// partial edit that could consume another slot or change the projection.
-	if (len(issues) > 0 || truncated) && slices.ContainsFunc(t.candidate.Issues, func(i ResultSubmissionIssue) bool { return i.Code == "missing_item" }) {
-		return fantasy.NewTextErrorResponse("invalid_schema: supply the required item and any projected status together"), nil
-	}
-	if len(condensed) > 0 && (len(issues) > 0 || truncated) {
-		// Reworded text is stored only as part of a complete correction.
-		encoded, _ := json.Marshal(issues)
-		return fantasy.NewTextErrorResponse("invalid_schema: condensed fields were not stored; remaining issues: " + string(encoded)), nil
+	if err := incompleteCandidateEdit(t.candidate.Issues, issues, truncated, len(condensed) > 0); err != nil {
+		return fantasy.NewTextErrorResponse(err.Error()), nil
 	}
 	if rejection, err := c.reviewCondensations(ctx, item, t.candidate.Attempt, condensed); err != nil {
 		return fantasy.ToolResponse{}, err
@@ -259,6 +252,22 @@ func (t *submitResultTool) runPatch(ctx context.Context, call fantasy.ToolCall) 
 	ctx = context.WithValue(ctx, originalSubmitResultInputKey{}, wire)
 	// Use the same stored arguments as replay and the ordinary admission path.
 	return t.runFull(context.WithValue(ctx, resultPatchBaseKey{}, prepared.SHA256), call)
+}
+
+func incompleteCandidateEdit(original, issues []ResultSubmissionIssue, truncated, reworded bool) error {
+	if len(issues) == 0 && !truncated {
+		return nil
+	}
+	// An append and its projected status are one correction. Never pin a
+	// partial edit that could consume another slot or change the projection.
+	if slices.ContainsFunc(original, func(i ResultSubmissionIssue) bool { return i.Code == "missing_item" }) {
+		return errors.New("invalid_schema: supply the required item and any projected status together")
+	}
+	if reworded {
+		encoded, _ := json.Marshal(issues)
+		return fmt.Errorf("invalid_schema: condensed fields were not stored; remaining issues: %s", encoded)
+	}
+	return nil
 }
 
 type resultCandidatePatch struct {

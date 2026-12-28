@@ -66,10 +66,8 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 		if err != nil {
 			continue
 		}
-		if pinned && issue.Code == "invalid_type" && node["type"] == "object" {
-			if text, ok := v.(string); ok && !jsontext.Value(text).IsValid() {
-				return "", fmt.Errorf("candidate_requires_review: %s is malformed JSON text; edits cannot reconstruct the original object", pointer)
-			}
+		if err := writeCandidateValueGuidance(&excerpt, issue, node, v, pinned); err != nil {
+			return "", err
 		}
 		citation, err := candidateCitationPrompt(compiled, value, issue)
 		if err != nil {
@@ -78,12 +76,6 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 		if citation != "" {
 			excerpt.WriteString(citation)
 			continue
-		}
-		if issue.Code == "missing_item" && len(issue.Expected) == 2 {
-			fmt.Fprintf(&excerpt, "\nUse add at %s/- with one evidence-supported object with %q set to %q. Keep existing items intact. Include any projected_status correction in the same edits.\n", pointer, issue.Expected[0], issue.Expected[1])
-		}
-		if issue.Code == "empty_array" {
-			fmt.Fprintf(&excerpt, "\nResolve the conflict with ONE replace edit. Fill %s with entries supported by the original evidence OR replace the array_choice with an offered alternative justified by that evidence. Never invent entries. Preserve other fields.\n", pointer)
 		}
 		if wrapped := candidateArrayWrapper(issue, node, v); pinned && wrapped != nil {
 			example, err := json.Marshal(map[string]any{"edits": []any{map[string]any{"operation": "replace", "path": pointer, "value": wrapped}}}, json.Deterministic(true))
@@ -147,6 +139,22 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 		guidance += " Any other pinned replacement may only trim surrounding whitespace to satisfy a length limit or use the exact runtime-projected status. A type or enum error does not authorize choosing a different value."
 	}
 	return guidance + "\n\n## Structured validation issues\n" + fenceUntrusted("json", string(issues)) + "\n## Rejected value previews (untrusted data)\n" + excerpt.String() + observations, nil
+}
+
+func writeCandidateValueGuidance(excerpt *strings.Builder, issue ResultSubmissionIssue, node map[string]any, v any, pinned bool) error {
+	pointer := issue.Pointer
+	if pinned && issue.Code == "invalid_type" && node["type"] == "object" {
+		if text, ok := v.(string); ok && !jsontext.Value(text).IsValid() {
+			return fmt.Errorf("candidate_requires_review: %s is malformed JSON text; edits cannot reconstruct the original object", pointer)
+		}
+	}
+	if issue.Code == "missing_item" && len(issue.Expected) == 2 {
+		fmt.Fprintf(excerpt, "\nUse add at %s/- with one evidence-supported object with %q set to %q. Keep existing items intact. Include any projected_status correction in the same edits.\n", pointer, issue.Expected[0], issue.Expected[1])
+	}
+	if issue.Code == "empty_array" {
+		fmt.Fprintf(excerpt, "\nResolve the conflict with ONE replace edit. Fill %s with entries supported by the original evidence OR replace the array_choice with an offered alternative justified by that evidence. Never invent entries. Preserve other fields.\n", pointer)
+	}
+	return nil
 }
 
 func writeCandidateSchema(excerpt *strings.Builder, pointer string, node map[string]any) error {

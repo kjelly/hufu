@@ -383,6 +383,8 @@ func TestHufuPRReviewerCancelledGapRepair(t *testing.T) {
 			w.analyze = func(item *TodoItem, payload map[string]any) string {
 				if item.ExecutionTarget.String() == "ollama/secondary" {
 					payload["context_status"] = "unlocatable"
+					// Both corrections must fit in the one turn left after cancellation.
+					delete(payload, "requests")
 					payload["limitations"] = []map[string]any{gap("other", "A separate check was unavailable.")}
 					return "completed_with_gaps"
 				}
@@ -394,7 +396,7 @@ func TestHufuPRReviewerCancelledGapRepair(t *testing.T) {
 			w.cancelRepair(t, "analyze-pr")
 			parts, calls := w.acceptedParts(t), githubCalls(t, w.logPath)
 			stopped := w.c.todoItemByID("3")
-			if len(parts) != 1 || stopped == nil || stopped.ResultCandidate == nil || stopped.ExecutionReceipt == nil || stopped.ResultCandidate.Issues[0].Code != "missing_item" {
+			if len(parts) != 1 || stopped == nil || stopped.ResultCandidate == nil || stopped.ExecutionReceipt == nil || len(stopped.ResultCandidate.Issues) != 2 || stopped.ResultCandidate.Issues[0].Code != "missing_item" || stopped.ResultCandidate.Issues[1].Pointer != "/structured_payload/requests" {
 				t.Fatalf("no cancelled repair: %+v", stopped)
 			}
 			w.restart(t)
@@ -402,8 +404,14 @@ func TestHufuPRReviewerCancelledGapRepair(t *testing.T) {
 			if err != nil || preview.TurnsUsed != 1 || preview.AdditionalTurns != 1 {
 				t.Fatalf("lost repair budget: %+v %v", preview, err)
 			}
+			invalid, err := w.previewRepair(t, stopped.ID, w.c.maxConcurrent, func(source *ResumeSource) {
+				todoItemByID(source.Session.Tasks, w.item("fetch-pr").ID).ExecutionReceipt.RuntimeOutputsHash = "stale"
+			})
+			if err != nil || invalid.Disposition != RecoveryBlocked || invalid.AdditionalTurns != 0 {
+				t.Fatalf("stale scope preview: %+v %v", invalid, err)
+			}
 			w.repairPrompt = "/structured_payload/limitations/-"
-			w.edits = `{"edits":[{"operation":"add","path":"/structured_payload/limitations/-","value":{"kind":"missing_context","impact":"Caller unavailable."}}]}`
+			w.edits = `{"edits":[{"operation":"add","path":"/structured_payload/requests","value":[]},{"operation":"add","path":"/structured_payload/limitations/-","value":{"kind":"missing_context","impact":"Caller unavailable."}}]}`
 			if reject {
 				w.edits = strings.Replace(w.edits, "missing_context", "other", 1)
 			}
@@ -415,8 +423,21 @@ func TestHufuPRReviewerCancelledGapRepair(t *testing.T) {
 			if len(w.requests) != 1 || json.Unmarshal([]byte(w.requests[0]), &req) != nil || req.Model != "secondary" {
 				t.Fatal("wrong repair model or count")
 			}
+			beforeReplay := w.c.todoItemByID(stopped.ID)
 			w.restart(t)
 			after := w.c.todoItemByID(stopped.ID)
+			if !sameCanonicalEvidence(beforeReplay.ExecutionReceipt, after.ExecutionReceipt) {
+				t.Fatal("replay changed receipt or repair budget")
+			}
+			// Replay may surface a recovered partial envelope for a failed
+			// submission. It must never create an accepted payload.
+			if reject {
+				if after.TypedResult != nil && (taskResultStatusIsSuccessful(after.TypedResult.Status) || after.TypedResult.StructuredPayload != nil) {
+					t.Fatal("replay accepted the rejected edit")
+				}
+			} else if !sameCanonicalEvidence(beforeReplay.TypedResult, after.TypedResult) {
+				t.Fatal("replay changed accepted reviewer result")
+			}
 			if after.ExecutionReceipt.TranscriptRef != stopped.ExecutionReceipt.TranscriptRef || after.ExecutionReceipt.RunID != stopped.ExecutionReceipt.RunID || w.parts.Load() != 2 || githubCalls(t, w.logPath) != calls {
 				t.Fatal("repeated work or replaced receipt")
 			}

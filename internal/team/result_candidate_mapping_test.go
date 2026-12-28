@@ -411,6 +411,11 @@ func TestPinnedCandidateConditionalArrayAppend(t *testing.T) {
 			t.Fatalf("unexpected append: %+v %v", issues, err)
 		}
 	}
+	absent := strings.Replace(raw, `"mode":"audit",`, "", 1)
+	issues, truncated, err := tool.candidateIssues(ctx, absent)
+	if err != nil || truncated || len(issues) != 1 || issues[0].Pointer != "/structured_payload/mode" {
+		t.Fatalf("speculative append: %+v %v", issues, err)
+	}
 	original := rejectCandidate(t, c, item, ctx, raw)
 	tool.candidate = original
 	const patch = `{"edits":[{"operation":"add","path":"/structured_payload/events/-","value":{"type":"start","note":"began"}}]}`
