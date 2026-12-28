@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/kjelly/hufu/internal/tools"
 )
 
 const prBudgetModel = "deepseek-v4.1-flash:cloud"
@@ -136,14 +138,17 @@ func (b *budgetedIntegration) serveIntegration(t *testing.T, rw http.ResponseWri
 	}
 	var windows []window
 	for _, input := range item.WorksetBinding.Inputs {
-		for offset := int64(0); offset < input.Bytes; offset += 16384 {
+		for offset := int64(0); offset < input.Bytes; offset += tools.DefaultArtifactMaxReadBytes {
 			windows = append(windows, window{input.ID, offset})
 		}
+	}
+	if b.reads == 0 && !strings.Contains(request.text("system"), "Omit `byte_limit`") {
+		t.Error("integrator did not request runtime-sized pages")
 	}
 	if b.reads < len(windows) {
 		next := windows[b.reads]
 		b.reads++
-		writePRCoordinatorTool(t, rw, request.Model, "view_artifact", fmt.Sprintf(`{"artifact_ref":%q,"byte_offset":%d,"byte_limit":16384}`, next.id, next.offset), int64(b.reads))
+		writePRCoordinatorTool(t, rw, request.Model, "view_artifact", fmt.Sprintf(`{"artifact_ref":%q,"byte_offset":%d}`, next.id, next.offset), int64(b.reads))
 		return
 	}
 	b.submissions = append(b.submissions, request)
@@ -329,9 +334,9 @@ func (b *budgetedIntegration) assertReachesReport(t *testing.T) {
 	}
 }
 
-// TestHufuPRIntegratorReasoningEffort keeps the integrator on the reviewer's
-// policy: a model without a bounded effort can reason until the output limit.
-func TestHufuPRIntegratorReasoningEffort(t *testing.T) {
+// TestHufuPRReasoningEffort keeps every review worker on one policy: a model
+// without a bounded effort can reason until the output limit.
+func TestHufuPRReasoningEffort(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, disable, model, want string }{
 		{"model that exhausts its budget at low effort", "", prBudgetModel, "none"},
@@ -348,7 +353,7 @@ func TestHufuPRIntegratorReasoningEffort(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, name := range []string{"integrator", "reviewer"} {
+			for _, name := range []string{"finding-verifier", "integrator", "reviewer"} {
 				if got := session.Agents[name].ReasoningEffortForModel("ollama", tc.model, session.Config.Generation.ReasoningEffort); got != tc.want {
 					t.Errorf("%s effort = %q, want %q", name, got, tc.want)
 				}

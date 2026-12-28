@@ -1582,11 +1582,14 @@ SHA-256 為值的物件。每個群組沿用 `max-sources` 上限，同一來源
 獨立候選：它不是已接受結果，不會解除後續任務的依賴。候選以 CAS 保存經遮蔽
 後的完整參數，綁定分支、原 run/task/attempt、契約、frozen inputs 及有效來源。
 
-下一個 result-only 修復回合的 `submit_result` 只接受 `edits`：
+下一個 result-only 修復回合的 `submit_result` 只透過 `edits` 修正：
 
 ```json
 {"edits":[{"operation":"move","from":"/findings","path":"/structured_payload/findings"}]}
 ```
+
+`edits` 旁可附上 `status` 與 `summary`，兩者都不會改動保存的結果。`status` 若為
+`success`，視為描述這次修正；若為其他與保存結果不同的值，則拒絕。`summary` 只說明這次修正，不存入結果。其他欄位一律拒絕。
 
 - `move` 只搬移診斷指出的錯置欄位，保留欄名與完整值；不得覆寫不同值。
   缺少的目的 object 容器只可依 schema 與缺欄位診斷建立，不生成任何語意值。

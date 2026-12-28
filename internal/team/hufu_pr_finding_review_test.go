@@ -197,7 +197,7 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 		var artifactText strings.Builder
 		if item.WorksetBinding != nil {
 			for i, ref := range item.WorksetBinding.Inputs {
-				read, err := view.Run(ctx, fantasy.ToolCall{ID: fmt.Sprint("read-", i), Name: "view_artifact", Input: fmt.Sprintf(`{"artifact_ref":%q,"byte_offset":0,"byte_limit":16384}`, ref.ID)})
+				read, err := view.Run(ctx, fantasy.ToolCall{ID: fmt.Sprint("read-", i), Name: "view_artifact", Input: fmt.Sprintf(`{"artifact_ref":%q,"byte_offset":0}`, ref.ID)})
 				if err != nil || read.IsError {
 					return nil, fmt.Errorf("read PR artifact: %s (%v)", read.Content, err)
 				}

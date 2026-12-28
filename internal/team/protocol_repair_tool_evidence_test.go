@@ -704,3 +704,64 @@ func checkRequiredReadGrant(t *testing.T, input string, redacted bool) {
 		t.Fatalf("required read grant: %+v %v", grant, err)
 	}
 }
+
+func TestProtocolRepairBudgetAdmission(t *testing.T) {
+	for _, resumed := range []bool{false, true} {
+		for _, remaining := range []int64{38665, 51031} {
+			t.Run(fmt.Sprintf("resumed=%t/remaining=%d", resumed, remaining), func(t *testing.T) {
+				c, id, task := toolEvidenceRepairFixture(t)
+				worker := scriptWorker(observedDocumentTurn(t))
+				c.workerAgentOverride = worker
+				ctx := withTestProtocolRepairInvocationContext(t.Context())
+				var interrupted *TodoItem
+				if resumed {
+					interrupted = interruptedToolEvidenceFixture(t, c, id, task, 1)
+				}
+				const limit, request = 2_000_000, 51_031
+				c.SetBudget(0, limit)
+				used := limit - remaining
+				// The fresh scripted observation settles one input token.
+				before := used
+				if !resumed {
+					before--
+				}
+				c.tokenBudgetRoot().addTokens(before)
+				submit := submitEvidenceRepairTurn(t, c, id)
+				sends := 0
+				repair := scriptWorker(scriptedTurn{stream: func(ctx context.Context, call fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
+					reservation, err := c.reserveTokenStepFor(ctx, request)
+					if err != nil {
+						return nil, fmt.Errorf("prepare result: %w", err)
+					}
+					sends++
+					defer c.releaseTokenStep(&reservation)
+					result, err := submit.stream(ctx, call)
+					result.Steps[0].Usage.TotalTokens = 13000
+					return result, err
+				}})
+				c.repairAgentOverride = repair
+				var err error
+				if resumed {
+					_, err = c.resumeProtocolIncompleteTask(ctx, task, interrupted)
+				} else {
+					_, err = c.executeTask(ctx, task, id)
+				}
+				item := todoByID(t, c, id)
+				if repair.Calls() != 1 || worker.Calls() != map[bool]int{true: 0, false: 1}[resumed] || c.Budget().Reserved() != 0 {
+					t.Fatalf("preparations=%d worker=%d reserved=%d err=%v", repair.Calls(), worker.Calls(), c.Budget().Reserved(), err)
+				}
+				proof := item.ExecutionReceipt.RepairProvenance
+				if proof == nil || len(proof.History) != 1 || item.ExecutionReceipt.TranscriptRef == "" {
+					t.Fatalf("missing original work or repair history: %+v", proof)
+				}
+				if remaining < request {
+					if err == nil || item.Status != TaskBlocked || proof.Success || proof.FailureReason != repairFailurePreparation || !strings.Contains(proof.Error, "51031") || sends != 0 || c.TokensUsed() != used {
+						t.Fatalf("refusal: status=%s sends=%d used=%d error=%v reason=%s detail=%s", item.Status, sends, c.TokensUsed(), err, proof.FailureReason, proof.Error)
+					}
+				} else if err != nil || item.Status != TaskDone || !proof.Success || sends != 1 || c.TokensUsed() != used+13000 {
+					t.Fatalf("exact fit: status=%s sends=%d used=%d error=%v", item.Status, sends, c.TokensUsed(), err)
+				}
+			})
+		}
+	}
+}

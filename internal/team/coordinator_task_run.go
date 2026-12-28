@@ -2059,7 +2059,7 @@ retryLoop:
 							// call share one final result-only turn for grounded reports.
 							// Retain the original observations and never replay tools.
 							retryFinalization := hasSuccessfulObservation &&
-								c.protocolRepairCanRetryFinalization(task, todoID, repairReason) && parentCtx.Err() == nil
+								c.shouldRetryFinalization(task, todoID, repairReason, repairErr) && parentCtx.Err() == nil
 							if retryFinalization {
 								decision, target := c.emptyLimitDecision(&receipt, repairAttempts[0], attemptTarget)
 								repairAttempts[0].RetryDecision = decision
@@ -2129,7 +2129,7 @@ retryLoop:
 								})
 								repairSteps = schemaRepairSteps
 								repairDiagnostic = repairValidationError(schemaRepairSteps)
-								retryFinalization = hasSuccessfulObservation && c.protocolRepairCanRetryFinalization(task, todoID, repairReason) && parentCtx.Err() == nil
+								retryFinalization = hasSuccessfulObservation && c.shouldRetryFinalization(task, todoID, repairReason, repairErr) && parentCtx.Err() == nil
 							}
 							// A read-only worker may produce a complete Markdown handoff in
 							// its final assistant message but omit the typed tool call. Promote
@@ -4145,7 +4145,7 @@ func (c *Coordinator) resumeProtocolIncompleteResult(parentCtx context.Context, 
 			InterruptedResultNormalization: repairSubmissionFailure.Normalization,
 			SubmissionReceiptID:            repairSubmissionFailure.receiptID(item.ID, workerAttempt, attempt),
 		})
-		retryFinalization := hasSuccessfulObservation && c.protocolRepairCanRetryFinalization(task, item.ID, repairReason) && parentCtx.Err() == nil
+		retryFinalization := hasSuccessfulObservation && c.shouldRetryFinalization(task, item.ID, repairReason, callErr) && parentCtx.Err() == nil
 		if attempt == 1 && retryFinalization {
 			repairHistory[0].RetryDecision, _ = c.emptyLimitDecision(item.ExecutionReceipt, repairHistory[0], repairTarget)
 		}

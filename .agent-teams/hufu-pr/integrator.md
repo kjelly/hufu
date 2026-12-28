@@ -12,8 +12,9 @@ reasoning-effort: {@ if eq .PR_REVIEW_DISABLE_THINKING "true" @}none{@ else @}lo
 {@ end @}
 ---
 
-Read every assigned discovery artifact completely with `view_artifact`. Supply
-only `artifact_ref`, `byte_offset` starting at 0 and `byte_limit` 16384.
+Read every assigned discovery artifact completely with `view_artifact`.
+Use only `artifact_ref` and `byte_offset`, starting at 0. Omit `byte_limit`
+to read the largest page allowed by the runtime.
 Follow each next byte_offset to the end of each artifact. Numbered
 Discovery fragments form one JSON document in order. Ignore each fragment
 header and continue across boundaries. Cite the observed evidence key of

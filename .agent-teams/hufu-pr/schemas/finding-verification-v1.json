@@ -13,23 +13,23 @@
         "additionalProperties": false,
         "required": ["id", "disposition", "reason", "evidence"],
         "if": {"properties": {"disposition": {"const": "actionable"}}},
-        "then": {"required": ["title", "trigger", "impact"]},
+        "then": {"required": ["title", "trigger", "impact"], "properties": {"title": {"minLength": 1}, "trigger": {"minLength": 1}, "impact": {"minLength": 1}}},
         "allOf": [
-          {"if": {"required": ["refutes_anchor"]}, "then": {"properties": {"disposition": {"const": "refuted"}}}},
-          {"if": {"properties": {"disposition": {"const": "low_priority"}}}, "then": {"required": ["trigger", "impact"]}},
-          {"if": {"required": ["requests"]}, "then": {"properties": {"disposition": {"const": "inconclusive"}}}}
+          {"if": {"required": ["refutes_anchor"], "properties": {"refutes_anchor": {"const": true}}}, "then": {"properties": {"disposition": {"const": "refuted"}}}},
+          {"if": {"properties": {"disposition": {"const": "low_priority"}}}, "then": {"required": ["trigger", "impact"], "properties": {"trigger": {"minLength": 1}, "impact": {"minLength": 1}}}},
+          {"if": {"required": ["requests"], "properties": {"requests": {"minItems": 1}}}, "then": {"properties": {"disposition": {"const": "inconclusive"}}}}
         ],
         "properties": {
           "id": {"type": "string", "minLength": 3, "maxLength": 128},
-          "disposition": {"type": "string", "enum": ["actionable", "low_priority", "inconclusive", "refuted"]},
+          "disposition": {"type": "string", "enum": ["actionable", "low_priority", "inconclusive", "refuted"], "description": "Write it in every decision, including inconclusive."},
           "refutes_anchor": {"type": "boolean", "description": "Only for refuted. The verified anchor itself disproves a necessary premise independently of all omitted context."},
           "reason": {"type": "string", "minLength": 1, "description": "State the key evidence or gap that supports the disposition."},
-          "title": {"type": "string", "minLength": 1, "description": "Actionable only. The verified claim."},
-          "trigger": {"type": "string", "minLength": 1, "description": "The concrete failing condition."},
-          "impact": {"type": "string", "minLength": 1, "description": "The observable consequence."},
+          "title": {"type": "string", "description": "Actionable only. The verified claim."},
+          "trigger": {"type": "string", "description": "Actionable and low_priority only. The concrete failing condition."},
+          "impact": {"type": "string", "description": "Actionable and low_priority only. The observable consequence."},
           "requests": {
             "type": "array",
-            "minItems": 1, "maxItems": 2, "uniqueItems": true,
+            "maxItems": 2, "uniqueItems": true,
             "items": {
               "type": "object",
               "additionalProperties": false,

@@ -35,6 +35,15 @@ func (c *Coordinator) protocolRepairUsesToolEvidence(todoID string) bool {
 	return err == nil && contract != nil && contract.toolEvidence != nil
 }
 
+// A result-only retry retains the original evidence and needs at least
+// the same budget. A refused admission made no call to correct.
+func (c *Coordinator) shouldRetryFinalization(task TaskDef, todoID string, reason RepairFailureReason, err error) bool {
+	if _, refused := errors.AsType[budgetAdmissionError](err); refused {
+		return false
+	}
+	return c.protocolRepairCanRetryFinalization(task, todoID, reason)
+}
+
 func (c *Coordinator) protocolRepairCanRetryFinalization(task TaskDef, todoID string, reason RepairFailureReason) bool {
 	return task.SideEffect == SideEffectNone && c.protocolRepairUsesToolEvidence(todoID) &&
 		(reason == repairFailurePreparation || reason == RepairFailureNoToolCall)
