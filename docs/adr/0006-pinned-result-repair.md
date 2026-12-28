@@ -160,8 +160,10 @@ The repair tool declared only `edits`, so an extra field voided the whole
 repair and the task had no attempt left. The contract conflicted with the
 instructions of any team that opts in; more prompt text would not remove that.
 
-The repair tool now also declares both fields. They have no authority. A status
-must equal that of the corrected candidate, and the summary is not stored. The
+The repair tool now also declares both fields. They have no authority. The
+preserved status always stands and the summary is not stored. A repair that
+reports `success` may only be describing its own edits, so it never upgrades the
+result. Any other status that differs may retract the result and is rejected. The
 pinned candidate remains the only source of content. Any other field, including
 a replacement payload, is still rejected.
 

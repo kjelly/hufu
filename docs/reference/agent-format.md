@@ -1588,8 +1588,8 @@ SHA-256 為值的物件。每個群組沿用 `max-sources` 上限，同一來源
 {"edits":[{"operation":"move","from":"/findings","path":"/structured_payload/findings"}]}
 ```
 
-`edits` 旁可附上 `status` 與 `summary`，兩者都不會改動保存的結果。`status` 必須與
-修正後的結果相同，否則拒絕。`summary` 只說明這次修正，不存入結果。其他欄位一律拒絕。
+`edits` 旁可附上 `status` 與 `summary`，兩者都不會改動保存的結果。`status` 若為
+`success`，視為描述這次修正；若為其他與保存結果不同的值，則拒絕。`summary` 只說明這次修正，不存入結果。其他欄位一律拒絕。
 
 - `move` 只搬移診斷指出的錯置欄位，保留欄名與完整值；不得覆寫不同值。
   缺少的目的 object 容器只可依 schema 與缺欄位診斷建立，不生成任何語意值。

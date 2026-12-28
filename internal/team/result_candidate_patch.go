@@ -36,7 +36,7 @@ func resultPatchToolInfo(candidate *ResultCandidate) fantasy.ToolInfo {
 		}}},
 		// Agent instructions ask for these on every submission. Neither can
 		// change the preserved result, so repeating them must not void the edits.
-		"status":  map[string]any{"type": "string", "description": "Optional. The preserved status; it cannot change here."},
+		"status":  map[string]any{"type": "string", "description": "Optional. The preserved status always stands; it cannot change here."},
 		"summary": map[string]any{"type": "string", "description": "Optional note about these edits. Not stored in the result."},
 	}}
 }
@@ -210,7 +210,8 @@ func (t *submitResultTool) runPatch(ctx context.Context, call fantasy.ToolCall) 
 			return fantasy.NewTextErrorResponse("invalid_patch: " + err.Error()), nil
 		}
 	}
-	if patch.Status != nil && value["status"] != *patch.Status {
+	// "success" may describe the repair itself. Any other difference may retract the result.
+	if patch.Status != nil && *patch.Status != TaskResultStatusSuccess && value["status"] != *patch.Status {
 		return fantasy.NewTextErrorResponse("invalid_patch: status differs from the preserved result; omit it"), nil
 	}
 	data, err := json.Marshal(value, json.Deterministic(true))
