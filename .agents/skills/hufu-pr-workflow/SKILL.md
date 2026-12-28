@@ -7,6 +7,13 @@ description: Hufu Issue 和 PR skills 的共用規範。隨所選流程載入，
 
 本 skill 供其他 Hufu Issue 和 PR skills 載入共用規則。遠端操作的範圍由使用者的請求與所選流程決定。
 
+## 先確認交接點
+
+以使用者指定的成果與限制決定可執行的步驟。Skill 名稱、Issue／PR 編號、檢查通過或 runner 喚回都不擴張授權。下文的 CI 追蹤、寫入及狀態轉換只適用於受委派的階段。到達停止點就交接，不等待下一階段，也不安排延後寫入。
+
+- 禁止 push 時，仍完成獲授權的本機工作與驗證。若候選版本尚未推送，分列本機與遠端 SHA，交代尚缺的推送、PR 更新及遠端檢查。不得改用 API 發布或把舊版 CI 套到本機版本。
+- 必要檢查失敗或證據不足時，只在本階段授權內診斷、修復及重驗。無法繼續時回報失敗項、未完成工作及續跑條件，不執行依賴該檢查的操作。head 或 live base 改變時，暫停寫入，列明失效證據，重新核對受影響的驗證與審查後才可繼續。
+
 ## 範圍與作業隔離
 
 - 只操作 `kjelly/hufu` 的指定 Issue 或 PR。核對 URL、編號、remote、base/head repository 與 branch。未指定 PR 時，只接受當前分支唯一對應的 PR。列出候選項不授權批次處理。
@@ -21,7 +28,7 @@ description: Hufu Issue 和 PR skills 的共用規範。隨所選流程載入，
 - 依目標分支的 `docs/reference/fix-evidence.md` 與 `scripts/check-fix-evidence.py` 檢查 PR 說明。適用這份 evidence 規範時，除明列的文件路徑豁免外，建立或更新 PR 都須保留恰好一個 `hufu-fix-evidence` JSON 區塊。`.agents/skills/` 的 Markdown-only 變更可依 `docs/reference/fix-evidence.md` 使用精簡 `maintenance` 格式。按實際範圍選擇 `kind`，只記錄已取得的證據，區分作者宣稱與 CI 收據，並明列尚待驗證的項目。
 - 用 `git log -- <paths>` 與 `git show` 查證變更涉及的歷史回歸。按範圍檢查授權與 tool gating、canonical task 狀態與 projections、receipt／redaction、persistence／replay、retry／rollback 的副作用，以及 TUI／CLI、PTY／Unix socket fixtures。追到 caller、callee、tests 與覆蓋不到的路徑。歷史問題需要當前 diff 的證據才列為 finding。
 - Go／lint 從候選版本根目錄透過 mise 執行，工具版本、`GOMAXPROCS` 與 Go 套件平行度依該版本的 `.mise.toml` 和 `AGENTS.md`。程式碼變更須有 `mise run lint` 成功證據。依變更執行 focused tests、`mise run test`、`mise run vet` 及適用的 race／整合測試。合約變更（含 result、workflow、schema、receipt、repair、replay）依當前專案規範驗證，適用版本有 `test-contracts` 時於本機執行 `mise run test-contracts`（CI 已由 `test`、`integration`（經 `scripts/testlayers`）與 `cgo-free` 涵蓋同一批合約測試，不再另設重複的 `contracts` job）。序列執行重型驗證，避免與 live agent-team run 重疊。檢查磁碟與資源，保留設定的 `GOTMPDIR`、Go／lint caches。
-- 文件／skill-only 檢查 frontmatter、相對連結、適用規範及可用 validator。修改 `docs/` 時跑 `bin/check-docs`。依專案規範，文件／skill-only 可省略本機 Go lint，仍須等該 PR 的 CI。
+- 文件／skill-only 檢查 frontmatter、相對連結、適用規範及可用 validator。修改 `docs/` 時跑 `bin/check-docs`。依專案規範，文件／skill-only 可省略本機 Go lint，進入 Ready 或合併前仍須等該 PR 的 CI。
 - 審查外部 PR 時先檢視擬執行的 test、task、helper 及其呼叫的程式，只在獲准的隔離環境執行，無法安全執行時取同版本的 CI 證據，並記錄剩餘缺口。審查 `hufu-code-review` 的規範可讀 `.agent-teams/hufu-code-review/`，但此工作流程不啟動該 team、reviewprep、reviewgate 或 launcher，也不宣稱取得它們的 receipts。
 - 每筆驗證保留 command／check URL、SHA、範圍、退出碼與通過／失敗／未執行原因。準備轉 Ready 的本機證據須來自已知乾淨候選版本。Head 或 live base 改變後重新核對 diff、整合、審查及受影響驗證，不能把舊 SHA 的結論套到新版本。
 

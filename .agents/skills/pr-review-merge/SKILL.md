@@ -1,11 +1,14 @@
 ---
 name: pr-review-merge
-description: 獨立審查 kjelly/hufu 的單一 open Ready PR，對核實的 head、base、Hufu CI 與分支規則做合併判定。通過才合併，證實需修復時轉 Draft，待證據或必要核准時等待。一般唯讀 review 請用 code-reviewer。
+description: 獨立審查 kjelly/hufu 的單一 open Ready PR，對核實的 head、base、Hufu CI 與分支規則做合併判定。可唯讀判斷能否合併。明確委派執行時才合併或留言退回 Draft。一般唯讀 review 請用 code-reviewer。
 ---
 
 # Hufu Ready PR → Merge
 
-先讀共用流程 [`.agents/skills/hufu-pr-workflow/SKILL.md`](../hufu-pr-workflow/SKILL.md)。使用者要求執行本流程時，操作範圍為指定 PR 的審查結論留言、合併或轉 Draft。唯讀或禁止合併的要求優先。審查使用隔離快照。需要修改 PR 分支時交由 `pr-ready`。
+先讀共用流程 [`.agents/skills/hufu-pr-workflow/SKILL.md`](../hufu-pr-workflow/SKILL.md)。審查使用隔離快照。
+
+- **只判斷能否合併**：完成下方審查與整合，僅用表中條件判定。向委派者回報結論、head／live base SHA 及原因，隨即停止。`MERGE` 表示可合併，`DRAFT-BLOCKED` 表示需修正，均不代表已執行。`WAITING` 說明缺件即可。全程唯讀，不留言、不提交 review、不改狀態、不入列、不合併。一般唯讀程式碼審查依既有指引使用 `code-reviewer`。
+- **明確委派審查並執行**：依下表及後續步驟在授權內留言、合併或轉 Draft。禁止合併時也不得入列。需要修改 PR 分支時交由 `pr-ready`。
 
 ## 審查與整合
 
@@ -15,7 +18,7 @@ description: 獨立審查 kjelly/hufu 的單一 open Ready PR，對核實的 hea
 2. 閱讀完整 diff、需求、既有 reviews／threads、反證與目前 CI，安排獨立 reviewer。自身也核對重大 findings、覆蓋率與 Hufu 專案規範。依共用流程查歷史回歸、逐 commit 敏感資料、目前版本驗證與整合證據。coding agent 可依 [Fix Evidence 規範](../../../docs/reference/fix-evidence.md) 完成證據複核。測試成功與審查通過分開記錄。必要資訊不足時記錄缺口。
 3. 核對 GitHub 分支規則要求的核准、CODEOWNERS、changes requested、review threads、active rules、mergeability 和 applicable CI。若 GitHub 版本改變，重跑相關審查及驗證。現行 protections 與 rulesets 由 GitHub 判定，不能因本機判定通過而略過。
 
-## 判定與執行
+## 判定條件與完整委派的操作
 
 | 結果 | 條件與操作 |
 | --- | --- |

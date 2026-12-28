@@ -1,4 +1,4 @@
 interface:
   display_name: "Hufu Issue to PR"
-  short_description: "實作單一 Hufu Issue，建立 Draft PR 並驗證到 Ready"
-  default_prompt: "使用 $issue-to-pr 處理指定的 Hufu Issue。分析並實作後建立一個 Draft PR，待獨立審查與該版本的必要驗證、CI 通過後轉 Ready。"
+  short_description: "實作單一 Hufu Issue，驗證後建立 Draft PR 並交接"
+  default_prompt: "使用 $issue-to-pr 處理指定的 Hufu Issue。分析、實作並驗證後建立或沿用一個 Draft PR，回報版本、證據與缺口後停止。只有我明確要求做到 Ready 時才繼續送審。"
