@@ -54,7 +54,7 @@ func startMaskedTextStop(t *testing.T) (*maskedEvidenceReview, *TodoItem) {
 }
 
 // assertNoMaskedSecret searches every provider request and every stored file.
-func (r *maskedEvidenceReview) assertNoMaskedSecret(t *testing.T) {
+func (r *condenseWorkflow) assertNoMaskedSecret(t *testing.T) {
 	t.Helper()
 	if strings.Contains(strings.Join(r.requests, "\n"), prMaskedSecret) {
 		t.Fatal("a model request holds the masked value")
@@ -263,6 +263,106 @@ func TestHufuPRMaskedTextRepairBudgetIsNotReset(t *testing.T) {
 				t.Fatalf("a spent repair ran again: resumed=%d err=%v counts=%v", resumed, err, r.counts())
 			}
 			r.assertNoMaskedSecret(t)
+		})
+	}
+}
+
+func TestHufuPRMaskedReviewerRepairKeepsAcceptedPart(t *testing.T) {
+	const detail = "/structured_payload/findings/0/detail"
+	for _, tc := range []struct {
+		name   string
+		fields []string
+	}{
+		{"one detail", []string{detail}},
+		{"two details and report", []string{detail, "/structured_payload/findings/1/detail", prMaskedReport}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := startCondenseWorkflow(t)
+			const quote = " api_token=" + prMaskedSecret
+			w.analyze = func(item *TodoItem, payload map[string]any) string {
+				if item.ExecutionTarget.String() == "ollama/secondary" {
+					findings := payload["findings"].([]map[string]any)
+					findings[0]["detail"] = "Empty quote may match." + quote
+					if len(tc.fields) > 1 {
+						findings[1]["detail"] = "Every subprocess hangs." + quote
+						payload["report"] = "Secondary review." + quote
+					}
+					payload["limitations"] = []map[string]string{{"kind": "missing_context", "impact": "Caller not checked."}}
+					return "completed_with_gaps"
+				}
+				return "success"
+			}
+			if err := w.dispatch("fetch-pr"); err != nil {
+				t.Fatal(err)
+			}
+			if err := w.dispatch("analyze-pr"); err == nil {
+				t.Fatal("masked review accepted")
+			}
+			parts := w.acceptedParts(t)
+			stopped := w.c.todoItemByID("3")
+			if len(parts) != 1 || stopped == nil || stopped.Status != TaskBlocked || stopped.ExecutionReceipt == nil || w.counts() != [4]int32{2, 0, 0, 0} {
+				t.Fatalf("parts=%v calls=%v stopped=%+v", parts, w.counts(), stopped)
+			}
+			receipt := stopped.ExecutionReceipt
+			if receipt.WorkSubmissionFailure != RepairFailureSource || receipt.RepairProvenance == nil || !strings.Contains(receipt.RepairProvenance.Error, "attribution=model_field") || receipt.WorkSubmissionRejection.ReceiptID == "" {
+				t.Fatalf("unexpected refusal: %+v", receipt.RepairProvenance)
+			}
+			calls := githubCalls(t, w.logPath)
+			w.restart(t)
+			preview, err := w.previewRepair(t, stopped.ID, w.c.maxConcurrent, nil)
+			if err != nil || preview.Disposition != RecoveryRepairSubmission || preview.AdditionalTurns != 1 || !slices.Equal(slices.Sorted(slices.Values(preview.RestatableFields)), tc.fields) {
+				t.Fatalf("preview=%+v err=%v", preview, err)
+			}
+			revisions := []string{"An empty quote could match.", "All subprocesses hang.", "Review by the secondary model."}
+			var edits []any
+			for i, path := range tc.fields {
+				edits = append(edits, replaceEdit(path, revisions[i]))
+			}
+			raw, err := json.Marshal(map[string]any{"edits": edits})
+			if err != nil {
+				t.Fatal(err)
+			}
+			w.edits, w.repairPrompt, w.revision = string(raw), prMaskedMessage, revisions[0]
+			if n, err := w.continueRepair(stopped.ID); err != nil || n != 1 {
+				t.Fatalf("repair=%d err=%v reason=%s", n, err, w.c.todoItemByID(stopped.ID).ExecutionReceipt.RepairProvenance.Error)
+			}
+			repaired := w.c.todoItemByID(stopped.ID)
+			var request struct {
+				Model string `json:"model"`
+			}
+			if len(w.requests) != 2 || json.Unmarshal([]byte(w.requests[0]), &request) != nil || request.Model != "secondary" {
+				t.Fatal("repair did not use the original reviewer model")
+			}
+			before := candidateArguments(t, w.c, stopped.ResultCandidate)
+			after := candidateArguments(t, w.c, repaired.ResultCandidate)
+			for i, path := range tc.fields {
+				if err := replaceJSONPointer(before, fixedCollectionPointerTokens(path), revisions[i]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !reflect.DeepEqual(before, after) || repaired.ResultCandidate.ParentSHA256 != stopped.ResultCandidate.SHA256 || repaired.ExecutionTarget.String() != stopped.ExecutionTarget.String() {
+				t.Fatal("repair changed unrelated fields, reviewer or candidate history")
+			}
+			w.restart(t)
+			replayed := w.c.todoItemByID(stopped.ID)
+			got := w.acceptedParts(t)
+			if replayed.ExecutionReceipt.WorkSubmissionRejection != receipt.WorkSubmissionRejection ||
+				replayed.ExecutionReceipt.TranscriptRef != receipt.TranscriptRef || !sameCanonicalEvidence(repaired.ExecutionReceipt, replayed.ExecutionReceipt) {
+				t.Fatal("replay changed the rejection, transcript or repair receipt")
+			}
+			if len(got) != 2 || w.counts() != [4]int32{2, 0, 1, 1} || githubCalls(t, w.logPath) != calls {
+				t.Fatalf("replay parts=%v calls=%v", got, w.counts())
+			}
+			for id, hash := range parts {
+				if got[id] != hash {
+					t.Fatal("accepted part changed")
+				}
+			}
+			w.assertNoMaskedSecret(t)
+			if err := w.dispatch("prepare-discovery"); err != nil {
+				t.Fatal(err)
+			}
+			assertPRPublicationCalls(t, w.logPath, false)
 		})
 	}
 }

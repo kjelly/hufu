@@ -222,6 +222,7 @@
   ],
   "x-hufu-pinned-candidate-repair": true,
   "x-hufu-condensable-fields": ["/requests/*/hypothesis"],
+  "x-hufu-restatable-fields": ["/findings/*/detail", "/report"],
   "x-hufu-submission-fields": ["status", "summary", "structured_payload"],
   "x-hufu-evidence-keys": {
     "runtime_owned_files_read": true,
