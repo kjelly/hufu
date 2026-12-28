@@ -40,9 +40,27 @@ For TUI or CLI reporter changes, follow [the TUI rules](internal/tui/AGENTS.md).
   regression test actually observes. Pair a minimal redacted failure with
   a nearby valid input. Name the condition the previous test missed and
   confirm the new test runs in the relevant [test layer](docs/reference/test-layers.md).
-- For GitHub work, follow [hufu-pr-workflow](.agents/skills/hufu-pr-workflow/SKILL.md).
-  Report each target's acceptance and remaining coverage separately. A blocked
-  review cannot support a claim that the PR has no defects.
+
+### GitHub tasks
+
+Read [hufu-pr-workflow](.agents/skills/hufu-pr-workflow/SKILL.md) first.
+Then read the skill for the requested outcome. An Issue or PR number alone
+grants no write access. Respect the user's scope and stop point even if the
+skill describes further steps.
+
+- Implement a specified Issue through a Draft PR with
+  [issue-to-pr](.agents/skills/issue-to-pr/SKILL.md).
+- Fix an existing Draft PR for review with
+  [pr-ready](.agents/skills/pr-ready/SKILL.md), even when it links to an Issue.
+- Review a Ready PR and decide whether to merge with
+  [pr-review-merge](.agents/skills/pr-review-merge/SKILL.md).
+- For a read-only PR review, use the shared workflow's isolated snapshot and
+  mise rules. Use [code-reviewer](.agents/skills/code-reviewer/SKILL.md) only
+  for analysis and feedback. Report findings only.
+- For a status query, use the shared workflow alone and report the requested status.
+
+Report each target's acceptance and remaining coverage separately. A blocked
+review cannot support a claim that the PR has no defects.
 
 ## Build & Run
 
