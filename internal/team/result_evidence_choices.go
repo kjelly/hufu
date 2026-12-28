@@ -152,9 +152,15 @@ func (c *Coordinator) resultEvidenceRejection(ctx context.Context, taskID, works
 // the original, otherwise well-shaped submission. Never infer a replacement.
 const unknownEvidenceIssue = "evidence_reference_unknown"
 
+// Tasks that also cite earlier results need a mapping back to those
+// results. An observation alone cannot prove that correspondence.
+func allowsObservedKeyCorrection(item *TodoItem, compiled *CompiledResultContract) bool {
+	return runtimeOwnsFilesRead(compiled) && compiled.pinnedCandidateRepair && len(item.EvidenceFrom) == 0
+}
+
 func (t *submitResultTool) unknownEvidenceIssue(ctx context.Context, item *TodoItem, raw string) *ResultSubmissionIssue {
 	compiled, err := t.coordinator.compiledResultContract(item.ResultContract)
-	if err != nil || !runtimeOwnsFilesRead(compiled) || !compiled.pinnedCandidateRepair {
+	if err != nil || !allowsObservedKeyCorrection(item, compiled) {
 		return nil
 	}
 	value, err := decodeResultContractJSON([]byte(raw))
@@ -186,7 +192,7 @@ func (t *submitResultTool) unknownEvidenceIssue(ctx context.Context, item *TodoI
 // Check the exact pinned slot and authenticate the selection again before
 // persisting a prepared successor (which may be submitted after a restart).
 func (c *Coordinator) correctUnknownEvidence(ctx context.Context, item *TodoItem, compiled *CompiledResultContract, document map[string]any, issue ResultSubmissionIssue, edits []resultCandidateEdit) error {
-	if !runtimeOwnsFilesRead(compiled) || !compiled.pinnedCandidateRepair || !selectsPayloadField(compiled.evidenceKeys.Pointers, issue.Pointer) ||
+	if !allowsObservedKeyCorrection(item, compiled) || !selectsPayloadField(compiled.evidenceKeys.Pointers, issue.Pointer) ||
 		len(edits) != 1 || edits[0].Operation != "replace" || edits[0].Path != issue.Pointer || edits[0].From != "" {
 		return fmt.Errorf("replace only the rejected evidence key at %s", issue.Pointer)
 	}
