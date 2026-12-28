@@ -88,6 +88,13 @@ func TestHufuPRVerifierSubmissions(t *testing.T) {
 		{"actionable without title", map[string]any{"disposition": "actionable", "reason": "r", "trigger": "t", "impact": "i"}, false},
 		{"actionable without trigger", map[string]any{"disposition": "actionable", "reason": "r", "title": "t", "impact": "i"}, false},
 		{"actionable without impact", map[string]any{"disposition": "actionable", "reason": "r", "title": "t", "trigger": "g"}, false},
+		{"actionable with an empty title", map[string]any{"disposition": "actionable", "reason": "r", "title": "", "trigger": "t", "impact": "i"}, false},
+		{"low priority with an empty impact", map[string]any{"disposition": "low_priority", "reason": "r", "trigger": "t", "impact": ""}, false},
+		{"unused fields left empty", map[string]any{"disposition": "refuted", "reason": "r", "title": "", "trigger": "", "impact": "", "requests": []any{}}, true},
+		{"unused anchor flag", map[string]any{"disposition": "inconclusive", "reason": "r", "refutes_anchor": false}, true},
+		{"anchor flag on another disposition", map[string]any{"disposition": "inconclusive", "reason": "r", "refutes_anchor": true}, false},
+		{"lookup on a settled decision", map[string]any{"disposition": "refuted", "reason": "r",
+			"requests": []any{map[string]any{"path": "a.go", "side": "new", "line": 1}}}, false},
 		{"mismatched evidence", map[string]any{"disposition": "inconclusive", "reason": "r", "evidence": []string{"sha256-" + strings.Repeat("0", 64)}}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

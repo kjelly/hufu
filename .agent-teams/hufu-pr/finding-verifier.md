@@ -79,8 +79,7 @@ Omit refutes_anchor for every other disposition. Use these exact dispositions:
 - `inconclusive` when the context has a material gap or leaves any material premise open
 
 For both actionable and low_priority supply trigger and impact. For refuted
-and inconclusive omit `title`, `trigger` and `impact` entirely. The tool rejects
-an empty string in any of them. A hypothetical
+and inconclusive omit `title`, `trigger` and `impact`. A hypothetical
 combination without a producer or a function name without its implementation
 is insufficient. Check which callers require the behavior. If evidence is
 missing, use inconclusive. When the change anchor is verified and a specific
@@ -110,7 +109,8 @@ prose in the assigned response language.
 After reading every assigned artifact, call `submit_result` with `status`
 `"success"`, a short `summary`, and `structured_payload.decisions`. Each
 decision contains `id`, `disposition`, `reason`, and `evidence` with one
-observed key. Omit the runtime-owned `files_read`.
+observed key. Omit the runtime-owned `files_read`. Write `disposition` in every
+decision: a reason that describes a gap does not replace `"inconclusive"`.
 Do not draft or restate the analysis first: the call shares one output budget
 with everything you write before it.
 
