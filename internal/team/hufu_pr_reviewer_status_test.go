@@ -379,7 +379,9 @@ func TestHufuPRReviewerAddsMissingContext(t *testing.T) {
 func TestHufuPRReviewerCancelledGapRepair(t *testing.T) {
 	for _, reject := range []bool{false, true} {
 		t.Run(fmt.Sprintf("reject=%t", reject), func(t *testing.T) {
-			w := startCondenseWorkflow(t)
+			// Finish the primary review before cancelling the secondary model.
+			// Otherwise cancellation can legitimately stop both in-flight parts.
+			w := startCondenseWorkflow(t, func(session *TeamSession) { session.Config.MaxConcurrent = 1 })
 			w.analyze = func(item *TodoItem, payload map[string]any) string {
 				if item.ExecutionTarget.String() == "ollama/secondary" {
 					payload["context_status"] = "unlocatable"
@@ -397,7 +399,7 @@ func TestHufuPRReviewerCancelledGapRepair(t *testing.T) {
 			parts, calls := w.acceptedParts(t), githubCalls(t, w.logPath)
 			stopped := w.c.todoItemByID("3")
 			if len(parts) != 1 || stopped == nil || stopped.ResultCandidate == nil || stopped.ExecutionReceipt == nil || len(stopped.ResultCandidate.Issues) != 2 || stopped.ResultCandidate.Issues[0].Code != "missing_item" || stopped.ResultCandidate.Issues[1].Pointer != "/structured_payload/requests" {
-				t.Fatalf("no cancelled repair: %+v", stopped)
+				t.Fatalf("expected one completed part and both omissions on the cancelled part, completed=%d", len(parts))
 			}
 			w.restart(t)
 			preview, err := w.previewRepair(t, stopped.ID, w.c.maxConcurrent, nil)

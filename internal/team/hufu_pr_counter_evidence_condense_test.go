@@ -49,7 +49,7 @@ type condenseWorkflow struct {
 	requests []string
 }
 
-func startCondenseWorkflow(t *testing.T) *condenseWorkflow {
+func startCondenseWorkflow(t *testing.T, configure ...func(*TeamSession)) *condenseWorkflow {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("fixture GitHub CLI uses a POSIX shell")
@@ -100,7 +100,7 @@ func startCondenseWorkflow(t *testing.T) *condenseWorkflow {
 	t.Cleanup(server.Close)
 	checkout, logPath := fakePRLookupCheckout(t, nil)
 	w.serverURL, w.logPath = server.URL, logPath
-	w.c = newPRReviewCoordinator(t, checkout, server.URL, 0, 0, nil)
+	w.c = newPRReviewCoordinator(t, checkout, server.URL, 0, 0, nil, configure...)
 	w.ctx, _ = startPRReviewTestRun(t, w.c)
 	w.c.workerAgentOverride = w.worker()
 	return w
