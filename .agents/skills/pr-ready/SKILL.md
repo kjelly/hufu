@@ -1,11 +1,14 @@
 ---
 name: pr-ready
-description: 修正 kjelly/hufu 的單一既有 Draft PR，處理已證實的 review、回歸及 CI 問題。獨立審查並驗證同一版本後轉 Ready for Review。用於修到可以送審或取消 draft，合併交由 pr-review-merge。
+description: 修正 kjelly/hufu 的單一既有 Draft PR，處理已證實的 review、回歸及 CI 問題。可修到可送審並保留 Draft，交接候選版本與驗證缺口。明確委派取消 Draft 時才依 Ready gate 轉 Ready。
 ---
 
 # Hufu Draft PR → Ready
 
-先讀共用流程 [`.agents/skills/hufu-pr-workflow/SKILL.md`](../hufu-pr-workflow/SKILL.md)。請求執行本流程時，操作範圍為指定 Draft 的修正、commit、正常 push、更新 PR 說明及轉 Ready。使用者的唯讀、禁止 push 或保留 Draft 等限制優先。
+先讀共用流程 [`.agents/skills/hufu-pr-workflow/SKILL.md`](../hufu-pr-workflow/SKILL.md)。在授權內修正指定 Draft、commit、正常 push 及更新 PR 說明。兩種終點都要完成修復與重驗、獨立審查及適用的 CI 跟進，依 Ready gate 核對證據。
+
+- **修到可送審，保留 Draft**：在 CI 監看第 3 步轉換前停止。讀回 PR 狀態，交接 URL、候選 head／live base SHA、本機結果、獨立審查、CI 及剩餘條件。全部通過也只回報維持 Draft，不執行轉換。受限而無法完成時列出缺口，未完成的審查或 CI 不得列為通過。
+- **明確委派轉 Ready**：通過 gate 後執行第 3 步，停在 Ready。兩種終點均不合併。
 
 ## 修復與重驗
 
@@ -29,10 +32,10 @@ description: 修正 kjelly/hufu 的單一既有 Draft PR，處理已證實的 re
 
 1. **輪詢到期時重新診斷。** 每次有界等待後，重讀 PR、同一 head／live base 的 run、job、step 與 annotations。CI 仍可觀察且尚在執行時，向使用者回報剩餘 checks 並繼續監看；超過預期時間或 job 設定上限時也依 GitHub 實際狀態判定。遇到使用者指定的停止條件、需要人工處理、必要 CI 只在 Ready 後執行，或經查證已無法取得必要證據或推進時，才以 `DRAFT-BLOCKED` 回報。附上候選 head／base、run／job 連結、最後狀態與續跑所需條件。
 2. **CI 失敗、取消或逾時後診斷並恢復。** 被同一 head 較新 run 取代的 concurrency 取消不算失敗，改看最新 run。其他情況讀取 job 日誌、steps、annotations 和可用 artifacts，記錄已確認的原因與缺少的證據。修正範圍內已證實的根因後，重驗及補審受影響結果，再等新版本 CI。證據支持 runner 或外部服務的暫時性問題時，在既有授權內有界重跑受影響的 jobs，核對 run attempt 並等結果。遇到同一失敗時查 fixture／環境差異；查無新證據且無法再推進時，回報具體阻礙。
-3. **通過 Ready gate 後立即完成轉換。** 操作前重讀 head、live base、Draft 狀態、reviews／threads、checks 與 rules。條件齊備時呼叫對應 connector 或 `gh pr ready <number> --repo kjelly/hufu`，再讀回同一個 open PR 的 `isDraft=false`，核對 head／base 一致。若轉 Ready 觸發新 checks，等結果並重讀 PR。若 CI 自動轉回 Draft，記錄失敗的 run，回到修復流程，等當前版本的必要 checks 通過後再次轉 Ready。發現新的確認阻擋項時先重讀狀態，仍是 Ready 且獲授權時才轉 Draft。
+3. **僅限明確委派轉 Ready 且通過 Ready gate 時執行。** 操作前重讀 head、live base、Draft 狀態、reviews／threads、checks 與 rules。條件齊備時呼叫對應 connector 或 `gh pr ready <number> --repo kjelly/hufu`，再讀回同一個 open PR 的 `isDraft=false`，核對 head／base 一致。若轉 Ready 觸發新 checks，等結果並重讀 PR。若 CI 自動轉回 Draft，記錄失敗的 run，回到修復流程，等當前版本的必要 checks 通過後再次轉 Ready。發現新的確認阻擋項時先重讀狀態，仍是 Ready 且獲授權時才轉 Draft。
 
 ## Ready gate
 
 - 仍是同一個 open Draft。獨立 review 與必要本機驗證對應當前 head／live base，完整涵蓋驗收，沒有已確認的阻擋缺陷或未解決實質 thread。單純等待 Ready 後才適用的人工核准可進入 review，已要求的實質修正需先處理。若規則另有明確的 Ready 前置條件則依規則。
 - 當前候選的 `ci-success`、適用的必要 jobs 與 branches 規則要求的 checks 結果通過，無未處理 conflict。CI 缺失、未知、失敗或尚未結束時保留 Draft。若必要 CI 只能在 Ready 後執行，回報具體依賴。
-- 回報 `READY`、`DRAFT-BLOCKED` 或實際遠端狀態、候選 SHA、checks 與阻礙。此步驟結束於 Ready，人工核准與合併由下一階段判定。
+- 依實際狀態回報保留 Draft、`READY`、`DRAFT-BLOCKED` 或實際遠端狀態、候選 SHA、checks 與阻礙。後續人工核准與合併由下一階段判定。
