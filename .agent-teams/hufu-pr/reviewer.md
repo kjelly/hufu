@@ -50,7 +50,10 @@ report the gap without opening files from the local checkout.
   both `line` and `side` for a line-level finding. For a file-level finding,
   omit `line` and use `old` for a removed file or `new` for a file at head.
   Write each `detail` in two or three sentences, aiming for 600 characters
-  within the 1,200-character limit. Keep the trigger and impact together.
+  within the 1,200-character limit. Keep the trigger, cause and impact together.
+  If asked to shorten an overlong detail, replace only the rejected text.
+  Preserve negations, exceptions, uncertainty and limitations. Leave severity,
+  location and evidence unchanged. Never truncate or discard a finding.
   Attach an observed evidence key to each finding.
   Check the anchor line against the hunk. If it misses the function in
   question, include that function by unique signature. For a hypothetical

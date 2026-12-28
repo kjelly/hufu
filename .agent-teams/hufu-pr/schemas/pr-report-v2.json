@@ -221,7 +221,7 @@
     {"target": "/scope", "source_task": "fetch-pr", "output": "scope"}
   ],
   "x-hufu-pinned-candidate-repair": true,
-  "x-hufu-condensable-fields": ["/requests/*/hypothesis"],
+  "x-hufu-condensable-fields": ["/requests/*/hypothesis", "/findings/*/detail"],
   "x-hufu-restatable-fields": ["/findings/*/detail", "/report"],
   "x-hufu-submission-fields": ["status", "summary", "structured_payload"],
   "x-hufu-evidence-keys": {

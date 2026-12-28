@@ -149,10 +149,8 @@ func TestHufuPRBlockedIntegrationIsNotReportedAsDefectFree(t *testing.T) {
 	}
 }
 
-// cancelCounterEvidenceRepair stops the review in its repair turn: the first
-// rebuttal is over the limit, the repair model is cancelled before it answers,
-// and the run ends there. It returns the stopped integration.
-func (w *condenseWorkflow) cancelCounterEvidenceRepair(t *testing.T) *TodoItem {
+// cancelRepair stops the selected step after the model receives its repair turn.
+func (w *condenseWorkflow) cancelRepair(t *testing.T, step string) {
 	t.Helper()
 	run := w.ctx
 	cancelled, cancel := context.WithCancel(run)
@@ -167,14 +165,13 @@ func (w *condenseWorkflow) cancelCounterEvidenceRepair(t *testing.T) *TodoItem {
 		t.Fatal(err)
 	}
 	w.ctx = withTestProtocolRepairInvocationContext(cancelled)
-	if err := w.dispatch("integrate-pr"); err == nil || !strings.Contains(err.Error(), context.Canceled.Error()) {
+	if err := w.dispatch(step); err == nil || !strings.Contains(err.Error(), context.Canceled.Error()) {
 		t.Fatalf("cancelled repair returned %v", err)
 	}
 	w.ctx = run
 	if repair.Calls() != 1 {
 		t.Fatalf("repair turns = %d, want the cancelled one", repair.Calls())
 	}
-	return w.item("integrate-pr")
 }
 
 // previewRepair assesses a continuation the way `resume --dry-run` does: from
@@ -220,7 +217,8 @@ func TestHufuPRCancelledCounterEvidenceRepairKeepsCompletedParts(t *testing.T) {
 	w := startCondenseWorkflow(t)
 	w.dispatchUntilIntegration(t)
 	parts := w.acceptedParts(t)
-	stopped := w.cancelCounterEvidenceRepair(t)
+	w.cancelRepair(t, "integrate-pr")
+	stopped := w.item("integrate-pr")
 	if stopped.Status != TaskError || stopped.TypedResult != nil && stopped.TypedResult.StructuredPayload != nil ||
 		stopped.FailureEvent == nil || stopped.FailureEvent.FailureClass != FailureCancelled {
 		t.Fatalf("cancelled integration = %s (%+v)", stopped.Status, stopped.FailureEvent)
@@ -339,7 +337,8 @@ func TestHufuPRCancelledCounterEvidenceRepairStaysBlockedWithoutProof(t *testing
 	w := startCondenseWorkflow(t)
 	w.dispatchUntilIntegration(t)
 	parts := w.acceptedParts(t)
-	stopped := w.cancelCounterEvidenceRepair(t)
+	w.cancelRepair(t, "integrate-pr")
+	stopped := w.item("integrate-pr")
 	w.restart(t)
 	forbidden := scriptWorker(failTurn(fmt.Errorf("model forbidden")))
 	w.c.workerAgentOverride, w.c.repairAgentOverride = forbidden, forbidden

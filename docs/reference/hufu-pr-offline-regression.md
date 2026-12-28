@@ -151,6 +151,10 @@ cases count the repair turns.
 | The same pair through the workflow, the independent verification and the final acceptance | `TestHufuPRCondensedCounterEvidenceReachesAcceptance` | `internal/team` |
 | Changed meaning, edits to other fields and truncation are refused | `TestCandidateCondensationRefusals` | `internal/team` |
 | A revision still over the limit stops after one repair with the reason | `TestHufuPRCounterEvidenceStillOverLimitStopsWithReason` | `internal/team` |
+| Reviewer finding detail of 1,200 characters is accepted; one that fits after trimming is trimmed, not reworded | `TestHufuPRReviewerDetailLength/at limit`, `TestHufuPRReviewerDetailLength/trim only` | `internal/team` |
+| Reviewer finding detail of 1,201 or 1,216 characters: one meaning-checked edit by the original reviewer; a reopened workspace keeps the rejection, the accepted parts and the evidence | `TestHufuPRReviewerDetailLength/one over`, `TestHufuPRReviewerDetailLength/sixteen over` | `internal/team` |
+| A detail revision that is still too long, cut off, changes the meaning or edits the severity is refused and the original is kept | `TestHufuPRReviewerDetailLength/still over`, `TestHufuPRReviewerDetailLength/cut off`, `TestHufuPRReviewerDetailLength/lost exception`, `TestHufuPRReviewerDetailLength/changed severity` | `internal/team` |
+| A replaced candidate blocks the detail repair without repeating work | `TestHufuPRReviewerDetailRepairRequiresOriginalSource` | `internal/team` |
 | Only declared fields may be condensed | `TestCondensableFieldsDeclaration` | `internal/team` |
 
 ## Cancellation and reopening
