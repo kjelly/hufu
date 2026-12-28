@@ -54,9 +54,10 @@ skill describes further steps.
   [pr-ready](.agents/skills/pr-ready/SKILL.md), even when it links to an Issue.
 - Review a Ready PR and decide whether to merge with
   [pr-review-merge](.agents/skills/pr-review-merge/SKILL.md).
-- For a read-only PR code review, use
-  [code-reviewer](.agents/skills/code-reviewer/SKILL.md) and report findings only.
-  For a status query, use the shared workflow alone and report the requested status.
+- For a read-only PR review, use the shared workflow's isolated snapshot and
+  mise rules. Use [code-reviewer](.agents/skills/code-reviewer/SKILL.md) only
+  for analysis and feedback. Report findings only.
+- For a status query, use the shared workflow alone and report the requested status.
 
 Report each target's acceptance and remaining coverage separately. A blocked
 review cannot support a claim that the PR has no defects.
