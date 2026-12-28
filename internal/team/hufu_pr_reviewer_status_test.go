@@ -379,9 +379,7 @@ func TestHufuPRReviewerAddsMissingContext(t *testing.T) {
 func TestHufuPRReviewerCancelledGapRepair(t *testing.T) {
 	for _, reject := range []bool{false, true} {
 		t.Run(fmt.Sprintf("reject=%t", reject), func(t *testing.T) {
-			// Finish the primary review before cancelling the secondary model.
-			// Otherwise cancellation can legitimately stop both in-flight parts.
-			w := startCondenseWorkflow(t, func(session *TeamSession) { session.Config.MaxConcurrent = 1 })
+			w := startCondenseWorkflow(t, finishPrimaryBeforeCancellation)
 			w.analyze = func(item *TodoItem, payload map[string]any) string {
 				if item.ExecutionTarget.String() == "ollama/secondary" {
 					payload["context_status"] = "unlocatable"
