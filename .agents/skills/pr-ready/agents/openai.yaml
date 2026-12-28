@@ -1,4 +1,4 @@
 interface:
   display_name: "PR Ready"
-  short_description: "修正單一 Hufu Draft PR，通過獨立審查與 CI 後轉 Ready"
-  default_prompt: "使用 $pr-ready 修正指定的 open Hufu Draft PR。待獨立審查、必要驗證與該版本的 CI 通過後轉 Ready。需補證據或修正時保留 Draft。"
+  short_description: "修正單一 Hufu Draft PR 到可送審，依委派保留 Draft 或轉 Ready"
+  default_prompt: "使用 $pr-ready 修正指定的 open Hufu Draft PR，完成獨立審查、必要驗證與該版本的 CI 跟進後，回報候選版本、證據與缺口並保留 Draft。只有我明確要求轉 Ready 時，才在通過 Ready gate 後轉換。"

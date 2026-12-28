@@ -1,4 +1,4 @@
 interface:
   display_name: "PR Review Merge"
-  short_description: "獨立審查單一 Hufu Ready PR，依驗證結果合併、等待或轉 Draft"
-  default_prompt: "使用 $pr-review-merge 獨立審查指定的 open Hufu Ready PR，略過 Draft。必要審查、驗證與 CI 通過才合併。待 CI、核准或證據時保持 Ready，確認有須修改分支的阻礙才轉 Draft。"
+  short_description: "獨立審查單一 Hufu Ready PR 並判定能否合併，明確委派時才執行"
+  default_prompt: "使用 $pr-review-merge 獨立審查指定的 open Hufu Ready PR，略過 Draft，回報能否合併、版本與原因。只有我明確要求執行時，才依判定合併，或在確認有須修改分支的阻礙時留言並轉 Draft。"
