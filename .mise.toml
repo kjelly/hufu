@@ -136,3 +136,7 @@ run = [
   "go test -p 2 -timeout 20m ./.agent-teams/web-research/tests -count=1",
   "go test -p 2 -timeout 20m ./.agent-teams/taiex-forecast/tests ./.agent-teams/taiex-forecast/cutoff -count=1",
 ]
+
+[tasks.test-combined]
+description = "Run fresh contracts and the remaining full suite once"
+run = "python3 scripts/combined_tests.py"

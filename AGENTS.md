@@ -225,6 +225,12 @@ The command must complete successfully with no errors before the task is conside
 - Keep complete canonical receipts and diagnostics in storage. Compact model-facing summaries must not replace or truncate durable evidence. Track execution completion separately from outcome: a completed test command with `passed: false` remains valid review evidence, while acceptance follows the declared contract.
 - When changing these contracts, verify model submission without deterministic fields, rejection of overrides and invalid sources, and exact receipt preservation through persistence and replay for both local and external submission paths.
 - Keep semantic claims in one model-authored location. Use `x-hufu-result-projections` for envelope copies and invariant-bound severity; update schema, prompts and repair examples together. Never erase findings, lower severity or change a judgment to satisfy formatting.
+- When both local gates are required, run `mise run test-combined` once on the
+  clean candidate. It runs fresh contracts first, then the remaining full tests
+  with the same environment. Record both results. A contract failure also fails
+  the full suite. A remaining failure leaves a passed contract gate intact.
+  Keep standalone `test-contracts` and `test` for individual checks. Run race,
+  different build tags or changed inputs separately. Never reuse a partial run.
 - Contract changes require running the local offline workflow regression gate (`mise run test-contracts`), including empty/mixed sources, rejected submissions, bounded repair and replay; in CI, all of those contract suites are covered by `cgo-free` on the pull request and by `test` + `integration` (via `scripts/testlayers` under `-race`) on the push to `main`, without a separate duplicate `contracts` job. Schema-only validation is insufficient evidence of a working handoff.
 - Diagnose repeated failures from the exact task/attempt and rejection before retrying. Preserve completed work for result-only repair. For schema drift, preview controlled contract recovery; never edit historical receipts/checkpoints or bypass the ordinary resume policy check.
 
