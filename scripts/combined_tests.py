@@ -48,14 +48,18 @@ def remainder(tasks, contracts):
         yield [*base, pkg, "-skip", skip]
 
 
-def main(args):
-    if args not in ([], ["-json"]):
-        sys.exit("Combined tests accept only -json")
+def groups():
     tasks = tomllib.loads(Path(".mise.toml").read_text())["tasks"]
     contracts = [shlex.split(line) for line in tasks["test-contracts"]["run"]]
     remaining = list(remainder(tasks, contracts))
+    return (("test-contracts", contracts), ("remaining tests", remaining))
+
+
+def main(args):
+    if args not in ([], ["-json"]):
+        sys.exit("Combined tests accept only -json")
     passed = True
-    for name, commands in (("test-contracts", contracts), ("remaining tests", remaining)):
+    for name, commands in groups():
         success = all(subprocess.run(command + args).returncode == 0 for command in commands)
         print(name, "PASS" if success else "FAIL", file=sys.stderr)
         passed &= success

@@ -414,3 +414,14 @@ execution contracts that are easy to break with an apparently local change.
   ```
 
   Both must return zero hits in config files. Test fixtures (`*_test.go`) and educational examples in tool description strings are exempt — they reference IPs as test data or anti-pattern examples, not as live configuration.
+
+## Reusing local validation for a Draft PR
+
+On a trusted clean branch with live `origin/main` available, run
+`mise run validation-status` to inspect local evidence and `mise run validate`
+to complete missing checks. Use `mise run validate -- --force` to rerun.
+See [the handoff rules](.agents/skills/hufu-pr-workflow/SKILL.md#本機驗證交接)
+for trust, scope and examples. Keep change-specific focused, race, integration
+and external acceptance checks. If the tool is missing or cannot verify inputs,
+use the standalone gates above. Local records never establish CI or independent
+review.
