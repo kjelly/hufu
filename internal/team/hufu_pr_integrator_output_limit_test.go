@@ -334,9 +334,9 @@ func (b *budgetedIntegration) assertReachesReport(t *testing.T) {
 	}
 }
 
-// TestHufuPRIntegratorReasoningEffort keeps the integrator on the reviewer's
-// policy: a model without a bounded effort can reason until the output limit.
-func TestHufuPRIntegratorReasoningEffort(t *testing.T) {
+// TestHufuPRReasoningEffort keeps every review worker on one policy: a model
+// without a bounded effort can reason until the output limit.
+func TestHufuPRReasoningEffort(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, disable, model, want string }{
 		{"model that exhausts its budget at low effort", "", prBudgetModel, "none"},
@@ -353,7 +353,7 @@ func TestHufuPRIntegratorReasoningEffort(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, name := range []string{"integrator", "reviewer"} {
+			for _, name := range []string{"finding-verifier", "integrator", "reviewer"} {
 				if got := session.Agents[name].ReasoningEffortForModel("ollama", tc.model, session.Config.Generation.ReasoningEffort); got != tc.want {
 					t.Errorf("%s effort = %q, want %q", name, got, tc.want)
 				}

@@ -6,6 +6,10 @@ tools: view_artifact
 no-net: true
 side_effect: none
 result-transport: tool
+reasoning-effort: {@ if eq .PR_REVIEW_DISABLE_THINKING "true" @}none{@ else @}low{@ end @}
+{@ if ne .PR_REVIEW_DISABLE_THINKING "true" @}reasoning-effort-by-model:
+  "ollama/deepseek-v4.1-flash:cloud": none
+{@ end @}
 ---
 
 Read every assigned `github_pr_finding_context` artifact with `view_artifact`.
@@ -104,6 +108,8 @@ After reading every assigned artifact, call `submit_result` with `status`
 `"success"`, a short `summary`, and `structured_payload.decisions`. Each
 decision contains `id`, `disposition`, `reason`, and `evidence` with one
 observed key. Omit the runtime-owned `files_read`.
+Do not draft or restate the analysis first: the call shares one output budget
+with everything you write before it.
 
 Use the `examples` on `decisions[].id` as the complete ID checklist for
 this round. Submit one decision per ID in any order, including inconclusive
