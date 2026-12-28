@@ -278,3 +278,68 @@ func TestContractRecoveryPreservesOriginalArtifactEvidenceKeys(t *testing.T) {
 		t.Fatalf("parent changed: %v", err)
 	}
 }
+
+func TestArtifactEvidenceKeysRepairUnknownSelection(t *testing.T) {
+	const path = "/structured_payload/claims/0/evidence/0"
+	schema := strings.Replace(artifactKeysTestSchema, `"x-hufu-evidence-keys":{`, `"x-hufu-pinned-candidate-repair":true,"x-hufu-evidence-keys":{"runtime_owned_files_read":true,`, 1)
+	for _, mode := range []string{"valid", "unknown", "short", "foreign", "changed model", "other field", "revoked", "multiple choices"} {
+		t.Run(mode, func(t *testing.T) {
+			f := artifactKeysFixtureForSchema(t, schema)
+			f.readSource(t)
+			original, selected := "ev_000000000000", f.key
+			target, wantID := path, f.ref.ID
+			switch mode {
+			case "valid":
+				original = f.key
+			case "short":
+				original = f.key[:len(f.key)-1]
+			case "foreign":
+				other := artifactKeysFixtureForSchema(t, schema)
+				other.ctx = withInvocationMetadata(other.ctx, InvocationMetadata{RunID: "run-key", TaskID: other.item.ID, AgentName: other.item.Agent, Attempt: 1, ModelExecutionID: "other"})
+				other.readSource(t)
+				selected = other.key
+			case "other field":
+				target = "/structured_payload/claims/0/note"
+			case "multiple choices":
+				second := contractCollectionArtifact(t, f.c)
+				scope, _ := artifactAccessScopeFromContext(f.ctx)
+				scope.AuthorizedRefs = append(scope.AuthorizedRefs, second)
+				f.read(t, fmt.Sprintf(`{"artifact_ref":%q,"byte_limit":8}`, second.ID), "read-other")
+				original = selected[:len(selected)-1]
+				selected, wantID = f.key, second.ID
+			}
+			tool := &submitResultTool{coordinator: f.c, todoID: f.item.ID}
+			raw := fmt.Sprintf(`{"status":"success","summary":"reviewed","structured_payload":{"claims":[{"note":"keep","evidence":[%q]}]}}`, original)
+			res, err := tool.Run(f.ctx, fantasy.ToolCall{Name: submitResultToolName, Input: raw})
+			pin := f.c.todoItemByID(f.item.ID).ResultCandidate
+			if mode == "valid" {
+				if err != nil || res.IsError || pin != nil || f.c.GetTaskResult(f.item.ID) == nil {
+					t.Fatalf("valid reference: %s %v", res.Content, err)
+				}
+				return
+			}
+			if err != nil || !res.IsError || !res.StopTurn || pin == nil || len(pin.Issues) != 1 || pin.Issues[0].Pointer != path || !strings.Contains(res.Content, unknownEvidenceIssue) || f.c.GetTaskResult(f.item.ID) != nil {
+				t.Fatalf("missing pinned rejection: %s %v", res.Content, err)
+			}
+			tool.candidate = pin
+			if mode == "changed model" {
+				f.ctx = withInvocationMetadata(f.ctx, InvocationMetadata{RunID: "run-key", TaskID: f.item.ID, AgentName: f.item.Agent, Attempt: 1, ModelExecutionID: "other"})
+			}
+			if mode == "revoked" {
+				scope, _ := artifactAccessScopeFromContext(f.ctx)
+				scope.AuthorizedRefs = nil
+			}
+			edit := fmt.Sprintf(`{"edits":[{"operation":"replace","path":%q,"value":%q}]}`, target, selected)
+			res, err = tool.Run(f.ctx, fantasy.ToolCall{Name: submitResultToolName, Input: edit})
+			result := f.c.GetTaskResult(f.item.ID)
+			if mode == "unknown" || mode == "short" || mode == "multiple choices" {
+
+				if err != nil || res.IsError || result == nil || !strings.Contains(string(result.StructuredPayload.Value), `"evidence":["`+wantID+`"]`) || !strings.Contains(string(result.StructuredPayload.Value), `"note":"keep"`) {
+					t.Fatalf("wrong selection: %s %v", res.Content, err)
+				}
+			} else if err != nil || !res.IsError || result != nil || f.c.todoItemByID(f.item.ID).ResultCandidate.SHA256 != pin.SHA256 {
+				t.Fatalf("invalid correction advanced candidate: %s %v", res.Content, err)
+			}
+		})
+	}
+}

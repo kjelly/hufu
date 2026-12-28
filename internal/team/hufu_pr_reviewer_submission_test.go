@@ -34,7 +34,7 @@ func TestHufuPRReviewerUsesBoundSubmissionContractWithIndependentEffort(t *testi
 	}
 	const deepseek = "deepseek-v4.1-flash:cloud"
 	const minimax = "minimax-m3.1-flash:cloud"
-	for _, mode := range []string{"context", "context-side", "context-source"} {
+	for _, mode := range []string{"context", "context-side", "context-source", "context-key"} {
 		t.Run(mode, func(t *testing.T) {
 			testHufuPRReviewerSubmissions(t, []string{minimax, deepseek}, map[string]string{minimax: "low", deepseek: "none"}, false, mode)
 		})
@@ -222,6 +222,9 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 					location = "[" + reviewLocation + "]"
 				} else if request.Model == models[1] {
 					location = "[" + reviewLocation + `,{"path":"example.go","side":"old","match":"package example"}]`
+				} else if repairMode == "context-key" {
+					location = "[" + reviewLocation + "]"
+					key = key[:len(key)-1]
 				} else if repairMode == "context-side" {
 					location = `[{"path":"example.go","side":"wrong","line":1}]`
 				} else if repairMode == "context-source" {
@@ -277,6 +280,17 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 			return
 		case 4, 5:
 			if checkContext {
+				if repairMode == "context-key" {
+					const target = "/structured_payload/findings/0/evidence/0"
+					messages := string(request.Messages)
+					key := regexp.MustCompile(`ev_[0-9a-f]{12}`).FindString(messages)
+					if turn != 4 || request.Model != models[0] || len(request.Tools) != 1 || !slices.Equal(request.Tools[0].Function.Parameters.Required, []string{"edits"}) ||
+						key == "" || !strings.Contains(messages, target) || !strings.Contains(messages, "evidence_reference_unknown") || !strings.Contains(messages, paddedReviewDetail) {
+						t.Error("missing pinned finding, observed key or edits-only repair")
+					}
+					writePRCoordinatorTool(t, w, request.Model, submitResultToolName, fmt.Sprintf(`{"edits":[{"operation":"replace","path":%q,"value":%q}]}`, target, key), int64(turn))
+					return
+				}
 				pointer := reviewContextPath
 				if repairMode == "context-side" {
 					pointer += "/0/side"
@@ -475,6 +489,33 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 				!sameCanonicalEvidence(payload.Limitations, reviewerImpacts(limitations)) {
 				t.Errorf("task %s limitations after repair = %v, want %q", item.ID, payload.Limitations, limitations)
 			}
+		}
+	}
+	if repairMode == "context-key" {
+		w := &condenseWorkflow{c: c, ctx: ctx, serverURL: server.URL}
+		routes, err := json.Marshal(selectors)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.restart(t, RunInputAssignment{Name: "pr.review-models", RawValue: routes, Source: RunInputSourceCLI})
+		if resumed, err := w.c.ResumeInterruptedTasks(w.ctx); err != nil || resumed != 0 {
+			t.Fatalf("restart ran %d tasks: %v", resumed, err)
+		}
+		replay := ReduceToSessionData(events)
+		replayed := 0
+		for _, part := range replay.Tasks {
+			if part.ContractID != "analyze-pr" {
+				continue
+			}
+			replayed++
+			restored := w.c.todoItemByID(part.ID)
+			if restored == nil || restored.Status != TaskDone || !sameCanonicalEvidence(part.TypedResult, restored.TypedResult) ||
+				!sameCanonicalEvidence(part.ExecutionReceipt, restored.ExecutionReceipt) {
+				t.Fatalf("restart changed accepted part %s", part.ID)
+			}
+		}
+		if replayed != items {
+			t.Fatalf("replayed %d of %d parts", replayed, items)
 		}
 	}
 	if items != len(models) {
