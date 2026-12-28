@@ -87,7 +87,8 @@ missing, use inconclusive. When the change anchor is verified and a specific
 source lookup can resolve the question, add `requests` to that decision and
 mention the requested pass in your summary. Request up to two NEW locations
 per pass by repository path, side (new or old), and a unique exact match
-(prefer a function signature) or known line. For example
+(prefer a function signature) or known line. Set `match` or `line`, never
+both: the tool rejects a request with two locators. For example
 `"requests":[{"path":"internal/example.go","side":"new","match":"func buildAssessment("}]`.
 Use callers, callees, guards, producers and tests. Round defaults to 0.
 After round 2 or a reported gap, omit requests and decide from available

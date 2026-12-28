@@ -34,6 +34,10 @@ func resultPatchToolInfo(candidate *ResultCandidate) fantasy.ToolInfo {
 			"from":      map[string]any{"type": "string", "description": "For move only: existing misplaced value's JSON Pointer."},
 			"value":     map[string]any{"description": "For add/replace only: corrected value. Omit for move and remove."},
 		}}},
+		// Agent instructions ask for these on every submission. Neither can
+		// change the preserved result, so repeating them must not void the edits.
+		"status":  map[string]any{"type": "string", "description": "Optional. The preserved status; it cannot change here."},
+		"summary": map[string]any{"type": "string", "description": "Optional note about these edits. Not stored in the result."},
 	}}
 }
 
@@ -160,7 +164,9 @@ func (t *submitResultTool) runPatch(ctx context.Context, call fantasy.ToolCall) 
 		return fantasy.NewTextErrorResponse("invalid_json: " + err.Error()), nil
 	}
 	var patch struct {
-		Edits []resultCandidateEdit `json:"edits"`
+		Edits   []resultCandidateEdit `json:"edits"`
+		Status  *string               `json:"status"`
+		Summary string                `json:"summary"`
 	}
 	if err := json.Unmarshal([]byte(call.Input), &patch, json.RejectUnknownMembers(true)); err != nil {
 		return fantasy.NewTextErrorResponse("invalid_patch: " + err.Error()), nil
@@ -213,6 +219,9 @@ func (t *submitResultTool) runPatch(ctx context.Context, call fantasy.ToolCall) 
 		if err := applyResultCandidateEdit(value, edit, t.candidate.Issues, schema, pinnedRepair); err != nil {
 			return fantasy.NewTextErrorResponse("invalid_patch: " + err.Error()), nil
 		}
+	}
+	if patch.Status != nil && value["status"] != *patch.Status {
+		return fantasy.NewTextErrorResponse("invalid_patch: status differs from the preserved result; omit it"), nil
 	}
 	data, err := json.Marshal(value, json.Deterministic(true))
 	if err != nil {

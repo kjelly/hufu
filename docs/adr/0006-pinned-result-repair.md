@@ -150,6 +150,21 @@ verification and acceptance still apply. Several unknown keys, mixed structural
 errors and tasks with `evidence_from` still stop. An observation alone cannot
 map a claim back to an earlier result.
 
+## Submission fields beside the edits
+
+Architecture review, 2026-12-28 (#413). Three read-only reviews of PR #62
+ended blocked after verification. The first spent its output limit on
+reasoning. In the next two, two verifiers sent well-formed edits together with
+the `status` and `summary` that their instructions require on every submission.
+The repair tool declared only `edits`, so an extra field voided the whole
+repair and the task had no attempt left. The contract conflicted with the
+instructions of any team that opts in; more prompt text would not remove that.
+
+The repair tool now also declares both fields. They have no authority. A status
+must equal that of the corrected candidate, and the summary is not stored. The
+pinned candidate remains the only source of content. Any other field, including
+a replacement payload, is still rejected.
+
 ## Confirmation
 
 Offline tests exercise unrelated and truncated text, invalid collection types,

@@ -784,3 +784,45 @@ func TestResultCandidateWrapsOnlyUnchangedObject(t *testing.T) {
 		}
 	}
 }
+
+// A model whose instructions ask for a status and summary on every submission
+// repeats them beside its edits. They describe the repair, not the result.
+func TestResultCandidateEditsMayCarrySubmissionFields(t *testing.T) {
+	t.Parallel()
+	edits := strings.TrimSuffix(candidateMove, "}")
+	for _, tc := range []struct {
+		name, patch string
+		accept      bool
+	}{
+		{"edits only", candidateMove, true},
+		{"same status and a repair note", edits + `,"status":"success","summary":"moved the findings"}`, true},
+		{"different status", edits + `,"status":"completed_with_gaps"}`, false},
+		{"replacement payload", edits + `,"structured_payload":{"summary":"other","findings":[]}}`, false},
+		{"fields without edits", `{"status":"success","summary":"moved the findings"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, item, ctx, _ := resultCandidateFixture(t)
+			candidate := rejectCandidate(t, c, item, ctx, candidateMisplaced)
+			resolved, err := c.ToolResolver().ResolveTaskTools(ctx, c.session.Agents["worker"], WorkerToolResolutionRequest{
+				Task: taskDefFromTodoItem(c.todoItemByID(item.ID)), TodoID: item.ID, Mode: WorkerToolResolutionResultRepair})
+			if err != nil || len(resolved.Tools) != 1 {
+				t.Fatalf("resolve repair tool: %v %v", resolved, err)
+			}
+			response, err := resolved.Tools[0].Run(ctx, fantasy.ToolCall{ID: "repair", Name: submitResultToolName, Input: tc.patch})
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := c.GetTaskResult(item.ID)
+			if !tc.accept {
+				if !response.IsError || result != nil || c.todoItemByID(item.ID).ResultCandidate.SHA256 != candidate.SHA256 {
+					t.Fatalf("unsafe repair accepted or candidate changed: %+v", response)
+				}
+				return
+			}
+			if response.IsError || result == nil || result.Status != TaskResultStatusSuccess || result.Summary != "audit" ||
+				!strings.Contains(string(result.StructuredPayload.Value), "preserve the actual finding") {
+				t.Fatalf("repair did not keep the preserved result: %+v %+v", response, result)
+			}
+		})
+	}
+}
