@@ -18,7 +18,7 @@
         },
         "structured_payload": {
           "additionalProperties": false,
-          "description": "Structured payload that must satisfy result contract schemas/pr-report-v2.json (sha256 07e9b257a3ee).",
+          "description": "Structured payload that must satisfy result contract schemas/pr-report-v2.json (sha256 46b1beebc59f).",
           "properties": {
             "context_status": {
               "description": "insufficient requires 1-2 source requests. With requests=[] use unlocatable for a missing_context limitation without a safe locator, or sufficient only when the patch answers the question.",

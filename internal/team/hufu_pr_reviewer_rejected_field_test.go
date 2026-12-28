@@ -18,7 +18,8 @@ import (
 )
 
 // Issue #198: a reviewer that sends an undeclared key (`requests_note`) is
-// rejected by submit_result. The stop must say the call was rejected, name the
+// rejected by submit_result. A masked note cannot be moved into the report.
+// The stop must say the call was rejected, name the
 // rejected pointer, and leave the original candidate and read receipts alone.
 func TestHufuPRReviewerRejectedExtraFieldStopsWithEvidence(t *testing.T) {
 	if runtime.GOOS == "windows" {
@@ -68,7 +69,7 @@ func TestHufuPRReviewerRejectedExtraFieldStopsWithEvidence(t *testing.T) {
 				}
 			}
 		}
-		raw := strings.Replace(reviewerSubmission(t, TaskResultStatusSuccess, nil), `"requests":[]`, `"requests":[],"requests_note":"read the callers"`, 1)
+		raw := strings.Replace(reviewerSubmission(t, TaskResultStatusSuccess, nil), `"requests":[]`, `"requests":[],"requests_note":"read the callers [REDACTED]"`, 1)
 		writePRCoordinatorTool(t, w, request.Model, submitResultToolName, raw, int64(turn))
 	}))
 	t.Cleanup(server.Close)
@@ -130,7 +131,7 @@ func assertRejectedExtraField(t *testing.T, c *Coordinator, ctx context.Context,
 	if err != nil {
 		t.Fatal(err)
 	}
-	if note, _ := resolveJSONPointer(doc, pointer); note != "read the callers" {
+	if note, _ := resolveJSONPointer(doc, pointer); note != "read the callers [REDACTED]" {
 		t.Fatalf("candidate changed the rejected value: %v", note)
 	}
 	if report, _ := resolveJSONPointer(doc, "/structured_payload/report"); report != "The reviewed diff has no actionable defect." {
@@ -533,8 +534,15 @@ func TestHufuPRReviewerNullExtraFieldExplicitWithdrawal(t *testing.T) {
 			wantPreflight: "already consumed the schema correction",
 		},
 		{
-			name:          "non-null placeholder stops in preparation",
+			name:          "text placeholder cannot be overwritten",
 			extraField:    `,"requests_note_omitted":"none"`,
+			repairInput:   `{"edits":[{"operation":"replace","path":"` + pointer + `","value":""}]}`,
+			wantCalls:     4,
+			wantPreflight: "already consumed the schema correction",
+		},
+		{
+			name:          "non-text placeholder stops in preparation",
+			extraField:    `,"requests_note_omitted":false`,
 			wantDone:      false,
 			wantCalls:     3,
 			wantPreflight: "stopped during preparation before using the schema correction",
