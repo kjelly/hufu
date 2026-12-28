@@ -140,3 +140,11 @@ run = [
 [tasks.test-combined]
 description = "Run fresh contracts and the remaining full suite once"
 run = "python3 scripts/combined_tests.py"
+
+[tasks.validation-status]
+description = "Inspect local checks for this clean branch and live main"
+run = "python3 -B scripts/validation.py status"
+
+[tasks.validate]
+description = "Run missing local checks sequentially (--force to repeat)"
+run = "python3 -B scripts/validation.py run"

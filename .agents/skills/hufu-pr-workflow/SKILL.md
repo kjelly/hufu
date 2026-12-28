@@ -35,6 +35,14 @@ description: Hufu Issue 和 PR skills 的共用規範。隨所選流程載入，
 
 ## 本機驗證交接
 
+**同一入口。** 在可信、乾淨的 kjelly/hufu 分支，先確認 origin 指向此 repo、已取得最新 main 物件，再執行 `mise run validation-status`。它查詢 live main、比對環境並列出私有紀錄來源與各項結果，有缺項時退出非零，不執行測試。用 `mise run validate` 依序補驗；任一失敗即停。用 `mise run validate -- --force` 逐項重跑。兩者均需 Git、mise、Python 3.11+ 及專案工具鏈。若無法核實設定或缺少工具，回到原有單項命令，勿宣稱已通過。
+
+工具按 merge-base 到 HEAD 的差異選取 docs 檢查、Python scripts 測試和程式碼 lint。除僅改 scripts 的 Python 程式外，程式碼變更也跑 vet 與 test-combined 共用的兩組命令，兩組都成功才算完整套件通過。仍需人工確認文件、skill、focused、race、整合與外部驗收的適用範圍，另列證據。不要把 PR 的 fix-evidence 作者聲明當作私有紀錄、GitHub CI 收據或獨立審查。
+
+**交接範例。** 手動開 Draft 後，另一位 agent 僅用 PR、repo 和同帳號的可信紀錄即可核對。用 `python3 -m unittest discover -s scripts -p validation_test.py` 重現。對同一乾淨 head、live main、分支、Go 與 lint 版本、環境設定和命令，依 lint、vet、contracts、remaining 的順序，計數 fixture 首輪為 1/1/1/1，換 checkout 再跑新增 0/0/0/0，強制重跑新增 1/1/1/1。只有 focused 成功時新增 1/1/1/1；vet 首輪失敗時為 1/1/0/0，續跑新增 0/1/1/1。這些是替身命令次數。實際交接逐項列出完整 SHA、命令參數、涵蓋範圍、完成時間與退出碼。
+
+**信任範圍。** 工具在下列 .md 路徑以 JSON 保存本機紀錄，環境設定只存摘要，舊文字紀錄不自動採用。僅限信任程式及同帳號寫入者時使用。檔案權限不能證明同一帳號下的寫入者身分。若候選程式可能偽造紀錄或來源不明，隔離後按原命令重驗，不採用其結果。路徑不安全時工具停用沿用和寫入，照常執行檢查。
+
 **先確認整合版本。** `issue-to-pr` 和 `pr-ready` 在重型驗證前重讀 live base，依 `pr-ready` 的衝突、同檔整合及分支規則判斷是否須先合併。把已知修正和文件更新納入乾淨的候選 commit，再按完整 diff 與當前規範列出必要驗證。交接紀錄不能決定哪些檢查可省略。
 
 **留下本機結果。** 同一工作階段可直接核對原始執行結果。跨工作階段由驗證者在工作樹外的私有目錄保存精簡紀錄，讓同一使用者的不同 checkout 也能讀取。固定位置為

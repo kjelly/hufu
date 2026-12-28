@@ -12,6 +12,8 @@ description: 修正 kjelly/hufu 的單一既有 Draft PR，處理已證實的 re
 
 ## 修復與重驗
 
+手動建立的 Draft 也從 PR 和 repo 核對版本與需求。在可信 checkout 執行 `mise run validation-status`，列出每項來源、採用或拒絕理由，再用 `mise run validate` 補驗。工具不可用時按共用流程逐項執行原有命令。
+
 先查[歷史回歸注意事項](references/merge-cautions.md)，按本 PR 變更選用。
 
 1. 核實 PR 仍是 open Draft 且 head 可寫。已 Ready、closed 或 merged 則回報現況。讀完整 diff、Issue、reviews、所有未解決 threads 和 CI。對每個 review 意見記錄證實／反證／缺少證據、觸發、根因、修正及回歸。不同意時保留具體反證供審查者確認。
