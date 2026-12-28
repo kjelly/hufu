@@ -330,3 +330,109 @@ func TestHufuPRReviewerCorrectsContextChoice(t *testing.T) {
 		})
 	}
 }
+
+func TestHufuPRReviewerAddsMissingContext(t *testing.T) {
+	const appendGap = `{"operation":"add","path":"/structured_payload/limitations/-","value":{"kind":"missing_context","impact":"` + reviewerGapImpact + `"}}`
+	const status = `{"operation":"replace","path":"/status","value":"completed_with_gaps"}`
+	for _, tc := range []struct {
+		name, edits   string
+		empty, reject bool
+	}{
+		{"retain earlier gap", appendGap, false, false},
+		{"project first gap", appendGap + "," + status, true, false},
+		{"cannot overwrite", strings.Replace(appendGap, "/-", "/0", 1), false, true},
+		{"wrong kind", strings.Replace(appendGap, "missing_context", "other", 1), false, true},
+		{"duplicate edit", appendGap + "," + appendGap, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := []map[string]any{}
+			if !tc.empty {
+				before = append(before, gap("patch_redaction", "A value was masked."))
+			}
+			s := startStatusReview(t, "", before, []map[string]any{}, `{"edits":[`+tc.edits+`]}`)
+			s.payload["context_status"] = "unlocatable"
+			if err := s.dispatch("fetch-pr"); err != nil {
+				t.Fatal(err)
+			}
+			calls := githubCalls(t, s.logPath)
+			err := s.dispatch("analyze-pr")
+			item := s.item("analyze-pr")
+			result := s.c.GetTaskResult(item.ID)
+			if s.submissions != 1 || s.repairs != 1 || s.parts.Load() != 1 || githubCalls(t, s.logPath) != calls {
+				t.Fatalf("submissions=%d repairs=%d reads=%d err=%v", s.submissions, s.repairs, s.parts.Load(), err)
+			}
+			if tc.reject {
+				if err == nil || item.Status != TaskBlocked || result != nil && taskResultStatusIsSuccessful(result.Status) {
+					t.Fatalf("unsafe edit accepted: %v %+v", err, result)
+				}
+				return
+			}
+			if err != nil || item.Status != TaskDone || result == nil || result.Status != TaskResultStatusCompletedWithGaps {
+				t.Fatalf("missing gap: %v %+v", err, result)
+			}
+			s.payload["limitations"] = append(before, gap("missing_context", reviewerGapImpact))
+			s.assertPayloadKept(t, result)
+		})
+	}
+}
+
+func TestHufuPRReviewerCancelledGapRepair(t *testing.T) {
+	for _, reject := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reject=%t", reject), func(t *testing.T) {
+			w := startCondenseWorkflow(t)
+			w.analyze = func(item *TodoItem, payload map[string]any) string {
+				if item.ExecutionTarget.String() == "ollama/secondary" {
+					payload["context_status"] = "unlocatable"
+					payload["limitations"] = []map[string]any{gap("other", "A separate check was unavailable.")}
+					return "completed_with_gaps"
+				}
+				return "success"
+			}
+			if err := w.dispatch("fetch-pr"); err != nil {
+				t.Fatal(err)
+			}
+			w.cancelRepair(t, "analyze-pr")
+			parts, calls := w.acceptedParts(t), githubCalls(t, w.logPath)
+			stopped := w.c.todoItemByID("3")
+			if len(parts) != 1 || stopped == nil || stopped.ResultCandidate == nil || stopped.ExecutionReceipt == nil || stopped.ResultCandidate.Issues[0].Code != "missing_item" {
+				t.Fatalf("no cancelled repair: %+v", stopped)
+			}
+			w.restart(t)
+			preview, err := w.previewRepair(t, stopped.ID, w.c.maxConcurrent, nil)
+			if err != nil || preview.TurnsUsed != 1 || preview.AdditionalTurns != 1 {
+				t.Fatalf("lost repair budget: %+v %v", preview, err)
+			}
+			w.repairPrompt = "/structured_payload/limitations/-"
+			w.edits = `{"edits":[{"operation":"add","path":"/structured_payload/limitations/-","value":{"kind":"missing_context","impact":"Caller unavailable."}}]}`
+			if reject {
+				w.edits = strings.Replace(w.edits, "missing_context", "other", 1)
+			}
+			n, err := w.continueRepair(stopped.ID)
+			if reject != (err != nil) || !reject && n != 1 {
+				t.Fatalf("continued %d: %v", n, err)
+			}
+			var req struct{ Model string }
+			if len(w.requests) != 1 || json.Unmarshal([]byte(w.requests[0]), &req) != nil || req.Model != "secondary" {
+				t.Fatal("wrong repair model or count")
+			}
+			w.restart(t)
+			after := w.c.todoItemByID(stopped.ID)
+			if after.ExecutionReceipt.TranscriptRef != stopped.ExecutionReceipt.TranscriptRef || after.ExecutionReceipt.RunID != stopped.ExecutionReceipt.RunID || w.parts.Load() != 2 || githubCalls(t, w.logPath) != calls {
+				t.Fatal("repeated work or replaced receipt")
+			}
+			for id, receipt := range parts {
+				if w.acceptedParts(t)[id] != receipt {
+					t.Fatal("replaced accepted part")
+				}
+			}
+			if reject {
+				preview, err = w.previewRepair(t, stopped.ID, w.c.maxConcurrent, nil)
+				if err != nil || preview.AdditionalTurns != 0 || preview.Disposition != RecoveryBlocked || after.ResultCandidate.SHA256 != stopped.ResultCandidate.SHA256 {
+					t.Fatalf("spent repair reset: %+v %v", preview, err)
+				}
+			} else if after.Status != TaskDone || len(w.acceptedParts(t)) != 2 {
+				t.Fatalf("missing repaired part: %s", after.Status)
+			}
+		})
+	}
+}

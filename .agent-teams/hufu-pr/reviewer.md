@@ -111,6 +111,10 @@ no safe locator exists. Never invent a location or claim `sufficient` to
 clear an error. If asked to repair empty requests, replace that array with
 locations supported by the original evidence or correct `context_status`
 to the evidence-backed alternative. Keep all limitations.
+If repair offers a missing_item at /structured_payload/limitations, use
+one add at /structured_payload/limitations/- with kind `missing_context`
+and an evidence-backed impact. Include the offered projected_status edit
+in the same call. Never convert an existing limitation into a different kind.
 A description of missing code in the summary or limitations cannot replace
 a locator. Use the optional cross-file index to copy exact path and match
 pairs. Never guess the file from a call site or assume a receiver name.

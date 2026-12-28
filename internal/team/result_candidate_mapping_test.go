@@ -388,3 +388,39 @@ func TestPinnedCandidateConditionalFields(t *testing.T) {
 		t.Fatalf("missing conditional fields: %+v", candidate.Issues)
 	}
 }
+
+func TestPinnedCandidateConditionalArrayAppend(t *testing.T) {
+	const schema = `{
+		"type":"object","additionalProperties":false,"x-hufu-pinned-candidate-repair":true,
+		"required":["mode","events"],
+		"properties":{"mode":{"type":"string"},"events":{"type":"array","maxItems":2,
+			"items":{"type":"object","additionalProperties":false,"required":["type","note"],
+				"properties":{"type":{"type":"string"},"note":{"type":"string"}}}}},
+		"allOf":[{"if":{"properties":{"mode":{"const":"audit"}}},
+			"then":{"properties":{"events":{"contains":{"properties":{"type":{"const":"start"}}}}}}}]
+	}`
+	const raw = `{"status":"success","summary":"audit","structured_payload":{"mode":"audit","events":[{"type":"end","note":"done"}]}}`
+	c, item, ctx, _ := resultCandidateFixtureWithSchema(t, schema)
+	tool := &submitResultTool{coordinator: c, todoID: item.ID}
+	for _, input := range []string{
+		strings.Replace(raw, ":\"audit\",\"events\"", ":\"other\",\"events\"", 1),
+		strings.Replace(raw, "[{", `[{"type":"extra","note":"other"},{`, 1),
+	} {
+		issues, truncated, err := tool.candidateIssues(ctx, input)
+		if err != nil || truncated || len(issues) != 0 {
+			t.Fatalf("unexpected append: %+v %v", issues, err)
+		}
+	}
+	original := rejectCandidate(t, c, item, ctx, raw)
+	tool.candidate = original
+	const patch = `{"edits":[{"operation":"add","path":"/structured_payload/events/-","value":{"type":"start","note":"began"}}]}`
+	bad := strings.Replace(patch, `,"note":"began"`, "", 1)
+	resp, err := tool.Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: bad})
+	if err != nil || !resp.IsError || c.GetTaskResult(item.ID) != nil || c.todoItemByID(item.ID).ResultCandidate.SHA256 != original.SHA256 {
+		t.Fatalf("stored incomplete event: %+v %v", resp, err)
+	}
+	resp, err = tool.Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: patch})
+	if err != nil || resp.IsError || c.GetTaskResult(item.ID) == nil {
+		t.Fatalf("append rejected: %+v %v", resp, err)
+	}
+}

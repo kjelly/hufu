@@ -193,7 +193,9 @@ func (t *submitResultTool) candidateIssues(ctx context.Context, raw string) ([]R
 			continue
 		}
 		expected := *projection.Empty
-		if len(items) > 0 {
+		if len(items) > 0 || slices.ContainsFunc(issues, func(i ResultSubmissionIssue) bool {
+			return i.Code == "missing_item" && i.Pointer == path
+		}) {
 			expected = *projection.NonEmpty
 		}
 		if expected != status {
@@ -251,6 +253,11 @@ func (t *submitResultTool) appendBoundMissingValueIssues(ctx context.Context, ra
 	if !ok {
 		return issues, false
 	}
+	if compiled.pinnedCandidateRepair && len(issues) == 0 {
+		if issue, ok := missingTaggedItem(compiled.schema, root, doc, validation); ok {
+			return []ResultSubmissionIssue{issue}, false
+		}
+	}
 	var missing []ResultSubmissionIssue
 	collectCanonicalMissingValues(validation, &missing)
 	added := false
@@ -298,7 +305,7 @@ func collectCanonicalMissingValues(e *jsonschema.ValidationError, issues *[]Resu
 	}
 	// Failed alternatives do not establish which fields are required.
 	switch e.ErrorKind.(type) {
-	case *kind.AnyOf, *kind.OneOf:
+	case *kind.AnyOf, *kind.OneOf, *kind.Contains, *kind.MinContains, *kind.MaxContains, *kind.Not:
 		return
 	}
 	if len(e.Causes) > 0 {
@@ -358,6 +365,48 @@ func emptyArrayChoice(schema *jsonschema.Schema, root map[string]any, doc any, p
 				}
 			}
 			return choice, len(choice.Expected) > 0
+		}
+	}
+	return ResultSubmissionIssue{}, false
+}
+
+// A failed contains reports why each existing item failed to match. None
+// of those items is necessarily wrong. Offer one append only for an active
+// conditional rule with a single constant tag on a bounded model array.
+func missingTaggedItem(schema *jsonschema.Schema, root map[string]any, doc any, failure *jsonschema.ValidationError) (ResultSubmissionIssue, bool) {
+	for len(failure.Causes) == 1 {
+		if _, ok := failure.ErrorKind.(*kind.Contains); ok {
+			break
+		}
+		failure = failure.Causes[0]
+	}
+	if _, ok := failure.ErrorKind.(*kind.Contains); !ok || len(failure.InstanceLocation) != 1 {
+		return ResultSubmissionIssue{}, false
+	}
+	key := failure.InstanceLocation[0]
+	path := "/structured_payload/" + escapeJSONPointerToken(key)
+	fields, _ := doc.(map[string]any)
+	items, ok := fields[key].([]any)
+	array := schema.Properties[key]
+	if !ok || array == nil || array.MaxItems == nil || len(items) >= *array.MaxItems || candidateSchemaAt(root, path)["type"] != "array" {
+		return ResultSubmissionIssue{}, false
+	}
+	for _, rule := range schema.AllOf {
+		if rule.If == nil || rule.Then == nil || rule.If.Validate(doc) != nil {
+			continue
+		}
+		target := rule.Then.Properties[key]
+		if target == nil || target.Contains == nil || target.MinContains != nil || len(target.Contains.Properties) != 1 || target.Location != failure.SchemaURL {
+			continue
+		}
+		for tag, prop := range target.Contains.Properties {
+			if prop.Const == nil || array.Items2020 == nil || !slices.Contains(array.Items2020.Required, tag) {
+				continue
+			}
+			value, ok := (*prop.Const).(string)
+			if ok && candidateSchemaAt(root, path+"/0/"+escapeJSONPointerToken(tag))["type"] == "string" {
+				return ResultSubmissionIssue{Code: "missing_item", Pointer: path, Expected: []string{tag, value}}, true
+			}
 		}
 	}
 	return ResultSubmissionIssue{}, false

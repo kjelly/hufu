@@ -220,9 +220,19 @@ func TestHufuPRVerifierConditionalRepair(t *testing.T) {
 
 func bindVerifierPlan(t *testing.T, f *artifactKeysFixture, id string, row map[string]any) *TodoItem {
 	t.Helper()
+	return bindVerifierRows(t, f, map[string]map[string]any{id: row})
+}
+
+func bindVerifierRows(t *testing.T, f *artifactKeysFixture, rows map[string]map[string]any) *TodoItem {
+	t.Helper()
 	c := f.c
 	c.taskTracker.TodoList().SetRunID(c.executionRunID)
-	producer, manifest := runtimeWorksetProducerFixture(t, c, []byte(`{"schema_version":2,"items":[{"key":"batch","bindings":{"name":"review"}}]}`), PutArtifactRequest{Kind: "test", Path: "source.txt", Content: []byte("bounded source evidence\n")})
+	ids := slices.Sorted(maps.Keys(rows))
+	inputs := []PutArtifactRequest{{Kind: "test", Path: "source.txt", Content: []byte("bounded source evidence\n")}}
+	for _, id := range ids[1:] {
+		inputs = append(inputs, PutArtifactRequest{Kind: "test", Path: fmt.Sprintf("source-%d.txt", len(inputs)), Content: []byte("distinct evidence for " + id)})
+	}
+	producer, manifest := runtimeWorksetProducerFixture(t, c, []byte(`{"schema_version":2,"items":[{"key":"batch","bindings":{"name":"review"}}]}`), inputs...)
 	base, src := runtimeOutputRefFixture(t)
 	c.sessionData = base.sessionData
 	c.session.RunInputDefinitions = base.session.RunInputDefinitions
@@ -233,8 +243,12 @@ func bindVerifierPlan(t *testing.T, f *artifactKeysFixture, id string, row map[s
 	r := producer.TypedResult
 	r.Summary = "prepared"
 	r.RunInputSnapshotID, r.RunInputSnapshotHash = producer.RunInputSnapshotID, producer.RunInputSnapshotHash
-	row["artifact_id"] = f.ref.ID
-	plan := map[string]any{"manifest_id": manifest.ID, "batches": map[string]any{"batch": map[string]any{id: row}}}
+	batch := make(map[string]any, len(rows))
+	for i, id := range ids {
+		rows[id]["artifact_id"] = r.Artifacts[i].ID
+		batch[id] = rows[id]
+	}
+	plan := map[string]any{"manifest_id": manifest.ID, "batches": map[string]any{"batch": batch}}
 	var err error
 	r.RuntimeOutputs, r.RuntimeOutputsHash, err = CanonicalizeRuntimeOutputs(map[string]any{"finding_plan": plan})
 	if err != nil {
@@ -460,5 +474,99 @@ func assertVerifierPlanReplay(t *testing.T, w *condenseWorkflow) {
 	}
 	if replayed == 0 {
 		t.Fatal("restart retained no verification results")
+	}
+}
+
+func TestHufuPRVerifierRepairsOnlyMissingDecisionFields(t *testing.T) {
+	schema, err := os.ReadFile(filepath.Join(hufuPRTeamDir(t), hufuPRVerificationSchema))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, field, edit string
+		reject            bool
+	}{
+		{"actionable title", `"disposition":"actionable","trigger":"retry","impact":"lost write"`, `{"operation":"add","path":"/structured_payload/decisions/1/title","value":"Lost write"}`, false},
+		{"missing disposition", `"title":""`, `{"operation":"add","path":"/structured_payload/decisions/1/disposition","value":"inconclusive"}`, false},
+		{"change another verdict", `"title":""`, `{"operation":"replace","path":"/structured_payload/decisions/0/disposition","value":"actionable"}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := artifactKeysFixtureForSchema(t, string(schema))
+			f.readSource(t)
+			bindVerifierRows(t, f, map[string]map[string]any{"6/2": {"complete": true}, "6/3": {"complete": true}})
+			firstKey := f.key
+			refs := f.item.WorksetBinding.Inputs
+			second := refs[1]
+			if second.ID == f.ref.ID {
+				second = refs[0]
+			}
+			f.ctx = context.WithValue(f.ctx, artifactAccessScopeKey, &ArtifactAccessScope{RunID: f.c.executionRunID, TaskID: f.item.ID, Attempt: 1, AuthorizedRefs: refs})
+			f.read(t, fmt.Sprintf(`{"artifact_ref":%q,"byte_limit":8}`, second.ID), "read-second")
+			raw := fmt.Sprintf(`{"status":"success","summary":"reviewed","structured_payload":{"decisions":[{"id":"6/2","disposition":"refuted","reason":"guard","evidence":[%q]},{"id":"6/3",%s,"reason":"write may fail","evidence":[%q]}]}}`, firstKey, tc.field, f.key)
+			candidate := rejectCandidate(t, f.c, f.item, f.ctx, raw)
+			if len(candidate.Issues) != 1 || !strings.HasPrefix(candidate.Issues[0].Pointer, "/structured_payload/decisions/1/") {
+				t.Fatalf("wrong repair scope: %+v", candidate.Issues)
+			}
+			tool := &submitResultTool{coordinator: f.c, todoID: f.item.ID, candidate: candidate}
+			resp, err := tool.Run(f.ctx, fantasy.ToolCall{Name: submitResultToolName, Input: `{"edits":[` + tc.edit + `]}`})
+			result := f.c.GetTaskResult(f.item.ID)
+			if tc.reject {
+				if err != nil || !resp.IsError || result != nil {
+					t.Fatalf("accepted unrelated edit: %+v %v", resp, err)
+				}
+				return
+			}
+			if err != nil || resp.IsError || result == nil || result.StructuredPayload == nil {
+				t.Fatalf("repair rejected: %v %s", err, resp.Content)
+			}
+			var got struct {
+				Decisions []struct {
+					ID, Disposition, Reason, Title string
+					Evidence                       []string
+				}
+			}
+			if err := json.Unmarshal(result.StructuredPayload.Value, &got); err != nil || len(got.Decisions) != 2 {
+				t.Fatalf("batch: %+v %v", got, err)
+			}
+			a, b := got.Decisions[0], got.Decisions[1]
+			if a.ID != "6/2" || a.Disposition != "refuted" || a.Reason != "guard" || b.ID != "6/3" || b.Reason != "write may fail" || !slices.Equal(a.Evidence, []string{f.ref.ID}) || !slices.Equal(b.Evidence, []string{second.ID}) {
+				t.Fatalf("changed batch: %+v", got)
+			}
+			if strings.Contains(tc.field, "actionable") {
+				if b.Disposition != "actionable" || b.Title != "Lost write" {
+					t.Fatalf("missing title: %+v", b)
+				}
+			} else if b.Disposition != "inconclusive" {
+				t.Fatalf("missing verdict: %+v", b)
+			}
+			if err := f.c.validateAcceptedEvidenceInputs(f.ctx, f.item.ID, result.StructuredPayload); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestHufuPRVerifierStopsAmbiguousSubmissions(t *testing.T) {
+	schema, err := os.ReadFile(filepath.Join(hufuPRTeamDir(t), hufuPRVerificationSchema))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, payload, code string }{
+		{"malformed JSON", `"{\"decisions\":[{},]}"`, "invalid_type"},
+		{"two locators", `{"decisions":[{"id":"6/2","disposition":"inconclusive","reason":"need caller","evidence":[%q],"requests":[{"path":"a.go","side":"new","line":1,"match":"caller"}]}]}`, "one_of_overlap"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := artifactKeysFixtureForSchema(t, string(schema))
+			f.readSource(t)
+			bindVerifierPlan(t, f, "6/2", map[string]any{"complete": true})
+			payload := strings.Replace(tc.payload, "%q", fmt.Sprintf("%q", f.key), 1)
+			candidate := rejectCandidate(t, f.c, f.item, f.ctx, `{"status":"success","summary":"reviewed","structured_payload":`+payload+`}`)
+			if len(candidate.Issues) != 1 || candidate.Issues[0].Code != tc.code {
+				t.Fatalf("wrong rejection: %+v", candidate.Issues)
+			}
+			if _, err := f.c.resultCandidateRepairPrompt(context.WithValue(f.ctx, todoIDKey{}, f.item.ID), "repair"); err == nil || !strings.Contains(err.Error(), "candidate_requires_review") {
+				t.Fatalf("ambiguous repair authorized: %v", err)
+			}
+		})
 	}
 }

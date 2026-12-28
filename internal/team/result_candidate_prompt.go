@@ -79,6 +79,9 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 			excerpt.WriteString(citation)
 			continue
 		}
+		if issue.Code == "missing_item" && len(issue.Expected) == 2 {
+			fmt.Fprintf(&excerpt, "\nUse add at %s/- with one evidence-supported object with %q set to %q. Keep existing items intact. Include any projected_status correction in the same edits.\n", pointer, issue.Expected[0], issue.Expected[1])
+		}
 		if issue.Code == "empty_array" {
 			fmt.Fprintf(&excerpt, "\nResolve the conflict with ONE replace edit. Fill %s with entries supported by the original evidence OR replace the array_choice with an offered alternative justified by that evidence. Never invent entries. Preserve other fields.\n", pointer)
 		}
