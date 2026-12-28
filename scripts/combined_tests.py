@@ -19,7 +19,7 @@ def remainder(tasks, contracts):
     packages = subprocess.check_output(
         ["go", "list", "-p", "2", "-f", "{{.Dir}}", "./...", *hidden],
         text=True).splitlines()
-    packages = {"./" + Path(pkg).relative_to(Path.cwd()).as_posix() for pkg in packages}
+    packages = {"./" + Path(pkg).resolve().relative_to(Path.cwd()).as_posix() for pkg in packages}
 
     excluded = defaultdict(list)
     for command in contracts:

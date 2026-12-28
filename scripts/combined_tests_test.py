@@ -16,7 +16,11 @@ class CombinedTests(unittest.TestCase):
     def test_union_and_failures(self):
         tasks = tomllib.loads((ROOT / ".mise.toml").read_text())["tasks"]
         with tempfile.TemporaryDirectory() as work:
-            root = Path(work)
+            repo = Path(work).resolve() / "repo"
+            repo.mkdir()
+            # go list keeps a symlinked working directory in its output.
+            root = repo.with_name("link")
+            root.symlink_to(repo)
             (root / "go.mod").write_text("module github.com/kjelly/hufu\n\ngo 1.24\n")
             (root / ".mise.toml").write_bytes((ROOT / ".mise.toml").read_bytes())
             packages = {token for line in tasks["test-contracts"]["run"]
@@ -24,7 +28,8 @@ class CombinedTests(unittest.TestCase):
             packages.update(token.removesuffix("/...") for line in tasks["test"]["run"].splitlines()
                             if line.startswith("go test ") for token in shlex.split(line)
                             if token.startswith("./"))
-            for pkg in packages | {"internal/team/child"}:
+            for pkg in packages | {"internal/team/child",
+                                   ".agent-teams/hufu-code-review/reviewgate/child"}:
                 path = root / pkg
                 path.mkdir(parents=True, exist_ok=True)
                 (path / "sample_test.go").write_text('''package sample
@@ -37,12 +42,16 @@ func FuzzSample(f *testing.F) { f.Add("seed"); f.Fuzz(func(t *testing.T, s strin
 ''' + ('''
 func TestHufuPRReviewsBoundedPartsForEveryModel(t *testing.T) {}
 func TestHufuPRContract(t *testing.T) { if os.Getenv("FAIL")=="contract" { t.Fail() } }
+func TestAlpha(t *testing.T) {}
+func TestZulu(t *testing.T) {}
 func TestRemaining(t *testing.T) { if os.Getenv("FAIL")=="full" { t.Fail() } }
-''' if path == root / "internal/team" else ""))
+''' if path == root / "internal/team" else "")
+                    + ("\nfunc TestResumeAcceptanceRetry(t *testing.T) {}\n"
+                       if path == root / "cmd/hufu" else ""))
 
             def run(command, failure=""):
                 result = subprocess.run(command, cwd=root, capture_output=True, text=True,
-                                        env=dict(os.environ, FAIL=failure, GOWORK="off"))
+                                        env=dict(os.environ, FAIL=failure, GOWORK="off", PWD=str(root)))
                 self.assertEqual(result.returncode, int(bool(failure)), result.stderr + result.stdout[:900])
                 events = [json.loads(line) for line in result.stdout.splitlines()]
                 if failure:
