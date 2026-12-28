@@ -210,8 +210,8 @@ func (t *submitResultTool) runPatch(ctx context.Context, call fantasy.ToolCall) 
 			return fantasy.NewTextErrorResponse("invalid_patch: " + err.Error()), nil
 		}
 	}
-	// "success" may describe the repair itself. Any other difference may retract the result.
-	if patch.Status != nil && *patch.Status != TaskResultStatusSuccess && value["status"] != *patch.Status {
+	// A different status may retract the result.
+	if patch.Status != nil && value["status"] != *patch.Status {
 		return fantasy.NewTextErrorResponse("invalid_patch: status differs from the preserved result; omit it"), nil
 	}
 	data, err := json.Marshal(value, json.Deterministic(true))
@@ -272,6 +272,9 @@ func decodeCandidatePatch(input string) (resultCandidatePatch, error) {
 	}
 	if err := validateCandidateEditSet(patch.Edits); err != nil {
 		return patch, fmt.Errorf("invalid_patch: %w", err)
+	}
+	if patch.Status != nil && *patch.Status == TaskResultStatusSuccess {
+		patch.Status = nil // It may describe the repair itself; the preserved status stands.
 	}
 	return patch, nil
 }
