@@ -33,6 +33,21 @@ const parallelSpeedup = 3.0
 
 var recordedWeights = mustParseWeights(embeddedWeights)
 
+// The full CGO-free suite has a different cost distribution from the race
+// jobs. See docs/reference/test-layers.md for the measurements.
+//
+//go:embed weights-cgo-free.json
+var embeddedCGOFreeWeights []byte
+
+var cgoFreeWeights = mustParseWeights(embeddedCGOFreeWeights)
+
+func weightsForLayer(layer string) map[string]float64 {
+	if layer == "full" && os.Getenv("CGO_ENABLED") == "0" {
+		return cgoFreeWeights
+	}
+	return recordedWeights
+}
+
 func mustParseWeights(data []byte) map[string]float64 {
 	weights, err := parseWeights(data)
 	if err != nil {

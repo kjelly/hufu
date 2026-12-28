@@ -306,7 +306,9 @@ mise exec -- go test -p 2 ./internal/team -run '^(TestHufuPRFindingReview|TestPi
 the original unfiltered short/full commands and integration selection. With
 more shards the runner assigns each package/test-name pair in one of two ways.
 
-- A test recorded in `scripts/testlayers/weights.json` is placed by predicted
+- With `CGO_ENABLED=0`, use `scripts/testlayers/weights-cgo-free.json` for
+  `-layer full` (including `-list`). Other runs use `scripts/testlayers/weights.json`.
+  A test recorded in the selected file is placed by predicted
   wall time. The file holds, for every top-level test predicted to add at
   least 1 s, the seconds it adds to its package's wall time (see the model
   below). The runner takes packages heaviest first and, within a package,
@@ -389,9 +391,101 @@ is regenerated. Runner speed alone moves a shard by 40 to
 figures use race timings; `cgo-free` runs without the race detector and
 publishes no per-test artifact. `TestHufuPRReviewsBoundedPartsForEveryModel`
 alone is recorded at about 2,450 s, about a fifth of the recorded total, so with
-four full shards its shard stays the heaviest. Tests below the 1 s
+four full shards its shard stays the heaviest in the race replay. Tests below the 1 s
 threshold stay hashed; they add 78 to 125 predicted seconds to each ordinary
 team shard.
+
+#### PR cgo-free measurements (2026-12-28)
+
+[Issue #405](https://github.com/kjelly/hufu/issues/405) concerns the four
+full shards. The 93% figure from the local contract subset cannot predict
+their balance. These successful code PRs used Go 1.27.5, Linux
+`ubuntu-latest` (image ubuntu-26.04), `CGO_ENABLED=0`, `GOMAXPROCS=4`,
+`-p 2 -count=1`, and the same four-way split. Each row links to the jobs
+and logs. SHA is the PR head from the Actions API. Cache is the commit suffix
+of the restored cgo-free archive shared by all four jobs, verified in logs.
+The miss is a separate cold comparison.
+
+Seconds in shard order 0/1/2/3. Queue is job creation to start (excludes
+the upstream plan), restore/build/test are step durations, and job is start
+to completion including setup and cleanup. Max and sum use job time, excluding
+queue. The sum measures runner seconds before billing rounding.
+
+| Run | Head | Cache | Queue | Restore | Build (0) | Test | Job | Max | Sum |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [52316737504](https://github.com/kjelly/hufu/actions/runs/52316737504) | `38f23aecb7a2` | `9b6932176c7c` | 19/6/7/6 | 12/12/9/13 | 11 | 319/328/554/394 | 356/348/570/415 | 570 | 1689 |
+| [52293951266](https://github.com/kjelly/hufu/actions/runs/52293951266) | `815feac46c62` | `f0cfa3e740b5` | 18/7/18/6 | 9/8/15/8 | 26 | 388/627/496/690 | 436/645/524/705 | 705 | 2310 |
+| [52285571100](https://github.com/kjelly/hufu/actions/runs/52285571100) | `1f4782bd7d7e` | `f0cfa3e740b5` | 6/7/7/6 | 8/7/8/11 | 8 | 421/516/547/648 | 443/531/562/670 | 670 | 2206 |
+| [52243631279](https://github.com/kjelly/hufu/actions/runs/52243631279) | `16db11f35a29` | `1cfd3da13902` | 6/7/7/13 | 6/9/6/14 | 7 | 363/544/616/455 | 382/562/629/480 | 629 | 2053 |
+| [52205053631](https://github.com/kjelly/hufu/actions/runs/52205053631) | `e05c435cae37` | `3a311b3abf57` | 6/14/6/18 | 26/18/25/19 | 7 | 357/397/437/437 | 396/424/470/465 | 470 | 1755 |
+| [52180877359](https://github.com/kjelly/hufu/actions/runs/52180877359) | `fdb74481dec4` | `e4ed443f6b3c` | 8/5/7/6 | 24/21/14/18 | 30 | 486/465/679/615 | 550/494/703/641 | 703 | 2388 |
+| [52229022339](https://github.com/kjelly/hufu/actions/runs/52229022339) | `46c0f3260b79` | `miss` | 6/8/6/5 | 0/1/0/0 | 74 | 386/813/699/569 | 467/824/706/577 | 824 | 2574 |
+
+The logs show 88/80/71/79 sequential go test commands per shard. The union
+filter exceeds the argument budget, so package times add up despite `-p 2`.
+Below, team is the rounded `ok` time for `internal/team`. Residual is the test
+step minus **all** reported package times, including discovery, compilation,
+linking and process startup. It cannot isolate any single overhead.
+
+| Run | Team | Residual |
+| --- | --- | --- |
+| 52316737504 | 215/220/417/254 | 38/42/53/38 |
+| 52293951266 | 218/364/314/404 | 104/165/125/147 |
+| 52285571100 | 278/360/417/449 | 50/60/49/55 |
+| 52243631279 | 207/347/426/277 | 82/102/107/78 |
+| 52205053631 | 205/252/305/253 | 79/78/75/82 |
+| 52180877359 | 276/258/416/326 | 119/133/178/156 |
+| 52229022339 | 197/393/402/252 | 123/317/223/211 |
+
+On warm runs shard 2 finished last four times and 3 twice. Neither the
+extra build (7–30 s) nor the multipart lifecycle (always shard 0) explains
+the tail. Team was the largest package on every shard. Even with identical
+test selections in the first two runs, team on shard 1 varied from 220 to
+364 s, while its residual went from 42 to 165 s. The cold run had a 317 s
+residual on shard 1. Treat cross-run differences as noisy.
+
+**Controlled replay and execution.** On Linux amd64 at `2b16150fdb03`,
+run each full shard sequentially on the same six-CPU host with the CI
+settings above. Append `-json` after `-- -timeout 20m` and save each stream
+as `<run>/<index>/tests.jsonl`. Run
+`mise exec -- go run -p 2 ./scripts/testlayers -write-weights <output> <run>`
+once for the entire run. The candidate uses those 230 weights in the
+existing allocator. For the trial, embed the generated file in a temporary
+build of testlayers in place of the race weights. No changes to concurrency,
+test names, filters, timeouts or the multipart scenario split are needed.
+
+Replay both assignments using the same baseline events and the wall-time
+model above, including tests below the recording threshold. Sum package
+predictions because commands ran sequentially. Replay is an in-sample fit.
+For a separate observation, execute the candidate and sum actual Go package
+times for both runs. This excludes the build and variable cache warm-up
+outside the test binaries. The initial shard populated the local build cache.
+The local runs shared a host with other work.
+
+| Seconds, shards 0/1/2/3 | Existing | Candidate |
+| --- | --- | --- |
+| Replay | 556/528/591/641 | 584/565/574/592 |
+| Measured team | 397/430/498/502 | 433/487/445/468 |
+| Measured all packages | 511/538/587/629 | 542/582/563/586 |
+| Whole test command | 743/616/660/696 | 616/654/643/660 |
+
+The slowest package sum fell 6.8% (629 to 586 s), with the range across
+shards narrowing from 118 to 44 s. Total package time rose from 2,266 to
+2,273 s (+0.3%). The command totals were 2,715 and 2,572 s, but the first
+run used `go run` and filled caches while the second used a prebuilt runner.
+Use the package comparison for attribution. This is one local pair, so
+check several warm PRs before extrapolating the gain to hosted runners.
+
+For each allocation compare the multiset of (package, top-level Test)
+from four `-list` outputs with unsharded `-list`, then compare each shard
+with its JSON run and terminal events. Both passed with exactly 9,824
+tests across 87 packages (383 tests under `.agent-teams`), once each.
+Counts changed from 2,327/2,433/2,488/2,576 to 2,428/2,398/2,438/2,560.
+Shard zero alone ran the multipart lifecycle with 16 scenarios, one
+example and seven fuzz targets with 18 seeds. Keep the race weights
+separate when refreshing `weights-cgo-free.json`.
+
+#### Race budget warnings and recalibration
 
 Each short and integration job prints a `::warning::` annotation and a summary
 row when a package uses more than 75% of its deadline. Treat that warning on a

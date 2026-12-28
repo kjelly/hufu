@@ -226,10 +226,31 @@ func TestParseWeightsRejectsMalformedFiles(t *testing.T) {
 }
 
 func TestRecordedWeightsAreGenerated(t *testing.T) {
-	if len(recordedWeights) == 0 {
-		t.Fatal("weights.json records no test")
+	for _, tc := range []struct {
+		layer, cgo, file string
+	}{
+		{"full", "0", "weights-cgo-free.json"},
+		{"full", "1", "weights.json"},
+		{"short", "0", "weights.json"},
+		{"integration", "0", "weights.json"},
+	} {
+		t.Run(tc.layer+"/cgo="+tc.cgo, func(t *testing.T) {
+			t.Setenv("CGO_ENABLED", tc.cgo)
+			data, err := os.ReadFile(tc.file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkGeneratedWeights(t, weightsForLayer(tc.layer), data)
+		})
 	}
-	for key, seconds := range recordedWeights {
+}
+
+func checkGeneratedWeights(t *testing.T, weights map[string]float64, data []byte) {
+	t.Helper()
+	if len(weights) == 0 {
+		t.Fatal("empty weights")
+	}
+	for key, seconds := range weights {
 		if seconds < minimumWeightSeconds {
 			t.Errorf("%s: %.1fs is below the %ds recording threshold", key, seconds, minimumWeightSeconds)
 		}
@@ -244,7 +265,7 @@ func TestRecordedWeightsAreGenerated(t *testing.T) {
 		t.Fatal(err)
 	}
 	var events strings.Builder
-	for key, seconds := range recordedWeights {
+	for key, seconds := range weights {
 		separator := strings.LastIndex(key, "/")
 		fmt.Fprintf(&events, `{"Action":"pass","Package":%q,"Test":%q,"Elapsed":%v}`+"\n", key[:separator], key[separator+1:], seconds)
 	}
@@ -258,8 +279,8 @@ func TestRecordedWeightsAreGenerated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(got) != string(embeddedWeights) {
-		t.Fatal("weights.json is not in the generated format; regenerate it with -write-weights")
+	if string(got) != string(data) {
+		t.Fatal("selected weights differ from the expected generated file")
 	}
 }
 
