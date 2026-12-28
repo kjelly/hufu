@@ -160,19 +160,9 @@ func (t *submitResultTool) runPatch(ctx context.Context, call fantasy.ToolCall) 
 	if issue := validateToolArguments(call.Input, t.Info()); issue != nil {
 		return fantasy.NewTextErrorResponse(buildToolSchemaValidationPrompt(submitResultToolName, issue, t.Info())), nil
 	}
-	if _, err := decodeUniqueJSON([]byte(call.Input)); err != nil {
-		return fantasy.NewTextErrorResponse("invalid_json: " + err.Error()), nil
-	}
-	var patch struct {
-		Edits   []resultCandidateEdit `json:"edits"`
-		Status  *string               `json:"status"`
-		Summary string                `json:"summary"`
-	}
-	if err := json.Unmarshal([]byte(call.Input), &patch, json.RejectUnknownMembers(true)); err != nil {
-		return fantasy.NewTextErrorResponse("invalid_patch: " + err.Error()), nil
-	}
-	if err := validateCandidateEditSet(patch.Edits); err != nil {
-		return fantasy.NewTextErrorResponse("invalid_patch: " + err.Error()), nil
+	patch, err := decodeCandidatePatch(call.Input)
+	if err != nil {
+		return fantasy.NewTextErrorResponse(err.Error()), nil
 	}
 	compiled, err := c.compiledResultContract(item.ResultContract)
 	if err != nil {
@@ -263,6 +253,26 @@ func (t *submitResultTool) runPatch(ctx context.Context, call fantasy.ToolCall) 
 	ctx = context.WithValue(ctx, originalSubmitResultInputKey{}, wire)
 	// Use the same stored arguments as replay and the ordinary admission path.
 	return t.runFull(context.WithValue(ctx, resultPatchBaseKey{}, prepared.SHA256), call)
+}
+
+type resultCandidatePatch struct {
+	Edits   []resultCandidateEdit `json:"edits"`
+	Status  *string               `json:"status"`
+	Summary string                `json:"summary"`
+}
+
+func decodeCandidatePatch(input string) (resultCandidatePatch, error) {
+	var patch resultCandidatePatch
+	if _, err := decodeUniqueJSON([]byte(input)); err != nil {
+		return patch, fmt.Errorf("invalid_json: %w", err)
+	}
+	if err := json.Unmarshal([]byte(input), &patch, json.RejectUnknownMembers(true)); err != nil {
+		return patch, fmt.Errorf("invalid_patch: %w", err)
+	}
+	if err := validateCandidateEditSet(patch.Edits); err != nil {
+		return patch, fmt.Errorf("invalid_patch: %w", err)
+	}
+	return patch, nil
 }
 
 func applyResultCandidateEdit(document map[string]any, edit resultCandidateEdit, issues []ResultSubmissionIssue, schema map[string]any, pinnedRepair bool) error {
