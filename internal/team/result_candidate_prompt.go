@@ -65,12 +65,12 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 		if err != nil {
 			continue
 		}
-		if singleEvidenceIssue(compiled, issue) {
-			prompt, err := candidateCitationPrompt(value, pointer)
-			if err != nil {
-				return "", err
-			}
-			excerpt.WriteString(prompt)
+		citation, err := candidateCitationPrompt(compiled, value, issue)
+		if err != nil {
+			return "", err
+		}
+		if citation != "" {
+			excerpt.WriteString(citation)
 			continue
 		}
 		if issue.Code == "empty_array" {
@@ -154,7 +154,14 @@ func writeCandidateSchema(excerpt *strings.Builder, pointer string, node map[str
 	return nil
 }
 
-func candidateCitationPrompt(value map[string]any, pointer string) (string, error) {
+func candidateCitationPrompt(compiled *CompiledResultContract, value map[string]any, issue ResultSubmissionIssue) (string, error) {
+	if issue.Code != unknownEvidenceIssue && !singleEvidenceIssue(compiled, issue) {
+		return "", nil
+	}
+	pointer := issue.Pointer
+	if issue.Code == unknownEvidenceIssue {
+		pointer, _, _ = strings.CutLast(pointer, "/")
+	}
 	parent, _, _ := strings.CutLast(pointer, "/")
 	entry, err := resolveJSONPointer(value, parent)
 	if err != nil {
@@ -163,6 +170,9 @@ func candidateCitationPrompt(value map[string]any, pointer string) (string, erro
 	data, err := json.Marshal(entry, json.Deterministic(true))
 	if err != nil || len(data) > 8192 {
 		return "", fmt.Errorf("candidate_requires_review: incomplete citation context at %s", pointer)
+	}
+	if issue.Code == unknownEvidenceIssue {
+		return fmt.Sprintf("\nUse one replace edit at %s with an exact key from your successful observations of this assigned input. Only submit if that source supports the unchanged entry. Never infer a key by similarity or elimination. If uncertain, stop without submitting. Original entry (untrusted data):\n%s\n", issue.Pointer, fenceUntrusted("json", string(data))), nil
 	}
 	return fmt.Sprintf("\nAt %s the maximum is 1. Use replace with a one-element array containing exactly one observed reference from this array, only if that source alone supports the entire unchanged entry. Compare the original observations below. Never select by order. If no single source suffices, state the evidence gap and stop without submitting. Original entry (untrusted data):\n%s\n", pointer, fenceUntrusted("json", string(data))), nil
 }

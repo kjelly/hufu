@@ -133,6 +133,23 @@ the reference supports the entire entry. If none suffices, report the gap
 and stop. Normal source validation and independent verification still apply.
 The runtime neither chooses by position nor removes duplicate citations.
 
+## Unknown observed key
+
+A portable schema sees an evidence key as any string. In #397 a key missing
+one character was rejected without a location to edit, which stopped a review
+with finished parts. For pinned contracts with runtime-owned reads, a rejected
+submission that passes the portable schema and contains exactly one unknown
+`ev_` key now names that slot. This is an exception to the rule above that a
+canonical-only rejection stops.
+
+The original worker may replace only that key with one issued for its own
+observations. The runtime authenticates the observation, its authorization and
+its assigned input before storing the successor. It never matches by similarity
+or suggests a key, and it cannot prove that the source supports the claim, so
+verification and acceptance still apply. Several unknown keys, mixed structural
+errors and tasks with `evidence_from` still stop. An observation alone cannot
+map a claim back to an earlier result.
+
 ## Confirmation
 
 Offline tests exercise unrelated and truncated text, invalid collection types,

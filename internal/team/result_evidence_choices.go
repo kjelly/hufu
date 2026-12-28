@@ -2,9 +2,11 @@ package team
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 )
 
 // An invalid selection is model-authored data, not a failure of the observed
@@ -144,4 +146,71 @@ func (c *Coordinator) resultEvidenceRejection(ctx context.Context, taskID, works
 		}
 	}
 	return rejectLocalResult(RepairFailureInvalidSchema, err)
+}
+
+// A portable string schema cannot identify an unissued key. Diagnose only
+// the original, otherwise well-shaped submission. Never infer a replacement.
+const unknownEvidenceIssue = "evidence_reference_unknown"
+
+// Tasks that also cite earlier results need a mapping back to those
+// results. An observation alone cannot prove that correspondence.
+func allowsObservedKeyCorrection(item *TodoItem, compiled *CompiledResultContract) bool {
+	return runtimeOwnsFilesRead(compiled) && compiled.pinnedCandidateRepair && len(item.EvidenceFrom) == 0
+}
+
+func (t *submitResultTool) unknownEvidenceIssue(ctx context.Context, item *TodoItem, raw string) *ResultSubmissionIssue {
+	compiled, err := t.coordinator.compiledResultContract(item.ResultContract)
+	if err != nil || !allowsObservedKeyCorrection(item, compiled) {
+		return nil
+	}
+	value, err := decodeResultContractJSON([]byte(raw))
+	if err != nil {
+		return nil
+	}
+	refs, err := t.coordinator.verifiedResultEvidenceKeyRefs(ctx, item.ID, compiled)
+	if err != nil || len(refs) == 0 {
+		return nil
+	}
+	var issue *ResultSubmissionIssue
+	inspect := func(key, path string) (any, error) {
+		if _, known := refs[key]; !known {
+			if issue != nil {
+				return nil, fmt.Errorf("multiple unknown references")
+			}
+			issue = &ResultSubmissionIssue{Code: unknownEvidenceIssue, Pointer: path}
+		}
+		return key, nil
+	}
+	for _, selector := range compiled.evidenceKeys.Pointers {
+		if _, err := transformEvidenceKeyPath(value, append([]string{"structured_payload"}, fixedCollectionPointerTokens(selector)...), "", inspect); err != nil {
+			return nil
+		}
+	}
+	return issue
+}
+
+// Check the exact pinned slot and authenticate the selection again before
+// persisting a prepared successor (which may be submitted after a restart).
+func (c *Coordinator) correctUnknownEvidence(ctx context.Context, item *TodoItem, compiled *CompiledResultContract, document map[string]any, issue ResultSubmissionIssue, edits []resultCandidateEdit) error {
+	if !allowsObservedKeyCorrection(item, compiled) || !selectsPayloadField(compiled.evidenceKeys.Pointers, issue.Pointer) ||
+		len(edits) != 1 || edits[0].Operation != "replace" || edits[0].Path != issue.Pointer || edits[0].From != "" {
+		return fmt.Errorf("replace only the rejected evidence key at %s", issue.Pointer)
+	}
+	refs, err := c.verifiedResultEvidenceKeyRefs(ctx, item.ID, compiled)
+	if err != nil {
+		return err
+	}
+	old, err := resolveJSONPointer(document, issue.Pointer)
+	key, ok := old.(string)
+	var selected string
+	if err != nil || !ok || !strings.HasPrefix(key, evidenceKeyPrefix) || refs[key].ID != "" || json.Unmarshal(edits[0].Value, &selected) != nil {
+		return fmt.Errorf("invalid evidence correction at %s", issue.Pointer)
+	}
+	source, observed := refs[selected]
+	if !observed || item.WorksetBinding != nil && !slices.ContainsFunc(item.WorksetBinding.Inputs, func(input ArtifactRef) bool {
+		return input.ID == source.ID && input.SHA256 == source.SHA256
+	}) {
+		return fmt.Errorf("choose an observed key from the assigned inputs")
+	}
+	return replaceJSONPointer(document, fixedCollectionPointerTokens(issue.Pointer), selected)
 }

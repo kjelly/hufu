@@ -40,8 +40,8 @@ type condenseWorkflow struct {
 	// the status to declare.
 	integrate func(item *TodoItem, read string) (map[string]any, string, error)
 	verify    func(ctx context.Context, item *TodoItem) (map[string]any, error)
-	repairs atomic.Int32
-	reviews atomic.Int32
+	repairs   atomic.Int32
+	reviews   atomic.Int32
 	// What the repair turn must be told, the revision that the meaning review
 	// must receive, and the review's answer.
 	repairPrompt, revision, verdict string
@@ -242,7 +242,7 @@ func runScriptedCall(ctx context.Context, call fantasy.AgentStreamCall, tool fan
 }
 
 // restart replaces the coordinator with one built only from durable state.
-func (w *condenseWorkflow) restart(t *testing.T) {
+func (w *condenseWorkflow) restart(t *testing.T, assignments ...RunInputAssignment) {
 	t.Helper()
 	workspace, profile, checkout := w.c.session.Workspace, w.c.ExecutionProfile(), w.c.projectDir
 	session, runID := cloneSession(w.c.session, workspace), w.c.executionRunID
@@ -253,7 +253,7 @@ func (w *condenseWorkflow) restart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	next := newPRProviderCoordinator(t, session, w.serverURL)
+	next := newPRProviderCoordinator(t, session, w.serverURL, assignments...)
 	next.SetRunInputInvocationDir(checkout)
 	next.SetExecutionProfile(profile)
 	if err := next.AuthorizeSessionRestore(source); err != nil {

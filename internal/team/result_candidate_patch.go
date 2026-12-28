@@ -27,7 +27,7 @@ type resultCandidateEdit struct {
 
 func resultPatchToolInfo(candidate *ResultCandidate) fantasy.ToolInfo {
 	errors, _ := json.Marshal(candidate.Issues)
-	return fantasy.ToolInfo{Name: submitResultToolName, Description: "Repair the runtime-pinned rejected candidate. Submit only edits, never regenerate the report. Move preserves an existing value; add fills a missing property; replace selects one original reference for an explicitly offered citation correction, fills an explicitly rejected empty_array or corrects its conflicting array_choice, corrects an invalid scalar or wraps an object unchanged in a singleton array when explicitly offered; remove withdraws only an undeclared additional_property whose value is null. Only for explicitly offered undeclared text, move appends verbatim or remove proposes withdrawal of formatting noise, subject to independent review. Never overwrite valid fields. Runtime revalidates the complete result and evidence before committing. Issues: " + string(errors), Required: []string{"edits"}, Parameters: map[string]any{
+	return fantasy.ToolInfo{Name: submitResultToolName, Description: "Repair the runtime-pinned rejected candidate. Submit only edits, never regenerate the report. Move preserves an existing value; add fills a missing property; replace corrects an explicitly rejected unknown key using an observed key, selects one original reference for an explicitly offered citation correction, fills an explicitly rejected empty_array or corrects its conflicting array_choice, corrects an invalid scalar or wraps an object unchanged in a singleton array when explicitly offered; remove withdraws only an undeclared additional_property whose value is null. Only for explicitly offered undeclared text, move appends verbatim or remove proposes withdrawal of formatting noise, subject to independent review. Never overwrite valid fields. Runtime revalidates the complete result and evidence before committing. Issues: " + string(errors), Required: []string{"edits"}, Parameters: map[string]any{
 		"edits": map[string]any{"type": "array", "minItems": 1, "maxItems": 16, "items": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"operation", "path"}, "properties": map[string]any{
 			"operation": map[string]any{"type": "string", "enum": []string{"add", "replace", "move", "remove"}},
 			"path":      map[string]any{"type": "string", "description": "Destination or target JSON Pointer in the COMPLETE submit_result arguments."},
@@ -78,9 +78,15 @@ func (t *submitResultTool) Run(ctx context.Context, call fantasy.ToolCall) (fant
 	if pinnedRepair && max(len(call.Input), originalSize) > resultCandidateMaxBytes {
 		return submissionFailureResponse(RepairFailureContract, "candidate_requires_review: rejected submission exceeds the candidate preservation limit; full resubmission is not allowed"), nil
 	}
-	// Capture only a structurally rejected object. Evidence/policy/verification
-	// failures are never converted into an automatic formatting repair.
+	// Capture only a structurally rejected object or one unknown evidence key.
+	// Other evidence, policy and verification failures are never converted into
+	// an automatic formatting repair.
 	issues, truncated, diagnosticErr := t.candidateIssues(ctx, call.Input)
+	if diagnosticErr == nil && pinnedRepair && !truncated && len(issues) == 0 {
+		if issue := t.unknownEvidenceIssue(ctx, item, call.Input); issue != nil {
+			issues = append(issues, *issue)
+		}
+	}
 	if diagnosticErr != nil || len(issues) == 0 || !pinnedRepair && len(issues) == 1 && issues[0].Code == "projected_status" {
 		return unpinnableResultSubmission(response, pinnedRepair), nil
 	}
@@ -171,6 +177,12 @@ func (t *submitResultTool) runPatch(ctx context.Context, call fantasy.ToolCall) 
 	note := reviewableNote(compiled, schema, value, t.candidate.Issues)
 	if note != nil && len(patch.Edits) != 1 {
 		return fantasy.NewTextErrorResponse("invalid_patch: expected exactly one note edit"), nil
+	}
+	if len(t.candidate.Issues) == 1 && t.candidate.Issues[0].Code == unknownEvidenceIssue {
+		if err := c.correctUnknownEvidence(ctx, item, compiled, value, t.candidate.Issues[0], patch.Edits); err != nil {
+			return fantasy.NewTextErrorResponse("invalid_patch: " + err.Error()), nil
+		}
+		patch.Edits = nil
 	}
 	var condensed []resultCondensation
 	for _, edit := range patch.Edits {
