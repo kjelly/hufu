@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/kjelly/hufu/internal/tools"
 )
 
 const prBudgetModel = "deepseek-v4.1-flash:cloud"
@@ -136,14 +138,17 @@ func (b *budgetedIntegration) serveIntegration(t *testing.T, rw http.ResponseWri
 	}
 	var windows []window
 	for _, input := range item.WorksetBinding.Inputs {
-		for offset := int64(0); offset < input.Bytes; offset += 16384 {
+		for offset := int64(0); offset < input.Bytes; offset += tools.DefaultArtifactMaxReadBytes {
 			windows = append(windows, window{input.ID, offset})
 		}
+	}
+	if b.reads == 0 && !strings.Contains(request.text("system"), "Omit `byte_limit`") {
+		t.Error("integrator did not request runtime-sized pages")
 	}
 	if b.reads < len(windows) {
 		next := windows[b.reads]
 		b.reads++
-		writePRCoordinatorTool(t, rw, request.Model, "view_artifact", fmt.Sprintf(`{"artifact_ref":%q,"byte_offset":%d,"byte_limit":16384}`, next.id, next.offset), int64(b.reads))
+		writePRCoordinatorTool(t, rw, request.Model, "view_artifact", fmt.Sprintf(`{"artifact_ref":%q,"byte_offset":%d}`, next.id, next.offset), int64(b.reads))
 		return
 	}
 	b.submissions = append(b.submissions, request)
