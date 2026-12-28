@@ -69,9 +69,9 @@ if [ "$2" = "$FAIL" ]; then exit 7; fi
         self.git("-c", "user.name=Test", "-c", "user.email=test@example.org",
                  "commit", "-qm", "fixture", "--allow-empty")
 
-    def invoke(self, *args, ok=True, **env):
+    def invoke(self, *args, ok=True, answer="y", **env):
         result = subprocess.run([sys.executable, str(SCRIPT), *args], cwd=self.repo,
-                                env=self.env | env, capture_output=True, text=True, timeout=15)
+                                env=self.env | env, input=answer + "\n", capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode == 0, ok, result.stdout + result.stderr)
         return result.stdout + result.stderr
 
@@ -101,7 +101,7 @@ if [ "$2" = "$FAIL" ]; then exit 7; fi
         self.invoke("run")
         data = json.loads(self.record().read_text())
         entry = data["checks"]["remaining tests"]
-        entry["commands"] = [["go", "test", "-run", "TestOne"]]
+        entry["command"] = ["go", "test", "-run", "TestOne"]
         data["checks"] = {"remaining tests": entry}
         self.record().write_text(json.dumps(data))
         self.assertIn("invalid command", self.invoke("status", ok=False))
@@ -117,7 +117,7 @@ if [ "$2" = "$FAIL" ]; then exit 7; fi
     def test_invalid_evidence_is_never_executed(self):
         self.invoke("run")
         data = json.loads(self.record().read_text())
-        data["checks"]["lint"]["commands"] = [["touch", "unexpected"]]
+        data["checks"]["lint"]["command"] = ["touch", "unexpected"]
         data["checks"]["vet"]["completed"] = "yesterday"
         data["checks"]["test-contracts"]["exit"] = False
         self.record().write_text(json.dumps(data))
@@ -132,10 +132,26 @@ if [ "$2" = "$FAIL" ]; then exit 7; fi
         self.assertEqual(self.calls()[:3], ["run lint", "run vet", "run vet"])
         self.assertEqual(len(self.calls()), 5)
         data = json.loads(self.record().read_text())
-        data["checks"]["remaining tests"]["commands"] = [["go", "test", "-run", "TestOne"]]
+        data["checks"]["remaining tests"]["command"] = ["go", "test", "-run", "TestOne"]
         self.record().write_text(json.dumps(data))
         self.invoke("run")
         self.assertEqual(self.calls()[5:], self.calls()[4:5])
+
+    def test_resume_inside_contract_group(self):
+        config = self.repo / ".mise.toml"
+        config.write_text(config.read_text().replace('["go test ./contract"]',
+                                                     '["go test ./contract", "go test ./second"]'))
+        self.commit()
+        self.invoke("run", FAIL="./second", ok=False)
+        self.assertEqual(self.calls(), ["run lint", "run vet", "test ./contract", "test ./second"])
+        self.invoke("run")
+        self.assertEqual(self.calls()[4:], ["test ./second", "test -p 2 -timeout 30m -count=1 ./pkg"])
+
+    def test_unverified_private_record(self):
+        self.invoke("run")
+        self.assertIn("unverified", self.invoke("status", ok=False, answer=""))
+        self.assertIn("Unverified", self.invoke("run", answer="n"))
+        self.assertEqual(self.calls()[4:], self.calls()[:4])
 
     def test_untrusted_and_corrupt(self):
         self.invoke("run")
@@ -179,10 +195,10 @@ if [ "$2" = "$FAIL" ]; then exit 7; fi
                     self.fail("vet never started")
                 self.assertIn("vet incomplete", self.invoke("status", ok=False))
                 with subprocess.Popen(cmd, env=self.env, cwd=self.repo,
-                                      stdout=subprocess.PIPE) as second:
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE) as second:
                     first.kill()
                     first.communicate(timeout=5)
-                    second.communicate(timeout=10)
+                    second.communicate(input=b"y\n", timeout=10)
                     self.assertEqual(second.returncode, 0)
             finally:
                 first.kill()

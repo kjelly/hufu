@@ -61,17 +61,20 @@ def plan(version):
     paths = [p for p in paths if p]
     checks = {}
     if any(p.startswith("docs/") for p in paths):
-        checks["docs"] = [["bin/check-docs"]]
+        checks["docs"] = ["bin/check-docs"]
     code = [p for p in paths if p not in ("AGENTS.md", "README.md", "CONTRIBUTING.md")
             and not (p.startswith(("docs/", ".agents/skills/")) and p.endswith((".md", ".rst")))]
     if any(p.endswith(".py") for p in code):
-        checks["scripts"] = [["python3", "-m", "unittest", "discover", "-s", "scripts", "-p", "*_test.py"]]
+        checks["scripts"] = ["python3", "-m", "unittest", "discover", "-s", "scripts", "-p", "*_test.py"]
     if code:
-        checks["lint"] = [["mise", "run", "lint"]]
+        checks["lint"] = ["mise", "run", "lint"]
     if any(not p.startswith("scripts/") or not p.endswith(".py") for p in code):
-        checks["vet"] = [["mise", "run", "vet"]]
+        checks["vet"] = ["mise", "run", "vet"]
         # Same selection and timers as test-combined. Both groups must pass.
-        checks.update(combined_tests.groups())
+        for group, commands in combined_tests.groups():
+            for index, command in enumerate(commands, 1):
+                name = group if len(commands) == 1 else f"{group} {index}/{len(commands)}"
+                checks[name] = command
     return checks
 
 
@@ -136,10 +139,10 @@ def save(path, version, entries):
             Path(stream.name).unlink(missing_ok=True)
 
 
-def result(entry, commands, missing):
+def result(entry, command, missing):
     if entry is None:
         return missing
-    if not isinstance(entry, dict) or entry.get("commands") != commands:
+    if not isinstance(entry, dict) or entry.get("command") != command:
         return "invalid command or scope"
     if "exit" not in entry:
         return "incomplete"
@@ -153,6 +156,7 @@ def result(entry, commands, missing):
 
 
 def validate(write, force):
+    print("Local automated checks only. Review focused, race, integration and external requirements separately.")
     version = snapshot()
     checks = plan(version)
     if not checks:
@@ -160,30 +164,36 @@ def validate(write, force):
         return 0
     with store(version, write) as (path, entries, reason):
         print(path or reason)
-        if write and version != snapshot():
-            raise ValueError("inputs changed before validation")
         # Keep only evidence matching the locally derived command and scope.
-        states = {name: result(entries.get(name), commands, reason)
-                  for name, commands in checks.items()}
-        entries = {name: {key: entries[name][key] for key in ("commands", "exit", "completed")}
+        states = {name: result(entries.get(name), command, reason)
+                  for name, command in checks.items()}
+        entries = {name: {key: entries[name][key] for key in ("command", "exit", "completed")}
                    for name, state in states.items() if state in ("passed", "failed")}
+        if entries and not force:
+            # A private path protects against other accounts, not an untrusted
+            # candidate running as the verifier. Never infer authorship from mode.
+            print("Have you verified the trusted origin of this local record? [y/N]", flush=True)
+            if sys.stdin.readline().strip().lower() != "y":
+                print("Unverified source. No stored successes will be reused.")
+                entries = {}
+                states = {name: "unverified" if state == "passed" else state
+                          for name, state in states.items()}
+        if version != snapshot() or checks != plan(version):
+            raise ValueError("inputs changed before validation")
         passed = True
-        for name, commands in checks.items():
+        for name, command in checks.items():
             status = states[name]
             detail = ""
-            if name in entries:
+            if name in entries and not force:
                 detail = f"exit={entries[name]['exit']} completed={entries[name]['completed']}"
-            print(name, status, detail, flush=True)
+            print(name, "forced" if force and write else status, detail, flush=True)
             if not write or (status == "passed" and not force):
                 passed &= status == "passed"
                 continue
             print("rerunning" if force else "running", name, flush=True)
-            entries[name] = {"commands": commands}
+            entries[name] = {"command": command}
             save(path, version, entries)
-            for command in commands:
-                code = subprocess.run(command).returncode
-                if code:
-                    break
+            code = subprocess.run(command).returncode
             if version != snapshot() or checks != plan(version):
                 raise ValueError("inputs changed during validation")
             entries[name].update(exit=code, completed=datetime.now(timezone.utc).isoformat())
@@ -200,7 +210,7 @@ if __name__ == "__main__":
     parser.add_argument("--force", action="store_true")
     args = parser.parse_args()
     try:
-        sys.exit(validate(args.action == "run", args.force))
+        sys.exit(validate(args.action == "run", args.force and args.action == "run"))
     except subprocess.CalledProcessError as error:
         sys.exit(f"Validation incomplete: cannot verify {' '.join(error.cmd[:2])} (exit {error.returncode})")
     except OSError:
