@@ -2,6 +2,7 @@ package team
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
 	"reflect"
@@ -64,6 +65,11 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 		}
 		if err != nil {
 			continue
+		}
+		if pinned && issue.Code == "invalid_type" && node["type"] == "object" {
+			if text, ok := v.(string); ok && !jsontext.Value(text).IsValid() {
+				return "", fmt.Errorf("candidate_requires_review: %s is malformed JSON text; edits cannot reconstruct the original object", pointer)
+			}
 		}
 		citation, err := candidateCitationPrompt(compiled, value, issue)
 		if err != nil {

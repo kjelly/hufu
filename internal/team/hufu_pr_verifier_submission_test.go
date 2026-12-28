@@ -142,6 +142,82 @@ func TestHufuPRVerifierSubmissions(t *testing.T) {
 	}
 }
 
+func TestHufuPRVerifierConditionalRepair(t *testing.T) {
+	t.Parallel()
+	schema, err := os.ReadFile(filepath.Join(hufuPRTeamDir(t), hufuPRVerificationSchema))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const add = `{"edits":[{"operation":"add","path":"/structured_payload/decisions/0/trigger","value":"on retry"},{"operation":"add","path":"/structured_payload/decisions/0/impact","value":"duplicate log"}]}`
+	for _, tc := range []struct {
+		name, patch string
+		stale       bool
+	}{
+		{"complete decision", add, false},
+		{"stale plan", add, true},
+		{"change judgment", `{"edits":[{"operation":"replace","path":"/structured_payload/decisions/0/disposition","value":"refuted"}]}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := artifactKeysFixtureForSchema(t, string(schema))
+			f.readSource(t)
+			producer := bindVerifierPlan(t, f, "6/2", map[string]any{"complete": true})
+			raw := fmt.Sprintf(`{"status":"success","summary":"reviewed","structured_payload":{"decisions":[{"id":"6/2","disposition":"low_priority","reason":"logged twice","evidence":[%q]}]}}`, f.key)
+			tool := &submitResultTool{coordinator: f.c, todoID: f.item.ID}
+			missingSelector := strings.Replace(raw, `"disposition":"low_priority",`, "", 1)
+			issues, truncated, err := tool.candidateIssues(f.ctx, missingSelector)
+			if err != nil || truncated || len(issues) != 1 || issues[0].Pointer != "/structured_payload/decisions/0/disposition" {
+				t.Fatalf("conditional fields offered before disposition: %+v %v", issues, err)
+			}
+			candidate := rejectCandidate(t, f.c, f.item, f.ctx, raw)
+			if len(candidate.Issues) != 2 {
+				t.Fatalf("expected only missing impact and trigger, got %+v", candidate.Issues)
+			}
+			for i, field := range []string{"impact", "trigger"} {
+				issue := candidate.Issues[i]
+				if issue.Code != "missing_property" || issue.Pointer != "/structured_payload/decisions/0/"+field {
+					t.Fatalf("unexpected issue %+v", issue)
+				}
+			}
+			if tc.stale {
+				producer.ExecutionReceipt.RuntimeOutputsHash = "stale"
+			}
+			repair := &submitResultTool{coordinator: f.c, todoID: f.item.ID, candidate: candidate}
+			resp, err := repair.Run(f.ctx, fantasy.ToolCall{Name: submitResultToolName, Input: tc.patch})
+			result := f.c.GetTaskResult(f.item.ID)
+			if tc.stale || tc.patch != add {
+				want := RepairFailureInvalidSchema
+				if tc.stale {
+					want = RepairFailureSource
+				}
+				if result != nil || err != nil || !resp.IsError || submissionFailureMetadata(resp.Metadata) != want {
+					t.Fatalf("expected %s rejection: %+v %v", want, resp, err)
+				}
+				return
+			}
+			if err != nil || resp.IsError || result == nil || result.StructuredPayload == nil {
+				t.Fatalf("repair failed: %s %v", resp.Content, err)
+			}
+			var stored struct {
+				Decisions []struct {
+					ID, Disposition, Reason, Trigger, Impact string
+					Evidence                                 []string
+				}
+			}
+			if err := json.Unmarshal(result.StructuredPayload.Value, &stored); err != nil || len(stored.Decisions) != 1 {
+				t.Fatalf("stored decisions: %+v %v", stored, err)
+			}
+			d := stored.Decisions[0]
+			if d.ID != "6/2" || d.Disposition != "low_priority" || d.Reason != "logged twice" ||
+				d.Trigger != "on retry" || d.Impact != "duplicate log" || !slices.Equal(d.Evidence, []string{f.ref.ID}) {
+				t.Fatalf("changed decision: %+v", d)
+			}
+			if err := f.c.validateAcceptedEvidenceInputs(f.ctx, f.item.ID, result.StructuredPayload); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func bindVerifierPlan(t *testing.T, f *artifactKeysFixture, id string, row map[string]any) *TodoItem {
 	t.Helper()
 	c := f.c

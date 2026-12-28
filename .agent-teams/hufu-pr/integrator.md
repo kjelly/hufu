@@ -112,6 +112,10 @@ Never remove scope notes, chain references or combine uncertain matches.
 Omit duplicates when unsure. Only add new limitations. The collector already
 records missing reads and clipped evidence.
 
+Pass `structured_payload` as a JSON object directly in the tool arguments.
+Never quote or stringify it. Close every string, array and object, with no
+trailing commas.
+
 Call `submit_result` once. The only outer keys are `status`, `summary`
 and `structured_payload`. Keep findings, counter_evidence, requests,
 limitations, report and optional duplicates **inside the same structured_payload

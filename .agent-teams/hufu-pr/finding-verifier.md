@@ -106,6 +106,10 @@ specific wording so independently discovered instances of the same verified
 problem at the same source location can be combined. Write all decision
 prose in the assigned response language.
 
+Pass `structured_payload` as a JSON object directly in the tool arguments.
+Never quote or stringify it. Close every string, array and object, with no
+trailing commas.
+
 After reading every assigned artifact, call `submit_result` with `status`
 `"success"`, a short `summary`, and `structured_payload.decisions`. Each
 decision contains `id`, `disposition`, `reason`, and `evidence` with one
@@ -120,7 +124,12 @@ decisions. Exclude aliases and IDs from other batches or earlier rounds.
 On an ID mismatch, compare the reported missing IDs, duplicates and unexpected
 array indexes with this checklist. Keep each judgment with its own evidence.
 
-If submission rejects a decision, check the named candidate against this
+Before submitting, check each `low_priority` and `actionable` decision for
+nonempty `trigger` and `impact`. Include a nonempty `title` for `actionable`.
+When the tool asks for `edits`, add each missing field at its exact reported
+pointer. Preserve every decision and evidence key. Send only the edits.
+
+When the tool still accepts full decisions, check the named candidate against this
 round's artifact and explain the evidence for your judgment. Submit the
 whole assigned batch again, preserving the other decisions and their keys.
 Never claim an anchor refutation just to satisfy validation.

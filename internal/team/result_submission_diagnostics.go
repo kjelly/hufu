@@ -214,7 +214,13 @@ func (t *submitResultTool) appendBoundMissingValueIssues(ctx context.Context, ra
 	}
 	ref, compiled, err := t.coordinator.boundResultContract(t.todoID)
 	if err != nil || ref == nil || ref.Normalizer != "" || compiled == nil || compiled.schema == nil ||
-		len(compiled.runtimeInputs) == 0 || len(compiled.fixedCollections) > 0 || compiled.evidenceInputs.runtimeOwned() {
+		len(compiled.fixedCollections) > 0 || compiled.evidenceInputs.runtimeOwned() {
+		return issues, false
+	}
+	// A model-authored selector can also activate a conditional requirement.
+	// Diagnose the portable shape first: a missing selector can make
+	// several "if" rules match before the model supplies it.
+	if len(compiled.runtimeInputs) == 0 && (!compiled.pinnedCandidateRepair || len(issues) != 0) {
 		return issues, false
 	}
 	var envelope map[string]jsontext.Value
@@ -288,6 +294,11 @@ func (t *submitResultTool) appendBoundMissingValueIssues(ctx context.Context, ra
 
 func collectCanonicalMissingValues(e *jsonschema.ValidationError, issues *[]ResultSubmissionIssue) {
 	if len(*issues) > maxResultIssues {
+		return
+	}
+	// Failed alternatives do not establish which fields are required.
+	switch e.ErrorKind.(type) {
+	case *kind.AnyOf, *kind.OneOf:
 		return
 	}
 	if len(e.Causes) > 0 {

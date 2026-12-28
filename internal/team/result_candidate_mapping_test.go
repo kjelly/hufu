@@ -350,3 +350,41 @@ func TestPinnedCandidateEmptyArray(t *testing.T) {
 		t.Fatalf("nonempty array offered for replacement: %v %v", issues, err)
 	}
 }
+
+func TestPinnedCandidateMalformedObjectText(t *testing.T) {
+	t.Parallel()
+	for _, text := range []string{`{"findings":[],}`, `{"summary":"unfinished`} {
+		c, item, ctx, _ := resultCandidateFixture(t)
+		raw := fmt.Sprintf(`{"status":"success","summary":"audit","structured_payload":%q}`, text)
+		candidate := rejectCandidate(t, c, item, ctx, raw)
+		if len(candidate.Issues) != 1 || candidate.Issues[0].Pointer != "/structured_payload" {
+			t.Fatalf("unexpected issues: %+v", candidate.Issues)
+		}
+		_, err := c.resultCandidateRepairPrompt(context.WithValue(ctx, todoIDKey{}, item.ID), "repair")
+		if err == nil || !strings.Contains(err.Error(), "candidate_requires_review") {
+			t.Fatalf("offered reconstruction of malformed object: %v", err)
+		}
+	}
+}
+
+func TestPinnedCandidateConditionalFields(t *testing.T) {
+	t.Parallel()
+	const schema = `{
+		"type":"object","additionalProperties":false,"x-hufu-pinned-candidate-repair":true,
+		"required":["mode"],"properties":{"mode":{"type":"string"},"left":{"type":"string"},"right":{"type":"string"}},
+		"if":{"properties":{"mode":{"const":"both"}}},
+		"then":{"required":["left","right"]},
+		"else":{"anyOf":[{"required":["left"]},{"required":["right"]}]}
+	}`
+	c, item, ctx, _ := resultCandidateFixtureWithSchema(t, schema)
+	tool := &submitResultTool{coordinator: c, todoID: item.ID}
+	const raw = `{"status":"success","summary":"audit","structured_payload":{"mode":%q}}`
+	issues, truncated, err := tool.candidateIssues(ctx, fmt.Sprintf(raw, "either"))
+	if err != nil || truncated || len(issues) != 0 {
+		t.Fatalf("ambiguous alternatives offered for repair: %+v %v", issues, err)
+	}
+	candidate := rejectCandidate(t, c, item, ctx, fmt.Sprintf(raw, "both"))
+	if len(candidate.Issues) != 2 || candidate.Issues[0].Pointer != "/structured_payload/left" || candidate.Issues[1].Pointer != "/structured_payload/right" {
+		t.Fatalf("missing conditional fields: %+v", candidate.Issues)
+	}
+}
