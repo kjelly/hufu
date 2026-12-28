@@ -1597,6 +1597,13 @@ SHA-256 為值的物件。每個群組沿用 `max-sources` 上限，同一來源
   `minItems: 1` 和 `maxItems: 1`，超量會回報 `max_items`、欄位路徑及上限。
   原提交者須依原始觀察以 `replace` 從原陣列選出一筆足以支持完整主張的引用。
   仍須驗證來源及完整契約。無法以一筆表達時，應指出缺口並停止。
+- 未觀察到的證據 key：啟用 pinned repair 且設定 `runtime_owned_files_read: true`
+  時，若提交通過 portable schema，且宣告的 pointer 下恰有一個 `ev_` key 不屬於
+  本次觀察，會先拒收並回報 `evidence_reference_unknown` 及欄位路徑。原提交者可用
+  一筆 `replace` 只更正該欄位，值須為同一工作回合成功讀取、仍獲授權且屬於指派
+  輸入的 key。runtime 不模糊比對、不建議或代選，只驗證來源身分與授權，由提交者
+  判斷來源是否支持未變動的主張。多個未知 key、混有其他結構錯誤，或任務宣告
+  `evidence_from` 時不適用，維持停止。不增加修復次數，更正後仍須通過完整驗證。
 - 空陣列衝突：綁定契約的頂層 `allOf` 規則以單一 enum 欄位的 `const` 為條件，
   `then` 要求某陣列至少一項，`else` 要求同一陣列為空，而提交選了前者卻送出 `[]`
   時，診斷會同時列出 `array_choice`（該 enum 欄位與其他可選值）及 `empty_array`

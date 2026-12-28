@@ -78,8 +78,9 @@ func (t *submitResultTool) Run(ctx context.Context, call fantasy.ToolCall) (fant
 	if pinnedRepair && max(len(call.Input), originalSize) > resultCandidateMaxBytes {
 		return submissionFailureResponse(RepairFailureContract, "candidate_requires_review: rejected submission exceeds the candidate preservation limit; full resubmission is not allowed"), nil
 	}
-	// Capture only a structurally rejected object. Evidence/policy/verification
-	// failures are never converted into an automatic formatting repair.
+	// Capture only a structurally rejected object or one unknown evidence key.
+	// Other evidence, policy and verification failures are never converted into
+	// an automatic formatting repair.
 	issues, truncated, diagnosticErr := t.candidateIssues(ctx, call.Input)
 	if diagnosticErr == nil && pinnedRepair && !truncated && len(issues) == 0 {
 		if issue := t.unknownEvidenceIssue(ctx, item, call.Input); issue != nil {

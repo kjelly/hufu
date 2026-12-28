@@ -333,7 +333,6 @@ func TestArtifactEvidenceKeysRepairUnknownSelection(t *testing.T) {
 			res, err = tool.Run(f.ctx, fantasy.ToolCall{Name: submitResultToolName, Input: edit})
 			result := f.c.GetTaskResult(f.item.ID)
 			if mode == "unknown" || mode == "short" || mode == "multiple choices" {
-
 				if err != nil || res.IsError || result == nil || !strings.Contains(string(result.StructuredPayload.Value), `"evidence":["`+wantID+`"]`) || !strings.Contains(string(result.StructuredPayload.Value), `"note":"keep"`) {
 					t.Fatalf("wrong selection: %s %v", res.Content, err)
 				}
