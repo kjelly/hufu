@@ -348,3 +348,31 @@ func TestInspectEconomicsComparisonSnapshotObservations(t *testing.T) {
 		}
 	}
 }
+
+func TestStrictEconomicsGroupsTaskAndRunDenominators(t *testing.T) {
+	runs := []EconomicsComparedRun{
+		{Terminal: true, Economics: EconomicsData{RunOutcome: "completed", Acceptance: "passed", TaskCount: 3, VerifiedTaskCount: 2, UsageCostMicros: new(int64(31)), RetryCostMicros: new(int64(11)), RecordedInvocations: 2, UsageInvocations: 2}},
+		{Terminal: true, Economics: EconomicsData{RunOutcome: "failed", Acceptance: "failed", TaskCount: 1, UsageCostMicros: new(int64(70)), RecordedInvocations: 1, UsageInvocations: 1}},
+	}
+	groups, err := StrictEconomicsGroups(runs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := groups[0]
+	if g.TaskCount != 4 || g.VerifiedTaskCount != 2 || g.VerifiedTaskRate == nil || *g.VerifiedTaskRate != 0.5 ||
+		g.CostPerVerifiedTaskMicros == nil || *g.CostPerVerifiedTaskMicros != 51 || g.CostPerAcceptedRunMicros == nil || *g.CostPerAcceptedRunMicros != 101 {
+		t.Fatalf("mixed denominators or double-counted retry: %+v", g)
+	}
+	runs[1].Economics.UsageInvocations = 0
+	runs[1].Economics.UsageCostMicros = nil
+	runs[1].CostReasons = []string{"unknown_cost"}
+	groups, err = StrictEconomicsGroups(runs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g = groups[0]
+	if g.KnownCostCoverage == nil || *g.KnownCostCoverage != 2.0/3 || g.KnownSubtotalMicros == nil || *g.KnownSubtotalMicros != 31 ||
+		g.TotalCostMicros != nil || g.CostPerVerifiedTaskMicros != nil || g.CostPerAcceptedRunMicros != nil || !slices.Contains(g.CostPerVerifiedTaskReasons, "unknown_cost") || !slices.Contains(g.CostPerAcceptedRunReasons, "unknown_cost") {
+		t.Fatalf("partial subtotal used as total: %+v", g)
+	}
+}

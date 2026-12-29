@@ -103,12 +103,7 @@ func aggregateEconomicsComparisons(runs []EconomicsComparedRun) ([]EconomicsComp
 			total := *group.KnownSubtotalMicros
 			group.TotalCostMicros = new(total)
 			if group.AcceptedRunCount > 0 {
-				denominator := int64(group.AcceptedRunCount)
-				rounded := total / denominator
-				if total%denominator != 0 {
-					rounded++
-				}
-				group.CostPerAcceptedRunMicros = new(rounded)
+				group.CostPerAcceptedRunMicros = costPerSample(total, group.AcceptedRunCount)
 			}
 		}
 		group.CostPerAcceptedRunReasons = slices.Sorted(maps.Keys(group.CostUnavailableReasons))
@@ -116,6 +111,62 @@ func aggregateEconomicsComparisons(runs []EconomicsComparedRun) ([]EconomicsComp
 			group.CostPerAcceptedRunReasons = append(group.CostPerAcceptedRunReasons, "no_accepted_runs")
 		}
 		result = append(result, *group)
+	}
+	return result, nil
+}
+
+// costPerSample rounds up without overflowing the numerator. Callers check
+// that the denominator is positive and the numerator is complete.
+func costPerSample(total int64, count int) *int64 {
+	denominator := int64(count)
+	rounded := total / denominator
+	if total%denominator != 0 {
+		rounded++
+	}
+	return &rounded
+}
+
+// StrictEconomicsGroup adds invocation-weighted coverage and task unit costs
+// to the observed group totals without changing the inspect manifest report.
+type StrictEconomicsGroup struct {
+	EconomicsComparisonGroup
+	RecordedInvocations        int      `json:"recorded_invocations"`
+	UsageInvocations           int      `json:"usage_invocations"`
+	KnownCostCoverage          *float64 `json:"known_cost_coverage"`
+	CostPerVerifiedTaskMicros  *int64   `json:"cost_per_verified_task_micros"`
+	CostPerVerifiedTaskReasons []string `json:"cost_per_verified_task_reasons"`
+}
+
+// StrictEconomicsGroups uses only the selected ledger totals. Attribution
+// buckets (including retries) already contribute to those totals.
+func StrictEconomicsGroups(runs []EconomicsComparedRun) ([]StrictEconomicsGroup, error) {
+	groups, err := aggregateEconomicsComparisons(runs)
+	if err != nil {
+		return nil, err
+	}
+	result := make([]StrictEconomicsGroup, 0, len(groups))
+	for _, group := range groups {
+		g := StrictEconomicsGroup{EconomicsComparisonGroup: group}
+		for _, run := range runs {
+			if run.Selection.Group == g.Group {
+				g.RecordedInvocations += run.Economics.RecordedInvocations
+				g.UsageInvocations += run.Economics.UsageInvocations
+			}
+		}
+		if g.RecordedInvocations > 0 {
+			g.KnownCostCoverage = new(float64(g.UsageInvocations) / float64(g.RecordedInvocations))
+		}
+		g.CostPerVerifiedTaskReasons = slices.Sorted(maps.Keys(g.CostUnavailableReasons))
+		if g.VerifiedTaskCount == 0 {
+			g.CostPerVerifiedTaskReasons = append(g.CostPerVerifiedTaskReasons, "no_samples")
+		} else if g.TotalCostMicros != nil {
+			g.CostPerVerifiedTaskMicros = costPerSample(*g.TotalCostMicros, g.VerifiedTaskCount)
+		}
+		if g.CostUnavailableReasons["missing_evidence"] > 0 || g.CostUnavailableReasons["unreadable_run"] > 0 {
+			g.AcceptedRate = nil
+			g.VerifiedTaskRate = nil
+		}
+		result = append(result, g)
 	}
 	return result, nil
 }

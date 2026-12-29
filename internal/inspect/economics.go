@@ -159,12 +159,7 @@ func projectEconomics(ctx context.Context, query InspectQuery, lineage Lineage) 
 	}
 	data.CostPerVerifiedTaskReasons = economicsCompleteness(query.RunID, raw, policy, scoped, routes, data)
 	if len(data.CostPerVerifiedTaskReasons) == 0 {
-		total, denominator := *data.UsageCostMicros, int64(data.VerifiedTaskCount)
-		rounded := total / denominator
-		if total%denominator != 0 {
-			rounded++
-		}
-		data.CostPerVerifiedTaskMicros = new(rounded)
+		data.CostPerVerifiedTaskMicros = costPerSample(*data.UsageCostMicros, data.VerifiedTaskCount)
 	}
 	return data, nil
 }

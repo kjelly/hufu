@@ -40,8 +40,9 @@ type repetition struct {
 }
 
 type ComparisonReport struct {
-	Comparable bool             `json:"comparable"`
-	Pairs      []comparisonPair `json:"pairs"`
+	Comparable bool                           `json:"comparable"`
+	Groups     []inspect.StrictEconomicsGroup `json:"groups"`
+	Pairs      []comparisonPair               `json:"pairs"`
 }
 
 type comparisonPair struct {
@@ -85,6 +86,8 @@ func CompareRuns(ctx context.Context, path string) (ComparisonReport, error) {
 		return ComparisonReport{}, fmt.Errorf("validating comparison manifest: %w", err)
 	}
 	report := ComparisonReport{Comparable: true}
+	var runs []inspect.EconomicsComparedRun
+	seen := map[inspect.EconomicsRunSelection]bool{}
 	for _, c := range m.Cases {
 		for _, r := range c.Repetitions {
 			pair := comparisonPair{CaseID: c.CaseID, Ordinal: r.Ordinal}
@@ -101,7 +104,12 @@ func CompareRuns(ctx context.Context, path string) (ComparisonReport, error) {
 				if counts[sel.RunID] > 1 {
 					pair.Reasons = append(pair.Reasons, "duplicate_run")
 				}
-				sample, reasons := observeSample(ctx, filepath.Dir(path), sel, c.Conditions)
+				sample, run, reasons := observeSample(ctx, filepath.Dir(path), sel, c.Conditions)
+				// Preserve every slot for diagnosis, but charge a repeated selection once.
+				if !seen[run.Selection] {
+					seen[run.Selection] = true
+					runs = append(runs, run)
+				}
 				pair.Samples = append(pair.Samples, sample)
 				pair.Reasons = append(pair.Reasons, reasons...)
 				if sample.Model != "" {
@@ -129,6 +137,10 @@ func CompareRuns(ctx context.Context, path string) (ComparisonReport, error) {
 	slices.SortFunc(report.Pairs, func(a, b comparisonPair) int {
 		return cmp.Or(cmp.Compare(a.CaseID, b.CaseID), cmp.Compare(a.Ordinal, b.Ordinal))
 	})
+	report.Groups, err = inspect.StrictEconomicsGroups(runs)
+	if err != nil {
+		return ComparisonReport{}, fmt.Errorf("aggregating comparison economics: %w", err)
+	}
 	return report, ctx.Err()
 }
 
@@ -162,11 +174,11 @@ func (m comparisonManifest) validate() (map[string]int, error) {
 	return counts, nil
 }
 
-func observeSample(ctx context.Context, dir string, s inspect.EconomicsRunSelection, want Conditions) (comparisonSample, []string) {
+func observeSample(ctx context.Context, dir string, s inspect.EconomicsRunSelection, want Conditions) (comparisonSample, inspect.EconomicsComparedRun, []string) {
 	sample := comparisonSample{Selection: s}
 	for _, value := range []string{s.Workspace, s.BranchID, s.RunID} {
 		if value == "" || strings.TrimSpace(value) != value {
-			return sample, []string{"missing_evidence"}
+			return sample, inspect.EconomicsComparedRun{Selection: s, CostReasons: []string{"missing_evidence"}}, []string{"missing_evidence"}
 		}
 	}
 	if !filepath.IsAbs(s.Workspace) {
@@ -174,13 +186,14 @@ func observeSample(ctx context.Context, dir string, s inspect.EconomicsRunSelect
 	}
 	run, events, err := inspect.ReadEconomicsRun(ctx, s)
 	if err != nil {
-		return sample, []string{"unreadable_run"}
+		return sample, inspect.EconomicsComparedRun{Selection: s, CostReasons: []string{"unreadable_run"}}, []string{"unreadable_run"}
 	}
 	sample.Outcome = run.Economics.RunOutcome
 	sample.Acceptance = run.Economics.Acceptance
 	got, model, ok := runConditions(run, events)
 	if !ok {
-		return sample, []string{"missing_evidence"}
+		run.CostReasons = append(run.CostReasons, "missing_evidence")
+		return sample, run, []string{"missing_evidence"}
 	}
 	sample.Observed = &got
 	sample.Model = model
@@ -200,5 +213,5 @@ func observeSample(ctx context.Context, dir string, s inspect.EconomicsRunSelect
 	if got.MaxRunMicros != want.MaxRunMicros {
 		reasons = append(reasons, "budget_mismatch")
 	}
-	return sample, reasons
+	return sample, run, reasons
 }

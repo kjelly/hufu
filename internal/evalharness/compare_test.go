@@ -23,6 +23,11 @@ import (
 
 func comparisonFixture(t *testing.T, id, model, statement, goVersion string) inspect.EconomicsRunSelection {
 	t.Helper()
+	return comparisonRun(t, id, model, statement, goVersion, 0, false)
+}
+
+func comparisonRun(t *testing.T, id, model, statement, goVersion string, amount int64, passed bool) inspect.EconomicsRunSelection {
+	t.Helper()
 	dir := t.TempDir()
 	store, err := team.NewEventStore(dir, id, "session")
 	if err != nil {
@@ -57,10 +62,6 @@ func comparisonFixture(t *testing.T, id, model, statement, goVersion string) ins
 		if err != nil {
 			t.Fatal(err)
 		}
-		budget, err := cost.NewPolicySnapshot(cost.RunPolicy{Configured: true, UnknownPricePolicy: cost.UnknownPriceDeny, MaxRunMicros: new(int64(500))}, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
 		// As in real runs, ModelID and settings keep the operator's spelling.
 		selector, err := execution.ParseExecutionSelector(model)
 		if err != nil {
@@ -68,6 +69,19 @@ func comparisonFixture(t *testing.T, id, model, statement, goVersion string) ins
 		}
 		bound := execution.ExecutionTarget{Backend: cmp.Or(selector.Backend, "ollama"), Model: selector.Model}
 		target := bound.String()
+		var prices []cost.PriceSnapshot
+		if amount > 0 {
+			catalog, err := cost.NewCatalog(map[string]cost.PriceConfig{target: {BillingMode: cost.BillingMetered, InputUSDPerMillion: "1", OutputUSDPerMillion: "1"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			price, _ := catalog.Resolve(target)
+			prices = append(prices, price)
+		}
+		budget, err := cost.NewPolicySnapshot(cost.RunPolicy{Configured: true, UnknownPricePolicy: cost.UnknownPriceDeny, MaxRunMicros: new(int64(500))}, prices)
+		if err != nil {
+			t.Fatal(err)
+		}
 		routes := []team.ExecutionModelRouteSnapshot{{Model: target, Backend: bound.Backend}, {Model: "ollama/middle", Backend: "ollama"}}
 		if model != target {
 			routes = append(routes, team.ExecutionModelRouteSnapshot{Model: model, Backend: bound.Backend})
@@ -87,8 +101,22 @@ func comparisonFixture(t *testing.T, id, model, statement, goVersion string) ins
 		add(team.EventExecutionPolicySnapshot, policy)
 		add(team.EventRunInputsResolved, inputs)
 		add(team.EventModelProfileResolved, modelprofile.TelemetryProjection{SchemaVersion: 1, InvocationID: "inv-" + id, Provider: bound.Backend, ExecutionTarget: target, ModelID: model})
+		if amount > 0 {
+			price := prices[0]
+			identity := cost.InvocationIdentity{ProviderInvocationID: "inv-" + id, RunID: id, Agent: "coordinator", Role: "coordinator", Purpose: cost.PurposeCoordinator}
+			add(team.EventCostPriceSnapshotResolved, cost.PriceSnapshotResolvedEvent{SchemaVersion: 1, RunID: id, Price: price})
+			add(team.EventCostReservationCommitted, cost.ReservationEvent{SchemaVersion: 1, InvocationIdentity: identity, ExecutionTarget: target, PriceSnapshotID: price.ID, BillingMode: cost.BillingMetered, EstimateSource: cost.EstimateAdmissionBound, ReservedMicros: &amount, EstimatedInputTokens: amount, ReservedAt: "2026-09-24T00:00:00Z"})
+			settlement := cost.SettlementEvent{SchemaVersion: 1, InvocationIdentity: identity, ExecutionTarget: target, PriceSnapshotID: price.ID, BillingMode: cost.BillingMetered, EstimateSource: cost.EstimateUsage, FinalMicros: &amount, Usage: &cost.TokenUsage{InputTokens: amount}, Outcome: cost.OutcomeSuccess, SettledAt: "2026-09-24T00:00:01Z"}
+			add(team.EventCostSettled, settlement)
+			add(team.EventCostSettled, settlement)
+		}
 	}
-	add(team.EventRunFinished, team.LifecycleEventPayload{Outcome: team.RunOutcomeFailed, AcceptanceState: team.AcceptanceFailed})
+	result := team.RunResult{Outcome: team.RunOutcomeFailed, Acceptance: &team.AcceptanceResult{State: team.AcceptanceFailed}}
+	if passed {
+		result.Outcome = team.RunOutcomeCompleted
+		result.Acceptance.State = team.AcceptancePassed
+	}
+	add(team.EventRunFinished, result)
 	return inspect.EconomicsRunSelection{Group: "candidate", Workspace: dir, BranchID: "main", RunID: id}
 }
 
@@ -175,6 +203,22 @@ func TestCompareRuns(t *testing.T) {
 			if !reflect.DeepEqual(compare(m), got) {
 				t.Fatal("order changed result")
 			}
+			if tc.name == "unreadable" || tc.name == "labels" {
+				g := got.Groups[1]
+				if g.AcceptedRate != nil || g.TotalCostMicros != nil || !slices.Contains(g.CostPerAcceptedRunReasons, tc.reason) {
+					t.Fatalf("missing evidence treated as zero: %+v", g)
+				}
+			}
+			if tc.name == "model only" {
+				g := got.Groups[0]
+				if g.AcceptedRate == nil || *g.AcceptedRate != 0 || g.AcceptanceCounts["failed"] != 1 || !slices.Contains(g.CostPerAcceptedRunReasons, "no_accepted_runs") || !slices.Contains(g.CostPerVerifiedTaskReasons, "unknown_cost") {
+					t.Fatalf("lost unpriced failure: %+v", g)
+				}
+				raw, err := json.Marshal(got)
+				if err != nil || !strings.Contains(string(raw), `"cost_per_accepted_run_micros":null`) {
+					t.Fatalf("missing unpriced run diagnostics: %s (%v)", raw, err)
+				}
+			}
 			pair := got.Pairs[0]
 			if got.Comparable != (tc.reason == "") || pair.Comparable != got.Comparable || len(pair.Samples) != len(runs) || tc.reason != "" && !slices.Contains(pair.Reasons, tc.reason) {
 				t.Fatalf("unexpected pair: %+v", pair)
@@ -233,11 +277,11 @@ func TestCompareRunsAcceptsRecordedModelSpellings(t *testing.T) {
 			a := comparisonFixture(t, "a", tc.baseline, "check", "go1")
 			a.Group = "baseline"
 			b := comparisonFixture(t, "b", tc.candidate, "check", "go1")
-			reference, _ := observeSample(t.Context(), "", a, Conditions{})
+			reference, _, _ := observeSample(t.Context(), "", a, Conditions{})
 			if reference.Observed == nil {
 				t.Fatal("baseline has no observed conditions")
 			}
-			sample, reasons := observeSample(t.Context(), "", b, *reference.Observed)
+			sample, _, reasons := observeSample(t.Context(), "", b, *reference.Observed)
 			if sample.Observed == nil || strings.Join(reasons, ",") != tc.reason {
 				t.Fatalf("unexpected reasons %v: %+v", reasons, sample)
 			}
@@ -268,5 +312,41 @@ func TestProfileModel(t *testing.T) {
 				t.Fatalf("got %q %v, want %q", got, ok, tc.want)
 			}
 		})
+	}
+}
+
+func TestCompareRunsSettledCosts(t *testing.T) {
+	raw, err := os.ReadFile("testdata/compare/economics.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m comparisonManifest
+	if err := json.Unmarshal(raw, &m, json.RejectUnknownMembers(true)); err != nil {
+		t.Fatal(err)
+	}
+	for i, r := range m.Cases[0].Repetitions {
+		for j, s := range r.Runs {
+			fixture := comparisonRun(t, s.RunID, []string{"first", "second"}[j], "check", "go1", []int64{30, 70}[i], i == 0 && j == 1)
+			r.Runs[j].Workspace = fixture.Workspace
+		}
+	}
+	path := filepath.Join(t.TempDir(), "manifest.json")
+	raw, err = json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := CompareRuns(t.Context(), path)
+	if err != nil || !got.Comparable || len(got.Groups) != 2 {
+		t.Fatalf("comparison: %+v %v", got, err)
+	}
+	b, g := got.Groups[0], got.Groups[1]
+	if b.AcceptedRunCount != 0 || b.CostPerAcceptedRunMicros != nil || !slices.Contains(b.CostPerAcceptedRunReasons, "no_accepted_runs") || b.TotalCostMicros == nil || *b.TotalCostMicros != 100 {
+		t.Fatalf("zero accepted: %+v", b)
+	}
+	if g.RunCount != 2 || g.AcceptedRunCount != 1 || g.AcceptedRate == nil || *g.AcceptedRate != 0.5 || g.OutcomeCounts["failed"] != 1 || g.CostPerAcceptedRunMicros == nil || *g.CostPerAcceptedRunMicros != 100 || g.RecordedInvocations != 2 || g.UsageInvocations != 2 || g.KnownCostCoverage == nil || *g.KnownCostCoverage != 1 || g.CostPerVerifiedTaskMicros != nil || !slices.Contains(g.CostPerVerifiedTaskReasons, "no_samples") {
+		t.Fatalf("wrong economics: %+v", g)
 	}
 }
