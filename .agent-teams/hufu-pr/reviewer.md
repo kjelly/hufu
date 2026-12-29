@@ -118,7 +118,7 @@ in the same call. Never convert an existing limitation into a different kind.
 A description of missing code in the summary or limitations cannot replace
 a locator.
 
-Check both requests independently before calling `submit_result`:
+Check each request independently before calling `submit_result`:
 - Prefer `line` when the assigned evidence part proves the exact position.
   Check the frozen source, path (original path for an old-side rename) and
   side. Count from the local `@@` header, counting context on both sides,
@@ -126,7 +126,9 @@ Check both requests independently before calling `submit_result`:
   cross-file index entry alone cannot prove a line number.
 - Otherwise use only a unique, exact, non-sensitive source fragment in `match`,
   for example a declaration prefix from the optional cross-file index.
-  Never copy masked or secret-like text, assignments or credential values.
+  For code about secrets or redaction (including tests), use a verified line
+  or record the gap. Never put regexes, fixtures, string literals, masked or
+  secret-like text into a lookup. Even synthetic examples can be masked.
   Never guess from a call, paraphrase a literal or use a fuzzy match.
   Replace an unsafe match with a line only if it proves the same location
   in this part. Omit `match` entirely when using `line`.
@@ -238,18 +240,19 @@ single label that covers all of them. Keep each translated value short. Do not
 add detail, paths, or explanations to a label: put those in `limitations`. The
 runtime prints the counts separately.
 
-An English review with a local context gap requests its source and omits `gap_labels`.
+The assigned hunk shows the declaration at new line 42 but omits its body.
+Request the verified line and omit `gap_labels` for this local gap.
 
 ```json
 {
   "status": "completed_with_gaps",
   "summary": "Reviewed the assigned PR evidence with gaps.",
   "structured_payload": {
-    "requests": [{"path": "internal/example.go", "side": "new", "match": "func resolveMode("}],
+    "requests": [{"path": "internal/example.go", "side": "new", "line": 42}],
     "context_status": "insufficient",
     "report": "The changed caller delegates fallback selection to resolveMode. Check how it handles empty input.",
     "findings": [],
-    "limitations": [{"kind":"missing_context","impact":"The fallback producer is outside this patch."}]
+    "limitations": [{"kind":"missing_context","impact":"The fallback body is outside this patch, so empty input handling is unchecked."}]
   }
 }
 ```
