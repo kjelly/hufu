@@ -25,7 +25,7 @@ class Regression(unittest.TestCase):
 """
 
 
-class RepairTest(unittest.TestCase):
+class RepairFixture(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.repo = self.root / "repo"
@@ -70,6 +70,8 @@ class RepairTest(unittest.TestCase):
         self.assertEqual(self.git("status", "--porcelain"), "M arithmetic.py")
         return result
 
+
+class RepairTest(RepairFixture):
     def test_verified_patch(self):
         record = self.replay()
         self.assertEqual(record["tests"], ["fail", "pass", "pass"])

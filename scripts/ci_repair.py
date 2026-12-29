@@ -130,13 +130,21 @@ def verify(root, case, original, source, record):
     file = root / path
     patch = "".join(difflib.unified_diff(
         original.splitlines(True), source.splitlines(True), "a/" + path, "b/" + path))
+    # Pin the full tree before either test can leave side effects.
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=root, env={},
+                                       timeout=case["timeout"], stderr=subprocess.DEVNULL)
+
+    git("add", "--", path)
+    tree = git("write-tree").decode().strip()
     for name in (case["target"], case["regression"]):
         record["tests"].append(run_test(root, name, case["timeout"]))
         if record["tests"][-1] != "pass":
             return dict(record, reason="verification_failed")
     if file.read_bytes() != source.encode():
         return dict(record, reason="candidate_changed")
-    return dict(record, reason="verified", patch=patch, candidate_digest=digest(patch))
+    return dict(record, reason="verified", patch=patch, candidate_digest=digest(patch),
+                tree=tree, source=source)
 
 
 def publishable(record, case, patch):

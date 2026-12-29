@@ -192,7 +192,8 @@ def diagnose(repo, now, opener=urlopen):
         reports = classify(rows + passes)
         if any(r["classification"] == "insufficient_evidence" for r in reports):
             errors.add("missing_evidence")
-        items.append(dict(key=digest(repo.lower(), *branch, test, signature), reports=reports))
+        items.append(dict(key=digest(repo.lower(), *branch, test, signature),
+                          signature=signature, reports=reports))
     return dict(complete=not errors, errors=sorted(errors), window=window,
                 items=sorted(items, key=lambda item: item["key"]))
 

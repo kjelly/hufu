@@ -107,3 +107,56 @@ Collection errors or insufficient evidence set `complete` to false and
 fail the final step after upload. Treat partial results as leads only.
 A hard runner termination can prevent upload. The workflow creates no
 issues or pull requests and keeps no deduplication database.
+
+## Controlled repair drafts
+
+Publication is an opt-in Python integration. No scheduled job has write
+permission. The offline acceptance test uses local Git fixtures and a
+simulated GitHub REST service.
+
+```sh
+python3 -B -m unittest discover -s scripts -p 'ci_*test.py'
+```
+
+1. In a trusted **read-only** job, call `ci_repair_publish.prepare` with
+   the checkout, complete diagnostics, lowercase repository, base branch,
+   selected key, frozen case, evaluator settlement and proposed edit.
+   Each diagnostics item now includes its hashed `signature`. Recomputing
+   the key for the approved repo and base excludes forks and other branches.
+   Protect the returned digest independently of the bundle, together with
+   the approved repository, base and key. Only trust known producers.
+   A digest supplied by the candidate cannot establish provenance.
+2. In a separate protected step running trusted publisher code, call
+   `publish(bundle, actual_patch, repo=..., base=..., enabled=True,
+   authorize=..., serialize=..., request=..., deadline=...)`. Keep credentials
+   here only. Never execute or check out candidate code in this step.
+   `authorize(repo, base, key, digest)` must confirm the independent approval
+   and current write permission. `serialize(repo, key, deadline)` must return
+   a context manager holding an exclusive lock across **all** publishers for
+   that key, raising TimeoutError on expiry. Use a shared lock service or a
+   protected Actions concurrency group covering the entire step. A local
+   lock only covers callers sharing it. Deadlines use monotonic seconds.
+3. Supply a GitHub transport `request(method, path, body, timeout)` restricted
+   to the authorized repository with contents and pull request write access
+   and issue read access. Return decoded JSON, or None only for a confirmed
+   absent ref. Raise OSError on HTTP or transport errors. Never retry POST.
+   The publisher reads up to five 100-entry pages per open listing, checks
+   the pinned base before each POST, creates a new ref without force, and
+   requests only a draft. It never approves or merges. GitHub cannot atomically
+   compare the base with PR creation. Check for later branch movement in review.
+
+Use a standalone `<!-- ci-repair:KEY -->` line with the full key in tracking
+bodies. The result includes a reason and known issue or PR numbers.
+Inspect open issues, pulls and `ci-repair/KEY` after an unknown result.
+A lost write response allows only reconciliation reads for another 15 seconds.
+Do not retry until remote state is confirmed. Reuse an existing PR. For
+a branch alone, verify its sole parent and full tree against the approved
+record before resuming with the same inputs. Stop on collisions. To disable,
+omit the enabled argument and revoke the writer credential. To abandon,
+close the draft manually and remove only a confirmed owned, unchanged branch
+after checking for other users. Unreferenced Git objects may remain.
+
+The integration supplies no credential store, runner or artifact transport.
+It inherits the offline verifier's trusted Python arithmetic fixture scope
+and supports regular non-executable files. It does not repair Go failures
+automatically. Closed tracking records are outside open-record deduplication.
