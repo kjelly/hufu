@@ -1,11 +1,15 @@
 package evalharness
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json/v2"
 	"fmt"
+	"slices"
+	"strings"
 
+	"github.com/kjelly/hufu/internal/execution"
 	"github.com/kjelly/hufu/internal/inspect"
 	"github.com/kjelly/hufu/internal/modelprofile"
 	"github.com/kjelly/hufu/internal/team"
@@ -17,7 +21,7 @@ func runConditions(run inspect.EconomicsComparedRun, events []team.RunEvent) (Co
 	var start team.LifecycleEventPayload
 	var inputs team.RunInputSnapshot
 	var policy team.ExecutionPolicySnapshot
-	var model, provider string
+	var model, provider, backend string
 	for _, e := range events {
 		switch team.EventType(e.Type) {
 		case team.EventRunStarted:
@@ -34,10 +38,21 @@ func runConditions(run inspect.EconomicsComparedRun, events []team.RunEvent) (Co
 			}
 		case team.EventModelProfileResolved:
 			var p modelprofile.TelemetryProjection
-			if json.Unmarshal(e.Payload, &p) != nil || (p.SchemaVersion != 1 && p.SchemaVersion != 2) || p.InvocationID == "" || p.ModelID == "" || p.Provider == "" || (model != "" && (model != p.ModelID || provider != p.Provider)) {
+			if json.Unmarshal(e.Payload, &p) != nil || (p.SchemaVersion != 1 && p.SchemaVersion != 2) || p.InvocationID == "" || p.ModelID == "" || p.Provider == "" {
 				return Conditions{}, "", false
 			}
-			model, provider = p.ModelID, p.Provider
+			name, engine := p.ModelID, p.Provider
+			if p.ExecutionTarget != "" {
+				target, err := execution.ParseExecutionSelector(p.ExecutionTarget)
+				if err != nil || target.Backend == "" || !strings.EqualFold(target.Model, p.ModelID) {
+					return Conditions{}, "", false
+				}
+				name, engine = target.Model, target.Backend
+			}
+			if model != "" && (model != name || provider != p.Provider || backend != engine) {
+				return Conditions{}, "", false
+			}
+			model, provider, backend = name, p.Provider, engine
 		case "acceptance_contract_modified":
 			return Conditions{}, "", false
 		}
@@ -74,20 +89,8 @@ func runConditions(run inspect.EconomicsComparedRun, events []team.RunEvent) (Co
 	policy.Cost.PolicyHash = ""
 	policy.Cost.Prices = nil
 	policy.Cost.MaxRunMicros = nil
-	for i, route := range policy.ModelRoutes {
-		if route.Model == model {
-			policy.ModelRoutes[i].Model = ""
-		}
-	}
-	if l := policy.Launch; l != nil {
-		if l.Generation.Model == model {
-			l.Generation.Model = ""
-		}
-		if l.WorkerModel == model {
-			l.WorkerModel = ""
-		}
-	}
-	environment := digest([]any{b.GoVersion, start.Team, start.TeamRevision, provider, policy})
+	normalizeModel(&policy, backend, model)
+	environment := digest([]any{b.GoVersion, start.Team, start.TeamRevision, provider, backend, policy})
 	return Conditions{InputHash: input, AcceptanceHash: acceptance, SourceSHA: b.Revision, EnvironmentHash: environment, MaxRunMicros: budget}, model, input != "" && acceptance != "" && environment != "" && budget > 0
 }
 
@@ -97,4 +100,37 @@ func digest(value any) string {
 		return ""
 	}
 	return fmt.Sprintf("sha256:%x", sha256.Sum256(raw))
+}
+
+// A single CLI override can appear in several launch settings. Preserve
+// unrelated targets and the backend, including in qualified selectors.
+func normalizeModel(policy *team.ExecutionPolicySnapshot, backend, model string) {
+	normalize := func(value string) string {
+		switch value {
+		case model:
+			return "<observed>"
+		case backend + "/" + model:
+			return backend + "/<observed>"
+		default:
+			return value
+		}
+	}
+	for i, route := range policy.ModelRoutes {
+		if route.Backend == backend {
+			policy.ModelRoutes[i].Model = normalize(route.Model)
+		}
+	}
+	// Persisted routes are sorted by their original model names.
+	slices.SortFunc(policy.ModelRoutes, func(a, b team.ExecutionModelRouteSnapshot) int {
+		return cmp.Or(cmp.Compare(a.Model, b.Model), cmp.Compare(a.Backend, b.Backend), cmp.Compare(a.ProviderKey, b.ProviderKey))
+	})
+	if l := policy.Launch; l != nil {
+		for _, field := range []*string{&l.Generation.Model, &l.WorkerModel, &l.CoordinatorModel, &l.SidecarModel, &l.GuardModel, &l.JudgeModel, &l.PlanReviewerModel} {
+			*field = normalize(*field)
+		}
+		for name, agent := range l.Agents {
+			agent.Generation.Model = normalize(agent.Generation.Model)
+			l.Agents[name] = agent
+		}
+	}
 }

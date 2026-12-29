@@ -58,14 +58,25 @@ func comparisonFixture(t *testing.T, id, model, statement, goVersion string) ins
 		if err != nil {
 			t.Fatal(err)
 		}
-		policy := team.ExecutionPolicySnapshot{Version: 5, TeamMaxConcurrent: 1, DefaultLLMBackend: "ollama", Cost: budget, Backends: []team.ExecutionBackendPolicySnapshot{{Backend: "ollama", Kind: "llm", IdentityHash: "fixture"}}, ModelRoutes: []team.ExecutionModelRouteSnapshot{{Model: model, Backend: "ollama"}}, ExecutionWorlds: []team.ExecutionWorldPolicySnapshot{}, RunInputSchemaHash: inputs.SchemaHash}
+		target := "ollama/" + model
+		routes := []team.ExecutionModelRouteSnapshot{{Model: target, Backend: "ollama"}, {Model: "ollama/middle", Backend: "ollama"}}
+		if routes[0].Model > routes[1].Model {
+			slices.Reverse(routes)
+		}
+		policy := team.ExecutionPolicySnapshot{
+			Version: 5, TeamMaxConcurrent: 1, DefaultLLMBackend: "ollama", Cost: budget,
+			Backends:    []team.ExecutionBackendPolicySnapshot{{Backend: "ollama", Kind: "llm", IdentityHash: "fixture"}},
+			ModelRoutes: routes, ExecutionWorlds: []team.ExecutionWorldPolicySnapshot{}, RunInputSchemaHash: inputs.SchemaHash,
+			Launch: &team.LaunchSettings{Version: 1, CoordinatorModel: target, WorkerModel: model,
+				Agents: map[string]team.LaunchAgentSettings{"worker": {Generation: team.LaunchGeneration{Model: target, Temperature: "0.2"}}}},
+		}
 		policy.ConfigurationHash = fmt.Sprintf("%x", sha256.Sum256(encode(policy)))
 		if err := team.ValidateExecutionPolicySnapshot(&policy); err != nil {
 			t.Fatal(err)
 		}
 		add(team.EventExecutionPolicySnapshot, policy)
 		add(team.EventRunInputsResolved, inputs)
-		add(team.EventModelProfileResolved, modelprofile.TelemetryProjection{SchemaVersion: 1, InvocationID: "inv-" + id, Provider: "ollama", ModelID: model})
+		add(team.EventModelProfileResolved, modelprofile.TelemetryProjection{SchemaVersion: 1, InvocationID: "inv-" + id, Provider: "ollama", ExecutionTarget: target, ModelID: model})
 	}
 	add(team.EventRunFinished, team.LifecycleEventPayload{Outcome: team.RunOutcomeFailed, AcceptanceState: team.AcceptanceFailed})
 	return inspect.EconomicsRunSelection{Group: "candidate", Workspace: dir, BranchID: "main", RunID: id}
