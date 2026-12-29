@@ -54,3 +54,61 @@ run makes both rates and coverage null, with the cause in
 missing prices or evidence. Check the reason lists before using any amount.
 Missing pair slots stay in the pair diagnostics. When `comparable` is false,
 group figures describe observations only and cannot establish savings.
+
+## Offline model recommendation
+
+Before collecting runs, freeze the cases, repetitions and thresholds. Use
+`"allowed_factors": ["model"]` and add this top-level member alongside
+`cases`. All five thresholds must be positive.
+
+```json
+{"model_evaluation": {
+  "min_samples": 2, "min_pass_rate": 0.5, "max_p95_ms": 1000,
+  "budget_micros": 200, "min_savings_micros": 1}
+}
+```
+
+Run the same `hufu eval compare manifest.json`. Omit the member to disable
+advice. The command reads recordings only. It never calls providers, schedules
+runs or changes routing. The exit status still describes comparability.
+
+Each matched repetition counts once per model. The strict environment hash
+pins the team revision, configured worker concurrency and tool policy within
+each pair. Keep task inputs and acceptance fixed per case. Use one observed
+backend/model per group across all cases. The recorded target does not prove
+a weights version. A provider can change what an alias serves, so replaying
+frozen evidence is reproducible but rerunning inference may differ.
+
+Require complete pairs, outcomes, timings and settled costs. Compare the
+candidate pass rate with both the floor (at most 1) and the baseline. P95
+uses elapsed run start to finish, including failures and retries, rounded
+up to milliseconds. Sort each group's times and take rank ceil(0.95 × N)
+starting at 1. The ceiling applies to the candidate. Budget covers both
+groups together in USD micros. Savings are baseline minus candidate cost
+per accepted run. Equality at each threshold passes.
+
+Reproduce the following report excerpt using synthetic event stores offline.
+
+```sh
+mise exec -- go test -p 2 ./internal/evalharness -run 'TestCompareRunsModelEvaluation|TestModelLatency' -v
+```
+
+```json
+{
+  "models": [
+    {"group":"baseline","execution_target":"ollama/first","version_available":false,
+     "repetitions_by_case":{"verify-output":2},"pass_rate":1,"p95_ms":1000,
+     "cost_per_accepted_run_micros":70,"failures":{}},
+    {"group":"candidate","execution_target":"ollama/second","version_available":false,
+     "repetitions_by_case":{"verify-output":2},"pass_rate":1,"p95_ms":1000,
+     "cost_per_accepted_run_micros":30,"failures":{}}
+  ],
+  "recommend_candidate":true,
+  "reasons":["all_conditions_met"]
+}
+```
+
+If one candidate run fails, its unit cost rises to 60 and pass rate drops
+to 0.5. It still saves 10 micros but receives `quality_regression` and no
+recommendation. See `groups` for settlement details and `pairs` for rejected
+evidence.

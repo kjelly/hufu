@@ -16,6 +16,7 @@ import (
 )
 
 type comparisonManifest struct {
+	Evaluation     *modelThresholds `json:"model_evaluation,omitempty"`
 	SchemaVersion  int              `json:"schema_version"`
 	AllowedFactors []string         `json:"allowed_factors"`
 	Cases          []comparisonCase `json:"cases"`
@@ -41,6 +42,7 @@ type repetition struct {
 }
 
 type ComparisonReport struct {
+	Evaluation *modelEvaluation               `json:"model_evaluation,omitempty"`
 	Comparable bool                           `json:"comparable"`
 	Groups     []inspect.StrictEconomicsGroup `json:"groups"`
 	Pairs      []comparisonPair               `json:"pairs"`
@@ -55,6 +57,8 @@ type comparisonPair struct {
 }
 
 type comparisonSample struct {
+	target     string
+	latencyMS  *int64
 	Selection  inspect.EconomicsRunSelection `json:"selection"`
 	Outcome    string                        `json:"outcome"`
 	Acceptance string                        `json:"acceptance_state"`
@@ -142,12 +146,18 @@ func CompareRuns(ctx context.Context, path string) (ComparisonReport, error) {
 	if err != nil {
 		return ComparisonReport{}, fmt.Errorf("aggregating comparison economics: %w", err)
 	}
+	if m.Evaluation != nil {
+		report.Evaluation = evaluateModels(report, *m.Evaluation)
+	}
 	return report, ctx.Err()
 }
 
 func (m comparisonManifest) validate() (map[string]int, error) {
 	if m.SchemaVersion != 1 || len(m.Cases) == 0 || m.AllowedFactors == nil || len(m.AllowedFactors) > 1 || len(m.AllowedFactors) == 1 && m.AllowedFactors[0] != "model" {
 		return nil, fmt.Errorf("expected comparison version 1, cases and allowed_factors of [] or [\"model\"]")
+	}
+	if p := m.Evaluation; p != nil && (len(m.AllowedFactors) != 1 || p.MinSamples < 1 || p.MinPassRate <= 0 || p.MinPassRate > 1 || p.MaxP95MS <= 0 || p.BudgetMicros <= 0 || p.MinSavingsMicros <= 0) {
+		return nil, fmt.Errorf("model evaluation requires model as the allowed factor, positive thresholds and min_pass_rate in (0,1]")
 	}
 	counts := map[string]int{}
 	seen := map[string]bool{}
@@ -201,7 +211,9 @@ func observeSample(ctx context.Context, dir string, s inspect.EconomicsRunSelect
 		return sample, run, []string{"missing_evidence"}
 	}
 	sample.Observed = &got
-	sample.Model = model
+	sample.Model = model.Model
+	sample.target = model.String()
+	sample.latencyMS = runLatencyMS(events)
 	var reasons []string
 	if got.InputHash != want.InputHash {
 		reasons = append(reasons, "input_mismatch")
