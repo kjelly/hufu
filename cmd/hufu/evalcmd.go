@@ -69,7 +69,7 @@ func init() {
 				return err
 			}
 			if err := json.MarshalWrite(cmd.OutOrStdout(), report); err != nil {
-				return err
+				return fmt.Errorf("writing comparison report: %w", err)
 			}
 			if !report.Comparable {
 				return &evalExitError{code: 1}

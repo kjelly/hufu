@@ -3,6 +3,7 @@ package evalharness
 import (
 	"crypto/sha256"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -173,5 +174,40 @@ func TestCompareRuns(t *testing.T) {
 				t.Fatalf("lost failure: %+v", pair)
 			}
 		})
+	}
+}
+
+func TestCompareRunsRejectsMalformedManifest(t *testing.T) {
+	const slot = `{"ordinal":1,"runs":[]}`
+	manifest := func(version, factors, cases string) string {
+		return `{"schema_version":` + version + `,"allowed_factors":` + factors + `,"cases":[` + cases + `]}`
+	}
+	caseWith := func(repetitions string) string {
+		return `{"case_id":"case","repetitions":[` + repetitions + `]}`
+	}
+	for _, tc := range []struct{ name, stage, raw string }{
+		{"unknown member", "decoding", `{"schema_version":1,"unknown":true}`},
+		{"version", "validating", manifest("2", "[]", caseWith(slot))},
+		{"unsupported factor", "validating", manifest("1", `["budget"]`, caseWith(slot))},
+		{"undeclared factors", "validating", manifest("1", "null", caseWith(slot))},
+		{"no cases", "validating", manifest("1", "[]", "")},
+		{"no repetitions", "validating", manifest("1", "[]", caseWith(""))},
+		{"duplicate case", "validating", manifest("1", "[]", caseWith(slot)+","+caseWith(slot))},
+		{"duplicate ordinal", "validating", manifest("1", "[]", caseWith(slot+","+slot))},
+		{"unknown group", "validating", manifest("1", "[]", caseWith(`{"ordinal":1,"runs":[{"group":"other","workspace":"w","branch_id":"main","run_id":"a"}]}`))},
+		{"oversized", "exceeds", strings.Repeat(" ", 1<<20+1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "manifest.json")
+			if err := os.WriteFile(file, []byte(tc.raw), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := CompareRuns(t.Context(), file); err == nil || !strings.Contains(err.Error(), tc.stage) {
+				t.Fatalf("expected %s error, got %v", tc.stage, err)
+			}
+		})
+	}
+	if _, err := CompareRuns(t.Context(), filepath.Join(t.TempDir(), "absent.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("lost open cause: %v", err)
 	}
 }

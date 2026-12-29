@@ -66,23 +66,23 @@ func CompareRuns(ctx context.Context, path string) (ComparisonReport, error) {
 	var m comparisonManifest
 	file, err := os.Open(path)
 	if err != nil {
-		return ComparisonReport{}, err
+		return ComparisonReport{}, fmt.Errorf("opening comparison manifest: %w", err)
 	}
 	defer func() { _ = file.Close() }()
 	const limit = 1 << 20
 	raw, err := io.ReadAll(io.LimitReader(file, limit+1))
 	if err != nil {
-		return ComparisonReport{}, err
+		return ComparisonReport{}, fmt.Errorf("reading comparison manifest: %w", err)
 	}
 	if len(raw) > limit {
 		return ComparisonReport{}, fmt.Errorf("comparison manifest exceeds 1 MiB")
 	}
 	if err := json.Unmarshal(raw, &m, json.RejectUnknownMembers(true)); err != nil {
-		return ComparisonReport{}, err
+		return ComparisonReport{}, fmt.Errorf("decoding comparison manifest: %w", err)
 	}
 	counts, err := m.validate()
 	if err != nil {
-		return ComparisonReport{}, err
+		return ComparisonReport{}, fmt.Errorf("validating comparison manifest: %w", err)
 	}
 	report := ComparisonReport{Comparable: true}
 	for _, c := range m.Cases {
