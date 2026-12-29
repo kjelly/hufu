@@ -77,13 +77,20 @@ func summarizeModel(group inspect.StrictEconomicsGroup, pairs []comparisonPair) 
 			if s.latencyMS != nil {
 				times = append(times, *s.latencyMS)
 			}
-			if s.Outcome == "" || s.Outcome == "unknown" || (s.Outcome == string(team.RunOutcomeCompleted) && s.Acceptance != string(team.AcceptancePassed) && s.Acceptance != string(team.AcceptanceFailed)) {
-				missingOutcome = true
-			}
-			if s.Outcome != string(team.RunOutcomeCompleted) {
+			switch team.RunOutcome(s.Outcome) {
+			case team.RunOutcomeCompleted:
+				switch team.AcceptanceState(s.Acceptance) {
+				case team.AcceptancePassed:
+				case team.AcceptanceFailed:
+					m.Failures["acceptance_failed"]++
+				default:
+					missingOutcome = true
+				}
+			case team.RunOutcomeUnverified, team.RunOutcomePartial, team.RunOutcomeBlocked,
+				team.RunOutcomeFailed, team.RunOutcomeCancelled, team.RunOutcomeStalled:
 				m.Failures[s.Outcome]++
-			} else if s.Acceptance != string(team.AcceptancePassed) {
-				m.Failures["acceptance_"+s.Acceptance]++
+			default:
+				missingOutcome = true
 			}
 		}
 	}
@@ -106,6 +113,8 @@ func summarizeModel(group inspect.StrictEconomicsGroup, pairs []comparisonPair) 
 		reasons = append(reasons, "missing_unit_cost")
 	}
 	if group.AcceptedRate == nil || missingOutcome {
+		m.PassRate = nil
+		m.CostPerAcceptedRunMicros = nil
 		reasons = append(reasons, "missing_outcome")
 	}
 	return m, reasons

@@ -28,6 +28,16 @@ func comparisonFixture(t *testing.T, id, model, statement, goVersion string) ins
 
 func comparisonRun(t *testing.T, id, model, statement, goVersion string, amount int64, passed bool) inspect.EconomicsRunSelection {
 	t.Helper()
+	result := team.RunResult{Outcome: team.RunOutcomeFailed, Acceptance: &team.AcceptanceResult{State: team.AcceptanceFailed}}
+	if passed {
+		result.Outcome = team.RunOutcomeCompleted
+		result.Acceptance.State = team.AcceptancePassed
+	}
+	return comparisonRunResult(t, id, model, statement, goVersion, amount, result)
+}
+
+func comparisonRunResult(t *testing.T, id, model, statement, goVersion string, amount int64, result team.RunResult) inspect.EconomicsRunSelection {
+	t.Helper()
 	dir := t.TempDir()
 	store, err := team.NewEventStore(dir, id, "session")
 	if err != nil {
@@ -114,11 +124,6 @@ func comparisonRun(t *testing.T, id, model, statement, goVersion string, amount 
 			add(team.EventCostSettled, settlement)
 			add(team.EventCostSettled, settlement)
 		}
-	}
-	result := team.RunResult{Outcome: team.RunOutcomeFailed, Acceptance: &team.AcceptanceResult{State: team.AcceptanceFailed}}
-	if passed {
-		result.Outcome = team.RunOutcomeCompleted
-		result.Acceptance.State = team.AcceptancePassed
 	}
 	add(team.EventRunFinished, result)
 	return inspect.EconomicsRunSelection{Group: "candidate", Workspace: dir, BranchID: "main", RunID: id}
@@ -424,6 +429,7 @@ func TestCompareRunsModelEvaluation(t *testing.T) {
 		{"over budget", "budget_exceeded", 2, 1000, 199},
 		{"cheaper but worse", "quality_regression", 2, 1000, 200},
 		{"below floor", "quality_below_floor", 2, 1000, 200},
+		{"missing outcome", "missing_outcome", 2, 1000, 200},
 		{"missing price", "incomplete_cost", 2, 1000, 200},
 		{"missing pair", "incomparable_pairs", 2, 1000, 200},
 		{"mixed models", "mixed_models", 2, 1000, 200},
@@ -440,6 +446,11 @@ func TestCompareRunsModelEvaluation(t *testing.T) {
 				if tc.name == "below floor" {
 					floor = 1
 				}
+			case "missing outcome":
+				b := &m.Cases[0].Repetitions[1].Runs[0]
+				saved := *b
+				defer func() { *b = saved }()
+				b.Workspace = comparisonRunResult(t, "c", "first", "check", "go1", 70, team.RunResult{RunID: "other", Outcome: team.RunOutcomeFailed}).Workspace
 			case "missing price":
 				slot.Workspace = comparisonRun(t, "d", "second", "check", "go1", 0, true).Workspace
 			case "missing pair":
