@@ -117,6 +117,7 @@ to re-create an abstraction that already exists in the runtime.
 - [Decision authoring](guides/decision-authoring.md)
 - [Agent-team DecisionPrimitives](reference/decision-primitives.md) — trusted
   catalogs, explicit grants, bounded tool calls, and durable replay.
+- [Monthly model reassessment](reference/model-reassessment.md) — manual and cron replay, collection budgets and approved imports.
 - [Operator step-risk model evaluation](reference/step-risk-model-evaluation.md)
   — labeled step corpus, System One model comparison, `min-confidence` sweep,
   and the reproducible `scripts/step-risk-eval.py` harness.
