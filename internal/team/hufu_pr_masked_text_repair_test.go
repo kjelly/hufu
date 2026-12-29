@@ -409,6 +409,9 @@ func TestHufuPRMaskedReviewerSecondMatchStops(t *testing.T) {
 		t.Fatal("cancelled resume restarted a review")
 	}
 	w.restart(t)
+	if resumed, _ := w.c.ResumeInterruptedTasks(w.ctx); resumed != 0 {
+		t.Fatal("ordinary resume restarted a refused review")
+	}
 	preview, err := w.previewRepair(t, stopped.ID, w.c.maxConcurrent, nil)
 	if err != nil || preview.Disposition != RecoveryBlocked || preview.AdditionalTurns != 0 || len(preview.RestatableFields) != 0 || strings.Contains(fmt.Sprintf("%+v", preview), prMaskedSecret) {
 		t.Fatal("unsafe repair preview")

@@ -118,7 +118,8 @@ in the same call. Never convert an existing limitation into a different kind.
 A description of missing code in the summary or limitations cannot replace
 a locator.
 
-Check each request independently before calling `submit_result`:
+Check each `requests[]` and `findings[].context[]` locator independently before
+calling `submit_result`:
 - Prefer `line` when the assigned evidence part proves the exact position.
   Check the frozen source, path (original path for an old-side rename) and
   side. Count from the local `@@` header, counting context on both sides,
@@ -127,8 +128,10 @@ Check each request independently before calling `submit_result`:
 - Otherwise use only a unique, exact, non-sensitive source fragment in `match`,
   for example a declaration prefix from the optional cross-file index.
   For code about secrets or redaction (including tests), use a verified line
-  or record the gap. Never put regexes, fixtures, string literals, masked or
-  secret-like text into a lookup. Even synthetic examples can be masked.
+  or record the gap. Choose an unmasked line in the same function, such as
+  its declaration. A masked line returns no source. Never put regexes,
+  fixtures, string literals, masked or secret-like text into a lookup.
+  Even synthetic examples can be masked.
   Never guess from a call, paraphrase a literal or use a fuzzy match.
   Replace an unsafe match with a line only if it proves the same location
   in this part. Omit `match` entirely when using `line`.
@@ -311,8 +314,9 @@ A review in another language with a local limitation but no listed key omits
 Several files are missing, so each of the two most relevant ones gets its own
 request with its own concise hypothesis (at most 180 characters; omit
 `hypothesis` when not needed). The assigned hunk verifies
-the second caller at new line 120, so use that line alone even if the code
-contains sensitive values. The third file appears only in a limitation:
+the second caller's declaration at new line 120, so use that unmasked line
+alone even if the function body contains sensitive values. The third file
+appears only in a limitation:
 
 ```json
 {

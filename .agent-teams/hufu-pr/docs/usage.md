@@ -100,9 +100,9 @@ and request one or two source locations in
 `unlocatable` and explain why in a `missing_context` limitation.
 Use a repository-relative
 path, side (`new` or `old`) and a line number or unique exact match.
-For Go lookups, prefer a declaration such as `func resolveMode(` or
-`type StreamDiagnostics struct`. The collector indexes declarations from
-frozen diff hunks, verified excerpts and parsed source files by snapshot.
+Prefer a line verified in the assigned patch. Otherwise use a non-sensitive
+Go declaration such as `func resolveMode(` or `type StreamDiagnostics struct`.
+The collector indexes declarations from frozen diff hunks, verified excerpts and parsed source files by snapshot.
 It can correct a guessed filename within the same directory. Multiple
 possible files leave a gap. A hint from a patch requires confirmation
 against the pinned source. This index does not scan the entire repository
