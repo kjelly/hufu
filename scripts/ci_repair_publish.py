@@ -146,19 +146,32 @@ class Publisher:
                                                parents=[self.case["sha"]], tree=tree["sha"]))
         self.call("git/refs", dict(ref="refs/heads/" + self.head, sha=commit["sha"]))
 
+    def reconcile(self, read):
+        """After an attempted write, read for up to 15 seconds. A timeout means unknown."""
+        deadline, self.deadline = self.deadline, time.monotonic() + 15
+        try:
+            return read()
+        except REMOTE_ERRORS:
+            raise Stop("unknown") from None
+        except Stop as exc:
+            raise Stop("unknown" if str(exc) == "timeout" else str(exc)) from None
+        finally:
+            self.deadline = deadline
+
     def run(self):
         existing = self.tracking()
         if existing:
             return "existing"
         if not self.branch():
+            lost = False
             try:
                 self.create_branch()
             except REMOTE_ERRORS:
-                self.deadline = time.monotonic() + 15
-                # A lost response may mean the ref exists. End this attempt read-only.
-                return "branch_only" if self.branch() else "unknown"
-            if not self.branch():
+                lost = True
+            if not self.reconcile(self.branch):
                 return "unknown"
+            if lost:  # The ref exists, but end this attempt read-only.
+                return "branch_only"
 
         links = " ".join(f"#{n}" for n in self.result["issues"])
         body = (f"{self.marker}\nBase `{self.case['sha']}`\n"
@@ -169,9 +182,8 @@ class Publisher:
             self.call("pulls", dict(head=self.head, base=self.base, draft=True,
                                     title="Repair CI failure " + self.key[:12], body=body))
         except REMOTE_ERRORS:
-            # Only reads remain. Reserve time to reconcile even after a timeout.
-            self.deadline = time.monotonic() + 15
-        return "draft_found" if self.tracking(confirm=True) else "unknown"
+            pass  # The draft may exist. Only reads remain.
+        return "draft_found" if self.reconcile(lambda: self.tracking(confirm=True)) else "unknown"
 
 
 def publish(bundle, patch, *, repo, base, request, serialize, deadline, enabled=False,

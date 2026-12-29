@@ -148,7 +148,9 @@ python3 -B -m unittest discover -s scripts -p 'ci_*test.py'
 Use a standalone `<!-- ci-repair:KEY -->` line with the full key in tracking
 bodies. The result includes a reason and known issue or PR numbers.
 Inspect open issues, pulls and `ci-repair/KEY` after an unknown result.
-A lost write response allows only reconciliation reads for another 15 seconds.
+After creating the branch or draft, reconciliation reads get up to 15 seconds,
+even past the deadline. If they cannot confirm the state, the result is unknown.
+A lost write response allows only these reads.
 Do not retry until remote state is confirmed. Reuse an existing PR. For
 a branch alone, verify its sole parent and full tree against the approved
 record before resuming with the same inputs. Stop on collisions. To disable,

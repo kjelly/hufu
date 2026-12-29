@@ -195,6 +195,31 @@ class PublicationTest(RepairFixture):
         self.assertEqual(self.publish()["pr"], 42)
         self.assertEqual(len(self.api.pulls), 1)
 
+    def test_timeout_after_write_is_not_reported_as_unpublished(self):
+        for path, unreadable, expected in [
+                ("git/refs", True, "unknown"), ("pulls", True, "unknown"),
+                ("git/refs", False, "timeout"), ("pulls", False, "draft_found")]:
+            with self.subTest(path=path, unreadable=unreadable):
+                api = GitHub(self.bundle)
+                clock = [100]
+
+                def request(method, url, body, timeout):
+                    if unreadable and path in api.writes:
+                        raise TimeoutError("sensitive")
+                    response = api(method, url, body, timeout)
+                    if method == "POST" and url.endswith("/" + path):
+                        clock[0] = 111  # The write succeeded, but the attempt expired.
+                    return response
+
+                with patch.object(publication.time, "monotonic", lambda: clock[0]):
+                    result = self.publish(request=request, deadline=110)
+                self.assertEqual(result["reason"], expected)
+                if not unreadable:
+                    self.assertEqual(result["branch"], "ci-repair/" + self.key)
+                    self.assertEqual(result.get("pr"), 42 if path == "pulls" else None)
+                self.assertEqual(api.writes.count(path), 1)
+                self.assertEqual(len(api.pulls), int(path == "pulls"))
+
     def test_foreign_branch_or_pull(self):
         branch = "ci-repair/" + self.key
         self.api.refs[branch] = "b"*40
