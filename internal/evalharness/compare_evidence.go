@@ -21,7 +21,7 @@ func runConditions(run inspect.EconomicsComparedRun, events []team.RunEvent) (Co
 	var start team.LifecycleEventPayload
 	var inputs team.RunInputSnapshot
 	var policy team.ExecutionPolicySnapshot
-	var model, provider, backend string
+	var model observedModel
 	for _, e := range events {
 		switch team.EventType(e.Type) {
 		case team.EventRunStarted:
@@ -37,28 +37,17 @@ func runConditions(run inspect.EconomicsComparedRun, events []team.RunEvent) (Co
 				return Conditions{}, "", false
 			}
 		case team.EventModelProfileResolved:
-			var p modelprofile.TelemetryProjection
-			if json.Unmarshal(e.Payload, &p) != nil || (p.SchemaVersion != 1 && p.SchemaVersion != 2) || p.InvocationID == "" || p.ModelID == "" || p.Provider == "" {
+			current, ok := profileModel(e.Payload)
+			if !ok || (model.name != "" && model != current) {
 				return Conditions{}, "", false
 			}
-			name, engine := p.ModelID, p.Provider
-			if p.ExecutionTarget != "" {
-				target, err := execution.ParseExecutionSelector(p.ExecutionTarget)
-				if err != nil || target.Backend == "" || !strings.EqualFold(target.Model, p.ModelID) {
-					return Conditions{}, "", false
-				}
-				name, engine = target.Model, target.Backend
-			}
-			if model != "" && (model != name || provider != p.Provider || backend != engine) {
-				return Conditions{}, "", false
-			}
-			model, provider, backend = name, p.Provider, engine
+			model = current
 		case "acceptance_contract_modified":
 			return Conditions{}, "", false
 		}
 	}
 	b := start.HufuBuild
-	if b == nil || b.Modified == nil || *b.Modified || b.GoVersion == "" || start.TeamRevision == "" || len(b.Revision) != 40 || model == "" {
+	if b == nil || b.Modified == nil || *b.Modified || b.GoVersion == "" || start.TeamRevision == "" || len(b.Revision) != 40 || model.name == "" {
 		return Conditions{}, "", false
 	}
 	if _, err := hex.DecodeString(b.Revision); err != nil {
@@ -89,9 +78,27 @@ func runConditions(run inspect.EconomicsComparedRun, events []team.RunEvent) (Co
 	policy.Cost.PolicyHash = ""
 	policy.Cost.Prices = nil
 	policy.Cost.MaxRunMicros = nil
-	normalizeModel(&policy, backend, model)
-	environment := digest([]any{b.GoVersion, start.Team, start.TeamRevision, provider, backend, policy})
-	return Conditions{InputHash: input, AcceptanceHash: acceptance, SourceSHA: b.Revision, EnvironmentHash: environment, MaxRunMicros: budget}, model, input != "" && acceptance != "" && environment != "" && budget > 0
+	normalizeModel(&policy, model.backend, model.name)
+	environment := digest([]any{b.GoVersion, start.Team, start.TeamRevision, model.provider, model.backend, policy})
+	return Conditions{InputHash: input, AcceptanceHash: acceptance, SourceSHA: b.Revision, EnvironmentHash: environment, MaxRunMicros: budget}, model.name, input != "" && acceptance != "" && environment != "" && budget > 0
+}
+
+type observedModel struct{ name, provider, backend string }
+
+func profileModel(payload []byte) (observedModel, bool) {
+	var p modelprofile.TelemetryProjection
+	if json.Unmarshal(payload, &p) != nil || (p.SchemaVersion != 1 && p.SchemaVersion != 2) || p.InvocationID == "" || p.ModelID == "" || p.Provider == "" {
+		return observedModel{}, false
+	}
+	result := observedModel{p.ModelID, p.Provider, p.Provider}
+	if p.ExecutionTarget != "" {
+		target, err := execution.ParseExecutionSelector(p.ExecutionTarget)
+		if err != nil || target.Backend == "" || !strings.EqualFold(target.Model, p.ModelID) {
+			return observedModel{}, false
+		}
+		result.name, result.backend = target.Model, target.Backend
+	}
+	return result, true
 }
 
 func digest(value any) string {
