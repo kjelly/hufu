@@ -18,7 +18,7 @@
         },
         "structured_payload": {
           "additionalProperties": false,
-          "description": "Structured payload that must satisfy result contract schemas/pr-report-v2.json (sha256 141c007b2de0).",
+          "description": "Structured payload that must satisfy result contract schemas/pr-report-v2.json (sha256 3217a57b294f).",
           "properties": {
             "context_status": {
               "description": "insufficient requires 1-2 source requests. With requests=[] use unlocatable for a missing_context limitation without a safe locator, or sufficient only when the patch answers the question.",
@@ -189,9 +189,17 @@
               "type": "object"
             },
             "limitations": {
+              "description": "Give kind and impact (the gap and its consequence). Optional evidence must be an array with one observed key for the assigned part.",
               "items": {
                 "additionalProperties": false,
                 "properties": {
+                  "evidence": {
+                    "items": {
+                      "description": "Full artifact ID, or an ev_ evidence key issued by a successful view in this task attempt. Runtime resolves keys before canonical validation.",
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
                   "impact": {
                     "type": "string"
                   },
