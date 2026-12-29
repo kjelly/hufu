@@ -422,3 +422,123 @@ func TestHufuPRMaskedReviewerSecondMatchStops(t *testing.T) {
 	}
 	w.assertNoMaskedSecret(t)
 }
+
+func TestHufuPRMaskedReportAutomaticRepair(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		revision string
+		verdict  string
+		cancel   bool
+		counts   [4]int32
+	}{
+		{"equivalent", prRestatedNote, reviewerEquivalent, false, [4]int32{2, 1, 1, 1}},
+		{"changed meaning", prRestatedNote, reviewerChanged, false, [4]int32{2, 1, 1, 1}},
+		{"repeated masking", "Compared api_token=[REDACTED] first.", reviewerEquivalent, false, [4]int32{2, 1, 1, 0}},
+		{"cancelled", prRestatedNote, reviewerEquivalent, true, [4]int32{2, 1, 0, 0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := startMaskedEvidenceReview(t, true)
+			r.dispatchUntilIntegration(t)
+			parts := r.acceptedParts(t)
+			r.alterIntegration = func(payload map[string]any) {
+				payload["report"] = "Compared api_token=" + prMaskedSecret + " first. " + r.report
+			}
+			raw, err := json.Marshal(map[string]any{"edits": []map[string]any{replaceEdit(prMaskedReport, tc.revision)}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.edits, r.repairPrompt, r.revision, r.verdict = string(raw), prMaskedMessage, tc.revision, tc.verdict
+			wantDone := tc.name == "equivalent"
+			if tc.cancel {
+				r.cancelRepair(t, "integrate-pr")
+			} else if err := r.dispatch("integrate-pr"); (err == nil) != wantDone {
+				t.Fatalf("integration error = %v, counts = %v", err, r.counts())
+			}
+			r.alterIntegration = nil
+			item := r.item("integrate-pr")
+			receipt := item.ExecutionReceipt
+			p := receipt.RepairProvenance
+			if receipt.WorkSubmissionFailure != RepairFailureSource || receipt.WorkSubmissionRejection.ReceiptID == "" ||
+				!strings.Contains(receipt.WorkSubmissionRejection.Stderr, "attribution=model_field") ||
+				p == nil || p.Success != wantDone || p.RepairAttempts != 1 || len(p.History) != 1 || len(p.OperatorGrants) != 0 ||
+				r.counts() != tc.counts || !maps.Equal(parts, r.acceptedParts(t)) {
+				t.Fatalf("status=%s failure=%s counts=%v", item.Status, receipt.WorkSubmissionFailure, r.counts())
+			}
+			r.assertNoMaskedSecret(t)
+			if wantDone {
+				if item.Status != TaskDone || !isVerifySuccess(item.VerifyResult) || item.ResultCandidate == nil || item.ResultCandidate.ParentSHA256 == "" {
+					t.Fatal("missing verified revision")
+				}
+				before := candidateArguments(t, r.c, &ResultCandidate{ArtifactID: "sha256-" + item.ResultCandidate.ParentSHA256})
+				after := candidateArguments(t, r.c, item.ResultCandidate)
+				if err := replaceJSONPointer(before, fixedCollectionPointerTokens(prMaskedReport), tc.revision); err != nil || !reflect.DeepEqual(before, after) {
+					t.Fatal("the revision changed more than the rejected report")
+				}
+				r.dispatchAll(t, "prepare-followup", "integrate-followup")
+				r.finishAfter(t, "collect-finding-context", "verify-findings")
+				assertPRPublicationCalls(t, r.logPath, false)
+			} else {
+				r.assertNoDownstream(t)
+			}
+			counts := r.counts()
+			r.restart(t)
+			if resumed, _ := r.c.ResumeInterruptedTasks(r.ctx); resumed != 0 || r.counts() != counts || !maps.Equal(parts, r.acceptedParts(t)) ||
+				!sameCanonicalEvidence(receipt, r.item("integrate-pr").ExecutionReceipt) {
+				t.Fatal("restart repeated work or changed receipt")
+			}
+			replayed := r.item("integrate-pr")
+			if tc.cancel && (replayed.Status != TaskError || replayed.FailureEvent == nil ||
+				replayed.FailureEvent.FailureClass != FailureCancelled || len(replayed.FailureFingerprints) != 0) {
+				t.Fatalf("cancelled integration = %s (%+v)", replayed.Status, replayed.FailureEvent)
+			}
+			if !wantDone && (receipt.ExitCode == nil || *receipt.ExitCode == 0) {
+				t.Fatal("failed correction recorded a successful attempt")
+			}
+			if !wantDone {
+				preview, err := r.previewRepair(t, item.ID, r.c.maxConcurrent, nil)
+				if err != nil || preview.Disposition != RecoveryBlocked || preview.AdditionalTurns != 0 {
+					t.Fatalf("preview=%+v err=%v", preview, err)
+				}
+			}
+			r.assertNoMaskedSecret(t)
+		})
+	}
+}
+
+func TestHufuPRMaskedReportControls(t *testing.T) {
+	for _, tc := range []struct {
+		name                   string
+		maskSource, maskReport bool
+	}{
+		{"valid report", false, false},
+		{"source only", true, false},
+		{"source and report", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := startMaskedEvidenceReview(t, true)
+			r.dispatchUntilIntegration(t)
+			parts := r.acceptedParts(t)
+			r.alterIntegration = func(payload map[string]any) {
+				if tc.maskSource {
+					payload["requests"].([]map[string]any)[0]["match"] = "api_token=" + prMaskedSecret
+				}
+				if tc.maskReport {
+					payload["report"] = "Compared api_token=" + prMaskedSecret + " first. " + r.report
+				}
+			}
+			err := r.dispatch("integrate-pr")
+			item := r.item("integrate-pr")
+			if (err != nil) != tc.maskSource || item.ResultCandidate != nil || r.counts() != [4]int32{2, 1, 0, 0} || !maps.Equal(parts, r.acceptedParts(t)) {
+				t.Fatalf("integration status=%s counts=%v", item.Status, r.counts())
+			}
+			if tc.maskSource {
+				preview, err := r.previewRepair(t, item.ID, r.c.maxConcurrent, nil)
+				if item.Status != TaskBlocked || item.ExecutionReceipt.WorkSubmissionFailure != RepairFailureSource ||
+					err != nil || preview.Disposition != RecoveryBlocked || preview.AdditionalTurns != 0 {
+					t.Fatalf("source rejection status=%s preview=%+v err=%v", item.Status, preview, err)
+				}
+			}
+			r.assertNoMaskedSecret(t)
+		})
+	}
+}

@@ -1372,8 +1372,14 @@ that phase. A continuation that stops again leaves the correction spent, and
 the preview says so. Reopening the workspace, an ordinary resume and the
 preview start nothing: the cancellation stands until the operator asks.
 
-A direct submission refused only because redaction would rewrite text that its
-schema lists in `x-hufu-restatable-fields` can use the same command, also
+For a read-only direct submission with a pinned candidate, a single masked
+top-level text field declared restatable can use the existing correction
+during the original attempt. The runtime matches the rejected call to its
+step receipt and rechecks the candidate and sources before generation.
+Cancellation or refusal spends the turn. Restart cannot issue it again.
+
+If no correction has been attempted, a refusal limited to fields listed in
+`x-hufu-restatable-fields` can use the same command, also
 without `--repair-model`. The stored failure class does not qualify it. The
 runtime needs the redacted candidate that it preserved at the rejection, the
 matching rejected call and receipt, and valid sources. The grant adds one turn

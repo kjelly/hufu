@@ -52,6 +52,9 @@ func validateResultRepairTarget(item *TodoItem) error {
 	if err := validateRepairProvenancePresent(item.ExecutionReceipt); err != nil {
 		return err
 	}
+	if len(maskedTextFields(item)) != 0 {
+		return fmt.Errorf("result-only repair already consumed the masked text correction")
+	}
 	if checkpoint := item.ExecutionReceipt.ResultCollection; checkpoint != nil {
 		if err := validateResultCollectionCheckpoint(checkpoint); err != nil {
 			return err

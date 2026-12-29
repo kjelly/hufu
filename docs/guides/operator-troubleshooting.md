@@ -184,6 +184,8 @@ with the original workspace and branch before granting further attempts.
 
 If a submission was refused because redaction would rewrite its text, the
 preview lists the fields that one repair turn may restate under
-`restatable_fields`, with the original rejection. A blocked preview means that
-the runtime could not prove that only declared text is at fault. Runs that
+`restatable_fields`, with the original rejection. A read-only worker can spend the turn
+automatically for a single declared top-level text field. A blocked preview
+can mean that the turn was already spent or that the runtime could not prove
+that only declared text is at fault. Runs that
 stopped before this repair existed kept no submission and need a new run.

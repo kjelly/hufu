@@ -135,7 +135,7 @@ func (t *submitResultTool) preserveMaskedText(ctx context.Context, original, res
 	return rejection
 }
 
-// saveMaskedText keeps a rejected submission for an operator-authorized
+// saveMaskedText keeps a rejected submission for a bounded
 // rewording. The masked copy must pass the complete claims validation in the
 // live attempt, which proves that sources, runtime-bound values and all other
 // fields are valid. Anything unproven stays an ordinary stopped submission.
@@ -193,16 +193,35 @@ func maskedTextFields(item *TodoItem) []string {
 // preserved. The failure class alone never qualifies, and selection grants
 // nothing: verifyMaskedTextSubmission authenticates the evidence.
 func maskedTextRepairTarget(item *TodoItem) bool {
+	return preservedMaskedText(item) && item.FailureEvent != nil &&
+		item.FailureEvent.ReceiptID == item.ExecutionReceipt.RepairProvenance.SubmissionReceiptID
+}
+
+// A live attempt has no terminal failure event. Match the original step
+// receipt instead, and keep nested or multiple edits under operator control.
+func (c *Coordinator) canRestateMaskedText(ctx context.Context, item *TodoItem, transcript *taskTranscript) bool {
+	if !preservedMaskedText(item) || !metadataReadOnlyTask(item.SideEffect, item.Execution) ||
+		len(item.ExecutionTopology) > 1 || item.ExecutionReceipt.ExecutionWorldID != "" ||
+		item.ExecutionReceipt.WorkSubmissionRejection.ReceiptID != item.ExecutionReceipt.RepairProvenance.SubmissionReceiptID ||
+		!c.usesPinnedCandidateRepair(item.ResultContract) {
+		return false
+	}
+	fields := maskedTextFields(item)
+	return len(fields) == 1 && len(fixedCollectionPointerTokens(fields[0])) == 2 &&
+		c.verifyMaskedTextSubmission(ctx, item, transcript) == nil
+}
+
+func preservedMaskedText(item *TodoItem) bool {
 	if len(maskedTextFields(item)) == 0 || item.ResultCandidate.Truncated || item.ResultContract == nil || !item.ResultContract.RequireStructured ||
 		item.ResultContract.Normalizer != "" || item.SideEffect != SideEffectNone || item.WorkerWorkspace.isolated() ||
-		isCompletedLocalResult(item.TypedResult) || item.ExecutionReceipt == nil || item.FailureEvent == nil {
+		isCompletedLocalResult(item.TypedResult) || item.ExecutionReceipt == nil {
 		return false
 	}
 	r := item.ExecutionReceipt
 	p := r.RepairProvenance
 	return r.ResultCollection == nil && validArtifactID(r.TranscriptRef) && r.WorkSubmissionFailure == RepairFailureSource &&
 		p != nil && !p.Attempted && !p.Success && p.FailureReason == RepairFailureSource &&
-		p.SubmissionReceiptID != "" && item.FailureEvent.ReceiptID == p.SubmissionReceiptID &&
+		p.SubmissionReceiptID != "" &&
 		p.RepairAttempts == 0 && len(p.History) == 0 && len(p.OperatorGrants) == 0
 }
 
