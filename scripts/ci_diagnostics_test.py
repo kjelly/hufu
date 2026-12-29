@@ -86,6 +86,7 @@ class DiagnosticsTest(unittest.TestCase):
         self.logs[12] = log("fail", "private-marker: wrong result 12")
         item, = self.replay()["items"]
         self.assertEqual(item["key"], original)
+        self.assertEqual(ci.digest("owner/repo", "owner/repo", "main", item["reports"][0]["test_id"], item["signature"]), original)
         self.assertEqual(len(item["reports"]), 2)
         for branch, evidence in (("other", log("fail")), ("main", log("fail", "panic")),
                                  ("main", log("fail", test="TestOther"))):
