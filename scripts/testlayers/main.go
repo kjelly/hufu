@@ -57,7 +57,8 @@ func main() {
 		}
 		return
 	}
-	if err := run(*layer, *scope, *list, flag.Args(), testShard{Index: *shardIndex, Count: *shardCount}, excluded); err != nil {
+	shard := testShard{Index: *shardIndex, Count: *shardCount, Weights: weightsForLayer(*layer)}
+	if err := run(*layer, *scope, *list, flag.Args(), shard, excluded); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
