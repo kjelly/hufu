@@ -213,6 +213,9 @@ func TestMaskedTextRepairTarget(t *testing.T) {
 		{name: "receipt missing", change: func(item *TodoItem) { item.ExecutionReceipt = nil }},
 		{name: "transcript missing", change: func(item *TodoItem) { item.ExecutionReceipt.TranscriptRef = "" }},
 		{name: "rejected for another reason", change: func(item *TodoItem) { item.ExecutionReceipt.WorkSubmissionFailure = RepairFailureContract }},
+		{name: "cancelled automatic restatement", change: func(item *TodoItem) {
+			item.ExecutionReceipt.RepairProvenance = &RepairProvenance{Attempted: true, RepairAttempts: 1, FailureReason: repairFailurePreparation}
+		}},
 		{name: "repair already attempted", change: func(item *TodoItem) { item.ExecutionReceipt.RepairProvenance.Attempted = true }},
 		{name: "repair already granted", change: func(item *TodoItem) {
 			item.ExecutionReceipt.RepairProvenance.OperatorGrants = []ResultRepairGrant{{RunID: "run-2", AdditionalAttempts: 1}}

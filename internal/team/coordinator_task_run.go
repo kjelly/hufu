@@ -1782,7 +1782,8 @@ retryLoop:
 			}
 			if typedRes == nil {
 				if task.Execution.RequiresResult {
-					if reason := receipt.WorkSubmissionFailure; stopsResultSubmission(reason) {
+					restate := receipt.WorkSubmissionFailure == RepairFailureSource && c.canRestateMaskedText(parentCtx, c.todoItemByID(todoID), transcript)
+					if reason := receipt.WorkSubmissionFailure; stopsResultSubmission(reason) && !restate {
 						err = stoppedWorkSubmissionError(&receipt)
 						if canResumeDirectNormalization(c.todoItemByID(todoID)) {
 							retainIsolatedNormalization(isolated, true)
@@ -2016,7 +2017,8 @@ retryLoop:
 								return repairSteps, callErr
 							}
 
-							repairSteps, repairErr := runRepair(repairPrompt, rejectedSubmission, receipt.WorkSubmissionFailure == RepairFailureInvalidSchema, nil)
+							correction := restate || receipt.WorkSubmissionFailure == RepairFailureInvalidSchema
+							repairSteps, repairErr := runRepair(repairPrompt, rejectedSubmission, correction, nil)
 							repairSuccess := typedRes != nil && isLocalSubmittedResultSource(typedRes.Source) && validateCompletedTaskResult(typedRes) == nil
 							repairDiagnostic := repairValidationError(repairSteps)
 							if observationErr != nil {
@@ -2054,6 +2056,14 @@ retryLoop:
 								InterruptedResultNormalization: repairSubmissionFailure.Normalization,
 								SubmissionReceiptID:            repairSubmissionFailure.receiptID(todoID, attempt, 1),
 							})
+
+							if restate && !repairSuccess {
+								// Even a cancelled restatement spends the only correction.
+								// Do not promote prose or redispatch the original work.
+								checkpointErr := c.checkpointProtocolRepairAttempt(c.todoItemByID(todoID), agentName, repairPrompt, repairAttempts, nil, false, repairReason, repairErr)
+								closeTranscript()
+								return "", c.persistStoppedWorkSubmission(agentName, task.Goal, todoID, output, errors.Join(stoppedWorkSubmissionError(&receipt), repairErr, checkpointErr))
+							}
 
 							// Schema correction, failed preparation and a missing tool
 							// call share one final result-only turn for grounded reports.

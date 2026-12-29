@@ -159,6 +159,16 @@ The complete contract is validated again within the existing repair budget.
 Validation cannot prove that an added value follows from the evidence, so
 verification and acceptance still apply.
 
+### Amendment: one masked top-level field during the original attempt (2026-12-29)
+
+Issue #434 permits the original read-only worker to spend its one correction
+on a single declared top-level text field in a pinned candidate. The live
+step receipt stands in for the terminal failure event used by operator repair.
+The same transcript, candidate, source and equivalence checks apply. This
+does not depend on telling a quotation from a credential. Only the masked
+copy reaches repair. Nested and multiple fields still require an operator,
+and a failed or cancelled attempt leaves no further turn to grant.
+
 ## Single observed reference
 
 A portable array schema omits item counts. In #390 this left a rejected
