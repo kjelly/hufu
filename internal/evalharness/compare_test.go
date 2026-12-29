@@ -1,6 +1,7 @@
 package evalharness
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/json/v2"
 	"errors"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/kjelly/hufu/internal/buildinfo"
 	"github.com/kjelly/hufu/internal/cost"
+	"github.com/kjelly/hufu/internal/execution"
 	"github.com/kjelly/hufu/internal/inspect"
 	"github.com/kjelly/hufu/internal/modelprofile"
 	"github.com/kjelly/hufu/internal/team"
@@ -59,14 +61,21 @@ func comparisonFixture(t *testing.T, id, model, statement, goVersion string) ins
 		if err != nil {
 			t.Fatal(err)
 		}
-		target := "ollama/" + model
-		routes := []team.ExecutionModelRouteSnapshot{{Model: target, Backend: "ollama"}, {Model: "ollama/middle", Backend: "ollama"}}
-		if routes[0].Model > routes[1].Model {
-			slices.Reverse(routes)
+		// As in real runs, ModelID and settings keep the operator's spelling.
+		selector, err := execution.ParseExecutionSelector(model)
+		if err != nil {
+			t.Fatal(err)
 		}
+		bound := execution.ExecutionTarget{Backend: cmp.Or(selector.Backend, "ollama"), Model: selector.Model}
+		target := bound.String()
+		routes := []team.ExecutionModelRouteSnapshot{{Model: target, Backend: bound.Backend}, {Model: "ollama/middle", Backend: "ollama"}}
+		if model != target {
+			routes = append(routes, team.ExecutionModelRouteSnapshot{Model: model, Backend: bound.Backend})
+		}
+		slices.SortFunc(routes, func(a, b team.ExecutionModelRouteSnapshot) int { return cmp.Compare(a.Model, b.Model) })
 		policy := team.ExecutionPolicySnapshot{
 			Version: 5, TeamMaxConcurrent: 1, DefaultLLMBackend: "ollama", Cost: budget,
-			Backends:    []team.ExecutionBackendPolicySnapshot{{Backend: "ollama", Kind: "llm", IdentityHash: "fixture"}},
+			Backends:    []team.ExecutionBackendPolicySnapshot{{Backend: "ollama", Kind: "llm", IdentityHash: "fixture"}, {Backend: "openai", Kind: "llm", IdentityHash: "fixture"}},
 			ModelRoutes: routes, ExecutionWorlds: []team.ExecutionWorldPolicySnapshot{}, RunInputSchemaHash: inputs.SchemaHash,
 			Launch: &team.LaunchSettings{Version: 1, CoordinatorModel: target, WorkerModel: model,
 				Agents: map[string]team.LaunchAgentSettings{"worker": {Generation: team.LaunchGeneration{Model: target, Temperature: "0.2"}}}},
@@ -77,7 +86,7 @@ func comparisonFixture(t *testing.T, id, model, statement, goVersion string) ins
 		}
 		add(team.EventExecutionPolicySnapshot, policy)
 		add(team.EventRunInputsResolved, inputs)
-		add(team.EventModelProfileResolved, modelprofile.TelemetryProjection{SchemaVersion: 1, InvocationID: "inv-" + id, Provider: "ollama", ExecutionTarget: target, ModelID: model})
+		add(team.EventModelProfileResolved, modelprofile.TelemetryProjection{SchemaVersion: 1, InvocationID: "inv-" + id, Provider: bound.Backend, ExecutionTarget: target, ModelID: model})
 	}
 	add(team.EventRunFinished, team.LifecycleEventPayload{Outcome: team.RunOutcomeFailed, AcceptanceState: team.AcceptanceFailed})
 	return inspect.EconomicsRunSelection{Group: "candidate", Workspace: dir, BranchID: "main", RunID: id}
@@ -209,5 +218,55 @@ func TestCompareRunsRejectsMalformedManifest(t *testing.T) {
 	}
 	if _, err := CompareRuns(t.Context(), filepath.Join(t.TempDir(), "absent.json")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("lost open cause: %v", err)
+	}
+}
+
+func TestCompareRunsAcceptsRecordedModelSpellings(t *testing.T) {
+	for _, tc := range []struct{ name, baseline, candidate, reason string }{
+		{"legacy local alias", "local/first", "ollama/second", ""},
+		{"bare and namespaced ollama", "first", "ollama/org/second", ""},
+		{"named backend", "openai/first", "openai/second", ""},
+		{"same model spelled differently", "first", "local/first", ""},
+		{"backend changed", "first", "openai/first", "environment_mismatch"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := comparisonFixture(t, "a", tc.baseline, "check", "go1")
+			a.Group = "baseline"
+			b := comparisonFixture(t, "b", tc.candidate, "check", "go1")
+			reference, _ := observeSample(t.Context(), "", a, Conditions{})
+			if reference.Observed == nil {
+				t.Fatal("baseline has no observed conditions")
+			}
+			sample, reasons := observeSample(t.Context(), "", b, *reference.Observed)
+			if sample.Observed == nil || strings.Join(reasons, ",") != tc.reason {
+				t.Fatalf("unexpected reasons %v: %+v", reasons, sample)
+			}
+		})
+	}
+}
+
+func TestProfileModel(t *testing.T) {
+	for _, tc := range []struct{ name, modelID, target, want string }{
+		{"bare ollama", "first", "ollama/first", "ollama/first"},
+		{"qualified ollama", "ollama/first", "ollama/first", "ollama/first"},
+		{"local alias", "local/first", "ollama/first", "ollama/first"},
+		{"namespaced ollama", "ollama/org/first", "ollama/org/first", "ollama/org/first"},
+		{"namespaced named backend", "openrouter/org/first", "openrouter/org/first", "openrouter/org/first"},
+		{"other model", "openai/second", "openai/first", ""},
+		{"other backend", "openai/first", "ollama/first", ""},
+		{"namespace is not a backend", "org/first", "ollama/org/first", ""},
+		{"missing model", "", "ollama/first", ""},
+		{"missing target", "first", "", ""},
+		{"unqualified target", "first", "first", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := json.Marshal(modelprofile.TelemetryProjection{SchemaVersion: 1, InvocationID: "inv", Provider: "fixture", ExecutionTarget: tc.target, ModelID: tc.modelID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, ok := profileModel(raw); ok != (tc.want != "") || got.String() != tc.want {
+				t.Fatalf("got %q %v, want %q", got, ok, tc.want)
+			}
+		})
 	}
 }

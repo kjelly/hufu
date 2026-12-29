@@ -20,10 +20,11 @@ to `["model"]` to permit a different one. Other factors are unsupported.
 - Input covers the frozen request, input schema and other named value hashes.
   Acceptance covers the validated request acceptance contract.
 - Source is the clean Hufu build revision. Environment covers Go version,
-  team identity and revision, provider and execution policy excluding the
+  team identity and revision, backend and execution policy excluding the
   model-specific price catalog, separately checked run cap and observed model
-  names in the route and launch defaults. The cap is in USD micros.
+  names in the route and launch defaults. Bare, qualified and `local/`
+  spellings of the same target are equivalent. The cap is in USD micros.
 - Case IDs and ordinals are manifest slots. They do not establish equivalence.
   Only finished runs with direct snapshots, a hard cost cap and a single
-  observed model and provider are supported. This does not attest host
+  runtime-bound model and backend are supported. This does not attest host
   hardware, subject checkout contents or invocation billing.

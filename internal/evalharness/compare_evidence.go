@@ -7,7 +7,6 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/kjelly/hufu/internal/execution"
 	"github.com/kjelly/hufu/internal/inspect"
@@ -21,7 +20,7 @@ func runConditions(run inspect.EconomicsComparedRun, events []team.RunEvent) (Co
 	var start team.LifecycleEventPayload
 	var inputs team.RunInputSnapshot
 	var policy team.ExecutionPolicySnapshot
-	var model observedModel
+	var model execution.ExecutionTarget
 	for _, e := range events {
 		switch team.EventType(e.Type) {
 		case team.EventRunStarted:
@@ -38,7 +37,7 @@ func runConditions(run inspect.EconomicsComparedRun, events []team.RunEvent) (Co
 			}
 		case team.EventModelProfileResolved:
 			current, ok := profileModel(e.Payload)
-			if !ok || (model.name != "" && model != current) {
+			if !ok || (!model.IsZero() && model != current) {
 				return Conditions{}, "", false
 			}
 			model = current
@@ -47,7 +46,7 @@ func runConditions(run inspect.EconomicsComparedRun, events []team.RunEvent) (Co
 		}
 	}
 	b := start.HufuBuild
-	if b == nil || b.Modified == nil || *b.Modified || b.GoVersion == "" || start.TeamRevision == "" || len(b.Revision) != 40 || model.name == "" {
+	if b == nil || b.Modified == nil || *b.Modified || b.GoVersion == "" || start.TeamRevision == "" || len(b.Revision) != 40 || model.IsZero() {
 		return Conditions{}, "", false
 	}
 	if _, err := hex.DecodeString(b.Revision); err != nil {
@@ -78,27 +77,30 @@ func runConditions(run inspect.EconomicsComparedRun, events []team.RunEvent) (Co
 	policy.Cost.PolicyHash = ""
 	policy.Cost.Prices = nil
 	policy.Cost.MaxRunMicros = nil
-	normalizeModel(&policy, model.backend, model.name)
-	environment := digest([]any{b.GoVersion, start.Team, start.TeamRevision, model.provider, model.backend, policy})
-	return Conditions{InputHash: input, AcceptanceHash: acceptance, SourceSHA: b.Revision, EnvironmentHash: environment, MaxRunMicros: budget}, model.name, input != "" && acceptance != "" && environment != "" && budget > 0
+	normalizeModel(&policy, model)
+	environment := digest([]any{b.GoVersion, start.Team, start.TeamRevision, model.Backend, policy})
+	return Conditions{InputHash: input, AcceptanceHash: acceptance, SourceSHA: b.Revision, EnvironmentHash: environment, MaxRunMicros: budget}, model.Model, input != "" && acceptance != "" && environment != "" && budget > 0
 }
 
-type observedModel struct{ name, provider, backend string }
-
-func profileModel(payload []byte) (observedModel, bool) {
+// The runtime-bound target proves which model was called. ModelID keeps the
+// operator's spelling, so it only has to select that same target.
+func profileModel(payload []byte) (execution.ExecutionTarget, bool) {
 	var p modelprofile.TelemetryProjection
-	if json.Unmarshal(payload, &p) != nil || (p.SchemaVersion != 1 && p.SchemaVersion != 2) || p.InvocationID == "" || p.ModelID == "" || p.Provider == "" {
-		return observedModel{}, false
+	if json.Unmarshal(payload, &p) != nil || (p.SchemaVersion != 1 && p.SchemaVersion != 2) || p.InvocationID == "" || p.Provider == "" {
+		return execution.ExecutionTarget{}, false
 	}
-	result := observedModel{p.ModelID, p.Provider, p.Provider}
-	if p.ExecutionTarget != "" {
-		target, err := execution.ParseExecutionSelector(p.ExecutionTarget)
-		if err != nil || target.Backend == "" || !strings.EqualFold(target.Model, p.ModelID) {
-			return observedModel{}, false
-		}
-		result.name, result.backend = target.Model, target.Backend
+	selector, err := execution.ParseExecutionSelector(p.ExecutionTarget)
+	target := execution.ExecutionTarget{Backend: selector.Backend, Model: selector.Model}
+	if err != nil || target.Validate() != nil || !selectsTarget(p.ModelID, target.Backend, target) {
+		return execution.ExecutionTarget{}, false
 	}
-	return result, true
+	return target, true
+}
+
+// selectsTarget resolves a bare selector against defaultBackend, as routing does.
+func selectsTarget(raw, defaultBackend string, target execution.ExecutionTarget) bool {
+	selector, err := execution.ParseExecutionSelector(raw)
+	return err == nil && execution.TargetsEqual(target, execution.ExecutionTarget{Backend: cmp.Or(selector.Backend, defaultBackend), Model: selector.Model})
 }
 
 func digest(value any) string {
@@ -109,34 +111,28 @@ func digest(value any) string {
 	return fmt.Sprintf("sha256:%x", sha256.Sum256(raw))
 }
 
-// A single CLI override can appear in several launch settings. Preserve
-// unrelated targets and the backend, including in qualified selectors.
-func normalizeModel(policy *team.ExecutionPolicySnapshot, backend, model string) {
-	normalize := func(value string) string {
-		switch value {
-		case model:
-			return "<observed>"
-		case backend + "/" + model:
-			return backend + "/<observed>"
-		default:
-			return value
+// A single CLI override can appear in several launch settings. Replace every
+// spelling of the observed target. Its backend is pinned separately.
+func normalizeModel(policy *team.ExecutionPolicySnapshot, target execution.ExecutionTarget) {
+	normalize := func(value *string, defaultBackend string) {
+		if selectsTarget(*value, defaultBackend, target) {
+			*value = "<observed>"
 		}
 	}
-	for i, route := range policy.ModelRoutes {
-		if route.Backend == backend {
-			policy.ModelRoutes[i].Model = normalize(route.Model)
-		}
+	for i := range policy.ModelRoutes {
+		normalize(&policy.ModelRoutes[i].Model, policy.ModelRoutes[i].Backend)
 	}
-	// Persisted routes are sorted by their original model names.
+	// Persisted routes are sorted and deduplicated by their original spelling.
 	slices.SortFunc(policy.ModelRoutes, func(a, b team.ExecutionModelRouteSnapshot) int {
 		return cmp.Or(cmp.Compare(a.Model, b.Model), cmp.Compare(a.Backend, b.Backend), cmp.Compare(a.ProviderKey, b.ProviderKey))
 	})
+	policy.ModelRoutes = slices.Compact(policy.ModelRoutes)
 	if l := policy.Launch; l != nil {
 		for _, field := range []*string{&l.Generation.Model, &l.WorkerModel, &l.CoordinatorModel, &l.SidecarModel, &l.GuardModel, &l.JudgeModel, &l.PlanReviewerModel} {
-			*field = normalize(*field)
+			normalize(field, policy.DefaultLLMBackend)
 		}
 		for name, agent := range l.Agents {
-			agent.Generation.Model = normalize(agent.Generation.Model)
+			normalize(&agent.Generation.Model, policy.DefaultLLMBackend)
 			l.Agents[name] = agent
 		}
 	}
