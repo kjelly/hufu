@@ -69,13 +69,13 @@ report the gap without opening files from the local checkout.
   function is only named, exercised indirectly by a test, or split across
   parts, request it even when all checks passed and no defect is apparent.
   Choose `insufficient` and supply one or two requests when you can locate
-  the source. Use the function declaration as a unique match, not a call.
+  the source. Check each locator for safety before submitting.
   Use `unlocatable` only if no safe locator exists and explain why in a
   missing_context limitation. Use `sufficient` only when you can assess
   the behavior from the patch. For non-review actions use `sufficient`.
   Only `insufficient` permits nonempty requests. Put up to two locations
   using the same locator format in `structured_payload.requests`,
-  even with `findings: []`. Prefer a unique signature or known line for a
+  even with `findings: []`. Use a verified line when available for a
   producer, caller, guard or test outside the assigned patch. Begin `report`
   with the changed contract, source path and hunk line, related symbols,
   and what the extra read should establish. An integrator uses these notes.
@@ -116,9 +116,26 @@ one add at /structured_payload/limitations/- with kind `missing_context`
 and an evidence-backed impact. Include the offered projected_status edit
 in the same call. Never convert an existing limitation into a different kind.
 A description of missing code in the summary or limitations cannot replace
-a locator. Use the optional cross-file index to copy exact path and match
-pairs. Never guess the file from a call site or assume a receiver name.
-If no path and locator can be established, use `unlocatable`.
+a locator.
+
+Check both requests independently before calling `submit_result`:
+- Prefer `line` when the assigned evidence part proves the exact position.
+  Check the frozen source, path (original path for an old-side rename) and
+  side. Count from the local `@@` header, counting context on both sides,
+  additions only on new and deletions only on old. A hunk heading or a
+  cross-file index entry alone cannot prove a line number.
+- Otherwise use only a unique, exact, non-sensitive source fragment in `match`,
+  for example a declaration prefix from the optional cross-file index.
+  Never copy masked or secret-like text, assignments or credential values.
+  Never guess from a call, paraphrase a literal or use a fuzzy match.
+  Replace an unsafe match with a line only if it proves the same location
+  in this part. Omit `match` entirely when using `line`.
+- Keep every safe request. For any remaining ambiguous or unsafe target,
+  explain the unanswered question and its effect in `missing_context`
+  without quoting the source. With one safe request use `insufficient`
+  and that request alone. With none use `unlocatable` and `requests: []`.
+  Never claim `sufficient` because a locator would be masked.
+
 Three fields carry three different things, and none takes another's content.
 `requests[]` says where to read: each item has `path`, `side`, one of `line` or
 `match`, and optionally `hypothesis`. `requests[].hypothesis` is the unverified
@@ -290,7 +307,9 @@ A review in another language with a local limitation but no listed key omits
 
 Several files are missing, so each of the two most relevant ones gets its own
 request with its own concise hypothesis (at most 180 characters; omit
-`hypothesis` when not needed). The third file appears only in a limitation:
+`hypothesis` when not needed). The assigned hunk verifies
+the second caller at new line 120, so use that line alone even if the code
+contains sensitive values. The third file appears only in a limitation:
 
 ```json
 {

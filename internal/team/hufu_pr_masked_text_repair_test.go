@@ -366,3 +366,54 @@ func TestHufuPRMaskedReviewerRepairKeepsAcceptedPart(t *testing.T) {
 		})
 	}
 }
+
+// An exact locator loses its identity when masked. Unlike report prose, it
+// cannot be safely restated from the persisted candidate.
+func TestHufuPRMaskedReviewerSecondMatchStops(t *testing.T) {
+	w := startCondenseWorkflow(t)
+	w.analyze = func(item *TodoItem, payload map[string]any) string {
+		if item.ExecutionTarget.String() == "ollama/secondary" {
+			payload["context_status"] = "insufficient"
+			payload["requests"] = []map[string]any{
+				{"path": "source.go", "side": "new", "match": "subprocess()"},
+				{"path": "old guard.go", "side": "old", "match": "api_token=" + prMaskedSecret},
+			}
+			payload["limitations"] = []map[string]string{{"kind": "missing_context", "impact": reviewerGapImpact}}
+			return "completed_with_gaps"
+		}
+		return "success"
+	}
+	if err := w.dispatch("fetch-pr"); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.dispatch("analyze-pr"); err == nil {
+		t.Fatal("accepted a masked lookup")
+	}
+	stopped := w.c.todoItemByID("3")
+	parts, calls := w.acceptedParts(t), githubCalls(t, w.logPath)
+	if len(parts) != 1 || stopped == nil || stopped.Status != TaskBlocked || stopped.ExecutionReceipt == nil {
+		t.Fatal("expected one accepted review and one blocked review")
+	}
+	receipt := stopped.ExecutionReceipt
+	proof := receipt.RepairProvenance
+	if receipt.WorkSubmissionFailure != RepairFailureSource || receipt.WorkSubmissionRejection.ReceiptID == "" || proof == nil || proof.Attempted || !strings.Contains(proof.Error, "attribution=model_field") || !strings.Contains(proof.Error, "/requests/1/match") {
+		t.Fatal("missing model-field refusal for the second match")
+	}
+	w.assertNoMaskedSecret(t)
+	w.restart(t)
+	cancelled, cancel := context.WithCancel(w.ctx)
+	cancel()
+	if resumed, _ := w.c.ResumeInterruptedTasks(cancelled); resumed != 0 {
+		t.Fatal("cancelled resume restarted a review")
+	}
+	w.restart(t)
+	preview, err := w.previewRepair(t, stopped.ID, w.c.maxConcurrent, nil)
+	if err != nil || preview.Disposition != RecoveryBlocked || preview.AdditionalTurns != 0 || len(preview.RestatableFields) != 0 || strings.Contains(fmt.Sprintf("%+v", preview), prMaskedSecret) {
+		t.Fatal("unsafe repair preview")
+	}
+	replayed := w.c.todoItemByID(stopped.ID)
+	if replayed.Status != TaskBlocked || replayed.ExecutionReceipt.WorkSubmissionRejection != receipt.WorkSubmissionRejection || !maps.Equal(w.acceptedParts(t), parts) || githubCalls(t, w.logPath) != calls || w.counts() != [4]int32{2, 0, 0, 0} {
+		t.Fatal("replay changed the refusal or repeated completed work")
+	}
+	w.assertNoMaskedSecret(t)
+}
