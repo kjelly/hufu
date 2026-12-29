@@ -399,3 +399,18 @@ func assertPRPublicationSaved(t *testing.T, body, saved, url, runID string) {
 		t.Fatalf("the notice omits %d findings, but the saved report holds %d more", omitted, rest)
 	}
 }
+
+func assertPRCloseoutRedispatchRejected(t *testing.T, c *Coordinator, id string) {
+	t.Helper()
+	before := cloneTodoItem(c.todoItemByID(id))
+	count := len(c.taskTracker.TodoList().Items())
+	_, err := c.ExecuteTasks(t.Context(), []TaskDef{{Agent: "reviewer", ContractID: before.ContractID, Goal: "Finalize again"}})
+	if err == nil || !strings.Contains(err.Error(), "already completed") || len(c.taskTracker.TodoList().Items()) != count {
+		t.Fatalf("duplicate closeout was not rejected before task creation: %v", err)
+	}
+	after := c.todoItemByID(id)
+	if !sameCanonicalEvidence(before.ExecutionReceipt, after.ExecutionReceipt) ||
+		!sameCanonicalEvidence(before.ExecutionReceipts, after.ExecutionReceipts) {
+		t.Fatal("redispatch changed closeout receipts")
+	}
+}

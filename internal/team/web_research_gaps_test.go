@@ -108,6 +108,9 @@ func TestContractDataflowResearchAcceptsEmptyAndMixedFindings(t *testing.T) {
 					t.Fatal(err)
 				}
 				accept(audit, payload)
+				if _, err := bind("evidence-audit"); err == nil {
+					t.Fatal("accepted audit was dispatched twice for the same frozen sources")
+				}
 				if err := c.validateInventoryOccurrence(t.Context(), c.todoItemByID(audit.ID), newInventoryReplayValidation()); err != nil {
 					t.Fatalf("accepted audit binding did not replay: %v", err)
 				}

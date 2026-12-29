@@ -70,9 +70,12 @@ type reviewCompletion struct {
 }
 
 type publicationSource struct {
-	ContractID      string `json:"contract_id"`
-	VerifiedOutputs bool   `json:"verified_outputs"`
-	VerifiedResult  bool   `json:"verified_result"`
+	ID              string   `json:"ID"`
+	Status          string   `json:"Status"`
+	EvidenceFrom    []string `json:"evidence_from"`
+	ContractID      string   `json:"contract_id"`
+	VerifiedOutputs bool     `json:"verified_outputs"`
+	VerifiedResult  bool     `json:"verified_result"`
 	Workset         *struct {
 		ID       string            `json:"workset_id"`
 		Bindings map[string]string `json:"bindings"`
@@ -199,10 +202,30 @@ func verifiedReviewReports(pr target, sources []publicationSource) (prScope, []r
 
 type publicationSourceReader func(context.Context) (publicationSources, error)
 
-func verifiedFindingReview(sources []publicationSource) (string, error) {
-	source, err := verifiedPublicationSource(sources, "finish-finding-review")
-	if err != nil {
-		return "", err
+func verifiedFindingReview(sources []publicationSource, taskID string) (string, error) {
+	// ActionSources includes failed occurrences for audit. Only the current
+	// publisher's frozen evidence edge authorizes a report.
+	var bound string
+	var source *publicationSource
+	for i := range sources {
+		item := &sources[i]
+		switch item.ContractID {
+		case "publish-pr-review":
+			if item.ID == taskID && taskID != "" && len(item.EvidenceFrom) == 1 {
+				bound = item.EvidenceFrom[0]
+			}
+		case "finish-finding-review":
+			if item.Status == "error" && !item.VerifiedOutputs {
+				continue
+			}
+			if source != nil || !item.VerifiedOutputs {
+				return "", fmt.Errorf("expected one verified finish-finding-review source")
+			}
+			source = item
+		}
+	}
+	if source == nil || bound == "" || source.ID != bound {
+		return "", fmt.Errorf("missing verified finish-finding-review source bound to publication")
 	}
 	completion := source.Result.Outputs.ReviewCompletion
 	if completion == nil || !completion.Passed || strings.TrimSpace(completion.Report) == "" {
@@ -213,13 +236,13 @@ func verifiedFindingReview(sources []publicationSource) (string, error) {
 
 // publishReviewAction requires the verified local report before handling
 // publication. A disabled publication runs no gh commands.
-func publishReviewAction(ctx context.Context, pr target, enabled bool, workspace string, read publicationSourceReader, run githubInputCommand) (result, error) {
+func publishReviewAction(ctx context.Context, pr target, enabled bool, workspace, taskID string, read publicationSourceReader, run githubInputCommand) (result, error) {
 	view, err := read(ctx)
 	if err != nil {
 		return result{}, err
 	}
 	sources := view.Tasks
-	body, err := verifiedFindingReview(sources)
+	body, err := verifiedFindingReview(sources, taskID)
 	if err != nil {
 		return result{}, err
 	}

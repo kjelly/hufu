@@ -37,9 +37,9 @@ func publishThroughStub(t *testing.T, report string, unavailable []string) ([]st
 		return json.Marshal(githubPublication{ID: 1, URL: scope.URL + "#issuecomment-1"})
 	}
 	read := func(context.Context) (publicationSources, error) {
-		return publicationSources{InputRunID: "run-review-fixture", Tasks: sources}, nil
+		return publicationSources{InputRunID: "run-review-fixture", Tasks: append(sources, publicationTask())}, nil
 	}
-	_, err := publishReviewAction(t.Context(), pr, true, t.TempDir(), read, run)
+	_, err := publishReviewAction(t.Context(), pr, true, t.TempDir(), "11", read, run)
 	return bodies, err
 }
 
