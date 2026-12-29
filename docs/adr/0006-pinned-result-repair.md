@@ -121,6 +121,44 @@ minimums and runtime-owned selectors remain closed. The complete contract is
 validated again and the existing repair budget applies. Validation cannot prove
 that the new choice is right, so verification and acceptance still apply.
 
+### Amendment: conditional omissions may be filled (2026-12-29)
+
+#416 reported verifier decisions that omitted fields the bound contract
+requires only for some dispositions. The portable schema cannot express that
+rule, so the rejection had no location to edit. Offline regressions reproduced
+this, and the same stop for a reviewer that omitted a required kind of
+limitation when its list already held an unrelated entry.
+
+Canonical validation now also supplies these locations for pinned contracts
+without runtime inputs. This is an exception to the rule above that a
+canonical-only rejection stops, and it extends the empty-array amendment to
+the same contracts. For them, conditional fields and empty-array conflicts
+are named only after the portable shape is complete, because a missing
+selector can make several conditional rules match. A decision that also lacks
+an ordinary required field can therefore need a second correction. When the
+original submission was itself rejected by the schema, the budget normally
+allows only one, so the task stops and keeps the candidate. Failed `anyOf`,
+`oneOf` and `not` alternatives name no field, since they do not establish
+which one is required.
+
+When an active top-level rule requires one entry with a constant string tag,
+the rejection reports `missing_item`. The original worker may append one
+matching object to a bounded array that still has room. It cannot change or
+remove an existing entry, because a failed `contains` does not show that any
+entry is wrong. The selector must be explicitly present, so a pending selector
+edit never authorizes an append. The append, any projected status and any other
+reported omission form one correction. It is not stored while diagnosis still
+reports an error. Each diagnosis names at most one missing item, so a
+submission that lacks two tagged entries cannot be repaired this way.
+
+Text that is not valid JSON where an object is required stops with
+`candidate_requires_review` before a model turn. Rebuilding a truncated object
+would be the full regeneration rejected in option 2.
+
+The complete contract is validated again within the existing repair budget.
+Validation cannot prove that an added value follows from the evidence, so
+verification and acceptance still apply.
+
 ## Single observed reference
 
 A portable array schema omits item counts. In #390 this left a rejected
