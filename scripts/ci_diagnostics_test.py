@@ -172,3 +172,35 @@ class DiagnosticsTest(unittest.TestCase):
         self.assertEqual(len(report["items"]), 2)
         for item in report["items"]:
             self.assertEqual(item["reports"][0]["classification"], "insufficient_evidence")
+
+    def test_package_failure_beside_a_failed_test(self):
+        def events(*rows):
+            return b"".join(b"2026-01-01T00:00:00Z " + json.dumps(row).encode() + b"\n"
+                            for row in rows)
+
+        explained = dict(Action="fail", Package="example/pkg")
+        hang = dict(Action="run", Package="example/pkg", Test="TestHang")
+        for scenario, rows, complete in (
+                ("explained by the failed test", [explained], True),
+                ("other tests finished", [hang, dict(hang, Action="skip"), explained], True),
+                ("build failure", [explained, dict(Action="build-fail", ImportPath="example/broken"),
+                                   dict(Action="fail", Package="example/broken")], False),
+                ("unfinished test", [hang, explained], False)):
+            with self.subTest(scenario):
+                self.logs[10] = log("fail") + events(*rows)
+                report = self.replay()
+                self.assertEqual(report["complete"], complete)
+                found = sorted(r["classification"] for i in report["items"] for r in i["reports"])
+                self.assertEqual(found, ["flaky"] if complete else ["flaky", "insufficient_evidence"])
+
+    def test_unparseable_job_does_not_stop_collection(self):
+        expected, = self.replay()["items"]
+        self.runs = [dict(RUN, id=2), RUN]
+        self.jobs[2] = [dict(JOB, id=20, run_id=2, name="checks"),
+                        dict(PASS, id=21, run_id=2, name="checks")]
+        # The checks job prints indented eval reports.
+        self.logs[20] = self.logs[21] = b'timestamp {\ntimestamp   "suite": "x"\ntimestamp }\n'
+        report = self.replay()
+        self.assertEqual(report["errors"], ["missing_evidence"])
+        self.assertIn(expected, report["items"])
+        self.assertEqual(len(report["items"]), 2)

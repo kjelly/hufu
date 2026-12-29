@@ -77,23 +77,41 @@ class Actions:
 
 
 def tests(data):
+    try:
+        yield from parse(data)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        # Other jobs print unrelated JSON. Leave this job unexplained and keep collecting.
+        yield None, "unknown", ""
+
+
+def parse(data):
     # ci.yml tees go test -json to the timestamped Actions job log.
-    diagnostics = {}
+    diagnostics, running, failed = {}, set(), set()
     for line in data.decode().splitlines():
         _, _, payload = line.partition(" ")
         if not payload.startswith("{"):
             continue
         event = json.loads(payload)
+        action, package = event["Action"], event.get("Package")
         if not event.get("Test"):
+            # Build errors, package exits and timeouts have no failed test to report.
+            if action == "fail" and (package not in failed or
+                                     any(owner == package for owner, _ in running)):
+                yield None, "unknown", ""
             continue
-        test = int(digest(name(event["Package"]), name(event["Test"]))[:13], 16) + 1
-        action = event["Action"]
+        test = int(digest(name(package), name(event["Test"]))[:13], 16) + 1
+        if action == "run":
+            running.add((package, test))
+        elif action in ("pass", "fail", "skip"):
+            running.discard((package, test))
         if action == "output":
             text = " ".join(event["Output"].split())
             if text and not text.startswith(("===", "--- ")):
                 normalized = re.sub(r"0x[\da-fA-F]+|\b\d+(?:\.\d+)?s\b", "#", text)
                 diagnostics[test] = digest(diagnostics.get(test), normalized)
         elif action in ("pass", "fail"):
+            if action == "fail":
+                failed.add(package)
             yield test, action, diagnostics.pop(test, "")
 
 
@@ -129,6 +147,8 @@ def collect_run(api, run, records, errors):
         for test, outcome, message in tests(api.get(f"jobs/{job['id']}/logs")):
             signature = digest("fail", message) if outcome == "fail" else None
             outcomes.add(outcome)
+            if test is None:
+                continue
             if outcome == "fail" and not message:
                 # A parent may only emit a FAIL banner for unrelated child faults.
                 signature = digest("unidentified", job["id"])
@@ -136,7 +156,7 @@ def collect_run(api, run, records, errors):
             records[branch, test, signature].append(dict(source, test_id=test, outcome=outcome))
         if job["conclusion"] == "success" and outcomes == {"pass"}:
             continue
-        if job["conclusion"] != "failure" or "fail" not in outcomes:
+        if job["conclusion"] != "failure" or "fail" not in outcomes or "unknown" in outcomes:
             errors.add("missing_evidence")
             records[branch, None, digest("unknown", job["name"])].append(
                 dict(source, outcome="unknown"))
