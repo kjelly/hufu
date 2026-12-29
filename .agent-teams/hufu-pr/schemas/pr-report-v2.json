@@ -150,7 +150,7 @@
     "context_status": {"type": "string", "description": "insufficient requires 1-2 source requests. With requests=[] use unlocatable for a missing_context limitation without a safe locator, or sufficient only when the patch answers the question.", "enum": ["sufficient", "insufficient", "unlocatable"]},
     "requests": {
       "type": "array",
-      "description": "For insufficient keep 1-2 safe requests. Give path, side and exactly one of line or match. For sensitive code use only a verified line from the assigned patch. Record unresolved impact in missing_context. If none are safe use unlocatable and []. For sufficient send [].",
+      "description": "For context_status=insufficient keep 1-2 safe requests. Give path, side and exactly one of line or match. For sensitive code use only a verified line from the assigned patch. Record unresolved impact in missing_context. If none are safe use unlocatable and []. For sufficient send [].",
       "maxItems": 2,
       "items": {
         "type": "object",
