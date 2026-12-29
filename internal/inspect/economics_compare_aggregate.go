@@ -165,6 +165,7 @@ func StrictEconomicsGroups(runs []EconomicsComparedRun) ([]StrictEconomicsGroup,
 		if g.CostUnavailableReasons["missing_evidence"] > 0 || g.CostUnavailableReasons["unreadable_run"] > 0 {
 			g.AcceptedRate = nil
 			g.VerifiedTaskRate = nil
+			g.KnownCostCoverage = nil
 		}
 		result = append(result, g)
 	}

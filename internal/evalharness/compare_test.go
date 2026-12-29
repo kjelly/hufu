@@ -350,3 +350,48 @@ func TestCompareRunsSettledCosts(t *testing.T) {
 		t.Fatalf("wrong economics: %+v", g)
 	}
 }
+
+func TestCompareRunsChargesRepeatedSelectionOnce(t *testing.T) {
+	run := comparisonRun(t, "a", "first", "check", "go1", 30, true)
+	link := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(run.Workspace, link); err != nil {
+		t.Fatal(err)
+	}
+	other := comparisonRun(t, "b", "first", "check", "go1", 30, true)
+	for _, tc := range []struct {
+		name, workspace, runID string
+		runs                   int
+		total                  *int64
+		coverage               *float64
+	}{
+		{"same spelling", run.Workspace, "a", 1, new(int64(30)), new(1.0)},
+		{"trailing slash", run.Workspace + "/", "a", 1, new(int64(30)), new(1.0)},
+		{"symlink", link, "a", 1, new(int64(30)), new(1.0)},
+		{"distinct run", other.Workspace, "b", 2, new(int64(60)), new(1.0)},
+		{"unreadable run", run.Workspace, "absent", 2, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			second := run
+			second.Workspace, second.RunID = tc.workspace, tc.runID
+			m := comparisonManifest{SchemaVersion: 1, AllowedFactors: []string{}, Cases: []comparisonCase{{CaseID: "case", Repetitions: []repetition{
+				{Ordinal: 1, Runs: []inspect.EconomicsRunSelection{run}}, {Ordinal: 2, Runs: []inspect.EconomicsRunSelection{second}},
+			}}}}
+			raw, err := json.Marshal(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "manifest.json")
+			if err := os.WriteFile(path, raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+			got, err := CompareRuns(t.Context(), path)
+			if err != nil || len(got.Groups) != 1 || len(got.Pairs) != 2 {
+				t.Fatalf("comparison: %+v %v", got, err)
+			}
+			g := got.Groups[0]
+			if g.RunCount != tc.runs || !reflect.DeepEqual(g.TotalCostMicros, tc.total) || !reflect.DeepEqual(g.KnownCostCoverage, tc.coverage) {
+				t.Fatalf("wrong charge: %+v", g)
+			}
+		})
+	}
+}

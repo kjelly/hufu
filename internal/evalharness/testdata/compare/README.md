@@ -43,11 +43,14 @@ count once. The candidate passes once in two terminal runs (50%), so its cost
 per accepted run is 100 micros. The baseline has no passes and reports null
 with `no_accepted_runs`.
 
-Each group counts distinct selections, including failures. Only terminal,
+Each group counts distinct selections, including failures. Different paths to
+the same workspace, including symlinks, name one selection. Only terminal,
 completed runs with passed acceptance count as accepted. Both unit costs
 divide the full usage total (including retries) by their respective counts,
 rounding up. Coverage divides usage-priced invocations by recorded invocations.
-No recorded invocations means null coverage. A known subtotal can survive
+No recorded invocations means null coverage. Missing evidence or an unreadable
+run makes both rates and coverage null, with the cause in
+`cost_unavailable_reasons`. A known subtotal can survive
 missing prices or evidence. Check the reason lists before using any amount.
 Missing pair slots stay in the pair diagnostics. When `comparable` is false,
 group figures describe observations only and cannot establish savings.

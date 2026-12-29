@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/kjelly/hufu/internal/inspect"
+	"github.com/kjelly/hufu/internal/operator"
 )
 
 type comparisonManifest struct {
@@ -183,6 +184,10 @@ func observeSample(ctx context.Context, dir string, s inspect.EconomicsRunSelect
 	}
 	if !filepath.IsAbs(s.Workspace) {
 		s.Workspace = filepath.Join(dir, s.Workspace)
+	}
+	// Path aliases name the same selection. ReadEconomicsRun reports bad paths.
+	if resolved, err := operator.ResolveWorkspacePath(operator.WorkspaceRequest{RequestedPath: s.Workspace, Mode: "exact"}); err == nil {
+		s.Workspace = resolved.WorkspaceExact
 	}
 	run, events, err := inspect.ReadEconomicsRun(ctx, s)
 	if err != nil {
