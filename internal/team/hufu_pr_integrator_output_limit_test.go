@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -61,6 +62,7 @@ func (r integrationTurn) text(role string) string {
 // unless reasoning is disabled, and on the first `exhausted` turns regardless.
 type budgetedIntegration struct {
 	condenseWorkflow
+	malformed   bool
 	exhausted   int
 	reads       int
 	submissions []integrationTurn
@@ -154,6 +156,10 @@ func (b *budgetedIntegration) serveIntegration(t *testing.T, rw http.ResponseWri
 	b.submissions = append(b.submissions, request)
 	if request.ReasoningEffort != "none" || len(b.submissions) <= b.exhausted {
 		writeNativeRepairStream(t, rw, map[string]any{"role": "assistant", "reasoning": "Comparing both parts again."}, "length", request.Model)
+		return
+	}
+	if b.malformed {
+		writePRCoordinatorTool(t, rw, request.Model, submitResultToolName, `{"status":"success","summary":"Compared parts","structured_payload":"{\"report\":\"unfinished"}`, 100)
 		return
 	}
 	payload, err := json.Marshal(map[string]any{"status": TaskResultStatusCompletedWithGaps, "summary": "Compared both parts.",
@@ -360,4 +366,20 @@ func TestHufuPRReasoningEffort(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestHufuPRIntegratorStopsOnTruncatedObjectText(t *testing.T) {
+	b := startBudgetedIntegration(t, 0)
+	b.malformed = true
+	err := b.integrate(t)
+	item := b.item("integrate-pr")
+	if err == nil || !strings.Contains(err.Error(), "candidate_requires_review") || item.Status != TaskBlocked || len(b.submissions) != 1 || item.ResultCandidate == nil || len(b.acceptedParts(t)) != 2 {
+		t.Fatalf("status=%s submissions=%d error=%v", item.Status, len(b.submissions), err)
+	}
+	parts := b.acceptedParts(t)
+	b.restart(t, RunInputAssignment{Name: "pr.review-models", RawValue: []byte(`[]`), Source: RunInputSourceCLI})
+	if !maps.Equal(b.acceptedParts(t), parts) || b.item("integrate-pr").ResultCandidate.SHA256 != item.ResultCandidate.SHA256 {
+		t.Fatal("restart changed evidence")
+	}
+	b.assertNoDownstream(t)
 }
