@@ -19,6 +19,7 @@ class Checks(unittest.TestCase):
     def test_difference(self):
         self.assertEqual(difference(7, 2), 5)
 
+class Regression(unittest.TestCase):
     def test_zero(self):
         self.assertEqual(difference(7, 0), 7)
 """
@@ -42,7 +43,7 @@ class RepairTest(unittest.TestCase):
                           run_id=1, job_id=i, attempt=i) for i in (1, 2)]
         self.case = dict(sha=sha, environment_id=1, test_id=2,
                          target="test_math.Checks.test_difference",
-                         regression="test_math.Checks.test_zero",
+                         regression="test_math.Regression.test_zero",
                          path="arithmetic.py", expression="a + b", timeout=5)
         self.conditions = dict(source_sha=sha, max_run_micros=100,
                                acceptance_hash="sha256:" + "a"*64,
@@ -54,7 +55,7 @@ class RepairTest(unittest.TestCase):
                    for g in labels]
         self.economics = dict(comparable=True, pairs=[dict(comparable=True, samples=samples)],
                               groups=[dict(group=g, run_count=1, incomplete_cost_run_count=0,
-                                           total_cost_micros=c) for g, c in zip(labels, (30, 70))])
+                                           accepted_run_count=int(g == "candidate"), total_cost_micros=c) for g, c in zip(labels, (30, 70))])
         self.proposal = {"arithmetic.py": "a - b"}
 
     def git(self, *args):
@@ -139,3 +140,11 @@ class RepairTest(unittest.TestCase):
         for row in self.rows:
             row["sha"] = sha
         self.stopped("verification_failed", ["fail", "pass", "error"])
+
+    def test_regression_cannot_alias_target(self):
+        self.case["regression"] = "test_math.Checks"
+        self.stopped("verification_failed", ["fail", "pass", "error"])
+
+    def test_complete_settlement_without_acceptance(self):
+        self.economics["groups"][1]["accepted_run_count"] = 0
+        self.stopped("insufficient_evidence", [])

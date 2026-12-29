@@ -65,6 +65,8 @@ def settlement(report, case):
         if (group["run_count"] != 1 or group["incomplete_cost_run_count"] != 0
                 or type(cost) is not int or cost < 0):
             raise ValueError
+        if group["group"] == "candidate" and group["accepted_run_count"] != 1:
+            raise ValueError
         total += cost
     return total
 
@@ -101,13 +103,18 @@ import sys, unittest
 sys.path.insert(0, ".")
 name = sys.argv[1]
 suite = unittest.defaultTestLoader.loadTestsFromName(name)
-result = unittest.TestResult()
+class Result(unittest.TestResult):
+    def startTest(self, test):
+        self.test_id = test.id()
+        super().startTest(test)
+
+result = Result()
 suite.run(result)
-if result.testsRun != 1 or result.skipped or result.errors or result.expectedFailures:
+if result.testsRun != 1 or result.test_id != name or result.skipped or result.errors or result.expectedFailures:
     sys.exit(2)
 if result.wasSuccessful():
     sys.exit(10)
-sys.exit(11 if result.failures and result.failures[0][0].id() == name else 2)
+sys.exit(11 if result.failures else 2)
 """
 
 
