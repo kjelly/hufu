@@ -193,7 +193,9 @@ func (t *submitResultTool) candidateIssues(ctx context.Context, raw string) ([]R
 			continue
 		}
 		expected := *projection.Empty
-		if len(items) > 0 {
+		if len(items) > 0 || slices.ContainsFunc(issues, func(i ResultSubmissionIssue) bool {
+			return i.Code == "missing_item" && i.Pointer == path
+		}) {
 			expected = *projection.NonEmpty
 		}
 		if expected != status {
@@ -214,7 +216,10 @@ func (t *submitResultTool) appendBoundMissingValueIssues(ctx context.Context, ra
 	}
 	ref, compiled, err := t.coordinator.boundResultContract(t.todoID)
 	if err != nil || ref == nil || ref.Normalizer != "" || compiled == nil || compiled.schema == nil ||
-		len(compiled.runtimeInputs) == 0 || len(compiled.fixedCollections) > 0 || compiled.evidenceInputs.runtimeOwned() {
+		len(compiled.fixedCollections) > 0 || compiled.evidenceInputs.runtimeOwned() {
+		return issues, false
+	}
+	if len(compiled.runtimeInputs) == 0 && !compiled.pinnedCandidateRepair {
 		return issues, false
 	}
 	var envelope map[string]jsontext.Value
@@ -247,11 +252,29 @@ func (t *submitResultTool) appendBoundMissingValueIssues(ctx context.Context, ra
 	}
 	var missing []ResultSubmissionIssue
 	collectCanonicalMissingValues(validation, &missing)
+	// A missing selector can make several "if" rules match. When the
+	// portable shape is incomplete, only an independently verified tag
+	// can extend the diagnostics for a purely model-authored contract.
+	onlyTagged := len(compiled.runtimeInputs) == 0 && len(issues) != 0
 	added := false
 	for _, field := range missing {
 		field.Pointer = "/structured_payload" + field.Pointer
 		node := candidateSchemaAt(root, field.Pointer)
 		if node == nil {
+			continue
+		}
+		if field.Code == "contains" {
+			if !compiled.pinnedCandidateRepair || slices.ContainsFunc(issues, func(i ResultSubmissionIssue) bool {
+				return i.Code != "missing_property" || resultPointersOverlap(i.Pointer, field.Pointer)
+			}) {
+				continue
+			}
+			item, ok := missingTaggedItem(compiled.schema, root, doc, field)
+			if !ok {
+				continue
+			}
+			field = item
+		} else if onlyTagged {
 			continue
 		}
 		if field.Code == "empty_array" {
@@ -288,6 +311,16 @@ func (t *submitResultTool) appendBoundMissingValueIssues(ctx context.Context, ra
 
 func collectCanonicalMissingValues(e *jsonschema.ValidationError, issues *[]ResultSubmissionIssue) {
 	if len(*issues) > maxResultIssues {
+		return
+	}
+	// Failed alternatives do not establish which fields are required.
+	switch e.ErrorKind.(type) {
+	case *kind.Contains:
+		if len(e.InstanceLocation) == 1 {
+			*issues = append(*issues, ResultSubmissionIssue{Code: "contains", Pointer: "/" + escapeJSONPointerToken(e.InstanceLocation[0]), Expected: []string{e.SchemaURL}})
+		}
+		return
+	case *kind.AnyOf, *kind.OneOf, *kind.MinContains, *kind.MaxContains, *kind.Not:
 		return
 	}
 	if len(e.Causes) > 0 {
@@ -347,6 +380,51 @@ func emptyArrayChoice(schema *jsonschema.Schema, root map[string]any, doc any, p
 				}
 			}
 			return choice, len(choice.Expected) > 0
+		}
+	}
+	return ResultSubmissionIssue{}, false
+}
+
+// A failed contains reports why each existing item failed to match. None
+// of those items is necessarily wrong. Offer one append only for an active
+// conditional rule with a single constant tag on a bounded model array.
+func missingTaggedItem(schema *jsonschema.Schema, root map[string]any, doc any, failure ResultSubmissionIssue) (ResultSubmissionIssue, bool) {
+	path := failure.Pointer
+	tokens := fixedCollectionPointerTokens(path)
+	if len(tokens) != 2 || len(failure.Expected) != 1 {
+		return ResultSubmissionIssue{}, false
+	}
+	key := tokens[1]
+	fields, _ := doc.(map[string]any)
+	items, ok := fields[key].([]any)
+	array := schema.Properties[key]
+	if !ok || array == nil || array.MaxItems == nil || len(items) >= *array.MaxItems || candidateSchemaAt(root, path)["type"] != "array" {
+		return ResultSubmissionIssue{}, false
+	}
+	for _, rule := range schema.AllOf {
+		if rule.If == nil || rule.Then == nil || len(rule.If.Properties) != 1 || rule.If.Validate(doc) != nil {
+			continue
+		}
+		target := rule.Then.Properties[key]
+		if target == nil || target.Contains == nil || target.MinContains != nil || len(target.Contains.Properties) != 1 || target.Location != failure.Expected[0] {
+			continue
+		}
+		// JSON Schema properties alone also matches a missing selector.
+		// A pending selector edit must never authorize a speculative append.
+		for selector, condition := range rule.If.Properties {
+			selected, ok := fields[selector].(string)
+			if !ok || condition.Const == nil || *condition.Const != selected {
+				return ResultSubmissionIssue{}, false
+			}
+		}
+		for tag, prop := range target.Contains.Properties {
+			if prop.Const == nil || array.Items2020 == nil || !slices.Contains(array.Items2020.Required, tag) {
+				continue
+			}
+			value, ok := (*prop.Const).(string)
+			if ok && candidateSchemaAt(root, path+"/0/"+escapeJSONPointerToken(tag))["type"] == "string" {
+				return ResultSubmissionIssue{Code: "missing_item", Pointer: path, Expected: []string{tag, value}}, true
+			}
 		}
 	}
 	return ResultSubmissionIssue{}, false

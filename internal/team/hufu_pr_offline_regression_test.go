@@ -149,6 +149,12 @@ func TestHufuPRBlockedIntegrationIsNotReportedAsDefectFree(t *testing.T) {
 	}
 }
 
+// Finish the primary review before cancelling the secondary model.
+// Otherwise cancellation can legitimately stop both in-flight parts.
+func finishPrimaryBeforeCancellation(session *TeamSession) {
+	session.Config.MaxConcurrent = 1
+}
+
 // cancelRepair stops the selected step after the model receives its repair turn.
 func (w *condenseWorkflow) cancelRepair(t *testing.T, step string) {
 	t.Helper()

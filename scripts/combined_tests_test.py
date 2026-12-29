@@ -41,6 +41,9 @@ func Example() { fmt.Println("ok")
 func FuzzSample(f *testing.F) { f.Add("seed"); f.Fuzz(func(t *testing.T, s string){}) }
 ''' + ('''
 func TestHufuPRReviewsBoundedPartsForEveryModel(t *testing.T) {}
+func TestHufuPRIntegrator(t *testing.T) {}
+func TestHufuPRReviewer(t *testing.T) {}
+func TestHufuPRVerifier(t *testing.T) {}
 func TestHufuPRContract(t *testing.T) { if os.Getenv("FAIL")=="contract" { t.Fail() } }
 func TestAlpha(t *testing.T) {}
 func TestZulu(t *testing.T) {}
@@ -69,6 +72,8 @@ func TestRemaining(t *testing.T) { if os.Getenv("FAIL")=="full" { t.Fail() } }
             self.assertTrue(any("/.agent-teams/" in pkg for pkg, _ in contracts))
             self.assertIn(("github.com/kjelly/hufu/internal/team", "TestHufuPRReviewsBoundedPartsForEveryModel"),
                           contracts)
+            for suffix in ("Contract", "Integrator", "Reviewer", "Verifier"):
+                self.assertEqual([name for _, name in contracts].count("TestHufuPR" + suffix), 1)
             self.assertIn("FuzzSample/seed#0", [name for _, name in full])
             self.assertIn("Example", [name for _, name in full])
             command = ["python3", str(ROOT / "scripts/combined_tests.py"), "-json"]

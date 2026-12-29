@@ -16,9 +16,9 @@ func longReviewerDetail(length int) string {
 	return claim + strings.Repeat("理", length-len(claim))
 }
 
-func startReviewerDetail(t *testing.T, detail string) *condenseWorkflow {
+func startReviewerDetail(t *testing.T, detail string, configure ...func(*TeamSession)) *condenseWorkflow {
 	t.Helper()
-	w := startCondenseWorkflow(t)
+	w := startCondenseWorkflow(t, configure...)
 	w.analyze = func(item *TodoItem, payload map[string]any) string {
 		if item.ExecutionTarget.String() == "ollama/secondary" {
 			payload["findings"].([]map[string]any)[0]["detail"] = detail
@@ -153,7 +153,7 @@ func TestHufuPRReviewerDetailLength(t *testing.T) {
 }
 
 func TestHufuPRReviewerDetailRepairRequiresOriginalSource(t *testing.T) {
-	w := startReviewerDetail(t, longReviewerDetail(1216))
+	w := startReviewerDetail(t, longReviewerDetail(1216), finishPrimaryBeforeCancellation)
 	w.cancelRepair(t, "analyze-pr")
 	parts, calls := w.acceptedParts(t), githubCalls(t, w.logPath)
 	w.restart(t)

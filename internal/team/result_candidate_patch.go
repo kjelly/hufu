@@ -27,7 +27,7 @@ type resultCandidateEdit struct {
 
 func resultPatchToolInfo(candidate *ResultCandidate) fantasy.ToolInfo {
 	errors, _ := json.Marshal(candidate.Issues)
-	return fantasy.ToolInfo{Name: submitResultToolName, Description: "Repair the runtime-pinned rejected candidate. Submit only edits, never regenerate the report. Move preserves an existing value; add fills a missing property; replace corrects an explicitly rejected unknown key using an observed key, selects one original reference for an explicitly offered citation correction, fills an explicitly rejected empty_array or corrects its conflicting array_choice, corrects an invalid scalar or wraps an object unchanged in a singleton array when explicitly offered; remove withdraws only an undeclared additional_property whose value is null. Only for explicitly offered undeclared text, move appends verbatim or remove proposes withdrawal of formatting noise, subject to independent review. Never overwrite valid fields. Runtime revalidates the complete result and evidence before committing. Issues: " + string(errors), Required: []string{"edits"}, Parameters: map[string]any{
+	return fantasy.ToolInfo{Name: submitResultToolName, Description: "Repair the runtime-pinned rejected candidate. Submit only edits, never regenerate the report. Move preserves an existing value; add fills a missing property or appends one missing_item at the offered array path followed by /-; replace corrects an explicitly rejected unknown key using an observed key, selects one original reference for an explicitly offered citation correction, fills an explicitly rejected empty_array or corrects its conflicting array_choice, corrects an invalid scalar or wraps an object unchanged in a singleton array when explicitly offered; remove withdraws only an undeclared additional_property whose value is null. Only for explicitly offered undeclared text, move appends verbatim or remove proposes withdrawal of formatting noise, subject to independent review. Never overwrite valid fields. Runtime revalidates the complete result and evidence before committing. Issues: " + string(errors), Required: []string{"edits"}, Parameters: map[string]any{
 		"edits": map[string]any{"type": "array", "minItems": 1, "maxItems": 16, "items": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"operation", "path"}, "properties": map[string]any{
 			"operation": map[string]any{"type": "string", "enum": []string{"add", "replace", "move", "remove"}},
 			"path":      map[string]any{"type": "string", "description": "Destination or target JSON Pointer in the COMPLETE submit_result arguments."},
@@ -225,10 +225,8 @@ func (t *submitResultTool) runPatch(ctx context.Context, call fantasy.ToolCall) 
 	if err != nil {
 		return fantasy.ToolResponse{}, err
 	}
-	if len(condensed) > 0 && (len(issues) > 0 || truncated) {
-		// Reworded text is stored only as part of a complete correction.
-		encoded, _ := json.Marshal(issues)
-		return fantasy.NewTextErrorResponse("invalid_schema: condensed fields were not stored; remaining issues: " + string(encoded)), nil
+	if err := incompleteCandidateEdit(t.candidate.Issues, issues, truncated, len(condensed) > 0); err != nil {
+		return fantasy.NewTextErrorResponse(err.Error()), nil
 	}
 	if rejection, err := c.reviewCondensations(ctx, item, t.candidate.Attempt, condensed); err != nil {
 		return fantasy.ToolResponse{}, err
@@ -254,6 +252,22 @@ func (t *submitResultTool) runPatch(ctx context.Context, call fantasy.ToolCall) 
 	ctx = context.WithValue(ctx, originalSubmitResultInputKey{}, wire)
 	// Use the same stored arguments as replay and the ordinary admission path.
 	return t.runFull(context.WithValue(ctx, resultPatchBaseKey{}, prepared.SHA256), call)
+}
+
+func incompleteCandidateEdit(original, issues []ResultSubmissionIssue, truncated, reworded bool) error {
+	if len(issues) == 0 && !truncated {
+		return nil
+	}
+	// An append and its projected status are one correction. Never pin a
+	// partial edit that could consume another slot or change the projection.
+	if slices.ContainsFunc(original, func(i ResultSubmissionIssue) bool { return i.Code == "missing_item" }) {
+		return errors.New("invalid_schema: supply the required item and any projected status together")
+	}
+	if reworded {
+		encoded, _ := json.Marshal(issues)
+		return fmt.Errorf("invalid_schema: condensed fields were not stored; remaining issues: %s", encoded)
+	}
+	return nil
 }
 
 type resultCandidatePatch struct {
@@ -282,6 +296,25 @@ func decodeCandidatePatch(input string) (resultCandidatePatch, error) {
 func applyResultCandidateEdit(document map[string]any, edit resultCandidateEdit, issues []ResultSubmissionIssue, schema map[string]any, pinnedRepair bool) error {
 	if edit.Path == "" || validateJSONPointer(edit.Path) != nil {
 		return fmt.Errorf("invalid destination pointer")
+	}
+	if pinnedRepair && edit.Operation == "add" && edit.From == "" {
+		for _, issue := range issues {
+			if issue.Code != "missing_item" || edit.Path != issue.Pointer+"/-" || len(issue.Expected) != 2 {
+				continue
+			}
+			parent, key, err := candidateObjectParent(document, issue.Pointer)
+			if err != nil {
+				return err
+			}
+			current, array := parent[key].([]any)
+			proposed, err := decodeResultContractJSON(edit.Value)
+			row, ok := proposed.(map[string]any)
+			if !array || err != nil || !ok || row[issue.Expected[0]] != issue.Expected[1] {
+				return fmt.Errorf("add must supply the missing item with its required tag")
+			}
+			parent[key] = append(current, row)
+			return nil
+		}
 	}
 	if edit.Operation == "move" {
 		return moveResultCandidateValue(document, edit, issues, schema)
@@ -543,7 +576,7 @@ func candidateMoveSourceAllowed(pointer string, issues []ResultSubmissionIssue) 
 	}
 	for _, issue := range issues {
 		switch issue.Code {
-		case "missing_property", "max_items", "empty_array", "array_choice", "max_length", "projected_status", "one_of_overlap", maskedTextIssue:
+		case "missing_item", "missing_property", "max_items", "empty_array", "array_choice", "max_length", "projected_status", "one_of_overlap", maskedTextIssue:
 			continue
 		}
 		if issue.Pointer == pointer || strings.HasPrefix(issue.Pointer, pointer+"/") {

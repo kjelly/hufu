@@ -350,3 +350,82 @@ func TestPinnedCandidateEmptyArray(t *testing.T) {
 		t.Fatalf("nonempty array offered for replacement: %v %v", issues, err)
 	}
 }
+
+func TestPinnedCandidateMalformedObjectText(t *testing.T) {
+	t.Parallel()
+	for _, text := range []string{`{"findings":[],}`, `{"summary":"unfinished`} {
+		c, item, ctx, _ := resultCandidateFixture(t)
+		raw := fmt.Sprintf(`{"status":"success","summary":"audit","structured_payload":%q}`, text)
+		candidate := rejectCandidate(t, c, item, ctx, raw)
+		if len(candidate.Issues) != 1 || candidate.Issues[0].Pointer != "/structured_payload" {
+			t.Fatalf("unexpected issues: %+v", candidate.Issues)
+		}
+		_, err := c.resultCandidateRepairPrompt(context.WithValue(ctx, todoIDKey{}, item.ID), "repair")
+		if err == nil || !strings.Contains(err.Error(), "candidate_requires_review") {
+			t.Fatalf("offered reconstruction of malformed object: %v", err)
+		}
+	}
+}
+
+func TestPinnedCandidateConditionalFields(t *testing.T) {
+	t.Parallel()
+	const schema = `{
+		"type":"object","additionalProperties":false,"x-hufu-pinned-candidate-repair":true,
+		"required":["mode"],"properties":{"mode":{"type":"string"},"left":{"type":"string"},"right":{"type":"string"}},
+		"if":{"properties":{"mode":{"const":"both"}}},
+		"then":{"required":["left","right"]},
+		"else":{"anyOf":[{"required":["left"]},{"required":["right"]}]}
+	}`
+	c, item, ctx, _ := resultCandidateFixtureWithSchema(t, schema)
+	tool := &submitResultTool{coordinator: c, todoID: item.ID}
+	const raw = `{"status":"success","summary":"audit","structured_payload":{"mode":%q}}`
+	issues, truncated, err := tool.candidateIssues(ctx, fmt.Sprintf(raw, "either"))
+	if err != nil || truncated || len(issues) != 0 {
+		t.Fatalf("ambiguous alternatives offered for repair: %+v %v", issues, err)
+	}
+	candidate := rejectCandidate(t, c, item, ctx, fmt.Sprintf(raw, "both"))
+	if len(candidate.Issues) != 2 || candidate.Issues[0].Pointer != "/structured_payload/left" || candidate.Issues[1].Pointer != "/structured_payload/right" {
+		t.Fatalf("missing conditional fields: %+v", candidate.Issues)
+	}
+}
+
+func TestPinnedCandidateConditionalArrayAppend(t *testing.T) {
+	const schema = `{
+		"type":"object","additionalProperties":false,"x-hufu-pinned-candidate-repair":true,
+		"required":["mode","events"],
+		"properties":{"mode":{"type":"string"},"events":{"type":"array","maxItems":2,
+			"items":{"type":"object","additionalProperties":false,"required":["type","note"],
+				"properties":{"type":{"type":"string"},"note":{"type":"string"}}}}},
+		"allOf":[{"if":{"properties":{"mode":{"const":"audit"}}},
+			"then":{"properties":{"events":{"contains":{"properties":{"type":{"const":"start"}}}}}}}]
+	}`
+	const raw = `{"status":"success","summary":"audit","structured_payload":{"mode":"audit","events":[{"type":"end","note":"done"}]}}`
+	c, item, ctx, _ := resultCandidateFixtureWithSchema(t, schema)
+	tool := &submitResultTool{coordinator: c, todoID: item.ID}
+	for _, input := range []string{
+		strings.Replace(raw, ":\"audit\",\"events\"", ":\"other\",\"events\"", 1),
+		strings.Replace(raw, "[{", `[{"type":"extra","note":"other"},{`, 1),
+	} {
+		issues, truncated, err := tool.candidateIssues(ctx, input)
+		if err != nil || truncated || len(issues) != 0 {
+			t.Fatalf("unexpected append: %+v %v", issues, err)
+		}
+	}
+	absent := strings.Replace(raw, `"mode":"audit",`, "", 1)
+	issues, truncated, err := tool.candidateIssues(ctx, absent)
+	if err != nil || truncated || len(issues) != 1 || issues[0].Pointer != "/structured_payload/mode" {
+		t.Fatalf("speculative append: %+v %v", issues, err)
+	}
+	original := rejectCandidate(t, c, item, ctx, raw)
+	tool.candidate = original
+	const patch = `{"edits":[{"operation":"add","path":"/structured_payload/events/-","value":{"type":"start","note":"began"}}]}`
+	bad := strings.Replace(patch, `,"note":"began"`, "", 1)
+	resp, err := tool.Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: bad})
+	if err != nil || !resp.IsError || c.GetTaskResult(item.ID) != nil || c.todoItemByID(item.ID).ResultCandidate.SHA256 != original.SHA256 {
+		t.Fatalf("stored incomplete event: %+v %v", resp, err)
+	}
+	resp, err = tool.Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: patch})
+	if err != nil || resp.IsError || c.GetTaskResult(item.ID) == nil {
+		t.Fatalf("append rejected: %+v %v", resp, err)
+	}
+}
