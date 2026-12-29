@@ -162,3 +162,13 @@ class DiagnosticsTest(unittest.TestCase):
         self.jobs[1] = [dict(JOB, conclusion="timed_out")]
         item, = self.replay()["items"]
         self.assertEqual(item["reports"][0]["classification"], "infrastructure_timeout")
+
+    def test_banner_only_failures_cannot_establish_a_shared_fault(self):
+        self.runs = [dict(RUN, conclusion="failure")]
+        self.jobs[1] = [JOB, dict(PASS, conclusion="failure")]
+        self.logs = {job: log("fail", "--- FAIL: TestExample (0.00s)") for job in (10, 11)}
+        report = self.replay()
+        self.assertFalse(report["complete"])
+        self.assertEqual(len(report["items"]), 2)
+        for item in report["items"]:
+            self.assertEqual(item["reports"][0]["classification"], "insufficient_evidence")

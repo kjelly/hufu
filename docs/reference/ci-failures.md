@@ -84,7 +84,8 @@ repository, case-sensitive head branch, package-qualified test ID and
 failure signature. The signature hashes normalized test output in order,
 ignoring Go test banners, whitespace differences, hex addresses and elapsed
 seconds. Job timeouts and unexplained failures use the job name and outcome
-instead. SHA and job environment separate comparisons within a key.
+instead. A failure without diagnostic text stays scoped to its job as
+insufficient evidence. SHA and job environment separate comparisons within a key.
 
 The collector reads completed ci.yml runs created in the last seven days.
 It skips cancelled and skipped runs and first-attempt successes. It reads

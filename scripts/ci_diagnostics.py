@@ -128,8 +128,12 @@ def collect_run(api, run, records, errors):
         outcomes = set()
         for test, outcome, message in tests(api.get(f"jobs/{job['id']}/logs")):
             signature = digest("fail", message) if outcome == "fail" else None
-            records[branch, test, signature].append(dict(source, test_id=test, outcome=outcome))
             outcomes.add(outcome)
+            if outcome == "fail" and not message:
+                # A parent may only emit a FAIL banner for unrelated child faults.
+                signature = digest("unidentified", job["id"])
+                outcome = "unknown"
+            records[branch, test, signature].append(dict(source, test_id=test, outcome=outcome))
         if job["conclusion"] == "success" and outcomes == {"pass"}:
             continue
         if job["conclusion"] != "failure" or "fail" not in outcomes:
