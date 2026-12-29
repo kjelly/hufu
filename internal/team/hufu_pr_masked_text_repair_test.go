@@ -388,6 +388,8 @@ func TestHufuPRMaskedReviewerSecondMatchStops(t *testing.T) {
 	}
 	if err := w.dispatch("analyze-pr"); err == nil {
 		t.Fatal("accepted a masked lookup")
+	} else if strings.Contains(err.Error(), prMaskedSecret) {
+		t.Fatal("first refusal exposed the masked lookup")
 	}
 	stopped := w.c.todoItemByID("3")
 	parts, calls := w.acceptedParts(t), githubCalls(t, w.logPath)
