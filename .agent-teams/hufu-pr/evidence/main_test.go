@@ -276,7 +276,7 @@ func TestFetchPullRequestEvidence(t *testing.T) {
 			data, err := os.ReadFile(filepath.Join(workspace, ref.Path))
 			sum := sha256.Sum256(data)
 			if err != nil || ref.Kind != "github_pr_evidence" || ref.Bytes != len(data) ||
-				ref.SHA256 != hex.EncodeToString(sum[:]) || !strings.Contains(string(data), "\n-old\n+new\n") ||
+				ref.SHA256 != hex.EncodeToString(sum[:]) || !strings.Contains(string(data), "\n[old 1] -old\n[new 1] +new\n") ||
 				!strings.Contains(string(data), "Response language: zh-TW") ||
 				strings.Contains(string(data), "+only one") {
 				t.Fatalf("bad evidence artifact: %+v, %v\n%s", ref, err, data)

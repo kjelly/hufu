@@ -369,14 +369,31 @@ func TestHufuPRMaskedReviewerRepairKeepsAcceptedPart(t *testing.T) {
 
 // An exact locator loses its identity when masked. Unlike report prose, it
 // cannot be safely restated from the persisted candidate.
-func TestHufuPRMaskedReviewerSecondMatchStops(t *testing.T) {
+func TestHufuPRMaskedReviewerMatchStops(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		first, second string
+		index         int
+	}{
+		{"first", "api_token=" + prMaskedSecret, "return", 0},
+		{"second", "subprocess()", "api_token=" + prMaskedSecret, 1},
+		{"both", "api_token=" + prMaskedSecret, "api_token=" + prMaskedSecret, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkMaskedReviewerMatch(t, tc.first, tc.second, tc.index)
+		})
+	}
+}
+
+func checkMaskedReviewerMatch(t *testing.T, first, second string, index int) {
+	t.Helper()
 	w := startCondenseWorkflow(t)
 	w.analyze = func(item *TodoItem, payload map[string]any) string {
 		if item.ExecutionTarget.String() == "ollama/secondary" {
 			payload["context_status"] = "insufficient"
 			payload["requests"] = []map[string]any{
-				{"path": "source.go", "side": "new", "match": "subprocess()"},
-				{"path": "old guard.go", "side": "old", "match": "api_token=" + prMaskedSecret},
+				{"path": "source.go", "side": "new", "match": first},
+				{"path": "old guard.go", "side": "old", "match": second},
 			}
 			payload["limitations"] = []map[string]string{{"kind": "missing_context", "impact": reviewerGapImpact}}
 			return "completed_with_gaps"
@@ -398,8 +415,8 @@ func TestHufuPRMaskedReviewerSecondMatchStops(t *testing.T) {
 	}
 	receipt := stopped.ExecutionReceipt
 	proof := receipt.RepairProvenance
-	if receipt.WorkSubmissionFailure != RepairFailureSource || receipt.WorkSubmissionRejection.ReceiptID == "" || proof == nil || proof.Attempted || !strings.Contains(proof.Error, "attribution=model_field") || !strings.Contains(proof.Error, "/requests/1/match") {
-		t.Fatal("missing model-field refusal for the second match")
+	if receipt.WorkSubmissionFailure != RepairFailureSource || receipt.WorkSubmissionRejection.ReceiptID == "" || proof == nil || proof.Attempted || !strings.Contains(proof.Error, "attribution=model_field") || !strings.Contains(proof.Error, fmt.Sprintf("/requests/%d/match", index)) {
+		t.Fatal("missing model-field refusal for the unsafe match")
 	}
 	w.assertNoMaskedSecret(t)
 	w.restart(t)
