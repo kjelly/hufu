@@ -24,16 +24,26 @@ def compare(path):
     return report
 
 
-def freeze(source, directory, raw):
+def normalize(source, raw):
     plan = json.loads(raw)
+    resolved = True
     for case in plan["cases"]:
         for rep in case["repetitions"]:
             for run in rep["runs"]:
-                if run.get("workspace"):
-                    run["workspace"] = str((source.parent / run["workspace"]).resolve())
+                workspace = run.get("workspace")
+                if not workspace:
+                    resolved = False
+                    continue
+                run["workspace"] = str((source.parent / workspace).resolve())
+                if run["workspace"] != workspace:
+                    resolved = False
+    return plan, resolved
+
+
+def freeze(directory, plan):
     path = directory / "manifest.json"
     write(path, plan)
-    return plan, compare(path)
+    return compare(path)
 
 
 def collect(executable, plan, directory, summary):
@@ -88,9 +98,12 @@ def import_samples(source, directory):
     raw = source.read_bytes()
     if hashlib.sha256(raw).hexdigest() != approved:
         return "unapproved_export"
+    plan, resolved = normalize(source, raw)
+    if not resolved:
+        return "unresolved_workspace"
     target = directory / "import"
     target.mkdir()
-    _, report = freeze(source, target, raw)
+    report = freeze(target, plan)
     write(target / "report.json", report)
     return "imported"
 
@@ -106,13 +119,16 @@ def main():
     directory.mkdir(mode=0o700)
     raw = args.manifest.read_bytes()
     summary = {"sha256": hashlib.sha256(raw).hexdigest(), "collection": "offline"}
-    plan, report = freeze(args.manifest, directory, raw)
+    plan, resolved = normalize(args.manifest, raw)
+    report = freeze(directory, plan)
     if args.live is not None:
-        summary["collection"] = collect(args.live, plan, directory, summary)
+        # Moving identical approved bytes must not change the workspaces.
+        if not resolved:
+            summary["collection"] = "unresolved_workspace"
+        else:
+            summary["collection"] = collect(args.live, plan, directory, summary)
         if summary["collection"] == "collected":
-            path = directory / "manifest.json"
-            write(path, plan)
-            report = compare(path)
+            report = freeze(directory, plan)
     write(directory / "report.json", report)
     if args.import_samples:
         summary["import"] = import_samples(args.import_samples, directory)

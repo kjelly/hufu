@@ -20,6 +20,8 @@ class ReassessmentTest(unittest.TestCase):
         data = json.loads(FIXTURE.read_text())
         data["model_evaluation"] = dict(min_samples=1, min_pass_rate=1, max_p95_ms=1000,
                                         budget_micros=1000, min_savings_micros=1)
+        for run in data["cases"][0]["repetitions"][0]["runs"]:
+            run["workspace"] = str(self.root / run["workspace"])
         self.plan.write_text(json.dumps(data))
         self.digest = hashlib.sha256(self.plan.read_bytes()).hexdigest()
         self.env = {"PATH": str(self.root) + os.pathsep + os.environ["PATH"]}
@@ -113,6 +115,22 @@ raise SystemExit(1)
         self.assertEqual((self.root / "calls").read_text(), "attempt")
         self.assertEqual(json.loads((out / "summary.json").read_text())["reserved_micros"], 1000)
         self.assertFalse((out / "report.json").exists())
+
+    def test_approval_cannot_follow_relative_workspaces(self):
+        relative = self.plan.read_text().replace(str(self.root) + "/", "")
+        digest = hashlib.sha256(relative.encode()).hexdigest()
+        for name in ("original", "relocated"):
+            folder = self.root / name
+            folder.mkdir()
+            self.plan = folder / "plan.json"
+            self.plan.write_text(relative)
+            result = self.invoke(name + "-out", "--live", "collect", "--import-samples", self.plan,
+                                 REASSESS_APPROVED_SHA256=digest, REASSESS_BUDGET_MICROS="1000",
+                                 REASSESS_FIX_VERIFIED="yes", REASSESS_REGRESSION_PASSED_SHA256=digest)
+            self.assertEqual(result["collection"], "unresolved_workspace")
+            self.assertEqual(result["import"], "unresolved_workspace")
+            self.assertFalse((self.root / "calls").exists())
+            self.assertFalse((self.root / (name + "-out") / "import").exists())
 
     def test_stability_export_requires_fix_and_regression(self):
         export = self.root / "samples.json"

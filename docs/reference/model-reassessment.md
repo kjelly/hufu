@@ -37,6 +37,11 @@ request leaves the original offline assessment. Check the summary before
 using it. Replay needs the same Hufu version and recordings. Unknown model
 weights can change future inference. Nothing applies recommendations.
 
+For both approved operations below, use resolved absolute workspace paths
+so moving the approved file cannot redirect a selection. Relative paths
+work for ordinary offline comparisons. Review the normalized
+`manifest.json` from such a run before approving it for collection.
+
 ## Optional paid collection
 
 Default and replay commands only read recordings. To enable collection,
