@@ -1098,6 +1098,7 @@ retryLoop:
 		protocolCapabilityFallback := false
 		policyDenialRepairExhausted := false
 		protocolRepairTerminalFailure := false
+		maskedRestatement := false
 		// A worker that consumed its entire step budget was cut off; it did not
 		// choose to stop. That distinction decides whether the follow-up turn
 		// should ask it to finalize what it has or to change its approach.
@@ -1782,8 +1783,8 @@ retryLoop:
 			}
 			if typedRes == nil {
 				if task.Execution.RequiresResult {
-					restate := receipt.WorkSubmissionFailure == RepairFailureSource && c.canRestateMaskedText(parentCtx, c.todoItemByID(todoID), transcript)
-					if reason := receipt.WorkSubmissionFailure; stopsResultSubmission(reason) && !restate {
+					maskedRestatement = receipt.WorkSubmissionFailure == RepairFailureSource && c.canRestateMaskedText(parentCtx, c.todoItemByID(todoID), transcript)
+					if reason := receipt.WorkSubmissionFailure; stopsResultSubmission(reason) && !maskedRestatement {
 						err = stoppedWorkSubmissionError(&receipt)
 						if canResumeDirectNormalization(c.todoItemByID(todoID)) {
 							retainIsolatedNormalization(isolated, true)
@@ -2017,7 +2018,7 @@ retryLoop:
 								return repairSteps, callErr
 							}
 
-							correction := restate || receipt.WorkSubmissionFailure == RepairFailureInvalidSchema
+							correction := maskedRestatement || receipt.WorkSubmissionFailure == RepairFailureInvalidSchema
 							repairSteps, repairErr := runRepair(repairPrompt, rejectedSubmission, correction, nil)
 							repairSuccess := typedRes != nil && isLocalSubmittedResultSource(typedRes.Source) && validateCompletedTaskResult(typedRes) == nil
 							repairDiagnostic := repairValidationError(repairSteps)
@@ -2057,18 +2058,10 @@ retryLoop:
 								SubmissionReceiptID:            repairSubmissionFailure.receiptID(todoID, attempt, 1),
 							})
 
-							if restate && !repairSuccess {
-								// Even a cancelled restatement spends the only correction.
-								// Do not promote prose or redispatch the original work.
-								checkpointErr := c.checkpointProtocolRepairAttempt(c.todoItemByID(todoID), agentName, repairPrompt, repairAttempts, nil, false, repairReason, repairErr)
-								closeTranscript()
-								return "", c.persistStoppedWorkSubmission(agentName, task.Goal, todoID, output, errors.Join(stoppedWorkSubmissionError(&receipt), repairErr, checkpointErr))
-							}
-
 							// Schema correction, failed preparation and a missing tool
 							// call share one final result-only turn for grounded reports.
 							// Retain the original observations and never replay tools.
-							retryFinalization := hasSuccessfulObservation &&
+							retryFinalization := !maskedRestatement && hasSuccessfulObservation &&
 								c.shouldRetryFinalization(task, todoID, repairReason, repairErr) && parentCtx.Err() == nil
 							if retryFinalization {
 								decision, target := c.emptyLimitDecision(&receipt, repairAttempts[0], attemptTarget)
@@ -2087,7 +2080,7 @@ retryLoop:
 									c.report(c.newEvent("step").withAgent(agentName).withMessage(decision).withTodoID(todoID))
 								}
 							}
-							for !repairSuccess && len(repairAttempts) < protocolRepairLimit(receipt.WorkSubmissionFailure, repairAttempts) &&
+							for !maskedRestatement && !repairSuccess && len(repairAttempts) < protocolRepairLimit(receipt.WorkSubmissionFailure, repairAttempts) &&
 								(repairReason == RepairFailureInvalidSchema || retryFinalization) {
 								typedRes = nil
 								// If the worker only observed evidence, the first repair is
@@ -2147,7 +2140,7 @@ retryLoop:
 							// tools and the declared evidence contract validates the full text.
 							// This preserves the typed-result/report pipeline without allowing
 							// an incomplete or mutating free-text claim to become success.
-							if task.InvariantVerification == "" && receipt.WorkSubmissionFailure != RepairFailureInvalidSchema && !protocolSchemaCorrectionConsumed(repairAttempts) && !repairSuccess && !reclassifyExecution && typedRes == nil &&
+							if task.InvariantVerification == "" && !correction && !protocolSchemaCorrectionConsumed(repairAttempts) && !repairSuccess && !reclassifyExecution && typedRes == nil &&
 								!isTerminalResultSubmissionFailure(repairReason) &&
 								resolvedSideEffect == SideEffectNone && protocolAttemptWasReadOnly(steps, c.readOnlyToolCall) {
 								if promoted := promoteValidatedReadOnlyHandoff(task, todoID, agentName, output); promoted != nil {
@@ -2259,7 +2252,7 @@ retryLoop:
 									}
 								}
 							}
-							if !repairSuccess && repairReason == RepairFailureNoToolCall && !budgetExhausted && receipt.WorkSubmissionFailure != RepairFailureInvalidSchema &&
+							if !repairSuccess && repairReason == RepairFailureNoToolCall && !budgetExhausted && !correction &&
 								!protocolSchemaCorrectionConsumed(repairAttempts) &&
 								!protocolCapabilityRetryUsed && !c.protocolRepairUsesToolEvidence(todoID) && (protocolAttemptWasReadOnly(steps, c.readOnlyToolCall) || attemptDispositions.onlyPolicyDeniedToolCalls(steps)) && parentCtx.Err() == nil {
 								// No state-changing tool ran, so one fresh worker attempt is
@@ -2677,7 +2670,7 @@ retryLoop:
 			PreviousFingerprint: lastFingerprint,
 			TerminalBlocked:     terminalBlocked,
 			ProtocolFailure:     protocolFailure,
-			ResultRepairExhausted: attemptedExternalRepair || protocolRepairTerminalFailure && !protocolCapabilityFallback &&
+			ResultRepairExhausted: maskedRestatement || attemptedExternalRepair || protocolRepairTerminalFailure && !protocolCapabilityFallback &&
 				(resolvedSideEffect != SideEffectNone || c.protocolRepairUsesToolEvidence(todoID)),
 			UnfixableVerify:     isUnfixableVerifyFailure(err),
 			SameFailureRepeated: lastErr != nil && sameFailure(lastErr.Error(), err.Error()),

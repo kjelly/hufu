@@ -486,6 +486,14 @@ func TestHufuPRMaskedReportAutomaticRepair(t *testing.T) {
 				!sameCanonicalEvidence(receipt, r.item("integrate-pr").ExecutionReceipt) {
 				t.Fatal("restart repeated work or changed receipt")
 			}
+			replayed := r.item("integrate-pr")
+			if tc.cancel && (replayed.Status != TaskError || replayed.FailureEvent == nil ||
+				replayed.FailureEvent.FailureClass != FailureCancelled || len(replayed.FailureFingerprints) != 0) {
+				t.Fatalf("cancelled integration = %s (%+v)", replayed.Status, replayed.FailureEvent)
+			}
+			if !wantDone && (receipt.ExitCode == nil || *receipt.ExitCode == 0) {
+				t.Fatal("failed correction recorded a successful attempt")
+			}
 			if !wantDone {
 				preview, err := r.previewRepair(t, item.ID, r.c.maxConcurrent, nil)
 				if err != nil || preview.Disposition != RecoveryBlocked || preview.AdditionalTurns != 0 {
