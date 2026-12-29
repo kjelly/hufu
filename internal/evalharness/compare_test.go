@@ -28,6 +28,16 @@ func comparisonFixture(t *testing.T, id, model, statement, goVersion string) ins
 
 func comparisonRun(t *testing.T, id, model, statement, goVersion string, amount int64, passed bool) inspect.EconomicsRunSelection {
 	t.Helper()
+	result := team.RunResult{Outcome: team.RunOutcomeFailed, Acceptance: &team.AcceptanceResult{State: team.AcceptanceFailed}}
+	if passed {
+		result.Outcome = team.RunOutcomeCompleted
+		result.Acceptance.State = team.AcceptancePassed
+	}
+	return comparisonRunResult(t, id, model, statement, goVersion, amount, result)
+}
+
+func comparisonRunResult(t *testing.T, id, model, statement, goVersion string, amount int64, result team.RunResult) inspect.EconomicsRunSelection {
+	t.Helper()
 	dir := t.TempDir()
 	store, err := team.NewEventStore(dir, id, "session")
 	if err != nil {
@@ -42,7 +52,11 @@ func comparisonRun(t *testing.T, id, model, statement, goVersion string, amount 
 		return raw
 	}
 	add := func(kind team.EventType, v any) {
-		if _, err := store.AppendPersisted(team.RunEvent{Actor: "coordinator", Type: string(kind), Payload: encode(v)}); err != nil {
+		stamp := "2026-09-24T00:00:00Z"
+		if kind == team.EventRunFinished {
+			stamp = "2026-09-24T00:00:01Z"
+		}
+		if _, err := store.AppendPersisted(team.RunEvent{Timestamp: stamp, Actor: "coordinator", Type: string(kind), Payload: encode(v)}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -110,11 +124,6 @@ func comparisonRun(t *testing.T, id, model, statement, goVersion string, amount 
 			add(team.EventCostSettled, settlement)
 			add(team.EventCostSettled, settlement)
 		}
-	}
-	result := team.RunResult{Outcome: team.RunOutcomeFailed, Acceptance: &team.AcceptanceResult{State: team.AcceptanceFailed}}
-	if passed {
-		result.Outcome = team.RunOutcomeCompleted
-		result.Acceptance.State = team.AcceptancePassed
 	}
 	add(team.EventRunFinished, result)
 	return inspect.EconomicsRunSelection{Group: "candidate", Workspace: dir, BranchID: "main", RunID: id}
@@ -393,5 +402,120 @@ func TestCompareRunsChargesRepeatedSelectionOnce(t *testing.T) {
 				t.Fatalf("wrong charge: %+v", g)
 			}
 		})
+	}
+}
+
+func TestCompareRunsModelEvaluation(t *testing.T) {
+	raw, err := os.ReadFile("testdata/compare/economics.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m comparisonManifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range m.Cases[0].Repetitions {
+		for j, s := range r.Runs {
+			r.Runs[j].Workspace = comparisonRun(t, s.RunID, []string{"first", "second"}[j], "check", "go1", []int64{70, 30}[j], true).Workspace
+		}
+	}
+	for _, tc := range []struct {
+		name, reason             string
+		minimum, latency, budget int
+	}{
+		{"eligible", "all_conditions_met", 2, 1000, 200},
+		{"too few", "insufficient_samples", 3, 1000, 200},
+		{"slow", "latency_exceeded", 2, 999, 200},
+		{"over budget", "budget_exceeded", 2, 1000, 199},
+		{"cheaper but worse", "quality_regression", 2, 1000, 200},
+		{"below floor", "quality_below_floor", 2, 1000, 200},
+		{"missing outcome", "missing_outcome", 2, 1000, 200},
+		{"missing price", "incomplete_cost", 2, 1000, 200},
+		{"missing pair", "incomparable_pairs", 2, 1000, 200},
+		{"mixed models", "mixed_models", 2, 1000, 200},
+		{"no savings", "insufficient_savings", 2, 1000, 300},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			slot := &m.Cases[0].Repetitions[1].Runs[1]
+			old := *slot
+			defer func() { *slot = old }()
+			floor := 0.5
+			switch tc.name {
+			case "below floor", "cheaper but worse":
+				slot.Workspace = comparisonRun(t, "d", "second", "check", "go1", 30, false).Workspace
+				if tc.name == "below floor" {
+					floor = 1
+				}
+			case "missing outcome":
+				b := &m.Cases[0].Repetitions[1].Runs[0]
+				saved := *b
+				defer func() { *b = saved }()
+				b.Workspace = comparisonRunResult(t, "c", "first", "check", "go1", 70, team.RunResult{RunID: "other", Outcome: team.RunOutcomeFailed}).Workspace
+			case "missing price":
+				slot.Workspace = comparisonRun(t, "d", "second", "check", "go1", 0, true).Workspace
+			case "missing pair":
+				slot.Workspace = ""
+			case "no savings":
+				slot.Workspace = comparisonRun(t, "d", "second", "check", "go1", 110, true).Workspace
+			case "mixed models":
+				slot.Workspace = comparisonRun(t, "d", "third", "check", "go1", 30, true).Workspace
+			}
+			m.Evaluation = &modelThresholds{MinSamples: tc.minimum, MinPassRate: floor, MaxP95MS: int64(tc.latency), BudgetMicros: int64(tc.budget), MinSavingsMicros: 1}
+			data, err := json.Marshal(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "manifest.json")
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			got, err := CompareRuns(t.Context(), path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e := got.Evaluation
+			if e == nil {
+				t.Fatal("missing evaluation")
+			}
+			if tc.name == "cheaper but worse" && (e.Models[1].Failures["failed"] != 1 || *e.Models[1].CostPerAcceptedRunMicros != 60) {
+				t.Fatalf("lost failed run: %+v", e.Models[1])
+			}
+			if tc.name == "eligible" {
+				c := e.Models[1]
+				if c.Target != "ollama/second" || c.VersionAvailable || c.Cases["verify-output"] != 2 || *c.P95MS != 1000 || *c.CostPerAcceptedRunMicros != 30 || *c.PassRate != 1 {
+					t.Fatalf("candidate %+v", c)
+				}
+			}
+			if e.Recommend != (tc.name == "eligible") || !slices.Contains(e.Reasons, tc.reason) {
+				t.Fatalf("decision %+v, groups %+v", e, got.Groups)
+			}
+			replay, err := CompareRuns(t.Context(), path)
+			if err != nil || !reflect.DeepEqual(got, replay) {
+				t.Fatalf("replay changed: %v", err)
+			}
+		})
+	}
+}
+
+func TestModelLatency(t *testing.T) {
+	events := []team.RunEvent{{Type: string(team.EventRunStarted), Timestamp: "2026-09-24T00:00:00Z"}, {Type: string(team.EventRunFinished), Timestamp: "2026-09-24T00:00:00.001001Z"}}
+	if ms := runLatencyMS(events); ms == nil || *ms != 2 {
+		t.Fatalf("rounded latency %v", ms)
+	}
+	if runLatencyMS(events[:1]) != nil {
+		t.Fatal("missing finish counted as latency")
+	}
+	var pairs []comparisonPair
+	for i := 20; i > 0; i-- {
+		pairs = append(pairs, comparisonPair{Samples: []comparisonSample{{latencyMS: new(int64(i))}}})
+	}
+	metrics, _ := summarizeModel(inspect.StrictEconomicsGroup{}, pairs)
+	if *metrics.P95MS != 19 {
+		t.Fatalf("P95 = %d", *metrics.P95MS)
+	}
+	pairs[0].Samples[0].latencyMS = nil
+	metrics, reasons := summarizeModel(inspect.StrictEconomicsGroup{}, pairs)
+	if metrics.P95MS != nil || !slices.Contains(reasons, "missing_latency") {
+		t.Fatal("incomplete latency accepted")
 	}
 }

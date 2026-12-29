@@ -16,7 +16,7 @@ import (
 
 // Require direct evidence for one model and one frozen request. Inherited
 // snapshots, mixed models and revised contracts cannot prove a fixed trial.
-func runConditions(run inspect.EconomicsComparedRun, events []team.RunEvent) (Conditions, string, bool) {
+func runConditions(run inspect.EconomicsComparedRun, events []team.RunEvent) (Conditions, execution.ExecutionTarget, bool) {
 	var start team.LifecycleEventPayload
 	var inputs team.RunInputSnapshot
 	var policy team.ExecutionPolicySnapshot
@@ -25,39 +25,39 @@ func runConditions(run inspect.EconomicsComparedRun, events []team.RunEvent) (Co
 		switch team.EventType(e.Type) {
 		case team.EventRunStarted:
 			if start.HufuBuild != nil || json.Unmarshal(e.Payload, &start) != nil {
-				return Conditions{}, "", false
+				return Conditions{}, execution.ExecutionTarget{}, false
 			}
 		case team.EventRunInputsResolved:
 			if inputs.ID != "" || json.Unmarshal(e.Payload, &inputs) != nil {
-				return Conditions{}, "", false
+				return Conditions{}, execution.ExecutionTarget{}, false
 			}
 		case team.EventExecutionPolicySnapshot:
 			if policy.ConfigurationHash != "" || json.Unmarshal(e.Payload, &policy) != nil {
-				return Conditions{}, "", false
+				return Conditions{}, execution.ExecutionTarget{}, false
 			}
 		case team.EventModelProfileResolved:
 			current, ok := profileModel(e.Payload)
 			if !ok || (!model.IsZero() && model != current) {
-				return Conditions{}, "", false
+				return Conditions{}, execution.ExecutionTarget{}, false
 			}
 			model = current
 		case "acceptance_contract_modified":
-			return Conditions{}, "", false
+			return Conditions{}, execution.ExecutionTarget{}, false
 		}
 	}
 	b := start.HufuBuild
 	if b == nil || b.Modified == nil || *b.Modified || b.GoVersion == "" || start.TeamRevision == "" || len(b.Revision) != 40 || model.IsZero() {
-		return Conditions{}, "", false
+		return Conditions{}, execution.ExecutionTarget{}, false
 	}
 	if _, err := hex.DecodeString(b.Revision); err != nil {
-		return Conditions{}, "", false
+		return Conditions{}, execution.ExecutionTarget{}, false
 	}
 	if policy.ConfigurationHash != run.Snapshots.PolicyHash || team.ValidateExecutionPolicySnapshot(&policy) != nil || policy.Cost == nil || policy.Cost.MaxRunMicros == nil {
-		return Conditions{}, "", false
+		return Conditions{}, execution.ExecutionTarget{}, false
 	}
 	contract, err := team.RequestAcceptanceContractFromSnapshot(&inputs)
 	if err != nil || !run.Terminal || inputs.SchemaHash != policy.RunInputSchemaHash || inputs.SnapshotHash != run.Snapshots.InputSnapshotHash || inputs.Team != start.Team || inputs.RunID != run.Selection.RunID {
-		return Conditions{}, "", false
+		return Conditions{}, execution.ExecutionTarget{}, false
 	}
 
 	// Snapshot IDs include invocation identity. Compare the request and named
@@ -79,7 +79,7 @@ func runConditions(run inspect.EconomicsComparedRun, events []team.RunEvent) (Co
 	policy.Cost.MaxRunMicros = nil
 	normalizeModel(&policy, model)
 	environment := digest([]any{b.GoVersion, start.Team, start.TeamRevision, model.Backend, policy})
-	return Conditions{InputHash: input, AcceptanceHash: acceptance, SourceSHA: b.Revision, EnvironmentHash: environment, MaxRunMicros: budget}, model.Model, input != "" && acceptance != "" && environment != "" && budget > 0
+	return Conditions{InputHash: input, AcceptanceHash: acceptance, SourceSHA: b.Revision, EnvironmentHash: environment, MaxRunMicros: budget}, model, input != "" && acceptance != "" && environment != "" && budget > 0
 }
 
 // The runtime-bound target proves which model was called. ModelID keeps the
