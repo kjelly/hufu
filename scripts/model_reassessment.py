@@ -130,9 +130,11 @@ def main():
         if summary["collection"] == "collected":
             report = freeze(directory, plan)
     write(directory / "report.json", report)
+    # Record the settled primary result first. A broken import must not hide it.
+    write(directory / "summary.json", summary)
     if args.import_samples:
         summary["import"] = import_samples(args.import_samples, directory)
-    write(directory / "summary.json", summary)
+        write(directory / "summary.json", summary)
     return int(not report["comparable"])
 
 

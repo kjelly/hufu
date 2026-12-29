@@ -87,4 +87,6 @@ Only after both checks and de-identification review, set
 the reviewed export's SHA-256 in the operator environment. These are
 operator attestations. The runner checks the digest, trusts the operator
 to verify provenance and remove identifiers, and skips unapproved imports
-without blocking the primary evaluation. Unset either to disable imports.
+without blocking the primary evaluation. An approved import that fails
+exits nonzero after saving the primary report and summary, which then has
+no `import` entry. Unset either to disable imports.

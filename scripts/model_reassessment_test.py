@@ -116,6 +116,18 @@ raise SystemExit(1)
         self.assertEqual(json.loads((out / "summary.json").read_text())["reserved_micros"], 1000)
         self.assertFalse((out / "report.json").exists())
 
+    def test_failed_import_keeps_primary_summary(self):
+        settings = dict(REASSESS_APPROVED_SHA256=self.digest, REASSESS_BUDGET_MICROS="1000",
+                        REASSESS_FIX_VERIFIED="yes", REASSESS_REGRESSION_PASSED_SHA256=self.digest)
+        for collection, args in [("offline", []), ("collected", ["--live", "collect"])]:
+            with self.subTest(collection=collection):
+                out = self.root / collection
+                proc = subprocess.run([sys.executable, SCRIPT, self.plan, out, *args, "--import-samples", "absent.json"],
+                                      cwd=self.root, env=self.env | settings, capture_output=True)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertTrue((out / "report.json").exists())
+                self.assertEqual(json.loads((out / "summary.json").read_text())["collection"], collection)
+
     def test_approval_cannot_follow_relative_workspaces(self):
         relative = self.plan.read_text().replace(str(self.root) + "/", "")
         digest = hashlib.sha256(relative.encode()).hexdigest()
