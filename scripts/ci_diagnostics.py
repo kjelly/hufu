@@ -120,12 +120,13 @@ def collect_run(api, run, records, errors):
     conclusion = name(run["conclusion"])
     if conclusion in ("cancelled", "skipped") or (conclusion == "success" and attempt == 1):
         return
-    branch = name(run["head_branch"])
+    # Forks can reuse a branch name. GitHub reports null for a deleted fork.
+    branch = (run["head_repository"] or {}).get("full_name", "").lower(), name(run["head_branch"])
     sha = name(run["head_sha"])
     if not re.fullmatch("[0-9a-f]{40}", sha):
         raise ValueError
     jobs = list(api.pages(f"runs/{run['id']}/jobs", "jobs", filter="all"))
-    failed = {name(j["name"]) for j in jobs if j["conclusion"] in ("failure", "timed_out")}
+    failed = {name(j["name"]) for j in jobs if j["conclusion"] in ("failure", "timed_out", "cancelled")}
     # ci-success only aggregates the underlying CI checks.
     failed.discard("ci-success")
     attempts = {number(j["run_attempt"]) for j in jobs}
@@ -142,6 +143,11 @@ def collect_run(api, run, records, errors):
         if job["conclusion"] == "timed_out":
             records[branch, None, digest("timeout", job["name"])].append(
                 dict(source, outcome="infra_timeout"))
+            continue
+        if job["conclusion"] == "cancelled":
+            # GitHub also cancels jobs that exceed timeout-minutes. The cause is not established.
+            records[branch, None, digest("unknown", job["name"])].append(
+                dict(source, outcome="unknown"))
             continue
         outcomes = set()
         for test, outcome, message in tests(api.get(f"jobs/{job['id']}/logs")):
@@ -186,7 +192,7 @@ def diagnose(repo, now, opener=urlopen):
         reports = classify(rows + passes)
         if any(r["classification"] == "insufficient_evidence" for r in reports):
             errors.add("missing_evidence")
-        items.append(dict(key=digest(repo.lower(), branch, test, signature), reports=reports))
+        items.append(dict(key=digest(repo.lower(), *branch, test, signature), reports=reports))
     return dict(complete=not errors, errors=sorted(errors), window=window,
                 items=sorted(items, key=lambda item: item["key"]))
 

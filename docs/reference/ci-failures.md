@@ -80,7 +80,7 @@ python3 -B -m unittest discover -s scripts -p ci_diagnostics_test.py
 Download the `ci-diagnostics` artifact. Its JSON contains the UTC creation
 window, `complete`, `errors` and `items`. Each item has a stable `key` and
 `reports` in the format above. The key hashes a JSON tuple of lowercase
-repository, case-sensitive head branch, package-qualified test ID and
+repository, lowercase head repository, case-sensitive head branch, package-qualified test ID and
 failure signature. The signature hashes normalized test output in order,
 ignoring Go test banners, whitespace differences, hex addresses and elapsed
 seconds. Job timeouts and unexplained failures use the job name and outcome
@@ -90,7 +90,9 @@ unparseable log marks the job unexplained even when another test failed.
 SHA and job environment separate comparisons within a key.
 
 The collector reads completed ci.yml runs created in the last seven days.
-It skips cancelled and skipped runs and first-attempt successes. It reads
+It skips cancelled and skipped runs and first-attempt successes. A cancelled
+job in any other run is unexplained, because GitHub also reports jobs that
+exceed their time limit as cancelled. It reads
 all attempts of affected job names, excluding the aggregate ci-success.
 Only Go JSON test events in job logs identify individual tests. Job name
 and runner labels approximate the environment. A changed runner image,

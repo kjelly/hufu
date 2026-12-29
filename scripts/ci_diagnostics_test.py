@@ -11,7 +11,7 @@ import ci_diagnostics as ci
 
 
 NOW = datetime(2026, 1, 8, tzinfo=timezone.utc)
-RUN = dict(id=1, head_branch="main", head_sha="a"*40, conclusion="success", run_attempt=2)
+RUN = dict(id=1, head_repository=dict(full_name="owner/repo"), head_branch="main", head_sha="a"*40, conclusion="success", run_attempt=2)
 JOB = dict(id=10, run_id=1, run_attempt=1, name="test (team-0)", conclusion="failure",
            labels=["ubuntu-latest"])
 PASS = dict(JOB, id=11, run_attempt=2, conclusion="success")
@@ -204,3 +204,26 @@ class DiagnosticsTest(unittest.TestCase):
         self.assertEqual(report["errors"], ["missing_evidence"])
         self.assertIn(expected, report["items"])
         self.assertEqual(len(report["items"]), 2)
+
+    def test_cancelled_job_is_not_dropped(self):
+        # GitHub concludes a job that exceeds timeout-minutes as cancelled.
+        expected, = self.replay()["items"]
+        cancelled = dict(JOB, id=20, name="test (team-1)", conclusion="cancelled")
+        for retry in ("success", "cancelled"):
+            with self.subTest(retry=retry):
+                self.jobs[1] = [JOB, PASS, cancelled,
+                                dict(cancelled, id=21, run_attempt=2, conclusion=retry)]
+                self.logs[21] = log("pass")
+                report = self.replay()
+                self.assertEqual(report["errors"], ["missing_evidence"])
+                self.assertIn(expected, report["items"])
+                self.assertEqual(len(report["items"]), 2)
+
+    def test_fork_branches_stay_separate(self):
+        self.runs.append(dict(RUN, id=2, head_sha="b"*40))
+        self.jobs[2] = [dict(JOB, run_id=2), dict(PASS, run_id=2)]
+        self.assertEqual(len(self.replay()["items"]), 1)
+        for fork in (dict(full_name="fork/repo"), None):
+            with self.subTest(fork=fork):
+                self.runs[1]["head_repository"] = fork
+                self.assertEqual(len(self.replay()["items"]), 2)
