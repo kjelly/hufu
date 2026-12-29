@@ -379,6 +379,19 @@ func (c *Coordinator) bindInventoryEvidence(ctx context.Context, tasks []TaskDef
 			if err != nil {
 				return nil, fmt.Errorf("contract %q: %w", task.ContractID, err)
 			}
+			// A second success for the same frozen fan-in would make its
+			// downstream contract source ambiguous. Reject before creating
+			// another occurrence. Consumers still validate the original receipt.
+			for _, item := range c.taskTracker.TodoList().Items() {
+				if item != nil && item.Status == TaskDone && item.TypedResult != nil &&
+					taskResultStatusIsSuccessful(item.TypedResult.Status) &&
+					item.ContractID == task.ContractID && item.ContractHash == task.ContractHash &&
+					item.RunInputSnapshotID == task.RunInputSnapshotID && item.RunInputSnapshotHash == task.RunInputSnapshotHash &&
+					item.EvidenceInventoryBinding != nil && item.EvidenceInventoryBinding.SourceHash == fingerprint &&
+					slices.Equal(item.EvidenceFrom, ids) {
+					return nil, fmt.Errorf("contract %q already completed as task %s with the same evidence; use its result", task.ContractID, item.ID)
+				}
+			}
 			task.EvidenceFrom, task.EvidenceInventoryBinding = ids, &EvidenceInventoryBinding{SourceHash: fingerprint}
 			continue
 		}

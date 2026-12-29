@@ -437,6 +437,9 @@ func testHufuPRFindingReview(t *testing.T, action string, dual bool, wantCount i
 		t.Fatalf("finish-finding-review: %v (%s)", err, output)
 	}
 	completionID := taskIDs("finish-finding-review")[0]
+	if wantCount == 7 {
+		assertPRCloseoutRedispatchRejected(t, c, completionID)
+	}
 	if actual := c.todoItemByID(completionID).EvidenceFrom; !slices.Equal(actual, prerequisites) {
 		t.Fatalf("completion does not depend on accepted verification: %v", actual)
 	}

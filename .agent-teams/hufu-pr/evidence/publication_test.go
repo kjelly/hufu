@@ -2,12 +2,16 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/kjelly/hufu/internal/actionstate"
 )
 
 func TestReconcilePublicationRequiresSubmittedBody(t *testing.T) {
@@ -180,7 +184,7 @@ func reviewSources(t *testing.T, pr target, models []string, parts int) []public
 			sources = append(sources, source)
 		}
 	}
-	finish := publicationSource{ContractID: "finish-finding-review", VerifiedOutputs: true}
+	finish := publicationSource{ID: "9", ContractID: "finish-finding-review", VerifiedOutputs: true}
 	finish.Result.Outputs.ReviewCompletion = &reviewCompletion{Passed: true, Report: "Verified review report."}
 	sources = append(sources, finish)
 	return sources
@@ -342,16 +346,18 @@ func TestPublicationActionsHonorTheRunInput(t *testing.T) {
 			t.Parallel()
 			var sources []publicationSource
 			if tc.present {
-				source := publicationSource{ContractID: "finish-finding-review", VerifiedOutputs: true}
+				source := publicationSource{ID: "9", ContractID: "finish-finding-review", VerifiedOutputs: true}
 				source.Result.Outputs.ReviewCompletion = &reviewCompletion{Passed: tc.passed, Report: "Finding review report."}
 				sources = append(sources, source)
 			}
-			read := func(context.Context) (publicationSources, error) { return publicationSources{Tasks: sources}, nil }
+			read := func(context.Context) (publicationSources, error) {
+				return publicationSources{Tasks: append(sources, publicationTask())}, nil
+			}
 			run := func(_ context.Context, _ string, args []string, _ io.Reader) ([]byte, error) {
 				t.Fatalf("disabled publication ran gh %v", args)
 				return nil, nil
 			}
-			got, err := publishReviewAction(t.Context(), pr, false, t.TempDir(), read, run)
+			got, err := publishReviewAction(t.Context(), pr, false, t.TempDir(), "11", read, run)
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) || len(got.Outputs) != 0 {
 					t.Fatalf("disabled publication = %+v, %v, want %q and no output", got, err, tc.wantErr)
@@ -368,12 +374,14 @@ func TestPublicationActionsHonorTheRunInput(t *testing.T) {
 		t.Parallel()
 		sources := reviewSources(t, pr, nil, 1)
 		sources[1].Result.Payload.Value = replaceReportField(t, sources[1].Result.Payload.Value, func(r *reviewReport) { r.Status = "incomplete" })
-		read := func(context.Context) (publicationSources, error) { return publicationSources{Tasks: sources}, nil }
+		read := func(context.Context) (publicationSources, error) {
+			return publicationSources{Tasks: append(sources, publicationTask())}, nil
+		}
 		run := func(_ context.Context, _ string, args []string, _ io.Reader) ([]byte, error) {
 			t.Fatalf("undelivered review ran gh %v", args)
 			return nil, nil
 		}
-		if got, err := publishReviewAction(t.Context(), pr, true, t.TempDir(), read, run); err == nil {
+		if got, err := publishReviewAction(t.Context(), pr, true, t.TempDir(), "11", read, run); err == nil {
 			t.Fatalf("undelivered review published %+v", got)
 		}
 	})
@@ -382,12 +390,14 @@ func TestPublicationActionsHonorTheRunInput(t *testing.T) {
 		t.Parallel()
 		sources := reviewSources(t, pr, nil, 1)
 		sources = sources[:len(sources)-1]
-		read := func(context.Context) (publicationSources, error) { return publicationSources{Tasks: sources}, nil }
+		read := func(context.Context) (publicationSources, error) {
+			return publicationSources{Tasks: append(sources, publicationTask())}, nil
+		}
 		run := func(_ context.Context, _ string, args []string, _ io.Reader) ([]byte, error) {
 			t.Fatalf("unverified finding review ran gh %v", args)
 			return nil, nil
 		}
-		if got, err := publishReviewAction(t.Context(), pr, true, t.TempDir(), read, run); err == nil || !strings.Contains(err.Error(), "finish-finding-review") {
+		if got, err := publishReviewAction(t.Context(), pr, true, t.TempDir(), "11", read, run); err == nil || !strings.Contains(err.Error(), "finish-finding-review") {
 			t.Fatalf("missing finding review published %+v (%v)", got, err)
 		}
 	})
@@ -462,6 +472,73 @@ func TestResolverRejectsPublicationOutsideReviewBeforeGitHub(t *testing.T) {
 			}
 			if calls != 0 || got.Status != "invalid" || !strings.Contains(got.Diagnostic, tc.want) {
 				t.Fatalf("resolution = %+v after %d gh calls, want invalid %q", got, calls, tc.want)
+			}
+		})
+	}
+}
+
+func publicationTask() publicationSource {
+	return publicationSource{ID: "11", ContractID: "publish-pr-review", EvidenceFrom: []string{"9"}}
+}
+
+func TestFindingReviewPublicationFromCheckpoint(t *testing.T) {
+	outputs := map[string]any{"review_completion": map[string]any{"passed": true, "report": "Accepted report"}}
+	data, err := json.MarshalIndent(outputs, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := fmt.Sprintf("sha256:%x", sha256.Sum256(data))
+	report := func(id, snapshot string) map[string]any {
+		return map[string]any{
+			"ID": id, "Status": "done", "contract_id": "finish-finding-review", "run_input_snapshot_id": snapshot,
+			"evidence_from":     []string{"6", "7", "8"},
+			"VerifyResult":      map[string]any{"exit_code": 0, "fingerprint": "verified"},
+			"execution_receipt": map[string]any{"task_id": id, "attempt": 1, "run_id": "run", "action_invocation_id": "action-" + id, "runtime_outputs_hash": hash},
+			"typed_result":      map[string]any{"status": "success", "runtime_outputs": outputs, "runtime_outputs_hash": hash},
+		}
+	}
+	accepted := report("9", "snapshot")
+	failed := map[string]any{"ID": "10", "Status": "error", "contract_id": "finish-finding-review", "evidence_from": []string{"6", "7", "8"},
+		"resolution": map[string]string{"status": "superseded", "resolved_by": "9"}}
+	unverified := report("9", "snapshot")
+	delete(unverified, "VerifyResult")
+	for _, tc := range []struct {
+		name    string
+		reports []any
+		bound   []string
+		ok      bool
+	}{
+		{"single", []any{accepted}, []string{"9"}, true},
+		{"superseded duplicate", []any{accepted, failed}, []string{"9"}, true},
+		{"missing", nil, []string{"9"}, false},
+		{"stale", []any{report("9", "old")}, []string{"9"}, false},
+		{"unverified", []any{unverified}, []string{"9"}, false},
+		{"wrong source", []any{accepted, failed}, []string{"10"}, false},
+		{"unbound", []any{accepted}, nil, false},
+		{"extra edge", []any{accepted, failed}, []string{"9", "10"}, false},
+		{"two verified", []any{accepted, report("10", "snapshot")}, []string{"9"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			publisher := publicationTask()
+			publisher.EvidenceFrom = tc.bound
+			checkpoint, err := json.Marshal(map[string]any{"active_run_input_snapshot_id": "snapshot", "tasks": append(tc.reports, publisher)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := actionstate.ProjectSources(checkpoint, "run", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var view publicationSources
+			if err := json.Unmarshal(raw, &view); err != nil {
+				t.Fatal(err)
+			}
+			if len(view.Tasks) != len(tc.reports)+1 {
+				t.Fatal("projection lost task history")
+			}
+			got, err := verifiedFindingReview(view.Tasks, "11")
+			if (err == nil) != tc.ok || tc.ok && got != "Accepted report" {
+				t.Fatalf("report=%q err=%v", got, err)
 			}
 		})
 	}
