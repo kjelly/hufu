@@ -60,10 +60,10 @@ func TestReviewEvidencePartsKeepCoordinatesAndCoverage(t *testing.T) {
 		combined.Write(data)
 	}
 	for _, want := range []string{
-		"@@ -101,2 +201,3 @@\n unchanged\n-one\n+a",
-		"@@ -102,0 +204,2 @@\n+c", "+" + strings.Repeat("d", longLine) + "\n\\ No newline at end of file\n",
-		"@@ -111,0 +216 @@\n+next hunk", "Previous path \"old.go\"",
-		"@@ -0,0 +1,2 @@\n+[diff line omitted: exceeds evidence part budget]\n+kept line",
+		"@@ -101,2 +201,3 @@\n[old 101 new 201]  unchanged\n[old 102] -one\n[new 202] +a",
+		"@@ -102,0 +204,2 @@\n[new 204] +c", "+" + strings.Repeat("d", longLine) + "\n\\ No newline at end of file\n",
+		"@@ -111,0 +216 @@\n[new 216] +next hunk", "Previous path \"old.go\"",
+		"@@ -0,0 +1,2 @@\n+[diff line omitted: exceeds evidence part budget]\n[new 2] +kept line",
 	} {
 		if !strings.Contains(combined.String(), want) {
 			t.Errorf("review evidence missing %.120q", want)
@@ -100,6 +100,22 @@ func TestReviewEvidencePartsKeepCoordinatesAndCoverage(t *testing.T) {
 			item.Bindings["review_model"] != models[model] || item.Bindings["evidence_part"] != fmt.Sprintf("%d of %d", part+1, len(parts)) ||
 			!reflect.DeepEqual(item.Inputs, []artifact{ref}) || !reflect.DeepEqual(item.RequiredReads, []tools.ArtifactReadCoverage{want}) {
 			t.Errorf("incorrect workset binding for part %d, model %s: %+v", part+1, models[model], item)
+		}
+	}
+}
+
+func TestReviewLineLabelsUseOnlySpareBytes(t *testing.T) {
+	const patch = "@@ -4 +7,3 @@\n-old\n+[REDACTED]\n+first\n+second\n"
+	for _, tc := range []struct {
+		spare int
+		want  string
+	}{
+		{0, patch},
+		{len("[old 4] "), "@@ -4 +7,3 @@\n[old 4] -old\n+[REDACTED]\n+first\n+second\n"},
+		{100, "@@ -4 +7,3 @@\n[old 4] -old\n+[REDACTED]\n[new 8] +first\n[new 9] +second\n"},
+	} {
+		if got := numberReviewLines(patch, tc.spare); got != tc.want {
+			t.Errorf("spare %d: %q", tc.spare, got)
 		}
 	}
 }

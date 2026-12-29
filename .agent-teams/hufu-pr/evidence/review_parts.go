@@ -134,9 +134,54 @@ func writeReviewEvidence(workspace string, scope prScope, header string, files [
 				prefix += index
 			}
 		}
-		parts[i] = prefix + part
+		spare := maxReviewPartBytes - len(prefix) - len(part) - len(evidenceGapNotes(scope))
+		parts[i] = prefix + numberReviewLines(part, spare)
 	}
 	return writeEvidence(workspace, scope, parts, models, changes)
+}
+
+// Add coordinates only to the reviewer view after splitting. A local @@
+// header starts each fragment. Metadata is quoted and cannot start a hunk.
+// Keep the original diff markers and never spend bytes reserved for source.
+func numberReviewLines(part string, spare int) string {
+	var out strings.Builder
+	var oldLine, newLine int
+	inHunk := false
+	for part != "" && spare > 0 {
+		row, rest, _ := strings.Cut(part, "\n")
+		label := ""
+		switch {
+		case strings.HasPrefix(row, "@@ "):
+			inHunk = false
+			if m := hunkHeader.FindStringSubmatch(row); m != nil {
+				oldLine, _ = strconv.Atoi(m[1])
+				newLine, _ = strconv.Atoi(m[3])
+				oldCount, newCount := hunkCount(m[2]), hunkCount(m[4])
+				inHunk = (oldLine > 0 || oldCount == 0) && (newLine > 0 || newCount == 0) &&
+					oldLine <= math.MaxInt32-oldCount+1 && newLine <= math.MaxInt32-newCount+1
+			}
+		case inHunk && strings.HasPrefix(row, "+"):
+			label = fmt.Sprintf("[new %d] ", newLine)
+			newLine++
+		case inHunk && strings.HasPrefix(row, "-"):
+			label = fmt.Sprintf("[old %d] ", oldLine)
+			oldLine++
+		case inHunk && strings.HasPrefix(row, " "):
+			label = fmt.Sprintf("[old %d new %d] ", oldLine, newLine)
+			oldLine++
+			newLine++
+		case !strings.HasPrefix(row, "\\"):
+			inHunk = false
+		}
+		if len(label) <= spare && !strings.Contains(row, "[REDACTED]") && !strings.Contains(row, "[diff line omitted:") {
+			out.WriteString(label)
+			spare -= len(label)
+		}
+		out.WriteString(part[:len(part)-len(rest)])
+		part = rest
+	}
+	out.WriteString(part)
+	return out.String()
 }
 
 func reviewPartLabel(index, total int) string {
