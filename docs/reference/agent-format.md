@@ -1593,7 +1593,7 @@ SHA-256 為值的物件。每個群組沿用 `max-sources` 上限，同一來源
 
 - `move` 只搬移診斷指出的錯置欄位，保留欄名與完整值；不得覆寫不同值。
   缺少的目的 object 容器只可依 schema 與缺欄位診斷建立，不生成任何語意值。
-- `add` 只補診斷指出的缺少欄位。未啟用 pinned repair 的 schema 保留原有的純量型別與 enum 修正。對超過 `maxLength` 的字串，只接受移除原值前後空白後的精確內容，且結果必須符合長度上限。若仍超長，保留原候選並拒絕修改，不自動摘要或刪節。若同一份候選的成功狀態與項目數不符，只接受契約依原陣列推導的狀態值。
+- `add` 只補診斷指出的缺少欄位，或依下述 `missing_item` 規則追加一個陣列項目。未啟用 pinned repair 的 schema 保留原有的純量型別與 enum 修正。對超過 `maxLength` 的字串，只接受移除原值前後空白後的精確內容，且結果必須符合長度上限。若仍超長，保留原候選並拒絕修改，不自動摘要或刪節。若同一份候選的成功狀態與項目數不符，只接受契約依原陣列推導的狀態值。
 - 使用 `x-hufu-pinned-candidate-repair: true` 的結果 schema：候選一經保存即結束完整交件回合；後續只能提交局部修正，不得以整份報告覆蓋候選。`replace` 僅允許精確移除首尾空白或使用 runtime 推導的狀態，不得依型別或 enum 錯誤猜測其他值。例外限於下列各項。若被拒絕的交件無法保存為候選（例如超過保存上限，或 canonical schema 拒絕但 portable schema 沒有對應診斷），停止修復並保留原始拒絕原因，不重新開放完整交件。未啟用此選項的 schema 保留原有的完整交件修正流程。
 - 單筆證據引用：啟用 pinned repair 且 `x-hufu-evidence-keys` 設定
   `runtime_owned_files_read: true` 時，若指定的引用陣列要求
@@ -1610,10 +1610,41 @@ SHA-256 為值的物件。每個群組沿用 `max-sources` 上限，同一來源
 - 空陣列衝突：綁定契約的頂層 `allOf` 規則以單一 enum 欄位的 `const` 為條件，
   `then` 要求某陣列至少一項，`else` 要求同一陣列為空，而提交選了前者卻送出 `[]`
   時，診斷會同時列出 `array_choice`（該 enum 欄位與其他可選值）及 `empty_array`
-  （該陣列與最少項數）。需啟用 `x-hufu-pinned-candidate-repair`，且契約須宣告
-  `x-hufu-runtime-inputs`。原提交者依既有證據以一筆 `replace` 填入陣列，或改選
+  （該陣列與最少項數）。需啟用 `x-hufu-pinned-candidate-repair`。契約未宣告
+  `x-hufu-runtime-inputs` 時，只在模型提交 schema 沒有其他診斷時列出。
+  原提交者依既有證據以一筆 `replace` 填入陣列，或改選
   列出的值。已有項目的陣列、一般 `minItems` 錯誤及 runtime-owned 欄位不適用。
   修正後仍須通過完整契約驗證，不增加修復次數，也不由 runtime 代選。
+- 條件式缺欄：綁定契約依已提交的值要求其他欄位（例如 `if`／`then` 的
+  `required`），而模型提交 schema 無法表達時，以 `missing_property` 列出缺少的
+  模型欄位，由原提交者以 `add` 補上。契約須啟用 `x-hufu-pinned-candidate-repair`
+  或宣告 `x-hufu-runtime-inputs`。只啟用前者時，須先通過模型提交 schema 才列出，
+  因為缺少的條件欄位可能讓多條規則同時成立。因此同一項目若也缺一般必填欄位，
+  條件式缺欄可能要到下一次診斷才出現。`anyOf`、`oneOf` 或 `not` 失敗無法確定
+  缺少哪個欄位，不據此提供修正。此項、空陣列衝突和下項均不適用於使用
+  `x-hufu-fixed-collections`、result normalizer 或 runtime-owned 證據陣列的契約。
+- 缺少標記項目：啟用 pinned repair 的契約可要求某陣列含有特定標記的項目。
+  缺少時診斷為 `missing_item`，`pointer` 是該陣列，`expected` 依序為標記欄名與值。
+  契約須符合下列形式：
+  - 頂層 `allOf` 規則的 `if.properties` 只有一個字串欄位的 `const`，且提交中已
+    明確填入該值。
+  - `then` 以 `contains` 要求該陣列的項目，條件只有一個字串標記的 `const`，
+    且未設定 `minContains`。
+  - 陣列是 `structured_payload` 的直屬模型欄位，設有 `maxItems` 且尚未額滿。
+    標記須是項目 schema 的必填字串欄位。
+
+  其他模型提交 schema 錯誤只能是與該陣列不重疊的缺欄，否則不提供追加。原提交者
+  以一筆 `add` 在陣列路徑後加上 `/-`，提交一個符合標記且有既有證據支持的完整物件：
+
+  ```json
+  {"edits":[{"operation":"add","path":"/structured_payload/limitations/-","value":{"kind":"missing_context","impact":"Caller unavailable."}}]}
+  ```
+
+  既有項目不變。若診斷同時列出 `projected_status` 或缺欄，須在同一次提交修正。
+  仍有結構錯誤時不保存這次修改，原候選不變。不增加修復次數。
+- 無法解析的物件文字：啟用 pinned repair 時，若應為 object 的欄位收到無法解析為
+  JSON 的字串，會在請求修復回合前以 `candidate_requires_review` 停止並保留原候選。
+  runtime 不補齊截斷內容，也不請模型重建物件。
 - `x-hufu-condensable-fields`：列出修復時可以改寫成較短文字的模型欄位，例如
   `["/counter_evidence/*/summary"]`。指標相對於 `structured_payload`，`*` 選擇
   陣列元素。需同時啟用 `x-hufu-pinned-candidate-repair`，欄位必須是有 `maxLength`
