@@ -52,14 +52,7 @@ func InspectEconomicsComparison(ctx context.Context, manifestPath string) (*Enve
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		query, bound, err := bindObservationTarget(ctx, InspectQuery{Workspace: selection.Workspace, BranchID: selection.BranchID, RunID: selection.RunID})
-		if err != nil {
-			return nil, fmt.Errorf("selection %s/%s: %w", selection.Group, selection.RunID, err)
-		}
-		if bound.Scope.BranchID != selection.BranchID {
-			return nil, fmt.Errorf("%w: branch_id must be a full canonical branch ID", ErrInvalidQuery)
-		}
-		run, err := projectEconomicsComparisonRun(ctx, selection, query, bound)
+		run, _, err := ReadEconomicsRun(ctx, selection)
 		if err != nil {
 			return nil, err
 		}
@@ -74,6 +67,30 @@ func InspectEconomicsComparison(ctx context.Context, manifestPath string) (*Enve
 		return nil, err
 	}
 	return envelope(KindEconomicsCompare, InspectQuery{}, "", data), nil
+}
+
+// ReadEconomicsRun returns a comparison and the selected run's events from
+// the same read-only binding. Events are for local evaluation only.
+func ReadEconomicsRun(ctx context.Context, selection EconomicsRunSelection) (EconomicsComparedRun, []team.RunEvent, error) {
+	query, bound, err := bindObservationTarget(ctx, InspectQuery{Workspace: selection.Workspace, BranchID: selection.BranchID, RunID: selection.RunID})
+	if err != nil {
+		return EconomicsComparedRun{}, nil, fmt.Errorf("selection %s/%s: %w", selection.Group, selection.RunID, err)
+	}
+	if bound.Scope.BranchID != selection.BranchID {
+		return EconomicsComparedRun{}, nil, fmt.Errorf("%w: branch_id must be a full canonical branch ID", ErrInvalidQuery)
+	}
+	run, err := projectEconomicsComparisonRun(ctx, selection, query, bound)
+	if err != nil {
+		return run, nil, err
+	}
+	var events []team.RunEvent
+	for _, indexed := range bound.Lineage.Events {
+		e := indexed.Event
+		if e.RunID == query.RunID && e.SessionID == query.SessionID {
+			events = append(events, e)
+		}
+	}
+	return run, events, nil
 }
 
 func projectEconomicsComparisonRun(ctx context.Context, selection EconomicsRunSelection, query InspectQuery, bound BoundReadTarget) (EconomicsComparedRun, error) {

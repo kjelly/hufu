@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"strings"
@@ -60,6 +61,22 @@ var evalPerformanceGateCmd = &cobra.Command{
 func init() {
 	evalRunCmd.Flags().StringVar(&evalCaseID, "case", "", "Run only the case with this id (across every fixture found)")
 	evalRunCmd.Flags().StringVar(&evalFormat, "format", "text", "Report format: text or json")
+	evalCmd.AddCommand(&cobra.Command{
+		Use: "compare <manifest.json>", Short: "Check frozen evaluation pairs against recorded runs", Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			report, err := evalharness.CompareRuns(cmd.Context(), args[0])
+			if err != nil {
+				return err
+			}
+			if err := json.MarshalWrite(cmd.OutOrStdout(), report); err != nil {
+				return err
+			}
+			if !report.Comparable {
+				return &evalExitError{code: 1}
+			}
+			return nil
+		},
+	})
 	evalCmd.AddCommand(evalListCmd)
 	evalCmd.AddCommand(evalRunCmd)
 	evalCmd.AddCommand(evalPerformanceGateCmd)

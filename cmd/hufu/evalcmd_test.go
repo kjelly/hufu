@@ -103,3 +103,19 @@ func writeEvalPerformanceSamples(t *testing.T, name string, samples []evalharnes
 	}
 	return path
 }
+
+func TestEvalCompareCommand(t *testing.T) {
+	cmd, _, err := evalCmd.Find([]string{"compare"})
+	if err != nil || cmd.Name() != "compare" {
+		t.Fatalf("missing strict comparison command: %v", err)
+	}
+	var output bytes.Buffer
+	runner := &cobra.Command{}
+	runner.SetContext(t.Context())
+	runner.SetOut(&output)
+	err = cmd.RunE(runner, []string{"../../internal/evalharness/testdata/compare/invalid.json"})
+	var report evalharness.ComparisonReport
+	if _, ok := err.(*evalExitError); !ok || json.Unmarshal(output.Bytes(), &report) != nil || report.Comparable || len(report.Pairs) != 1 || !slices.Contains(report.Pairs[0].Reasons, "duplicate_run") {
+		t.Fatalf("missing rejection report: %v %s", err, output.String())
+	}
+}
