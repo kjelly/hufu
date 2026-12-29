@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "allowed_factors": ["model"],
+  "cases": [{
+    "case_id": "labels-only",
+    "repetitions": [{
+      "ordinal": 1,
+      "runs": [
+        {"group":"baseline","workspace":"before","branch_id":"main","run_id":"a"},
+        {"group":"candidate","workspace":"before","branch_id":"main","run_id":"a"}
+      ]
+    }]
+  }]
+}

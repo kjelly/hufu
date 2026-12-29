@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "allowed_factors": ["model"],
+  "cases": [{
+    "case_id": "verify-output",
+    "input_hash": "sha256:988bf980b042c7e8740e015eb467386e71546406015b4f7de10ab3aa8c89458e",
+    "acceptance_hash": "sha256:7d145c119e90bd2175c39b9875ea4a0c609ff2a201ec3f0d40c25a2fcfd88806",
+    "source_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "environment_hash": "sha256:2d6c9dc866ed58c0396ff39da824ae34d487f1c34867db5f5fed40f28104852a",
+    "max_run_micros": 500,
+    "repetitions": [{
+      "ordinal": 1,
+      "runs": [
+        {"group":"baseline","workspace":"before","branch_id":"main","run_id":"a"},
+        {"group":"candidate","workspace":"after","branch_id":"main","run_id":"b"}
+      ]
+    }]
+  }]
+}
