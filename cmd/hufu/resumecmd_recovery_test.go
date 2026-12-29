@@ -61,7 +61,7 @@ esac
 	if err := os.WriteFile(filepath.Join(root, "gh"), []byte(githubFixture), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	var offline atomic.Bool
+	var offline, repeated atomic.Bool
 	var providerCalls, coordinatorTurns atomic.Int32
 	firstRun, interrupt := context.WithCancel(t.Context())
 	defer interrupt()
@@ -114,6 +114,11 @@ esac
 					// Interrupt before returning a publication dispatch.
 					coordinatorTurns.Add(-1)
 					interrupt()
+					return
+				}
+				if interruptBeforePublication && !repeated.Swap(true) {
+					coordinatorTurns.Add(-1)
+					writeResumeWorksetTurn(t, w, "agent", `{"tasks":[{"agent":"reviewer","goal":"Finalize again","contract_id":"finish-finding-review"}]}`)
 					return
 				}
 				writeResumeWorksetTurn(t, w, "agent", `{"tasks":[{"agent":"reviewer","goal":"Handle optional publication","contract_id":"publish-pr-review"}]}`)
@@ -197,6 +202,9 @@ esac
 	after, err := team.ReadResumeSource(workspace, "", "")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if interruptBeforePublication {
+		assertResumedCloseout(t, before.Session.Tasks, after.Session.Tasks, repeated.Load())
 	}
 	result := after.Session.RunResult
 	if result == nil || !result.GoalSatisfied || !strings.Contains(result.Response, "Offline verified review") {

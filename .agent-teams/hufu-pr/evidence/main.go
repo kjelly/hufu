@@ -279,7 +279,7 @@ func Run(ctx context.Context, in io.Reader, out io.Writer) error {
 	case "fetch_github_pr":
 		accepted, err = fetchPR(ctx, payload.Target, workspace, runGitHub, payload.ReviewModels, payload.ResponseLanguage, payload.Publish)
 	case "publish_github_pr_review":
-		accepted, err = publishReviewAction(ctx, payload.Target, payload.Publish, workspace, readPublicationSources, runGitHubInput)
+		accepted, err = publishReviewAction(ctx, payload.Target, payload.Publish, workspace, os.Getenv("HUFU_TASK_ID"), readPublicationSources, runGitHubInput)
 	case "verify_pr_publication":
 		accepted, err = verifyPublicationAction(ctx, payload.Target, payload.Publish, workspace, readPublicationSources, runGitHub)
 	default:
