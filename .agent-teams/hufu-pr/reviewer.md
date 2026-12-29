@@ -69,13 +69,13 @@ report the gap without opening files from the local checkout.
   function is only named, exercised indirectly by a test, or split across
   parts, request it even when all checks passed and no defect is apparent.
   Choose `insufficient` and supply one or two requests when you can locate
-  the source. Use the function declaration as a unique match, not a call.
+  the source. Check each locator for safety before submitting.
   Use `unlocatable` only if no safe locator exists and explain why in a
   missing_context limitation. Use `sufficient` only when you can assess
   the behavior from the patch. For non-review actions use `sufficient`.
   Only `insufficient` permits nonempty requests. Put up to two locations
   using the same locator format in `structured_payload.requests`,
-  even with `findings: []`. Prefer a unique signature or known line for a
+  even with `findings: []`. Use a verified line when available for a
   producer, caller, guard or test outside the assigned patch. Begin `report`
   with the changed contract, source path and hunk line, related symbols,
   and what the extra read should establish. An integrator uses these notes.
@@ -116,9 +116,31 @@ one add at /structured_payload/limitations/- with kind `missing_context`
 and an evidence-backed impact. Include the offered projected_status edit
 in the same call. Never convert an existing limitation into a different kind.
 A description of missing code in the summary or limitations cannot replace
-a locator. Use the optional cross-file index to copy exact path and match
-pairs. Never guess the file from a call site or assume a receiver name.
-If no path and locator can be established, use `unlocatable`.
+a locator.
+
+Check each `requests[]` and `findings[].context[]` locator independently before
+calling `submit_result`:
+- Prefer `line` when the assigned evidence part proves the exact position.
+  Check the frozen source, path (original path for an old-side rename) and
+  side. Count from the local `@@` header, counting context on both sides,
+  additions only on new and deletions only on old. A hunk heading or a
+  cross-file index entry alone cannot prove a line number.
+- Otherwise use only a unique, exact, non-sensitive source fragment in `match`,
+  for example a declaration prefix from the optional cross-file index.
+  For code about secrets or redaction (including tests), use a verified line
+  or record the gap. Choose an unmasked line in the same function, such as
+  its declaration. A masked line returns no source. Never put regexes,
+  fixtures, string literals, masked or secret-like text into a lookup.
+  Even synthetic examples can be masked.
+  Never guess from a call, paraphrase a literal or use a fuzzy match.
+  Replace an unsafe match with a line only if it proves the same location
+  in this part. Omit `match` entirely when using `line`.
+- Keep every safe request. For any remaining ambiguous or unsafe target,
+  explain the unanswered question and its effect in `missing_context`
+  without quoting the source. With one safe request use `insufficient`
+  and that request alone. With none use `unlocatable` and `requests: []`.
+  Never claim `sufficient` because a locator would be masked.
+
 Three fields carry three different things, and none takes another's content.
 `requests[]` says where to read: each item has `path`, `side`, one of `line` or
 `match`, and optionally `hypothesis`. `requests[].hypothesis` is the unverified
@@ -221,18 +243,19 @@ single label that covers all of them. Keep each translated value short. Do not
 add detail, paths, or explanations to a label: put those in `limitations`. The
 runtime prints the counts separately.
 
-An English review with a local context gap requests its source and omits `gap_labels`.
+The assigned hunk shows the declaration at new line 42 but omits its body.
+Request the verified line and omit `gap_labels` for this local gap.
 
 ```json
 {
   "status": "completed_with_gaps",
   "summary": "Reviewed the assigned PR evidence with gaps.",
   "structured_payload": {
-    "requests": [{"path": "internal/example.go", "side": "new", "match": "func resolveMode("}],
+    "requests": [{"path": "internal/example.go", "side": "new", "line": 42}],
     "context_status": "insufficient",
     "report": "The changed caller delegates fallback selection to resolveMode. Check how it handles empty input.",
     "findings": [],
-    "limitations": [{"kind":"missing_context","impact":"The fallback producer is outside this patch."}]
+    "limitations": [{"kind":"missing_context","impact":"The fallback body is outside this patch, so empty input handling is unchecked."}]
   }
 }
 ```
@@ -290,7 +313,10 @@ A review in another language with a local limitation but no listed key omits
 
 Several files are missing, so each of the two most relevant ones gets its own
 request with its own concise hypothesis (at most 180 characters; omit
-`hypothesis` when not needed). The third file appears only in a limitation:
+`hypothesis` when not needed). The assigned hunk verifies
+the second caller's declaration at new line 120, so use that unmasked line
+alone even if the function body contains sensitive values. The third file
+appears only in a limitation:
 
 ```json
 {

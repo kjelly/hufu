@@ -77,6 +77,11 @@ func startStatusReview(t *testing.T, status string, limitations, findings []map[
 		}
 		if s.payload["context_status"] == "insufficient" && request.only(submitResultToolName) {
 			if s.submissions == 0 {
+				for _, term := range []string{"verified line", "secret-like", "same location", "Keep every safe request"} {
+					if !strings.Contains(string(request.Messages), term) {
+						t.Errorf("reviewer missing locator guidance %q", term)
+					}
+				}
 				if !strings.Contains(string(request.Messages), "subprocess()") {
 					t.Error("the requested symbol was absent from the reviewer's evidence")
 				}
@@ -285,6 +290,28 @@ func TestHufuPRReviewerEmptyRequestsRepair(t *testing.T) {
 	}
 	s.payload["requests"] = []any{map[string]any{"path": "source.go", "side": "new", "match": "subprocess()"}}
 	s.assertPayloadKept(t, s.c.GetTaskResult(s.item("analyze-pr").ID))
+	s.checkDiscoveryGap(t, reviewerGapImpact)
+}
+
+func TestHufuPRReviewerKeepsSafeRequestAndUnlocatedGap(t *testing.T) {
+	const impact = "The other caller is masked, so its error handling is unchecked."
+	s := startStatusReview(t, "", []map[string]any{gap("missing_context", impact)}, []map[string]any{}, "")
+	s.payload["context_status"] = "insufficient"
+	s.payload["requests"] = []any{map[string]any{"path": "source.go", "side": "new", "line": 1}}
+	for _, step := range []string{"fetch-pr", "analyze-pr"} {
+		if err := s.dispatch(step); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if s.repairs != 0 || s.submissions != 1 || s.parts.Load() != 1 {
+		t.Fatal("safe request required another turn")
+	}
+	s.assertPayloadKept(t, s.c.GetTaskResult(s.item("analyze-pr").ID))
+	s.checkDiscoveryGap(t, impact)
+}
+
+func (s *statusReview) checkDiscoveryGap(t *testing.T, impact string) {
+	t.Helper()
 	s.integrate = func(_ *TodoItem, evidence string) (map[string]any, string, error) {
 		if !strings.Contains(evidence, "preserve()") {
 			t.Error("integration missing requested source")
@@ -298,10 +325,10 @@ func TestHufuPRReviewerEmptyRequestsRepair(t *testing.T) {
 		}
 	}
 	if !strings.Contains(githubCalls(t, s.logPath), "contents/source.go?ref=") {
-		t.Error("collector did not read repaired request")
+		t.Error("collector did not read requested source")
 	}
 	s.finishAfter(t, "prepare-followup", "collect-finding-context")
-	if !strings.Contains(savedReviewDetailSection(t, s.c.session.Workspace, s.c.executionRunID), reviewerGapImpact) {
+	if !strings.Contains(savedReviewDetailSection(t, s.c.session.Workspace, s.c.executionRunID), impact) {
 		t.Error("report lost original gap")
 	}
 	assertPRPublicationCalls(t, s.logPath, false)

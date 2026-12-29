@@ -246,3 +246,44 @@ func TestDiscoveryFragmentsPreserveEvidence(t *testing.T) {
 		t.Fatal("wrong discovery evidence membership")
 	}
 }
+
+func TestDiscoveryKeepsExactRequestBesideOldSideLocator(t *testing.T) {
+	first := codeLocation{Path: "caller.go", Side: "new", Match: "func caller("}
+	for _, tc := range []struct {
+		name    string
+		second  codeLocation
+		missing int
+	}{
+		{"verified line", codeLocation{Path: "original.go", Side: "old", Line: "2"}, 0},
+		{"ambiguous literal", codeLocation{Path: "original.go", Side: "old", Match: "check()"}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reader, _ := fixtureReader([]sourceStep{{raw: fixtureComparison(fixtureBase, fixtureMergeBase)}}, []sourceStep{
+				{raw: fixtureFileResponse("caller.go", "func caller() {}\n")},
+				{raw: fixtureFileResponse("original.go", "check()\nif ok { check() }\n")},
+			}, sourceLimits{})
+			reader.scope.EvidenceParts = 2
+			d := discoveryResults{Parts: []discoveryPart{{Part: "1 of 2", Report: "Other part."}, {Part: "2 of 2", Report: "Trace both checks.", Requests: []codeLocation{first, tc.second}}}}
+			dir := t.TempDir()
+			if _, err := prepareDiscovery(t.Context(), dir, reader.scope, d, reader.run); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(filepath.Join(dir, "discovery.json"))
+			var input integrationEvidence
+			if err != nil || json.Unmarshal(data, &input) != nil || len(input.Excerpts) != 2 || input.Missing != tc.missing {
+				t.Fatalf("unexpected discovery evidence: %s (%v)", data, err)
+			}
+			a, b := input.Excerpts[0], input.Excerpts[1]
+			if a.Location != first || a.SHA != fixtureHead || !strings.Contains(a.Text, "func caller()") || b.Location != tc.second || b.SHA != fixtureMergeBase {
+				t.Fatalf("wrong source identity: %+v", input.Excerpts)
+			}
+			if tc.missing == 0 {
+				if b.Gap != "" || !strings.Contains(b.Text, "if ok") {
+					t.Fatalf("missing old source: %+v", b)
+				}
+			} else if b.Gap == "" || b.Text != "" {
+				t.Fatalf("ambiguous source silently selected: %+v", b)
+			}
+		})
+	}
+}

@@ -18,7 +18,7 @@
         },
         "structured_payload": {
           "additionalProperties": false,
-          "description": "Structured payload that must satisfy result contract schemas/pr-report-v2.json (sha256 8fe8d21e2d6a).",
+          "description": "Structured payload that must satisfy result contract schemas/pr-report-v2.json (sha256 141c007b2de0).",
           "properties": {
             "context_status": {
               "description": "insufficient requires 1-2 source requests. With requests=[] use unlocatable for a missing_context limitation without a safe locator, or sufficient only when the patch answers the question.",
@@ -217,7 +217,7 @@
               "type": "string"
             },
             "requests": {
-              "description": "For context_status=insufficient supply 1-2 evidence-backed locations (path, side and exactly one of line or match). Never invent a location. For unlocatable or sufficient send [].",
+              "description": "For context_status=insufficient keep 1-2 safe requests. Give path, side and exactly one of line or match. For sensitive code use only a verified line from the assigned patch. Record unresolved impact in missing_context. If none are safe use unlocatable and []. For sufficient send [].",
               "items": {
                 "additionalProperties": false,
                 "description": "Mutually exclusive: provide exactly one of line or match; do not provide more than one.",
@@ -239,9 +239,11 @@
                     "type": "string"
                   },
                   "line": {
+                    "description": "Preferred. Verify the exact line on this path and side in the assigned hunk. Never guess. Omit match.",
                     "type": "number"
                   },
                   "match": {
+                    "description": "Only a unique exact non-sensitive source fragment when no line is known. Never quote secrets, redaction patterns, test literals or masked text. Use a verified line for the same location or report the gap.",
                     "type": "string"
                   },
                   "path": {
