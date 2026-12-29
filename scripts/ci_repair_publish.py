@@ -101,7 +101,7 @@ class Publisher:
                 return
         raise Stop("incomplete_listing")
 
-    def tracking(self):
+    def tracking(self, *, confirm=False):
         issues = {diagnostics.number(i["number"]) for i in self.listing("issues")
                   if "pull_request" not in i and self.marker in (i["body"] or "").splitlines()}
         self.result["issues"] = sorted(issues)
@@ -113,7 +113,12 @@ class Publisher:
             if same or marked:
                 if not (same and marked and pr["base"]["ref"] == self.base):
                     raise Stop("pr_conflict")
-                pulls.add(diagnostics.number(pr["number"]))
+                number = diagnostics.number(pr["number"])
+                self.result["pr"] = number
+                if confirm and (pr["draft"] is not True or head["sha"] != self.branch_sha
+                                or pr["base"]["sha"] != self.case["sha"]):
+                    raise Stop("pr_conflict")
+                pulls.add(number)
         if len(pulls) > 1:
             raise Stop("pr_conflict")
         return next(iter(pulls), None)
@@ -144,7 +149,6 @@ class Publisher:
     def run(self):
         existing = self.tracking()
         if existing:
-            self.result["pr"] = existing
             return "existing"
         if not self.branch():
             try:
@@ -167,8 +171,7 @@ class Publisher:
         except REMOTE_ERRORS:
             # Only reads remain. Reserve time to reconcile even after a timeout.
             self.deadline = time.monotonic() + 15
-        self.result["pr"] = self.tracking()
-        return "draft_found" if self.result["pr"] else "unknown"
+        return "draft_found" if self.tracking(confirm=True) else "unknown"
 
 
 def publish(bundle, patch, *, repo, base, request, serialize, deadline, enabled=False,

@@ -64,8 +64,9 @@ class GitHub:
         elif path == "pulls":
             assert body["draft"] is True
             self.pulls.append(dict(number=42, body=body["body"], draft=True,
-                                   base=dict(ref=body["base"]),
-                                   head=dict(repo=dict(full_name=REPO), ref=body["head"])))
+                                   base=dict(ref=body["base"], sha=self.refs[body["base"]]),
+                                   head=dict(repo=dict(full_name=REPO), ref=body["head"],
+                                             sha=self.refs[body["head"]])))
         else:
             raise AssertionError(path)
         if self.lose == path:
@@ -162,6 +163,28 @@ class PublicationTest(RepairFixture):
         self.api.refs["main"] = "e"*40
         self.assertEqual(self.publish()["reason"], "stale_base")
         self.assertEqual(self.api.writes, [])
+
+    def test_lost_response_requires_same_draft_and_revisions(self):
+        for changed in ("draft", "head", "base"):
+            with self.subTest(changed=changed):
+                api = GitHub(self.bundle)
+                api.lose = "pulls"
+
+                def request(method, path, body, timeout):
+                    try:
+                        return api(method, path, body, timeout)
+                    except TimeoutError:
+                        pr, = api.pulls
+                        if changed == "draft":
+                            pr["draft"] = False
+                        else:
+                            pr[changed]["sha"] = "f"*40
+                        raise
+
+                result = self.publish(request=request)
+                self.assertEqual(result["reason"], "pr_conflict")
+                self.assertEqual(result["pr"], 42)
+                self.assertEqual(api.writes.count("pulls"), 1)
 
     def test_unconfirmed_write_stops(self):
         self.api.lose = "pulls"
