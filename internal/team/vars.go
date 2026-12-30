@@ -93,17 +93,17 @@ func MergeVars(maps ...map[string]string) map[string]string {
 }
 
 // ResolveVars resolves all variable sources into a single variable map.
-// names maps a var file path to the value its errors report instead; a path
-// absent from it is reported as given.
+// names supplies the configured spelling for each var file in order.
+// Without a corresponding name, errors report the path as given.
 // Processing order: var-files first (in order), then --var flags (in order).
 // Later entries overwrite earlier ones.
-func ResolveVars(varFiles []string, varFlags []string, names map[string]string) (map[string]string, error) {
+func ResolveVars(varFiles, varFlags, names []string) (map[string]string, error) {
 	var maps []map[string]string
 
-	for _, vf := range varFiles {
+	for i, vf := range varFiles {
 		name := vf
-		if configured, ok := names[vf]; ok {
-			name = configured
+		if i < len(names) {
+			name = names[i]
 		}
 		m, err := LoadVarsFile(vf, name)
 		if err != nil {
