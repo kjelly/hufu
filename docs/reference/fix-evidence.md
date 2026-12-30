@@ -83,6 +83,24 @@ block, as in [.github/pull_request_template.md](../../.github/pull_request_templ
 Use actual observations, commands and artifact/test references; do not invent
 successful checks. Do not include credentials or raw private model responses.
 
+Check the drafted description before creating or editing the PR. CI applies
+the same lint only after the push, when a rejected description costs a full
+run:
+
+```bash
+python3 scripts/check-fix-evidence.py --body-file <draft.md>
+```
+
+It compares `origin/main` with `HEAD`; `--base` and `--head` name other
+revisions. Commit first and run it from a clean checkout of the head revision:
+regression paths are looked up in the working tree, so an uncommitted test
+passes here and fails in CI.
+
+List under `checks` only the source checks the change must pass. A trial that
+explores another target, such as enabling the behavior for a second team,
+goes in `workflow.limitations` with its outcome. A `failed` entry in `checks`
+contradicts `source_fix` and `workflow_complete`, and the lint rejects it.
+
 Keep **author declarations (claims)** and **CI receipts** distinct:
 
 - **Author declarations (claims)**: Everything inside the PR description's

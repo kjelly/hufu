@@ -190,16 +190,35 @@ def refresh_description(event, token):
     return {**pr, 'body': current.get('body')}
 
 
+def local_description(root, base, head, body_file):
+    """Build the PR payload CI would see for a description that is still a draft."""
+    def revision(name):
+        require(text(name) and not name.startswith('-'), 'invalid revision')
+        return subprocess.run(['git', 'rev-parse', '--verify', '--quiet', name + '^{commit}'],
+                              cwd=root, check=True, capture_output=True, text=True).stdout.strip()
+    raw = Path(body_file).read_bytes()
+    require(len(raw) <= 1 << 20, 'PR description exceeds the read budget')
+    return {'base': {'sha': revision(base)}, 'head': {'sha': revision(head)}, 'body': raw.decode('utf-8')}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--event', type=Path, default=os.environ.get('GITHUB_EVENT_PATH'))
     parser.add_argument('--root', type=Path, default=Path.cwd())
     parser.add_argument('--refresh-pr', action='store_true',
                         help='read the current PR description, bound to the event revision')
+    parser.add_argument('--body-file', type=Path,
+                        help='check a drafted PR description locally, before the PR exists or changes')
+    parser.add_argument('--base', default='origin/main', help='with --body-file: base revision')
+    parser.add_argument('--head', default='HEAD', help='with --body-file: head revision')
     args = parser.parse_args()
     try:
-        require(args.event is not None, '--event or GITHUB_EVENT_PATH is required')
-        event = json.loads(Path(args.event).read_text())
+        if args.body_file is not None:
+            require(not args.refresh_pr, '--body-file cannot be combined with --refresh-pr')
+            event = {'pull_request': local_description(args.root, args.base, args.head, args.body_file)}
+        else:
+            require(args.event is not None, '--event, GITHUB_EVENT_PATH or --body-file is required')
+            event = json.loads(Path(args.event).read_text())
         require(isinstance(event, dict), 'event must be an object')
         pr = event.get('pull_request')
         if pr is None:

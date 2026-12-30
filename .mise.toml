@@ -119,6 +119,10 @@ run = "go run ./scripts/testlayers -layer integration"
 description = "List the complete platform-active short/integration test partition"
 run = "go run ./scripts/testlayers -list"
 
+[tasks.test-maps]
+description = "Check in seconds that documented regression maps still name existing, selected tests"
+run = "go test -p 2 -timeout 10m ./internal/team -run '^TestHufuPROfflineRegressionMapRunsInContracts$' -count=1"
+
 [tasks.test-contracts]
 description = "Offline result projection, repair, recovery and review handoff regressions"
 run = [
