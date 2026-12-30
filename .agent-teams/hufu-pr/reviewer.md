@@ -92,6 +92,14 @@ report the gap without opening files from the local checkout.
 
 After the last artifact read, call `submit_result` with `status`, `summary`,
 and `structured_payload`. The accepted call completes the assignment.
+For each limitation, give `kind` and `impact`. Name the missing information
+and what it prevents you from checking in `impact`. Usually these two fields
+suffice. If citing the assigned part, use `limitations[].evidence` with a
+one-element array containing its observed evidence key. Never put prose,
+paths, or another part's key there. No other limitation fields are allowed.
+If asked to correct a key, change only the indicated reference using the
+original read. Preserve every gap, finding and other citation.
+
 You write `status` first, so settle the limitations before you start the call.
 Ask whether the report will name anything you could not see or check, such as a
 function whose body is outside the patch. If so, that is a limitation and the

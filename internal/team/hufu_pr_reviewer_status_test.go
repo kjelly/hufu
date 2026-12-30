@@ -44,12 +44,13 @@ func (r reviewerTurn) only(tool string) bool {
 // edits. An empty status makes it apply the rule in the submission tool.
 type statusReview struct {
 	condenseWorkflow
-	expectedRow string
-	status      string
-	payload     map[string]any
-	edits       string
-	submissions int
-	repairs     int
+	expectedRow  string
+	status       string
+	beforeSubmit func(*TodoItem, reviewerTurn)
+	payload      map[string]any
+	edits        string
+	submissions  int
+	repairs      int
 }
 
 func startStatusReview(t *testing.T, status string, limitations, findings []map[string]any, edits string) *statusReview {
@@ -143,6 +144,9 @@ func (s *statusReview) serve(t *testing.T, rw http.ResponseWriter, request revie
 		return
 	}
 	s.submissions++
+	if s.beforeSubmit != nil {
+		s.beforeSubmit(item, request)
+	}
 	status := s.status
 	if status == "" {
 		status = advertisedStatus(tool.Parameters.Properties["status"].Description, len(s.payload["limitations"].([]map[string]any)))
@@ -230,6 +234,72 @@ func TestHufuPRReviewerStatusFollowsLimitations(t *testing.T) {
 	}
 }
 
+func TestHufuPRReviewerLimitationEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		count int
+		field string
+	}{
+		{"one citation", 1, "evidence"},
+		{"five citations", 5, "evidence"},
+		{"undeclared field", 1, "references"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			notes := make([]map[string]any, tc.count)
+			for i := range notes {
+				notes[i] = gap("other", fmt.Sprintf("Caller %d is outside the patch, so its inputs are unknown.", i))
+			}
+			s := startStatusReview(t, "", notes, []map[string]any{}, "")
+			s.beforeSubmit = func(item *TodoItem, request reviewerTurn) {
+				desc := request.Tools[0].Function.Parameters.Properties["structured_payload"].Properties["limitations"].Description
+				if !strings.Contains(desc, "one observed key") || !strings.Contains(string(request.Messages), "limitations[].evidence") {
+					t.Error("missing limitation citation guidance at submission")
+				}
+				for _, note := range notes {
+					note[tc.field] = []string{item.WorksetBinding.Inputs[0].ID}
+				}
+			}
+			if err := s.dispatch("fetch-pr"); err != nil {
+				t.Fatal(err)
+			}
+			err := s.dispatch("analyze-pr")
+			item := s.item("analyze-pr")
+			if s.parts.Load() != 1 || s.submissions != 1 || s.repairs != 0 {
+				t.Fatalf("reads=%d submissions=%d repairs=%d", s.parts.Load(), s.submissions, s.repairs)
+			}
+			if err != nil {
+				candidate := item.ResultCandidate
+				if item.Status != TaskBlocked || candidate == nil || candidate.Prepared || len(candidate.Issues) != tc.count {
+					t.Fatalf("unexpected rejection: %v, candidate=%+v", err, candidate)
+				}
+				proof := item.ExecutionReceipt.RepairProvenance
+				if proof == nil || proof.FailureReason != repairFailurePreparation || !strings.Contains(proof.Error, "candidate_requires_review") {
+					t.Fatalf("unexpected repair provenance: %+v", proof)
+				}
+				doc, loadErr := s.c.loadResultCandidate(s.ctx, item, candidate)
+				if loadErr != nil {
+					t.Fatal(loadErr)
+				}
+				for i, issue := range candidate.Issues {
+					path := fmt.Sprintf("/structured_payload/limitations/%d", i)
+					got, lookupErr := resolveJSONPointer(doc, path)
+					if issue.Code != "additional_property" || issue.Pointer != path+"/"+tc.field || lookupErr != nil || !sameCanonicalEvidence(got, notes[i]) {
+						t.Fatalf("lost rejected field: %+v, got %v", issue, got)
+					}
+				}
+				if tc.field == "evidence" {
+					t.Fatalf("verified citations blocked: %v", err)
+				}
+				return
+			}
+			if tc.field != "evidence" || item.Status != TaskDone || item.TypedResult.Status != TaskResultStatusCompletedWithGaps {
+				t.Fatalf("unexpected acceptance: %s", item.Status)
+			}
+			s.assertPayloadKept(t, item.TypedResult)
+		})
+	}
+}
+
 // assertPayloadKept checks that the accepted judgments are the submitted ones.
 func (s *statusReview) assertPayloadKept(t *testing.T, result *TaskResult) {
 	t.Helper()
@@ -253,7 +323,11 @@ func (s *statusReview) assertPayloadKept(t *testing.T, result *TaskResult) {
 
 // The gap of a first-time submission is still in the delivered report.
 func TestHufuPRReviewerLimitationReachesReport(t *testing.T) {
-	s := startStatusReview(t, "", []map[string]any{gap("missing_context", reviewerGapImpact)}, []map[string]any{}, "")
+	note := gap("missing_context", reviewerGapImpact)
+	s := startStatusReview(t, "", []map[string]any{note}, []map[string]any{}, "")
+	s.beforeSubmit = func(item *TodoItem, _ reviewerTurn) {
+		note["evidence"] = []string{item.WorksetBinding.Inputs[0].ID}
+	}
 	for _, step := range []string{"fetch-pr", "analyze-pr"} {
 		if err := s.dispatch(step); err != nil {
 			t.Fatal(err)
@@ -547,5 +621,128 @@ func TestHufuPRReviewerCancelledGapRepair(t *testing.T) {
 				t.Fatalf("missing repaired part: %s", after.Status)
 			}
 		})
+	}
+}
+
+func TestHufuPRReviewerRejectsUnobservedLimitationCorrection(t *testing.T) {
+	note := gap("other", reviewerGapImpact)
+	note["evidence"] = []string{"ev_000000000000"}
+	const edits = `{"edits":[{"operation":"replace","path":"/structured_payload/limitations/0/evidence/0","value":"ev_111111111111"}]}`
+	s := startStatusReview(t, "", []map[string]any{note}, []map[string]any{}, edits)
+	if err := s.dispatch("fetch-pr"); err != nil {
+		t.Fatal(err)
+	}
+	err := s.dispatch("analyze-pr")
+	item := s.item("analyze-pr")
+	if err == nil || item.Status != TaskBlocked || s.repairs != 1 || s.parts.Load() != 1 || item.ResultCandidate == nil {
+		t.Fatalf("unobserved replacement: %v, status %s, repairs %d", err, item.Status, s.repairs)
+	}
+	doc, err := s.c.loadResultCandidate(s.ctx, item, item.ResultCandidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := resolveJSONPointer(doc, "/structured_payload/limitations/0")
+	if err != nil || !sameCanonicalEvidence(got, note) {
+		t.Fatalf("changed rejected limitation: %v, %v", got, err)
+	}
+}
+
+func TestHufuPRReviewerCancelledLimitationCitationRepair(t *testing.T) {
+	w := startCondenseWorkflow(t, finishPrimaryBeforeCancellation)
+	// Three patches too large to share a part, each reviewed by both models.
+	var files []map[string]any
+	for i := range 3 {
+		files = append(files, map[string]any{
+			"filename": fmt.Sprintf("source-%d.go", i), "status": "added", "additions": 180,
+			"patch": "@@ -0,0 +1,180 @@\n" + strings.Repeat("+// "+strings.Repeat("review code ", 8)+"\n", 180),
+		})
+	}
+	data, err := json.Marshal([]any{files})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pages := filepath.Join(t.TempDir(), "files.json")
+	if err := os.WriteFile(pages, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PR_LOOKUP_CHANGED_FILES", "3")
+	t.Setenv("PR_LOOKUP_FILE_PAGES", pages)
+	const path = "/structured_payload/limitations/4/evidence/0"
+	var target, source string
+	var want map[string]any
+	w.analyze = func(item *TodoItem, payload map[string]any) string {
+		if w.parts.Load() != 6 {
+			return "success"
+		}
+		target, source = item.ID, item.WorksetBinding.Inputs[0].ID
+		notes := make([]map[string]any, 5)
+		for i := range notes {
+			notes[i] = gap("other", fmt.Sprintf("Caller %d is outside the patch, so its inputs are unknown.", i))
+			notes[i]["evidence"] = []string{source}
+		}
+		notes[4]["evidence"] = []string{"ev_000000000000"}
+		payload["limitations"] = notes
+		want = payload
+		return TaskResultStatusCompletedWithGaps
+	}
+	if err := w.dispatch("fetch-pr"); err != nil {
+		t.Fatal(err)
+	}
+	w.cancelRepair(t, "analyze-pr")
+	parts, calls := w.acceptedParts(t), githubCalls(t, w.logPath)
+	stopped := w.c.todoItemByID(target)
+	if len(parts) != 5 || stopped == nil || stopped.ResultCandidate == nil || len(stopped.ResultCandidate.Issues) != 1 ||
+		stopped.ResultCandidate.Issues[0].Pointer != path || stopped.ResultCandidate.Issues[0].Code != unknownEvidenceIssue {
+		t.Fatalf("expected five accepted reviews and one pinned citation, got %d and target %q", len(parts), target)
+	}
+	w.restart(t)
+	preview, err := w.previewRepair(t, target, w.c.maxConcurrent, nil)
+	if err != nil || preview.TurnsUsed != 1 || preview.AdditionalTurns != 1 {
+		t.Fatalf("lost repair budget: %+v %v", preview, err)
+	}
+	events, err := w.c.EventJournal().ReadEvents(w.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var key string
+	for _, event := range events {
+		if event.TaskID != target || event.Type != string(EventArtifactEvidenceObserved) {
+			continue
+		}
+		var observation decisionArtifactObservation
+		if err := json.Unmarshal(event.Payload, &observation); err != nil {
+			t.Fatal(err)
+		}
+		for issued, id := range observation.EvidenceKeys {
+			if id == source {
+				key = issued
+			}
+		}
+	}
+	if key == "" {
+		t.Fatal("no observed key for the interrupted review")
+	}
+	w.repairPrompt = path
+	w.edits = fmt.Sprintf(`{"edits":[{"operation":"replace","path":%q,"value":%q}]}`, path, key)
+	if n, err := w.continueRepair(target); err != nil || n != 1 || len(w.requests) != 1 {
+		t.Fatalf("continued %d, requests %d: %v, provenance %+v", n, len(w.requests), err, w.c.todoItemByID(target).ExecutionReceipt.RepairProvenance)
+	}
+	repaired := w.c.todoItemByID(target)
+	want["limitations"].([]map[string]any)[4]["evidence"] = []string{source}
+	(&statusReview{payload: want}).assertPayloadKept(t, repaired.TypedResult)
+	w.restart(t)
+	after := w.c.todoItemByID(target)
+	if !sameCanonicalEvidence(repaired.TypedResult, after.TypedResult) || !sameCanonicalEvidence(repaired.ExecutionReceipt, after.ExecutionReceipt) ||
+		after.ExecutionReceipt.TranscriptRef != stopped.ExecutionReceipt.TranscriptRef || w.parts.Load() != 6 || githubCalls(t, w.logPath) != calls {
+		t.Fatal("replay changed the repaired result or repeated work")
+	}
+	accepted := w.acceptedParts(t)
+	if len(accepted) != 6 {
+		t.Fatalf("accepted %d parts", len(accepted))
+	}
+	for id, receipt := range parts {
+		if accepted[id] != receipt {
+			t.Fatalf("replaced accepted part %s", id)
+		}
 	}
 }
