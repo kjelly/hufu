@@ -1,13 +1,17 @@
 """Exercise the handoff across processes with counted commands and local Git."""
 
+from contextlib import chdir, contextmanager, redirect_stdout
+import io
 import json
 import os
 from pathlib import Path
+import select
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 SCRIPT = Path(__file__).with_name("validation.py").resolve()
 
@@ -49,7 +53,7 @@ echo '{"GOVERSION":"go1.27.5","GOFLAGS":"","GOWORK":"","GOOS":"linux","GOARCH":"
             "mise": """
 echo "$*" >> "$FIXTURE/log"
 if [ "$2" = "$HOLD" ]; then
-    echo ready
+    echo ready >&2
     read -r release || exit 4
 fi
 if [ "$2" = "$DIRTY" ]; then touch changed; fi
@@ -85,17 +89,22 @@ if [ "$2" = "$FAIL" ]; then exit 7; fi
     def record(self):
         return next((self.root / "state").rglob("*.md"))
 
+    def clone(self):
+        self.git("clone", "-q", ".", str(self.root / "other"))
+        self.repo = self.root / "other"
+        self.git("branch", "main", "origin/main")
+        self.git("remote", "set-url", "origin", "https://github.com/kjelly/hufu")
+
     def test_handoff(self):
-        self.assertIn("missing", self.invoke("status", ok=False))
+        status = self.invoke("status", ok=False)
+        self.assertIn("missing", status)
+        self.assertIn(str(self.root / "state/hufu/validation/kjelly/hufu"), status)
         self.assertFalse((self.root / "state").exists())
         self.invoke("run")
         expected = ["run test-maps", "run lint", "run vet", "test ./contract",
                     "test -p 2 -timeout 30m -count=1 ./pkg"]
         self.assertEqual(self.calls(), expected)
-        self.git("clone", "-q", ".", str(self.root / "other"))
-        self.repo = self.root / "other"
-        self.git("branch", "main", "origin/main")
-        self.git("remote", "set-url", "origin", "https://github.com/kjelly/hufu")
+        self.clone()
         self.invoke("status")
         self.invoke("run")
         self.assertEqual(self.calls(), expected)
@@ -204,26 +213,126 @@ if [ "$2" = "$FAIL" ]; then exit 7; fi
         self.invoke("run")
         self.assertEqual(self.calls()[10:], ["run test-maps", "run lint", "run vet", "run vet"])
 
+    def test_untrusted_lock_disables_reuse_and_writes(self):
+        self.invoke("run")
+        record = self.record()
+        saved = record.read_bytes()
+        lock = record.with_suffix(".lock")
+        target = self.root / "target"
+        target.touch(mode=0o600)
+        for kind in ("symlink", "hardlink", "public"):
+            with self.subTest(kind=kind):
+                if kind == "symlink":
+                    lock.symlink_to(target)
+                elif kind == "hardlink":
+                    lock.hardlink_to(target)
+                else:
+                    lock.touch()
+                    lock.chmod(0o644)
+                before = len(self.calls())
+                self.assertIn("untrusted", self.invoke("run"))
+                self.assertEqual(len(self.calls()), before + 5)
+                self.assertEqual(record.read_bytes(), saved)
+                lock.unlink()
+
+    def test_failed_completion_write_leaves_check_incomplete(self):
+        self.invoke("run")
+        record = self.record()
+        replace = os.replace
+
+        def fail_vet(source, destination):
+            checks = json.loads(Path(source).read_text())["checks"]
+            if "exit" in checks["vet"] and self.calls()[-1] == "run vet":
+                raise OSError("cannot publish vet result")
+            replace(source, destination)
+
+        with mock.patch.object(sys, "path", [str(SCRIPT.parent), *sys.path]):
+            import validation
+        with chdir(self.repo), mock.patch.dict(os.environ, self.env, clear=True), \
+                mock.patch.object(os, "replace", fail_vet), redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(OSError, "cannot publish vet result"):
+                validation.validate(write=True, force=True)
+        self.assertEqual(list(record.parent.iterdir()), [record])
+        self.assertIn("vet incomplete", self.invoke("status", ok=False))
+        self.invoke("run")
+        self.assertEqual(self.calls()[5:], ["run test-maps", "run lint", "run vet", "run vet"])
+        self.invoke("status")
+
+    @contextmanager
+    def validator(self, *args, **env):
+        # Report real contention before making the ordinary blocking call.
+        probe = """
+import fcntl, runpy, sys
+flock = fcntl.flock
+def observe(fd, operation):
+    try:
+        flock(fd, operation | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print("waiting", file=sys.stderr, flush=True)
+        flock(fd, operation)
+fcntl.flock = observe
+sys.path.insert(0, sys.argv.pop(1))
+sys.argv.pop(0)
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+        cmd = [sys.executable, "-c", probe, str(SCRIPT.parent), str(SCRIPT), "run", *args]
+        with subprocess.Popen(cmd, env=self.env | env, cwd=self.repo, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as process:
+            try:
+                yield process
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                process.communicate(timeout=5)
+
+    def expect(self, process, event):
+        self.assertTrue(select.select([process.stderr], [], [], 10)[0], f"no {event} signal")
+        self.assertEqual(process.stderr.readline().strip(), event)
+
+    def finish(self, process):
+        out, err = process.communicate(input="y\n", timeout=10)
+        self.assertEqual(process.returncode, 0, out + err)
+        return out
+
+    def test_distinct_heads_run_concurrently(self):
+        original = self.repo
+        with self.validator(HOLD="vet") as first:
+            self.expect(first, "ready")
+            first_record = self.record()
+            paused = first_record.read_bytes()
+            self.clone()
+            self.commit()
+            with self.validator(HOLD="vet") as second:
+                self.expect(second, "ready")
+                self.finish(second)
+            self.assertEqual(first_record.read_bytes(), paused)
+            self.invoke("status")
+            self.finish(first)
+        self.invoke("status")
+        self.repo = original
+        self.invoke("status")
+        self.assertEqual(len(list(first_record.parent.glob("*.md"))), 2)
+
+    def test_same_head_waiter_reuses_completed_checks(self):
+        with self.validator(HOLD="vet") as first:
+            self.expect(first, "ready")
+            self.clone()
+            with self.validator() as second:
+                self.expect(second, "waiting")
+                self.finish(first)
+                self.assertIn("vet passed", self.finish(second))
+        self.assertEqual(len(self.calls()), 5)
+        self.invoke("status")
+
     def test_interrupted_force_and_concurrent_resume(self):
         self.invoke("run")
-        cmd = [sys.executable, str(SCRIPT), "run"]
-        with subprocess.Popen(cmd + ["--force"], env=self.env | {"HOLD": "vet"},
-                              cwd=self.repo, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                              text=True) as first:
-            try:
-                for line in first.stdout:
-                    if line.strip() == "ready":
-                        break
-                else:
-                    self.fail("vet never started")
-                self.assertIn("vet incomplete", self.invoke("status", ok=False))
-                with subprocess.Popen(cmd, env=self.env, cwd=self.repo,
-                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE) as second:
-                    first.kill()
-                    first.communicate(timeout=5)
-                    second.communicate(input=b"y\n", timeout=10)
-                    self.assertEqual(second.returncode, 0)
-            finally:
+        with self.validator("--force", HOLD="vet") as first:
+            self.expect(first, "ready")
+            self.assertIn("vet incomplete", self.invoke("status", ok=False))
+            with self.validator() as second:
+                self.expect(second, "waiting")
                 first.kill()
+                first.communicate(timeout=5)
+                self.finish(second)
         self.assertEqual(self.calls()[5:], ["run test-maps", "run lint", "run vet", "run vet"])
         self.invoke("status")

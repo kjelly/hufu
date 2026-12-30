@@ -1,7 +1,7 @@
 """Local validation for a trusted Hufu checkout. Never execute stored commands."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
 import fcntl
 import hashlib
@@ -84,8 +84,7 @@ def plan(version):
     return checks
 
 
-def private(path, directory):
-    info = path.lstat()
+def private(info, directory):
     kind = stat.S_ISDIR if directory else stat.S_ISREG
     if (not kind(info.st_mode) or info.st_uid != os.getuid()
             or stat.S_IMODE(info.st_mode) != (0o700 if directory else 0o600)
@@ -94,43 +93,76 @@ def private(path, directory):
 
 
 @contextmanager
-def store(version, write):
-    root = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
-    folder = root / "hufu/validation" / REPO / version["base"]
-    path = folder / (version["head"] + ".md")
-    fd = None
-    try:
-        if not root.is_absolute() or folder.resolve() != folder or folder.is_relative_to(Path.cwd()):
-            raise PermissionError("untrusted state location")
-        if write:
-            root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        for part in folder.relative_to(root).parts:
-            root /= part
-            if write:
-                root.mkdir(mode=0o700, exist_ok=True)
-            private(root, True)
-        if write:
-            fd = os.open(folder, os.O_DIRECTORY | os.O_NOFOLLOW)
+def record_lock(path):
+    # save() replaces the record inode. Lock a separate, empty sibling instead.
+    lock = path.with_suffix(".lock")
+    while True:
+        fd = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        try:
+            info = os.fstat(fd)
+            if info.st_nlink == 0:
+                continue
+            private(info, False)
             fcntl.flock(fd, fcntl.LOCK_EX)
-        private(path, False)
+            # The previous holder may have removed this inode while we waited.
+            # Reopen by name so new arrivals and waiters always share a lock.
+            info = os.fstat(fd)
+            if info.st_nlink == 0:
+                continue
+            private(info, False)
+            if not os.path.samestat(info, lock.lstat()):
+                raise PermissionError("lock path changed")
+            try:
+                yield
+            finally:
+                lock.unlink()
+            return
+        finally:
+            os.close(fd)
+
+
+def read_record(path, version):
+    try:
+        private(path.lstat(), False)
         record = json.loads(path.read_text())
         if not isinstance(record, dict) or record.get("version") != version:
             raise ValueError("version or environment mismatch")
         entries = record["checks"]
         if not isinstance(entries, dict):
             raise ValueError("invalid checks")
-        reason = "missing"
+        return entries, "missing"
     except FileNotFoundError:
-        entries, reason = {}, "missing"
+        return {}, "missing"
     except (KeyError, ValueError, RecursionError):
-        entries, reason = {}, "invalid record or version/settings changed"
-    except OSError:
-        entries, reason, path = {}, "untrusted or inaccessible record, reuse disabled", None
-    try:
+        return {}, "invalid record or version/settings changed"
+
+
+@contextmanager
+def store(version, write):
+    root = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+    folder = root / "hufu/validation" / REPO / version["base"]
+    path = folder / (version["head"] + ".md")
+    with ExitStack() as stack:
+        try:
+            if not root.is_absolute() or folder.resolve() != folder or folder.is_relative_to(Path.cwd()):
+                raise PermissionError("untrusted state location")
+            if write:
+                root.mkdir(parents=True, exist_ok=True, mode=0o700)
+            for part in folder.relative_to(root).parts:
+                root /= part
+                if write:
+                    root.mkdir(mode=0o700, exist_ok=True)
+                private(root.lstat(), True)
+            if write:
+                stack.enter_context(record_lock(path))
+            entries, reason = read_record(path, version)
+        except FileNotFoundError:
+            entries, reason = {}, "missing"
+            if write:
+                path = None  # Never save if the directory or lock disappeared.
+        except OSError:
+            entries, reason, path = {}, "untrusted or inaccessible record, reuse disabled", None
         yield path, entries, reason
-    finally:
-        if fd is not None:
-            os.close(fd)
 
 
 def save(path, version, entries):
