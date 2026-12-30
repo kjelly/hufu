@@ -58,6 +58,7 @@ class LintTasksTest(unittest.TestCase):
             ],
             "lint-web-research": ["./.agent-teams/web-research/tests"],
             "lint-taiex-forecast": ["./.agent-teams/taiex-forecast/tests", "./.agent-teams/taiex-forecast/cutoff"],
+            "lint-ssh-ops": ["./.agent-teams/ssh-ops/scope"],
         }
         with tempfile.TemporaryDirectory() as temp:
             mise = Path(temp) / "mise"

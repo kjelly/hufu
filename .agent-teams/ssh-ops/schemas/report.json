@@ -1,0 +1,162 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "health": {
+      "type": "string",
+      "enum": [
+        "healthy",
+        "unhealthy",
+        "unknown"
+      ]
+    },
+    "assessment": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000
+    },
+    "cpu": {
+      "$ref": "#/$defs/observation",
+      "properties": {
+        "operation_id": {
+          "const": "cpu"
+        }
+      }
+    },
+    "memory": {
+      "$ref": "#/$defs/observation",
+      "properties": {
+        "operation_id": {
+          "const": "memory"
+        }
+      }
+    },
+    "disk": {
+      "$ref": "#/$defs/observation",
+      "properties": {
+        "operation_id": {
+          "const": "disk"
+        }
+      }
+    },
+    "service_status": {
+      "$ref": "#/$defs/observation",
+      "properties": {
+        "operation_id": {
+          "const": "service_status"
+        }
+      }
+    },
+    "recent_logs": {
+      "$ref": "#/$defs/observation",
+      "properties": {
+        "operation_id": {
+          "const": "recent_logs"
+        }
+      }
+    }
+  },
+  "required": [
+    "health",
+    "assessment",
+    "cpu",
+    "memory",
+    "disk",
+    "service_status",
+    "recent_logs"
+  ],
+  "x-hufu-runtime-inputs": [
+    {
+      "source_task": "cpu",
+      "output": "observation",
+      "target": "/cpu"
+    },
+    {
+      "source_task": "memory",
+      "output": "observation",
+      "target": "/memory"
+    },
+    {
+      "source_task": "disk",
+      "output": "observation",
+      "target": "/disk"
+    },
+    {
+      "source_task": "service_status",
+      "output": "observation",
+      "target": "/service_status"
+    },
+    {
+      "source_task": "recent_logs",
+      "output": "observation",
+      "target": "/recent_logs"
+    }
+  ],
+  "$defs": {
+    "observation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "target_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "operation_id": {
+          "type": "string"
+        },
+        "requested": {
+          "type": "boolean"
+        },
+        "receipt_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "started_at": {
+          "type": "string"
+        },
+        "finished_at": {
+          "type": "string"
+        },
+        "exit_code": {
+          "const": 0
+        },
+        "params": {
+          "type": "object"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "data": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "target_id",
+        "operation_id",
+        "requested"
+      ],
+      "if": {
+        "properties": {
+          "requested": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "receipt_id",
+          "started_at",
+          "finished_at",
+          "exit_code",
+          "params",
+          "truncated",
+          "data"
+        ]
+      },
+      "else": {
+        "maxProperties": 3
+      }
+    }
+  },
+  "x-hufu-final-report": "{{define \"read\"}}{{if .requested}}\n- {{.operation_id}} succeeded at {{.finished_at}} (receipt {{.receipt_id}}{{if .truncated}}, truncated{{end}}){{end}}{{end}}{{.cpu.target_id}} health is {{.health}}\n\n{{.assessment}}\n\nCompleted checks{{template \"read\" .cpu}}{{template \"read\" .memory}}{{template \"read\" .disk}}{{template \"read\" .service_status}}{{template \"read\" .recent_logs}}"
+}

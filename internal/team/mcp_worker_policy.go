@@ -108,6 +108,9 @@ func (c *Coordinator) workerArtifactToolDenial(ctx context.Context, name string,
 }
 
 func (c *Coordinator) workerReadOnlyToolMutation(ctx context.Context, name, input string, inner fantasy.AgentTool) bool {
+	if name == "ssh" && c != nil && c.restrictedSSH != nil && tools.IsBoundSSHRead(ctx, inner, input) {
+		return false
+	}
 	if c.workerMCPObservationGrant(ctx, name, inner) || c.workerMCPBrowserInteractionGrant(ctx, name, inner) {
 		return false
 	}

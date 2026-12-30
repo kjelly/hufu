@@ -391,7 +391,7 @@ type restrictedSSHOutcome struct {
 	ctxErr     error
 }
 
-func classifyRestrictedSSHResult(ctx context.Context, res restrictedSSHOutcome) (fantasy.ToolResponse, error) {
+func classifyRestrictedSSHResult(ctx context.Context, res restrictedSSHOutcome) (response fantasy.ToolResponse, err error) {
 	rec := res.rec
 	redactedStdout := utils.RedactSecrets(utils.RedactSubprocessOutput(res.stdout, res.env))
 	redactedStderr := utils.RedactSecrets(utils.RedactSubprocessOutput(res.stderr, res.env))
@@ -406,6 +406,24 @@ func classifyRestrictedSSHResult(ctx context.Context, res restrictedSSHOutcome) 
 		}
 	}
 	rec.ExitCode = exitCode
+	if read := boundSSHRead(ctx); read != nil && (res.waitErr != nil || res.ctxErr != nil) {
+		// Preserve the trusted process status independently of remote text.
+		// The ordinary classifier still owns the policy and audit decision.
+		cause := res.waitErr
+		if res.ctxErr != nil {
+			cause = res.ctxErr
+		}
+		defer func() {
+			if rec.DenialCategory != "" {
+				cause = fmt.Errorf("%s: %w", rec.DenialCategory, cause)
+			}
+			response = read.failure(redactedStdout, redactedStderr, exitCode, cause)
+			if response.Content == "" {
+				response.Content = cause.Error()
+			}
+		}()
+		redactedStderr = read.trim(redactedStderr, sshReadBytes)
+	}
 
 	// Classify host-key verification failure before remote execution. Only
 	// read-only operations may claim "not executed": remote entrypoints can
@@ -496,6 +514,9 @@ func classifyRestrictedSSHResult(ctx context.Context, res restrictedSSHOutcome) 
 
 	rec.Outcome = sshpolicy.OutcomeExecutedSuccess
 	emitRestrictedSSHDecision(ctx, res.rt, rec)
+	if read := boundSSHRead(ctx); read != nil {
+		return read.finish(redactedStdout, redactedStderr), nil
+	}
 	return buildBashResponse(redactedStdout, redactedStderr, 0), nil
 }
 
@@ -566,6 +587,9 @@ func executeRestrictedSSH(ctx context.Context, call fantasy.ToolCall, command ss
 		return denyRestrictedSSH(ctx, rt, call, start, rec, sshpolicy.DenialOperationNotAllowed, fmt.Sprintf("operation %q is not authorized on target %q", args.OperationID, args.TargetID))
 	}
 
+	if err := boundSSHRead(ctx).validate(call.Input, op); err != nil {
+		return denyRestrictedSSH(ctx, rt, call, start, rec, sshpolicy.DenialOperationNotAllowed, err.Error())
+	}
 	canonicalParams, paramsHash, err := sshpolicy.ValidateOperationParams(op, args.Params)
 	if err != nil {
 		return denyRestrictedSSH(ctx, rt, call, start, rec, sshpolicy.DenialParamsSchemaViolation, err.Error())
@@ -660,14 +684,19 @@ func executeRestrictedSSH(ctx context.Context, call fantasy.ToolCall, command ss
 	holdReservation = false
 
 	var wg sync.WaitGroup
-	var stdout, stderr bytes.Buffer
+	read := boundSSHRead(ctx)
+	var stdout, stderr string
+	var stdoutCut, stderrCut bool
 	wg.Add(2)
-	go func() { defer wg.Done(); _, _ = io.Copy(&stdout, stdoutPipe) }()
-	go func() { defer wg.Done(); _, _ = io.Copy(&stderr, stderrPipe) }()
+	go func() { defer wg.Done(); stdout, stdoutCut = captureSSHStream(stdoutPipe, read != nil) }()
+	go func() { defer wg.Done(); stderr, stderrCut = captureSSHStream(stderrPipe, read != nil) }()
 
 	// waitAndDrain avoids the truncation race documented in bash_exec.go:
 	// cmd.Wait closes the read ends before the copiers necessarily reached EOF.
 	waitErr := waitAndDrain(cmd, &wg)
+	if read != nil {
+		read.truncated = stdoutCut || stderrCut
+	}
 
 	rec.Decision = "allow"
 	rec.DurationMs = time.Since(start).Milliseconds()
@@ -681,8 +710,8 @@ func executeRestrictedSSH(ctx context.Context, call fantasy.ToolCall, command ss
 		paramsHash: paramsHash,
 		rec:        rec,
 		env:        cmd.Env,
-		stdout:     stdout.String(),
-		stderr:     stderr.String(),
+		stdout:     stdout,
+		stderr:     stderr,
 		waitErr:    waitErr,
 		ctxErr:     cmdCtx.Err(),
 	})

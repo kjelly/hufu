@@ -1,0 +1,208 @@
+package team
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/kjelly/hufu/internal/sshpolicy"
+	"github.com/kjelly/hufu/internal/tools"
+)
+
+// A static action prepares arguments only. The declared read still runs
+// through the built-in tool, its policy gate and the step receipt publisher.
+func isSSHReadAction(t TaskDef) bool {
+	return t.Action != nil && t.Action.Type == "prepare_ssh_reads"
+}
+
+type sshReadPlan struct {
+	Target     string `json:"target_id"`
+	Operations map[string]struct {
+		Params map[string]any `json:"params"`
+		Lines  int            `json:"max_lines"`
+	} `json:"operations"`
+}
+
+func (p sshReadPlan) validate(snap *sshpolicy.PolicySnapshot) error {
+	if len(p.Operations) == 0 || snap == nil || len(snap.Targets) != 1 || snap.AllowMutations {
+		return fmt.Errorf("restricted SSH requires a nonempty read plan and a single read-only target")
+	}
+	for id, read := range p.Operations {
+		op := snap.Operations[id]
+		if !snap.TargetOperations[p.Target][id] || op.Mode != sshpolicy.OperationModeReadOnly || read.Params == nil || read.Lines <= 0 {
+			return fmt.Errorf("restricted SSH read %q is not authorized on %q", id, p.Target)
+		}
+		if _, _, err := sshpolicy.ValidateOperationParams(op, read.Params); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *Coordinator) checkSSHReadSelection(task TaskDef, target string) error {
+	snapshot := c.RunInputSnapshot()
+	if snapshot == nil || snapshot.ID != task.RunInputSnapshotID || snapshot.SnapshotHash != task.RunInputSnapshotHash || ValidateRunInputSnapshot(snapshot) != nil {
+		return fmt.Errorf("missing frozen inputs for restricted SSH")
+	}
+	for _, b := range task.ActionInputBindings {
+		if b.Target != "/target_id" {
+			continue
+		}
+		for _, input := range snapshot.Inputs {
+			var selected string
+			if input.Name == b.Input && (input.Source == RunInputSourceCLI || input.Source == RunInputSourceFile) && json.Unmarshal(input.CanonicalValue, &selected) == nil && selected != "" && selected == target {
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("restricted SSH requires an explicitly selected matching target")
+}
+
+func (c *Coordinator) executeSSHReadAction(ctx context.Context, task TaskDef, id string, attempt int, prepared ActionResult) (ActionResult, error) {
+	if c.unattended || c.restrictedSSH == nil || !c.restrictedSSH.OperatorPolicy.Enabled || !c.phaseWorkflow.Enabled() || task.SideEffect != SideEffectNone || task.CatalogAction != nil || c.EventStore() == nil {
+		return ActionResult{}, fmt.Errorf("restricted SSH reads require an attended, journaled read-only workflow and operator policy")
+	}
+	raw, err := json.Marshal(prepared.Outputs)
+	if err != nil {
+		return ActionResult{}, err
+	}
+	var plan sshReadPlan
+	if err := json.Unmarshal(raw, &plan); err != nil {
+		return ActionResult{}, err
+	}
+	if err := c.checkSSHReadSelection(task, plan.Target); err != nil {
+		return ActionResult{}, err
+	}
+	agent, _, err := c.AgentPool().ResolveAgentName(task.Agent)
+	if err != nil {
+		return ActionResult{}, err
+	}
+	bound, err := c.bindRestrictedSSHContext(ctx, agent, id, attempt)
+	if err != nil {
+		return ActionResult{}, err
+	}
+	policy, ok := tools.GetRestrictedSSHContext(bound)
+	if !ok || policy.Snapshot == nil {
+		return ActionResult{}, fmt.Errorf("missing restricted SSH policy snapshot")
+	}
+	if err := plan.validate(policy.Snapshot); err != nil {
+		return ActionResult{}, err
+	}
+	if c.phaseWorkflow.State() == PhasePrepare && len(task.Execution.Steps) == 0 {
+		return prepared, nil
+	}
+	if c.phaseWorkflow.State() != PhaseExecute || len(task.Execution.Steps) != 1 {
+		return ActionResult{}, fmt.Errorf("expected one SSH step in the execute phase")
+	}
+	if err := c.recheckSSHReads(c.RunInputSnapshot()); err != nil {
+		return ActionResult{}, err
+	}
+	step := task.Execution.Steps[0]
+	operation, _ := step.Input["operation_id"].(string)
+	if step.Tool != "ssh" || step.Effect != ExecutionEffectRead || len(step.Input) != 1 || operation == "" || len(step.References)+len(step.Outputs) != 0 {
+		return ActionResult{}, fmt.Errorf("expected one declared SSH read with a fixed operation_id")
+	}
+	read, requested := plan.Operations[operation]
+	observation := map[string]any{"target_id": plan.Target, "operation_id": operation, "requested": requested}
+	if requested {
+		step.Input = map[string]any{"target_id": plan.Target, "operation_id": operation, "params": read.Params}
+		if err := c.runSSHRead(bound, task, id, attempt, step, read.Lines, observation); err != nil {
+			return ActionResult{}, err
+		}
+	}
+	return ActionResult{Outputs: map[string]any{"observation": observation}}, nil
+}
+
+func (c *Coordinator) runSSHRead(ctx context.Context, task TaskDef, id string, attempt int, step ExecutionStep, lines int, observation map[string]any) error {
+	input, err := json.Marshal(step.Input)
+	if err != nil {
+		return err
+	}
+	ctx, read := tools.BindSSHRead(ctx, string(input), lines)
+	task.Execution.Steps = []ExecutionStep{step}
+	declared := &coordinatorDeclaredToolRunner{c: c}
+	runner := StructuredStepRunnerFunc(func(ctx context.Context, request StructuredStepRequest) (ExecutionStepResult, error) {
+		result, err := declared.RunStructuredStep(ctx, request)
+		if code, cause := read.Failure(); cause != nil {
+			result.ExitCode = code
+			return result, &ActionCommandError{Cause: cause, ExitCode: &code, Diagnostic: cause.Error()}
+		}
+		return result, err
+	})
+	result, err := c.runStructuredSteps(ctx, id, attempt, runner, task)
+	if err != nil {
+		return err
+	}
+	receipt := result.Receipts[0]
+	registry, err := c.taskStepReceiptRegistry(id, attempt)
+	if err != nil {
+		return err
+	}
+	if err := registry.ValidateSuccessfulContract(id, attempt, task.Execution, []string{receipt.ID}); err != nil {
+		return err
+	}
+	output, truncated, err := read.Observation()
+	if err != nil {
+		return err
+	}
+	if receipt.Stdout != output || receipt.InputSHA256 != structuredInputDigest(step.Input) {
+		return fmt.Errorf("restricted SSH receipt differs from the executed read")
+	}
+	observation["receipt_id"] = receipt.ID
+	observation["started_at"] = receipt.StartedAt.Format(time.RFC3339Nano)
+	observation["finished_at"] = receipt.FinishedAt.Format(time.RFC3339Nano)
+	observation["exit_code"] = receipt.ExitCode
+	observation["params"] = step.Input["params"]
+	observation["truncated"] = truncated
+	observation["data"] = fenceUntrusted("untrusted remote data", output)
+	return nil
+}
+
+// Re-admit the original policy for completed reads too. Later tasks must
+// not silently start a new inventory generation in the same frozen run.
+func (c *Coordinator) recheckSSHReads(snapshot *RunInputSnapshot) error {
+	if c.session == nil || !slices.ContainsFunc(c.session.ContractTasks, isSSHReadAction) {
+		return nil
+	}
+	if snapshot == nil || ValidateRunInputSnapshot(snapshot) != nil || c.unattended || c.restrictedSSH == nil || !c.restrictedSSH.OperatorPolicy.Enabled || c.sshBindings == nil {
+		return fmt.Errorf("attended restricted SSH is required")
+	}
+	for _, item := range c.taskTracker.TodoList().Items() {
+		if item.RunInputSnapshotID != snapshot.ID || item.Status != TaskDone || !isSSHReadAction(taskDefFromTodoItem(item)) {
+			continue
+		}
+		def, _, err := c.AgentPool().ResolveAgentName(item.Agent)
+		if err != nil {
+			return err
+		}
+		key := restrictedSSHSnapshotKeyFor(item.ID, restrictedSSHAgentID(def))
+		cache := c.sshBindings
+		cache.mu.Lock()
+		if !cache.loaded {
+			err = c.restrictedSSHBindingOwner().loadRestrictedSSHBindingsLocked(cache)
+		}
+		_, exists := cache.byKey[key]
+		cache.mu.Unlock()
+		if err != nil {
+			return err
+		}
+		if !exists || item.RunInputSnapshotHash != snapshot.SnapshotHash {
+			return fmt.Errorf("missing original restricted SSH approval for %q", item.ID)
+		}
+		bound, err := c.bindRestrictedSSHContext(context.Background(), def, item.ID, item.Retries+1)
+		if err != nil {
+			return err
+		}
+		policy, ok := tools.GetRestrictedSSHContext(bound)
+		if !ok || policy.Snapshot == nil {
+			return fmt.Errorf("missing original restricted SSH policy snapshot")
+		}
+		_, digest, err := sshpolicy.LoadInventoryFile(policy.Snapshot.InventoryPath)
+		if err != nil || digest != policy.Snapshot.InventoryDigest {
+			return fmt.Errorf("restricted SSH inventory has changed; reauthorize the request")
+		}
+	}
+	return nil
+}
