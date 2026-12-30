@@ -545,8 +545,10 @@ func TestHufuPRReviewerFirstHypothesisRepair(t *testing.T) {
 				if err != nil || w.counts() != [4]int32{2, 0, 0, 0} || len(w.acceptedParts(t)) != 2 {
 					t.Fatalf("180-character submission: %v counts=%v", err, w.counts())
 				}
-				var payload struct{ Requests []struct{ Hypothesis string } }
-				if err := json.Unmarshal(w.c.todoItemByID("3").TypedResult.StructuredPayload.Value, &payload); err != nil || len(payload.Requests) != 2 || payload.Requests[0].Hypothesis != exact {
+				var payload struct {
+					Requests []map[string]any `json:"requests"`
+				}
+				if err := json.Unmarshal(w.c.todoItemByID("3").TypedResult.StructuredPayload.Value, &payload); err != nil || len(payload.Requests) != 2 || payload.Requests[0]["hypothesis"] != exact {
 					t.Fatal("initial hypothesis was changed")
 				}
 				return

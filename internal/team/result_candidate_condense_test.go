@@ -197,7 +197,7 @@ func TestCandidateCondensationRefusals(t *testing.T) {
 		{"unreadable review", "they look the same", []map[string]any{good}, RepairFailureContract, "did not complete", 1},
 		{"no reviewer available", "", []map[string]any{good}, RepairFailureContract, "did not complete", 0},
 		{"still above the limit", reviewerEquivalent, []map[string]any{replaceEdit(condensePath, "Short: "+condensationText(394))}, RepairFailureInvalidSchema, "401 characters, above the limit of 400", 0},
-		{"leading part of the original", reviewerEquivalent, []map[string]any{replaceEdit(condensePath, string([]rune(long)[:390])+"…")}, RepairFailureInvalidSchema, "truncates", 0},
+		{"leading part of the original", reviewerEquivalent, []map[string]any{replaceEdit(condensePath, string([]rune(long)[:390])+"…")}, RepairFailureInvalidSchema, "truncates the original text (original 415, revised 391 characters)", 0},
 		{"blank", reviewerEquivalent, []map[string]any{replaceEdit(condensePath, "  ")}, RepairFailureInvalidSchema, "truncates", 0},
 		{"another summary", reviewerEquivalent, []map[string]any{good, replaceEdit(condenseKeptPath, condensedSummary)}, RepairFailureInvalidSchema, "invalid_patch", 0},
 		{"candidate ID", reviewerEquivalent, []map[string]any{good, replaceEdit("/structured_payload/counter_evidence/0/candidate", "9/9")}, RepairFailureInvalidSchema, "invalid_patch", 0},
