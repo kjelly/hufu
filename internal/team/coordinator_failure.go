@@ -300,6 +300,10 @@ func interruptedStoppedWorkSubmission(item *TodoItem) error {
 		isCompletedLocalResult(item.TypedResult) || isCompletedLocalResult(receipt.SubmittedResult) {
 		return nil
 	}
+	// An operator may finish a prepared candidate whose commit failed.
+	if preparedCommitFailure(item) && len(collectionRepairGrants(receipt)) > 0 {
+		return nil
+	}
 	return stoppedWorkSubmissionError(receipt)
 }
 

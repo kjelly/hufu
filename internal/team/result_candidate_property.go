@@ -51,27 +51,20 @@ func candidatePropertyEdit(compiled *CompiledResultContract, schema, document ma
 	return nil, nil
 }
 
-// Recompute the allowed correction from the loaded candidate even if
-// the caller did not use the provider-facing tool schema.
-func (t *submitResultTool) validateCandidatePropertyPatch(ctx context.Context, item *TodoItem, compiled *CompiledResultContract, schema, document map[string]any, edits []resultCandidateEdit) (*candidateNote, error) {
-	required, err := candidatePropertyEdit(compiled, schema, document, t.candidate.Issues)
-	if err != nil {
-		return nil, err
+// checkPropertyEdit recomputes the allowed correction from the loaded candidate
+// even if the caller did not use the provider-facing tool schema.
+func (s *repairState) checkPropertyEdit(edits []resultCandidateEdit) error {
+	required, err := candidatePropertyEdit(s.compiled, s.schema, s.document, s.issues)
+	if err != nil || required == nil {
+		return err
 	}
-	if required != nil {
-		if len(edits) != 1 || !reflect.DeepEqual(edits[0], *required) {
-			return nil, fmt.Errorf("use only the offered property edit")
-		}
-		if required.Operation == "move" {
-			return nil, t.coordinator.checkCitationMove(ctx, item, compiled, document, required)
-		}
-		return nil, nil
+	if len(edits) != 1 || !reflect.DeepEqual(edits[0], *required) {
+		return fmt.Errorf("use only the offered property edit")
 	}
-	note := reviewableNote(compiled, schema, document, t.candidate.Issues)
-	if note != nil && len(edits) != 1 {
-		return nil, fmt.Errorf("expected exactly one note edit")
+	if required.Operation == "move" {
+		return s.coordinator.checkCitationMove(s.ctx, s.item, s.compiled, s.document, required)
 	}
-	return note, nil
+	return nil
 }
 
 // Authenticate the original references before proposing a move and again
@@ -163,7 +156,7 @@ func propertyEditInfo(candidate *ResultCandidate, edit resultCandidateEdit) fant
 		required = append(required, "from")
 		description = "Use one move edit only if the unchanged references support the indicated entry. If uncertain, stop without submitting."
 	}
-	info := resultPatchToolInfo(candidate)
+	info := resultPatchToolInfo(candidate, nil)
 	info.Description = description
 	info.Parameters["edits"] = map[string]any{
 		"type": "array", "minItems": 1, "maxItems": 1,

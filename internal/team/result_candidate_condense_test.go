@@ -90,7 +90,7 @@ func newCondensationFixture(t *testing.T, answer string, summaries ...string) *c
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.original = rejectCandidate(t, f.c, f.item, f.ctx, string(raw))
+	f.original = pinRejectedCandidate(t, f.c, f.item, f.ctx, string(raw))
 	return f
 }
 

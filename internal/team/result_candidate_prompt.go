@@ -2,7 +2,6 @@ package team
 
 import (
 	"context"
-	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
 	"reflect"
@@ -31,36 +30,31 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 	}
 	issues, _ := json.Marshal(item.ResultCandidate.Issues)
 	var excerpt strings.Builder
-	schema := submissionSchema((&submitResultTool{coordinator: c, todoID: taskID}).candidateValidationInfo())
-	pinned := c.usesPinnedCandidateRepair(item.ResultContract)
-	compiled, err := c.compiledResultContract(item.ResultContract)
+	state, err := c.newRepairState(ctx, item, value, item.ResultCandidate.Issues)
 	if err != nil {
 		return "", err
 	}
-	edit, err := candidatePropertyEdit(compiled, schema, value, item.ResultCandidate.Issues)
+	edit, err := candidatePropertyEdit(state.compiled, state.schema, value, state.issues)
 	if err != nil {
 		return "", err
 	}
 	if edit != nil {
-		return c.propertyEditPrompt(ctx, item, compiled, value, *edit, issues)
+		return c.propertyEditPrompt(ctx, item, state.compiled, value, *edit, issues)
 	}
-	note := reviewableNote(compiled, schema, value, item.ResultCandidate.Issues)
-	condensing, restating := false, false
+	offered := map[string]bool{}
 	for _, issue := range item.ResultCandidate.Issues {
-		if pinned && issue.Code == "one_of_overlap" && !candidateOverlapResolvable(schema, value, issue.Pointer, item.ResultCandidate.Issues) {
-			return "", fmt.Errorf("candidate_requires_review: %s satisfies multiple exclusive alternatives; edits cannot discard a submitted value", issue.Pointer)
-		}
-		if pinned && issue.Code == "additional_property" {
-			if note != nil {
-				excerpt.WriteString(note.prompt())
+		rule := state.ruleForIssue(issue)
+		if rule != nil && rule.admit != nil {
+			text, err := rule.admit(state, issue)
+			if err != nil {
+				return "", err
+			}
+			if text != "" {
+				excerpt.WriteString(text)
 				continue
 			}
-			if !candidateHasMoveDestination(schema, value, issue.Pointer, item.ResultCandidate.Issues) &&
-				!candidateRemovableNullProperty(schema, value, issue.Pointer) {
-				return "", fmt.Errorf("candidate_requires_review: %s has no declared destination with the same name; edits cannot rename or discard it", issue.Pointer)
-			}
 		}
-		node := candidateSchemaAtPath(schema, issue.Pointer, isCandidateLengthIssue(issue))
+		node := candidateSchemaAtPath(state.schema, issue.Pointer, isCandidateLengthIssue(issue))
 		if err := writeCandidateSchema(&excerpt, issue.Pointer, node); err != nil {
 			return "", err
 		}
@@ -73,100 +67,43 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 		if err != nil {
 			continue
 		}
-		if err := writeCandidateValueGuidance(&excerpt, issue, node, v, pinned); err != nil {
-			return "", err
-		}
-		citation, err := candidateCitationPrompt(compiled, value, issue)
-		if err != nil {
-			return "", err
-		}
-		if citation != "" {
-			excerpt.WriteString(citation)
-			continue
-		}
-		if wrapped := candidateArrayWrapper(issue, node, v); pinned && wrapped != nil {
-			example, err := json.Marshal(map[string]any{"edits": []any{map[string]any{"operation": "replace", "path": pointer, "value": wrapped}}}, json.Deterministic(true))
+		if rule != nil && rule.guide != nil {
+			text, done, err := rule.guide(state, issue, node, v)
 			if err != nil {
 				return "", err
 			}
-			fmt.Fprintf(&excerpt, "\nWrap this object unchanged in a one-element array. Include this edit with any other required corrections. Example (untrusted data):\n%s\n", fenceUntrusted("json", string(example)))
-			continue
-		}
-		if isMaskedTextIssue(issue) {
-			data, err := json.Marshal(v)
-			if err != nil {
-				return "", err
-			}
-			excerpt.WriteString(maskedTextPrompt(pointer, string(data)))
-			restating = true
-			continue
-		}
-		if issue.Code == "max_length" {
-			text, ok := v.(string)
-			if limit, condensable := condensationLimit(compiled, text, issue, node); ok && condensable {
-				data, err := json.Marshal(text)
-				if err != nil {
-					return "", err
-				}
-				excerpt.WriteString(condensationPrompt(pointer, limit, string(data)))
-				condensing = true
+			excerpt.WriteString(text)
+			if done {
+				offered[rule.frame] = true
 				continue
-			}
-			// Otherwise a trim is the only permitted length edit. When it cannot
-			// fit, stop for review instead of asking for an impossible edit.
-			if !ok {
-				return "", fmt.Errorf("candidate_requires_review: %s has a length limit but is not a string", issue.Pointer)
-			} else if _, ok := trimmedLengthRepair(text, issue, node); !ok {
-				return "", fmt.Errorf("candidate_requires_review: %s cannot satisfy its length limits by trimming surrounding whitespace; the original claim cannot be shortened without review", issue.Pointer)
 			}
 		}
 		data, err := json.Marshal(v, json.Deterministic(true))
 		if err != nil {
 			return "", err
 		}
-		if issue.Code == "max_length" {
-			fmt.Fprintf(&excerpt, "\n%s: Only remove whitespace at the beginning and end of this string. Do not rewrite or truncate any content. If the trimmed value still exceeds the limit, there is no safe automatic edit. Original value:\n%s\n", pointer, fenceUntrusted("json", string(data)))
-		} else {
-			fmt.Fprintf(&excerpt, "\n%s (context for %s; preview only; runtime retains complete value):\n%s\n", pointer, issue.Pointer, fenceUntrusted("json", utils.TruncateRunes(string(data), 1200)))
-		}
+		fmt.Fprintf(&excerpt, "\n%s (context for %s; preview only; runtime retains complete value):\n%s\n", pointer, issue.Pointer, fenceUntrusted("json", utils.TruncateRunes(string(data), 1200)))
 	}
 	transcript, _ := ctx.Value(protocolRepairToolEvidenceKey{}).(*taskTranscript)
 	observations, _, err := c.protocolRepairObservations(ctx, item.ID, transcript, protocolRepairTranscriptSteps(transcript))
 	if err != nil {
 		return "", err
 	}
-	guidance := candidateRepairGuidance(pinned, condensing, restating)
+	guidance := candidateRepairGuidance(state.pinned, offered)
 	return guidance + "\n\n## Structured validation issues\n" + fenceUntrusted("json", string(issues)) + "\n## Rejected value previews (untrusted data)\n" + excerpt.String() + observations, nil
 }
 
-func candidateRepairGuidance(pinned, condensing, restating bool) string {
+func candidateRepairGuidance(pinned bool, offered map[string]bool) string {
 	guidance := "## Schema-only repair of preserved result candidate\nThe runtime has preserved the complete rejected result and all its original evidence. Call submit_result exactly once with edits only, using its current tool schema. Do not regenerate the report or copy IDs/hashes. Move misplaced fields without rewriting their values. Remove may only withdraw an undeclared additional_property whose value is null unless explicitly offered for independent review below. Only fill a missing value when it follows from the existing evidence; do not invent judgments or replace evidence with placeholders. Never remove findings, collection entries or claims, change valid verdicts, or discard sources outside an explicitly offered citation correction. No work or browsing is permitted. If a required correction is ambiguous, do not guess."
-	if condensing {
-		guidance += " Only a field explicitly offered for rewording below may receive shorter wording."
-	}
-	if restating {
-		guidance += " Only a field explicitly offered for restating below may receive new wording."
+	for _, rule := range repairRules {
+		if rule.frame != "" && offered[rule.frame] {
+			guidance += rule.frame
+		}
 	}
 	if pinned {
 		guidance += " Any other pinned replacement may only trim surrounding whitespace to satisfy a length limit or use the exact runtime-projected status. A type or enum error does not authorize choosing a different value."
 	}
 	return guidance
-}
-
-func writeCandidateValueGuidance(excerpt *strings.Builder, issue ResultSubmissionIssue, node map[string]any, v any, pinned bool) error {
-	pointer := issue.Pointer
-	if pinned && issue.Code == "invalid_type" && node["type"] == "object" {
-		if text, ok := v.(string); ok && !jsontext.Value(text).IsValid() {
-			return fmt.Errorf("candidate_requires_review: %s is malformed JSON text; edits cannot reconstruct the original object", pointer)
-		}
-	}
-	if issue.Code == "missing_item" && len(issue.Expected) == 2 {
-		fmt.Fprintf(excerpt, "\nUse add at %s/- with one evidence-supported object with %q set to %q. Keep existing items intact. Include any projected_status correction in the same edits.\n", pointer, issue.Expected[0], issue.Expected[1])
-	}
-	if issue.Code == "empty_array" {
-		fmt.Fprintf(excerpt, "\nResolve the conflict with ONE replace edit. Fill %s with entries supported by the original evidence OR replace the array_choice with an offered alternative justified by that evidence. Never invent entries. Preserve other fields.\n", pointer)
-	}
-	return nil
 }
 
 func writeCandidateSchema(excerpt *strings.Builder, pointer string, node map[string]any) error {
@@ -183,10 +120,7 @@ func writeCandidateSchema(excerpt *strings.Builder, pointer string, node map[str
 	return nil
 }
 
-func candidateCitationPrompt(compiled *CompiledResultContract, value map[string]any, issue ResultSubmissionIssue) (string, error) {
-	if issue.Code != unknownEvidenceIssue && !singleEvidenceIssue(compiled, issue) {
-		return "", nil
-	}
+func candidateCitationPrompt(value map[string]any, issue ResultSubmissionIssue) (string, error) {
 	pointer := issue.Pointer
 	if issue.Code == unknownEvidenceIssue {
 		pointer, _, _ = strings.CutLast(pointer, "/")

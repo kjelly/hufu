@@ -3761,6 +3761,12 @@ func (c *Coordinator) resumeProtocolIncompleteResult(parentCtx context.Context, 
 	if err := interruptedStoppedWorkSubmission(item); err != nil {
 		return "", c.persistStoppedWorkSubmission(item.Agent, task.Goal, item.ID, output, err)
 	}
+	// A runtime correction is stored before its attempt finishes. A receipt
+	// completed here could not prove the original work, so stop.
+	if !hasFinishedReceipt(item) && item.ResultCandidate != nil && item.ResultCandidate.Prepared {
+		return "", c.persistStoppedWorkSubmission(item.Agent, task.Goal, item.ID, output,
+			errors.New(candidateReviewMarker+"the attempt stopped before its execution receipt was complete; the preserved result cannot be accepted without it"))
+	}
 	hasCompletedResult := isCompletedLocalResult(item.TypedResult)
 	if err := unauthorizedMaskedText(item); err != nil && !hasCompletedResult {
 		return "", c.persistStoppedWorkSubmission(item.Agent, task.Goal, item.ID, output, err)

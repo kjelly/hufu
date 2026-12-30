@@ -253,13 +253,14 @@ func TestHufuPRReviewerRequestHypothesisLengthBoundary(t *testing.T) {
 		hypothesis *string
 		revision   string
 		verdict    string
+		trimmed    string
 		wantPass   bool
 	}{
 		{name: "omitted", wantPass: true},
 		{name: "180 chars", hypothesis: new(strings.Repeat("界", 180)), wantPass: true},
 		{name: "181 chars", hypothesis: new(condensationText(181)), revision: condensedSummary, verdict: reviewerEquivalent, wantPass: true},
 		{name: "196 chars", hypothesis: new(condensationText(196)), revision: condensedSummary, verdict: reviewerEquivalent, wantPass: true},
-		{name: "trim", hypothesis: new(" " + strings.Repeat("界", 180)), revision: strings.Repeat("界", 180), wantPass: true},
+		{name: "trim", hypothesis: new(" " + strings.Repeat("界", 180)), trimmed: strings.Repeat("界", 180), wantPass: true},
 		{name: "meaning lost", hypothesis: new(condensationText(196)), revision: "The guard always works.", verdict: reviewerChanged},
 	}
 
@@ -443,6 +444,10 @@ func TestHufuPRReviewerRequestHypothesisLengthBoundary(t *testing.T) {
 					} else if tc.revision != "" {
 						if gotHyp != tc.revision || item.ExecutionReceipt == nil || item.ExecutionReceipt.RepairProvenance == nil || item.ExecutionReceipt.RepairProvenance.RepairAttempts != 1 {
 							t.Fatalf("repair did not commit expected hypothesis: %v", gotHyp)
+						}
+					} else if tc.trimmed != "" {
+						if gotHyp != tc.trimmed || item.ResultCandidate == nil || !item.ResultCandidate.Prepared || item.ResultCandidate.Version != 2 {
+							t.Fatalf("runtime trim did not commit the exact text: %v candidate=%+v", gotHyp, item.ResultCandidate)
 						}
 					} else if gotHyp != *tc.hypothesis {
 						t.Fatalf("hypothesis len=%d, want %d", len(fmt.Sprint(gotHyp)), len(*tc.hypothesis))

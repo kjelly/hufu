@@ -243,7 +243,9 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 				return
 			}
 			if rejectFullRepair && request.Model == models[0] {
-				raw := reviewerSubmission(t, TaskResultStatusSuccess, limitations)
+				// Gaps without a listed limitation cannot be settled by the
+				// runtime, so the candidate stays pinned for its reviewer.
+				raw := reviewerSubmission(t, TaskResultStatusCompletedWithGaps, []string{})
 				if repairMode == "type" {
 					raw = strings.Replace(reviewerSubmission(t, TaskResultStatusSuccess, []string{}), `"limitations":[]`, `"limitations":"Outside callers were not inspected."`, 1)
 				}
@@ -346,15 +348,8 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 				return
 			}
 			if repairStatus {
-				if len(request.Tools) != 1 || !slices.Equal(request.Tools[0].Function.Parameters.Required, []string{"edits"}) {
-					t.Error("status correction must be edits only")
-				}
-				for _, want := range []string{"/status", TaskResultStatusCompletedWithGaps, "[end of artifact]"} {
-					if !strings.Contains(messages, want) {
-						t.Errorf("status correction lost %q", want)
-					}
-				}
-				writePRCoordinatorTool(t, w, request.Model, submitResultToolName, `{"edits":[{"operation":"replace","path":"/status","value":"completed_with_gaps"}]}`, int64(turn))
+				t.Error("a status with one admissible value was sent back to its reviewer")
+				http.Error(w, "unexpected turn", http.StatusBadRequest)
 				return
 			} else if !strings.Contains(messages, structuredPayloadMissingCode) && !strings.Contains(messages, "missing required parameter: structured_payload") &&
 				!strings.Contains(messages, "structured_payload is required by result contract") {
@@ -424,6 +419,13 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 		if checkContext && needsRepair {
 			wantCalls, wantStatus = 3, TaskResultStatusSuccess
 		}
+		// Listed limitations under a success status, padding around a
+		// finding and an object where a list is required each admit one
+		// correction. The runtime applies it in the submitting call.
+		runtimeCorrected := needsRepair && repairStatus || !needsRepair && (repairLength || repairMode == "context")
+		if runtimeCorrected {
+			wantCalls = 3
+		}
 		if rejectCanonicalLimit && !needsRepair {
 			if item.Status != TaskBlocked || c.GetTaskResult(item.ID) != nil || observations[item.ID] != 2 || settlements[item.ID] != 3 {
 				t.Fatalf("canonical rejection reopened submission: status=%s candidate=%v reads=%d calls=%d", item.Status, item.ResultCandidate != nil, observations[item.ID], settlements[item.ID])
@@ -432,7 +434,7 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 		}
 		if repairMode == "context-source" && !needsRepair {
 			if item.Status != TaskBlocked || item.TypedResult != nil && taskResultStatusIsSuccessful(item.TypedResult.Status) || item.ResultCandidate == nil ||
-				!item.ResultCandidate.Prepared || item.ResultCandidate.Version != 2 || observations[item.ID] != 2 || settlements[item.ID] != 4 {
+				!item.ResultCandidate.Prepared || item.ResultCandidate.Version != 2 || observations[item.ID] != 2 || settlements[item.ID] != 3 {
 				t.Fatalf("unknown evidence after structural edit: status=%s candidate=%+v reads=%d calls=%d", item.Status, item.ResultCandidate, observations[item.ID], settlements[item.ID])
 			}
 			doc, err := c.loadResultCandidate(ctx, item, item.ResultCandidate)
@@ -453,7 +455,11 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 			}
 			continue
 		}
-		if !needsRepair && (item.ExecutionReceipt == nil || item.ExecutionReceipt.RepairProvenance == nil || !item.ExecutionReceipt.RepairProvenance.Success) {
+		if runtimeCorrected {
+			if item.ResultCandidate == nil || !item.ResultCandidate.Prepared || item.ResultCandidate.Version != 2 || item.ResultCandidate.ParentSHA256 == "" {
+				t.Errorf("task %s lost the rejected original of a runtime correction: %+v", item.ID, item.ResultCandidate)
+			}
+		} else if !needsRepair && (item.ExecutionReceipt == nil || item.ExecutionReceipt.RepairProvenance == nil || !item.ExecutionReceipt.RepairProvenance.Success) {
 			t.Error("missing result-only repair receipt")
 		}
 		if observations[item.ID] != 2 {

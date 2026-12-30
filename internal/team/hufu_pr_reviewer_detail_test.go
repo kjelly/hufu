@@ -36,10 +36,10 @@ func TestHufuPRReviewerDetailLength(t *testing.T) {
 	exact := longReviewerDetail(1200)
 	for _, tc := range []struct {
 		name, original, revision, verdict string
-		other, blocked                    bool
+		other, blocked, runtime           bool
 	}{
 		{name: "at limit", original: exact},
-		{name: "trim only", original: " " + exact, revision: exact},
+		{name: "trim only", original: " " + exact, revision: exact, runtime: true},
 		{name: "one over", original: longReviewerDetail(1201), revision: shorterDetail, verdict: reviewerEquivalent},
 		{name: "sixteen over", original: longReviewerDetail(1216), revision: shorterDetail, verdict: reviewerEquivalent},
 		{name: "still over", original: longReviewerDetail(1216), revision: longReviewerDetail(1201), blocked: true},
@@ -60,7 +60,9 @@ func TestHufuPRReviewerDetailLength(t *testing.T) {
 			}
 			w.edits, w.revision, w.verdict = string(raw), tc.revision, tc.verdict
 			want := [4]int32{2, 0, 0, 0}
-			if tc.revision != "" {
+			// Surrounding whitespace has one admissible edit, which the
+			// runtime applies without asking the reviewer.
+			if tc.revision != "" && !tc.runtime {
 				want[2] = 1
 			}
 			if tc.verdict != "" {

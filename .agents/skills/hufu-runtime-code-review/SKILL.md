@@ -42,6 +42,13 @@ fast-path routing, dry-run, unattended mode, and crash-resume. Report a
 concrete missed path when the code updates only a subset; do not assume a
 shared-looking helper covers all callers.
 
+When a change produces a stored state in a new way, such as a candidate, a
+result or a receipt written without the step that used to write it, list the
+readers of that state and check each one against the new producer. Include
+ordinary resume, operator result repair and its dry run, repair budgets, the
+reported failure reason and audit replay. Report a reader that still assumes
+the old producer as a finding.
+
 ## Review Invariants
 
 ### Policy and model-visible tools
@@ -142,6 +149,21 @@ Require focused tests for every changed invariant. Select applicable cases:
 Run proportionate read-only checks when practical. For changed Go code, name
 the required repository gates (`go test ./...`, `go vet ./...`, and
 `golangci-lint run`) and distinguish commands actually run from those not run.
+
+## Compare Stated Behavior With the Code
+
+Read every statement the change makes about its own behavior: ADRs, reference
+documents, comments, tool descriptions, prompts and the PR description. For
+each one, find the code and the test that make it true. A model acts on a tool
+description or a prompt as written, so a statement that promises more than
+the code does is a defect, not a wording problem.
+
+When a statement and the code disagree, decide which one is intended. If the
+statement describes the intended behavior, the finding is against the code,
+and the fix is a code change with a test that fails without it. Rewording the
+statement to match weaker code is acceptable only when the weaker behavior is
+the intended one, and the report must say so. Do not close such a finding on a
+text edit alone.
 
 ## Report Findings
 

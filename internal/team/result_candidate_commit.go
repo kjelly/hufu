@@ -9,6 +9,14 @@ import (
 	"github.com/kjelly/hufu/internal/tools"
 )
 
+// hasFinishedReceipt reports whether an attempt recorded its outcome. An
+// attempt with an artifact scope stores a receipt when it starts, which holds
+// that scope but neither a transcript nor a finish time.
+func hasFinishedReceipt(item *TodoItem) bool {
+	receipt := item.ExecutionReceipt
+	return receipt != nil && (receipt.TranscriptRef != "" || !receipt.FinishedAt.IsZero())
+}
+
 // commitPreparedResultCandidate consumes only durable model-authored bytes.
 // It does not create a provider, spend a repair turn, or replay worker tools.
 func (c *Coordinator) commitPreparedResultCandidate(ctx context.Context, item *TodoItem) (fantasy.ToolResponse, error) {

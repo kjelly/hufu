@@ -15,7 +15,7 @@ import (
 )
 
 func TestResultEnvelopeToolRepairsStatusFromPayloadLimitations(t *testing.T) {
-	t.Run("pinned schema uses a status edit", func(t *testing.T) { testResultEnvelopeToolLimitations(t, true) })
+	t.Run("pinned schema sets the projected status", func(t *testing.T) { testResultEnvelopeToolLimitations(t, true) })
 	t.Run("legacy schema rejects the projection mismatch", func(t *testing.T) { testResultEnvelopeToolLimitations(t, false) })
 }
 
@@ -49,25 +49,87 @@ func testResultEnvelopeToolLimitations(t *testing.T, pinnedRepair bool) {
 		}
 		return
 	}
-	if err != nil || !rejected.IsError || !rejected.StopTurn ||
-		submissionFailureMetadata(rejected.Metadata) != RepairFailureInvalidSchema || !strings.Contains(rejected.Content, "/status") {
-		t.Fatalf("wanted a recoverable status rejection, got %+v (%v)", rejected, err)
-	}
-	if result := c.GetTaskResult(item.ID); result != nil {
-		t.Fatalf("rejected result reached canonical state: %+v", result)
-	}
-	candidate := c.todoItemByID(item.ID).ResultCandidate
-	if candidate == nil {
-		t.Fatal("status rejection did not pin the report")
-	}
-	call.Input = `{"edits":[{"operation":"replace","path":"/status","value":"completed_with_gaps"}]}`
-	accepted, err := (&submitResultTool{coordinator: c, todoID: item.ID, candidate: candidate}).Run(ctx, call)
-	if err != nil || accepted.IsError {
-		t.Fatalf("status correction was rejected: %+v (%v)", accepted, err)
+	// Two listed limitations admit one status, so the runtime sets it in
+	// the submitting call and keeps the rejected original as the parent.
+	if err != nil || rejected.IsError {
+		t.Fatalf("projected status was left for a repair turn: %+v (%v)", rejected, err)
 	}
 	got := c.GetTaskResult(item.ID)
 	if got == nil || got.Status != TaskResultStatusCompletedWithGaps || got.StructuredPayload == nil || string(got.StructuredPayload.Value) != payload {
 		t.Fatalf("correction did not preserve limitations: %+v", got)
+	}
+	candidate := c.todoItemByID(item.ID).ResultCandidate
+	if candidate == nil || !candidate.Prepared || candidate.Version != 2 || candidate.ParentSHA256 == "" {
+		t.Fatalf("candidate chain lost the rejected original: %+v", candidate)
+	}
+}
+
+// A run interrupted right after the pin leaves the status to its worker,
+// who may set the projection and nothing else.
+func TestResultEnvelopeInterruptedStatusPinAcceptsOnlyTheProjection(t *testing.T) {
+	const schema = `{"type":"object","additionalProperties":false,"x-hufu-pinned-candidate-repair":true,"required":["limitations"],"properties":{"limitations":{"type":"array","items":{"type":"string"}}}}`
+	const payload = `{"limitations":["Missing source","Unexecuted verification"]}`
+	compiled, err := CompileResultContractDocument("limitations.json", []byte(schema))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, item, ctx, _ := resultCollectionTaskFixture(t, "http://127.0.0.1:1/v1", false, func(spec *TodoSpec) {
+		spec.ResultContract = new(compiled.ref(true))
+		spec.VerifySpec = &VerificationSpec{Type: VerifyTaskResultAssert, TaskResultAssertions: []TaskResultAssertion{
+			itemsStatusAssertion("/structured_payload/value/limitations"),
+		}}
+	}, func(c *Coordinator) {
+		c.session.Agents["worker"].ResultTransport = agent.ResultTransportTool
+		c.session.ResultContracts = map[string]*CompiledResultContract{compiled.ID: compiled}
+	})
+	raw := strings.TrimSuffix(collectedStatusClaims(TaskResultStatusSuccess, payload), "}") + `,"artifacts":[]}`
+	candidate := pinRejectedCandidate(t, c, item, ctx, raw)
+	for _, tc := range []struct {
+		name, edits string
+		accept      bool
+	}{
+		{name: "delete a limitation", edits: `{"edits":[{"operation":"remove","path":"/structured_payload/limitations/0"}]}`},
+		{name: "empty the list", edits: `{"edits":[{"operation":"replace","path":"/structured_payload/limitations","value":[]}]}`},
+		{name: "another status", edits: `{"edits":[{"operation":"replace","path":"/status","value":"blocked"}]}`},
+		{name: "projected status", edits: `{"edits":[{"operation":"replace","path":"/status","value":"completed_with_gaps"}]}`, accept: true},
+	} {
+		response, err := (&submitResultTool{coordinator: c, todoID: item.ID, candidate: candidate}).Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: tc.edits})
+		if err != nil || response.IsError == tc.accept {
+			t.Fatalf("%s: %+v (%v)", tc.name, response, err)
+		}
+		if !tc.accept && (c.GetTaskResult(item.ID) != nil || c.todoItemByID(item.ID).ResultCandidate.SHA256 != candidate.SHA256) {
+			t.Fatalf("%s changed the pinned report", tc.name)
+		}
+	}
+	got := c.GetTaskResult(item.ID)
+	if got == nil || got.Status != TaskResultStatusCompletedWithGaps || string(got.StructuredPayload.Value) != payload {
+		t.Fatalf("correction did not preserve limitations: %+v", got)
+	}
+}
+
+// Gaps reported without a listed limitation project a clean success. The
+// runtime does not make that claim for the worker.
+func TestResultEnvelopeLeavesCleanSuccessToItsWorker(t *testing.T) {
+	const schema = `{"type":"object","additionalProperties":false,"x-hufu-pinned-candidate-repair":true,"required":["limitations"],"properties":{"limitations":{"type":"array","items":{"type":"string"}}}}`
+	compiled, err := CompileResultContractDocument("limitations.json", []byte(schema))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, item, ctx, _ := resultCollectionTaskFixture(t, "http://127.0.0.1:1/v1", false, func(spec *TodoSpec) {
+		spec.ResultContract = new(compiled.ref(true))
+		spec.VerifySpec = &VerificationSpec{Type: VerifyTaskResultAssert, TaskResultAssertions: []TaskResultAssertion{
+			itemsStatusAssertion("/structured_payload/value/limitations"),
+		}}
+	}, func(c *Coordinator) {
+		c.session.Agents["worker"].ResultTransport = agent.ResultTransportTool
+		c.session.ResultContracts = map[string]*CompiledResultContract{compiled.ID: compiled}
+	})
+	raw := strings.TrimSuffix(collectedStatusClaims(TaskResultStatusCompletedWithGaps, `{"limitations":[]}`), "}") + `,"artifacts":[]}`
+	rejected, err := (&submitResultTool{coordinator: c, todoID: item.ID}).Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: raw})
+	candidate := c.todoItemByID(item.ID).ResultCandidate
+	if err != nil || !rejected.IsError || !rejected.StopTurn || c.GetTaskResult(item.ID) != nil ||
+		candidate == nil || candidate.Prepared || candidate.Version != 1 {
+		t.Fatalf("runtime reported a clean success for its worker: %+v candidate=%+v (%v)", rejected, candidate, err)
 	}
 }
 

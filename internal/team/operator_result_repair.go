@@ -49,7 +49,7 @@ func validateResultRepairTarget(item *TodoItem) error {
 	if repairableSourceSubmission(item) {
 		return nil
 	}
-	if err := validateRepairProvenancePresent(item.ExecutionReceipt); err != nil {
+	if err := validateRepairProvenancePresent(item.ExecutionReceipt); err != nil && !preparedCommitFailure(item) {
 		return err
 	}
 	if len(maskedTextFields(item)) != 0 {
@@ -102,6 +102,17 @@ func validateResultRepairTarget(item *TodoItem) error {
 		return fmt.Errorf("result-only repair already consumed the schema correction")
 	}
 	return nil
+}
+
+// A candidate the runtime corrected in the submitting call can fail to commit
+// before any repair turn exists. It is complete, so finishing it needs no
+// model and no attempted repair.
+func preparedCommitFailure(item *TodoItem) bool {
+	if item.ResultCandidate == nil || !item.ResultCandidate.Prepared || item.ExecutionReceipt == nil {
+		return false
+	}
+	proof := item.ExecutionReceipt.RepairProvenance
+	return proof != nil && !proof.Success && proof.FailureReason == RepairFailureCommit
 }
 
 func repairStoppedBeforeSchemaCorrection(proof *RepairProvenance) bool {
