@@ -51,6 +51,15 @@ execution, extra-model execution, sidecar tasks, runtime actions, fast-path
 routing, unattended mode, dry-run mode, and crash-resume. A behavior fixed in
 only one path is not fixed.
 
+For a provider output limit, test a parseable response ending in `length`
+against an identical response ending in `stop`. Assert what reaches the next
+prompt, decision or tool. Also check that a partial tool call cannot execute.
+Use `TestCompactorRequiresCompleteOutput` as the compaction example. At
+`5409678e`, `internal/sidecar/sidecar.go` checks the finish reason only for
+profiles with `RequireCompleteOutput`. The classifier, decision and judge
+profiles leave it unset. Trace their callers separately before claiming
+coverage. A reasoning-only response with no text exercises a different case.
+
 ### 3. Preserve runtime invariants
 
 - Treat `Coordinator` as a state machine. Runtime state, typed results,
@@ -150,8 +159,10 @@ Record the choice in the
 [rejection table](../../../docs/adr/0006-pinned-result-repair.md#rejection-dispositions)
 and test it at the rejecting boundary. A rule that leaves the rejection
 without a location to edit needs the stop written down, not discovered in a
-live run. When the table gains a third exception of the same shape, propose a
-general rule in the ADR before adding a fourth.
+live run. Before a third fix of the same class within two weeks, follow the
+[design review rule](../../../docs/reference/fix-evidence.md#counting-recurring-fixes).
+Test a permitted edit beside a refused one. Assert whether the candidate is
+kept, who can act next and whether completed work runs again.
 
 ### 6. Test the contract boundary
 

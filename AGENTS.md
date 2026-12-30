@@ -340,11 +340,12 @@ execution contracts that are easy to break with an apparently local change.
   acceptance checks pass. Otherwise report `partial`, `blocked`, or another
   truthful non-success status. Presentation layers (TUI, summaries, reports)
   must never synthesize terminal states.
-- **Treat a length stop as no output.** When a provider ends a response on
-  its output limit, discard the text and any partial tool call, then use the
-  path's existing fallback or repair. Apply this to workers, direct agents,
-  extra models and sidecar tasks such as compaction. A role that submits a
-  structured result declares its reasoning effort.
+- **Check output limits on every changed model path.** For workers, direct
+  agents, extra models and sidecars, test the same usable-looking response
+  with both `stop` and `length`. On `length`, discard the text and partial
+  tool calls, retain usage and completed receipts, and exercise the existing
+  fallback or repair without replaying work. Check the downstream consumer.
+  A role that submits a structured result declares its reasoning effort.
 - **Fail-closed unattended rollback.** Unattended acceptance failure must never
   default to destructive commands (e.g. `git reset --hard`). Rollback requires an
   explicitly configured `rollback:` command in team configuration; without it,
@@ -386,7 +387,8 @@ execution contracts that are easy to break with an apparently local change.
 - For every change to `internal/utils/redact*`, add cases in both directions
   to the same test: text that must stay visible and a nearby credential that
   must still be masked. Include the reported input and the shapes the new
-  exemption could let through.
+  exemption could let through. For comparison expressions, vary spacing,
+  nested assignments and credential names ending in `Key` (see #332 and #343).
 - Decide from the match itself. Do not infer from the surrounding text
   whether a match is a setting or a citation; see
   [ADR 0009](docs/adr/0009-source-locations-in-credential-redaction.md).

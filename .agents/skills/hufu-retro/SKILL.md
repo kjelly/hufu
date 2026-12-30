@@ -46,11 +46,14 @@ Prefer repairing a skipped or ineffective check over adding another one.
 
 ## Count by failure class
 
-Group fixes by rejecting boundary and kind of defect before judging whether a
-failure is new. Run `git log --since='2 weeks ago' --grep='^fix' -- <paths>`
-on the affected paths. Three fixes in one class call for a design review, even
-when each one closed a different Issue. Several commits inside one fix PR that
-reverse each other are the same signal.
+Before a third fix within two weeks, follow the
+[counting rule](../../../docs/reference/fix-evidence.md#counting-recurring-fixes)
+and review the design. Include sibling roles and shared validators in the
+search. For example, filtering on `^fix` misses `8465e0f7` (#418) and both
+changes to `internal/team/result_masked_text_repair.go` in the 2026-12-16
+through 2026-12-29 window (#341 and #437). Inspect each change before deciding
+whether it corrected the same defect or introduced a new requirement.
+Reversals within one PR also warrant a design review.
 
 Use these as examples. Verify current behavior before reporting a defect.
 For repeated decisions in several paths, identify the canonical owner and
