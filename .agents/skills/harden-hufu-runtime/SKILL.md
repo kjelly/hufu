@@ -149,11 +149,12 @@ configuration.
 ### Decide the repair path with the validation rule
 
 A new or changed validation rule creates a rejection that a worker can hit
-after its work is durable. In the same change, choose one disposition for it:
+after its work is durable. Document the conditions for each applicable outcome.
 
-- the original worker may correct named fields, within the existing budget;
-- an operator grant is required first; or
-- the task stops and keeps the candidate for review.
+- The original worker may correct named fields within the existing budget.
+- An operator grant is required first.
+- The task stops for review. State whether a candidate can be retained safely.
+  Failed masking proofs and oversized submissions must not create a candidate.
 
 Record the choice in the
 [rejection table](../../../docs/adr/0006-pinned-result-repair.md#rejection-dispositions)

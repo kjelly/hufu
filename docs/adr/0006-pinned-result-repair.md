@@ -244,7 +244,7 @@ test. See [Confirmation](#confirmation) for the broader workflow checks.
 | Otherwise well-shaped submission with multiple unknown keys or an unknown key with `evidence_from` | Stop without offering a key edit | `allowsObservedKeyCorrection`, `unpinnableResultSubmission` | Gap |
 | `additional_property` with a declared destination of the same name | Move the value unchanged | `moveResultCandidateValue` | `TestPinnedCandidateDiagnosesUnsupportedEdits` |
 | `additional_property` whose value is null | Remove it | `removeResultCandidateValue` | `TestPinnedCandidateRemoveNullAdditionalProperty` |
-| Sole issue is an undeclared top-level string with no move destination | Offer verbatim append or withdrawal only with an unmasked note and an unmasked top-level restatable target. Require an `equivalent` decision | `reviewableNote` | `TestCandidateCondensationUndeclaredTextGuards` |
+| Sole issue is an undeclared top-level string with no move destination | Offer verbatim append or withdrawal only with an unmasked note and an unmasked top-level restatable target. Require an `equivalent` decision | `reviewableNote` | `TestHufuPRIntegrationUndeclaredNote`, `TestCandidateCondensationUndeclaredTextGuards` |
 | No move destination and the note or all restatable targets are masked | Keep the pinned candidate and stop before a model turn | `reviewableNote`, `resultCandidateRepairPrompt` | `TestCandidateCondensationMaskedNoteStopsForReview` |
 | Any other `additional_property` | Stop for review before a model turn | `resultCandidateRepairPrompt` | `TestPinnedCandidateDiagnosesUnsupportedEdits` |
 | `one_of_overlap` that no move resolves | Stop for review before a model turn | `candidateOverlapResolvable` | `TestPinnedCandidateDiagnosesUnsupportedEdits` |
