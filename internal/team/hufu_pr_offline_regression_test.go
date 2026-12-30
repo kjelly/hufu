@@ -185,7 +185,9 @@ func (w *condenseWorkflow) cancelRepair(t *testing.T, step string) {
 func (w *condenseWorkflow) previewRepair(t *testing.T, taskID string, concurrency int, change func(*ResumeSource)) (*ResultCollectionRecoveryAssessment, error) {
 	t.Helper()
 	workspace := w.c.session.Workspace
-	source, err := ReadResumeSource(workspace, "", "")
+	item := w.c.todoItemByID(taskID)
+	branch, run := w.c.activeBranchID(), item.ExecutionReceipt.RunID
+	source, err := ReadResumeSource(workspace, branch, run)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,8 +201,8 @@ func (w *condenseWorkflow) previewRepair(t *testing.T, taskID string, concurrenc
 	}
 	preview.projectDir = w.c.projectDir
 	assessment, assessErr := preview.AssessResumeResultCollection(t.Context(), source, taskID)
-	after, err := ReadResumeSource(workspace, "", "")
-	if err != nil || after.eventHead != head || preview.eventStore != nil {
+	after, err := ReadResumeSource(workspace, branch, run)
+	if err != nil || after.eventHead != head || after.eventHash != source.eventHash || after.sessionSHA256 != source.sessionSHA256 || preview.eventStore != nil {
 		t.Fatalf("preview changed the stored branch: %v", err)
 	}
 	return assessment, assessErr

@@ -240,6 +240,26 @@ func unauthorizedMaskedText(item *TodoItem) error {
 	return errors.New("result submission stopped: its masked text may be restated only after an operator authorizes the result repair")
 }
 
+// After transcript and required-read verification, resolve short evidence keys
+// against the original dispatch. This read-only check opens no submission lease.
+func (c *Coordinator) maskedTextEvidenceContext(ctx context.Context, item *TodoItem) (context.Context, error) {
+	source, ok := receiptWorkEvidenceIdentity(item)
+	receipt := item.ExecutionReceipt
+	if !ok || receipt.ModelExecutionID == "" || receipt.ArtifactScope == nil {
+		return nil, errResultCollectionStale
+	}
+	manifest, err := authoritativeTaskContextManifest(item, source.Attempt, receipt.ModelExecutionID)
+	if err != nil {
+		return nil, err
+	}
+	if manifest.RunID != source.RunID || manifest.Agent != source.Agent || receipt.ContextManifest == nil || manifest.Fingerprint != receipt.ContextManifest.Fingerprint {
+		return nil, errResultCollectionStale
+	}
+	ctx = withSubmitResultRuntimeIdentity(ctx, source)
+	ctx = withInvocationMetadata(ctx, invocationMetadataFromManifest(manifest))
+	return c.withVerifiedReceiptScope(ctx, receipt), nil
+}
+
 // verifyMaskedTextSubmission authenticates the preserved submission against
 // the rejected tool call and rechecks its sources. It only reads.
 func (c *Coordinator) verifyMaskedTextSubmission(ctx context.Context, item *TodoItem, transcript *taskTranscript) error {

@@ -95,10 +95,14 @@ func (c *Coordinator) collectionReadContext(ctx context.Context, item *TodoItem,
 // exercising these capabilities; the original receipt and every artifact's
 // provenance stay unchanged. Result collection never adds new references.
 func (c *Coordinator) withCollectedWorkArtifactScope(ctx context.Context, work *resultCollectionWork) context.Context {
-	if work.Receipt.ArtifactScope == nil {
+	return c.withVerifiedReceiptScope(ctx, &work.Receipt)
+}
+
+func (c *Coordinator) withVerifiedReceiptScope(ctx context.Context, receipt *ExecutionReceipt) context.Context {
+	if receipt.ArtifactScope == nil {
 		return ctx
 	}
-	scope := cloneArtifactAccessScope(work.Receipt.ArtifactScope)
+	scope := cloneArtifactAccessScope(receipt.ArtifactScope)
 	if c.executionRunID != "" {
 		scope.RunID = c.executionRunID
 	}

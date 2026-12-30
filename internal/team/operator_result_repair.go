@@ -264,6 +264,12 @@ func (c *Coordinator) directRepairGrant(ctx context.Context, item *TodoItem) (*R
 		}
 		grant.AdditionalAttempts = cancelledRepairContinuationTurns
 	} else if maskedTextRepairTarget(item) {
+		if item.Execution.SubmitAfterRequiredReads {
+			ctx, err = c.maskedTextEvidenceContext(ctx, item)
+			if err != nil {
+				return nil, fmt.Errorf("task %q masked text evidence: %w", taskID, err)
+			}
+		}
 		if err := c.verifyMaskedTextSubmission(ctx, item, transcript); err != nil {
 			return nil, fmt.Errorf("task %q: %w", taskID, err)
 		}

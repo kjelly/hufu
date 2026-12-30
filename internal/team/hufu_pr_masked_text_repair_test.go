@@ -226,24 +226,13 @@ func TestHufuPRMaskedTextRepairBudgetIsNotReset(t *testing.T) {
 			if tc.verdict != "" {
 				r.verdict = tc.verdict
 			}
-			run, repairs := r.ctx, int32(1)
+			repairs := int32(1)
 			if tc.cancelled {
 				repairs = 0
-				cancelled, cancel := context.WithCancel(run)
-				t.Cleanup(cancel)
-				r.c.repairAgentOverride = scriptWorker(scriptedTurn{stream: func(context.Context, fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
-					cancel()
-					return nil, context.Canceled
-				}})
-				if err := r.c.startProviderExecutionBoundary(run); err != nil {
-					t.Fatal(err)
-				}
-				r.ctx = withTestProtocolRepairInvocationContext(cancelled)
-			}
-			if _, err := r.continueRepair(stopped.ID); err == nil {
+				cancelMaskedRepair(t, r.condenseWorkflow, stopped.ID)
+			} else if _, err := r.continueRepair(stopped.ID); err == nil {
 				t.Fatal("the stopped repair completed the integration")
 			}
-			r.ctx = run
 			r.restart(t)
 			if resumed, _ := r.c.ResumeInterruptedTasks(r.ctx); resumed != 0 {
 				t.Fatalf("ordinary resume ran %d tasks", resumed)
@@ -267,17 +256,58 @@ func TestHufuPRMaskedTextRepairBudgetIsNotReset(t *testing.T) {
 	}
 }
 
+func cancelMaskedRepair(t *testing.T, r *condenseWorkflow, id string) {
+	t.Helper()
+	run := r.ctx
+	cancelled, cancel := context.WithCancel(run)
+	t.Cleanup(cancel)
+	r.c.repairAgentOverride = scriptWorker(scriptedTurn{stream: func(context.Context, fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
+		cancel()
+		return nil, context.Canceled
+	}})
+	if err := r.c.startProviderExecutionBoundary(run); err != nil {
+		t.Fatal(err)
+	}
+	r.ctx = withTestProtocolRepairInvocationContext(cancelled)
+	if _, err := r.continueRepair(id); err == nil {
+		t.Fatal("cancelled repair succeeded")
+	}
+	r.ctx = run
+}
+
+func checkReviewerEvidenceRefusals(t *testing.T, w *condenseWorkflow, id string) {
+	t.Helper()
+	for name, change := range map[string]func(*ExecutionReceipt){
+		"missing dispatch": func(r *ExecutionReceipt) { r.ResultWorkDispatchID = "" },
+		"wrong producer":   func(r *ExecutionReceipt) { r.ProducerID = "another" },
+		"wrong attempt":    func(r *ExecutionReceipt) { r.Attempt++ },
+		"other run":        func(r *ExecutionReceipt) { r.RunID = "another" },
+		"missing scope":    func(r *ExecutionReceipt) { r.ArtifactScope = nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			preview, err := w.previewRepair(t, id, w.c.maxConcurrent, func(source *ResumeSource) { change(todoItemByID(source.Session.Tasks, id).ExecutionReceipt) })
+			if err != nil || preview.Disposition != RecoveryBlocked || preview.AdditionalTurns != 0 || len(preview.RestatableFields) != 0 || len(preview.Checks) != 1 || preview.Checks[0].Passed || preview.Checks[0].Diagnostic == "" {
+				t.Fatalf("invalid evidence preview=%+v err=%v", preview, err)
+			}
+		})
+	}
+}
+
 func TestHufuPRMaskedReviewerRepairKeepsAcceptedPart(t *testing.T) {
 	const detail = "/structured_payload/findings/0/detail"
 	for _, tc := range []struct {
-		name   string
-		fields []string
+		name            string
+		fields          []string
+		citeKey, cancel bool
 	}{
-		{"one detail", []string{detail}},
-		{"two details and report", []string{detail, "/structured_payload/findings/1/detail", prMaskedReport}},
+		{"one detail", []string{detail}, false, false},
+		{"two details only with read key", []string{detail, "/structured_payload/findings/1/detail"}, true, false},
+		{"cancel two details with read key", []string{detail, "/structured_payload/findings/1/detail"}, true, true},
+		{"two details and report", []string{detail, "/structured_payload/findings/1/detail", prMaskedReport}, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := startCondenseWorkflow(t)
+			w.citeReadKey = tc.citeKey
 			const quote = " api_token=" + prMaskedSecret
 			w.analyze = func(item *TodoItem, payload map[string]any) string {
 				if item.ExecutionTarget.String() == "ollama/secondary" {
@@ -285,6 +315,9 @@ func TestHufuPRMaskedReviewerRepairKeepsAcceptedPart(t *testing.T) {
 					findings[0]["detail"] = "Empty quote may match." + quote
 					if len(tc.fields) > 1 {
 						findings[1]["detail"] = "Every subprocess hangs." + quote
+						if !slices.Contains(tc.fields, prMaskedReport) {
+							return "success"
+						}
 						payload["report"] = "Secondary review." + quote
 					}
 					payload["limitations"] = []map[string]string{{"kind": "missing_context", "impact": "Caller not checked."}}
@@ -309,9 +342,29 @@ func TestHufuPRMaskedReviewerRepairKeepsAcceptedPart(t *testing.T) {
 			}
 			calls := githubCalls(t, w.logPath)
 			w.restart(t)
+			if tc.citeKey && !tc.cancel {
+				checkReviewerEvidenceRefusals(t, w, stopped.ID)
+			}
 			preview, err := w.previewRepair(t, stopped.ID, w.c.maxConcurrent, nil)
-			if err != nil || preview.Disposition != RecoveryRepairSubmission || preview.AdditionalTurns != 1 || !slices.Equal(slices.Sorted(slices.Values(preview.RestatableFields)), tc.fields) {
+			if err != nil || preview.Disposition != RecoveryRepairSubmission || preview.SourceRunID != receipt.RunID || preview.BranchID != stopped.ResultCandidate.BranchID || preview.TurnsUsed != 0 || preview.AdditionalTurns != 1 || !slices.Equal(slices.Sorted(slices.Values(preview.RestatableFields)), tc.fields) {
 				t.Fatalf("preview=%+v err=%v", preview, err)
+			}
+			if tc.cancel {
+				cancelMaskedRepair(t, w, stopped.ID)
+				w.restart(t)
+				if resumed, _ := w.c.ResumeInterruptedTasks(w.ctx); resumed != 0 {
+					t.Fatal("ordinary resume repeated review")
+				}
+				spent := w.c.todoItemByID(stopped.ID)
+				proof := spent.ExecutionReceipt.RepairProvenance
+				if proof.RepairAttempts != 1 || len(proof.OperatorGrants) != 1 || spent.ResultCandidate.SHA256 != stopped.ResultCandidate.SHA256 {
+					t.Fatal("cancelled repair lost its grant or candidate")
+				}
+				if n, err := w.continueRepair(stopped.ID); err == nil || n != 0 || !maps.Equal(w.acceptedParts(t), parts) || githubCalls(t, w.logPath) != calls || w.counts() != [4]int32{2, 0, 0, 0} {
+					t.Fatal("cancelled repair allowed another turn or repeated work")
+				}
+				w.assertNoMaskedSecret(t)
+				return
 			}
 			revisions := []string{"An empty quote could match.", "All subprocesses hang.", "Review by the secondary model."}
 			var edits []any
