@@ -12,7 +12,7 @@ import (
 // each kind of rejected value.
 const repairRulesSchema = `{"type":"object","additionalProperties":false,"x-hufu-pinned-candidate-repair":true,` +
 	`"x-hufu-submission-fields":["status","summary","structured_payload"],"required":["title","rows"],"properties":{` +
-	`"title":{"type":"string","maxLength":20},` +
+	`"title":{"type":"string","maxLength":20},"note":{"type":"string"},` +
 	`"rows":{"type":"array","minItems":1,"items":{"type":"object","additionalProperties":false,"required":["name"],` +
 	`"properties":{"name":{"type":"string"},"owner":{"type":"string"}}}}}}`
 
@@ -134,6 +134,11 @@ func TestMechanicalRepairCommitsWithoutAnotherTurn(t *testing.T) {
 		// its author withdraws it.
 		{name: "undeclared null", payload: `{"title":"t","rows":[{"name":"a"}],"extra":null}`, issues: []string{"additional_property"}},
 		{name: "undeclared value", payload: `{"title":"t","rows":[{"name":"a"}],"extra":"note"}`, issues: []string{"additional_property"}},
+		// Wrapping reveals that the row lacks its name. The runtime stores
+		// nothing rather than a correction it cannot finish.
+		{name: "correction reveals another issue", payload: `{"title":"t","rows":{"owner":"x"}}`, issues: []string{"invalid_type"}},
+		// Storage masks the note. Masked text needs its author to restate it.
+		{name: "masked text beside padding", payload: `{"title":"  kept` + strings.Repeat(" ", 20) + `","note":"The guard needs api_token=runtimeRepairLeak330","rows":[{"name":"a"}]}`, issues: []string{"max_length"}},
 		{name: "mechanical beside an omission", payload: `{"title":"  kept` + strings.Repeat(" ", 20) + `"}`, issues: []string{"missing_property", "max_length"}},
 	}
 	for _, tc := range tests {
@@ -179,6 +184,41 @@ func TestMechanicalRepairCommitsWithoutAnotherTurn(t *testing.T) {
 			}
 			if versions != 2 {
 				t.Fatalf("recorded %d candidate versions, want the original and its correction", versions)
+			}
+		})
+	}
+}
+
+// A run interrupted right after the pin leaves these corrections to the
+// worker, who needs the complete original value and the exact edit.
+func TestRepairPromptOffersMechanicalEditsToTheWorker(t *testing.T) {
+	t.Parallel()
+	padded := "  kept title" + strings.Repeat(" ", 20)
+	tests := []struct {
+		name, payload string
+		want          []string
+	}{
+		{name: "surrounding whitespace", payload: `{"title":"` + padded + `","rows":[{"name":"a"}]}`,
+			want: []string{"max_length", "Only remove whitespace", padded}},
+		{name: "object for a list", payload: `{"title":"t","rows":{"name":"only row"}}`,
+			want: []string{"invalid_type", "Wrap this object unchanged", `"value":[{"name":"only row"}]`}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c, item, ctx, _ := resultCandidateFixtureWithSchema(t, repairRulesSchema)
+			candidate := pinRejectedCandidate(t, c, item, ctx, `{"status":"success","summary":"done","structured_payload":`+tc.payload+"}")
+			prompt, err := c.resultCandidateRepairPrompt(context.WithValue(ctx, todoIDKey{}, item.ID), "repair")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(prompt, want) {
+					t.Errorf("prompt lacks %q", want)
+				}
+			}
+			if c.todoItemByID(item.ID).ResultCandidate.SHA256 != candidate.SHA256 {
+				t.Fatal("preparing the prompt changed the pinned candidate")
 			}
 		})
 	}

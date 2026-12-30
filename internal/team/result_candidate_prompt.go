@@ -34,7 +34,7 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 	if err != nil {
 		return "", err
 	}
-	var frames []string
+	offered := map[string]bool{}
 	for _, issue := range item.ResultCandidate.Issues {
 		rule := state.ruleForIssue(issue)
 		if rule != nil && rule.admit != nil {
@@ -67,9 +67,7 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 			}
 			excerpt.WriteString(text)
 			if done {
-				if rule.frame != "" && !slices.Contains(frames, rule.frame) {
-					frames = append(frames, rule.frame)
-				}
+				offered[rule.frame] = true
 				continue
 			}
 		}
@@ -85,8 +83,11 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 		return "", err
 	}
 	guidance := "## Schema-only repair of preserved result candidate\nThe runtime has preserved the complete rejected result and all its original evidence. Call submit_result exactly once with edits only, using its current tool schema. Do not regenerate the report or copy IDs/hashes. Move misplaced fields without rewriting their values. Remove may only withdraw an undeclared additional_property whose value is null unless explicitly offered for independent review below. Only fill a missing value when it follows from the existing evidence; do not invent judgments or replace evidence with placeholders. Never remove findings, collection entries or claims, change valid verdicts, or discard sources outside an explicitly offered citation correction. No work or browsing is permitted. If a required correction is ambiguous, do not guess."
-	slices.Sort(frames)
-	guidance += strings.Join(frames, "")
+	for _, rule := range repairRules {
+		if rule.frame != "" && offered[rule.frame] {
+			guidance += rule.frame
+		}
+	}
 	if state.pinned {
 		guidance += " Any other pinned replacement may only trim surrounding whitespace to satisfy a length limit or use the exact runtime-projected status. A type or enum error does not authorize choosing a different value."
 	}

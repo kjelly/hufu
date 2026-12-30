@@ -230,11 +230,14 @@ replace a submitted judgment. There are four such reasons. A rule table in
 | select | The value comes from a set the runtime authenticates | `array_choice`, single citation, `evidence_reference_unknown` |
 | reword | A separate decision compares both texts | condensable and restatable fields, undeclared text |
 
-`move` belongs to the first class but is not tied to one issue. An issue
-without a rule stops with `candidate_requires_review`, as before. Schemas that
-do not opt in keep their type and enum correction as a fifth, unpinned class.
-The prompt, the admitted edit and the tool description are read from the same
-rule, and the description lists only what the candidate's issues admit.
+`move` belongs to the first class but is not tied to one issue. It also
+resolves `one_of_overlap` when a field belongs to another alternative. An
+issue without a rule is offered no edit, and any edit aimed at it is refused,
+as before. Schemas that do not opt in keep their type and enum correction as a
+fifth, unpinned class. The prompt, the admitted edit and the tool description
+are read from the same rule. The description lists the clauses for the issue
+codes present. It cannot tell which rule of a shared code applies, so the
+prompt names the edit for each field.
 
 Rules read the schema and the candidate, never a team or a contract name.
 A team opts in through its schema and declares which text may be reworded.
@@ -253,22 +256,25 @@ commits in the original submission call. The rejected original remains the
 parent in the candidate chain.
 
 This applies only to pinned contracts. One issue of another class leaves the
-whole correction to the worker, so the runtime never stores a partial edit.
+whole correction to the worker. So does a correction that reveals a further
+issue, such as a required field missing inside a wrapped object. The runtime
+therefore never stores a partial edit. It also declines when storage masked
+any text of the submission, because masked text needs its author to restate it.
 Three mechanical edits are left to the worker as well:
 
 - `move`, because a field can have more than one declared destination.
 - Removal of an undeclared null. Its key can carry a statement, and #231
   requires that the author withdraws it explicitly.
 - A projected status of `success`. Gaps reported with an empty list project a
-  clean success, and setting it would erase a doubt the worker stated. The
-  runtime sets a projected status only when listed entries require it.
+  clean success, and setting it would erase a doubt the worker stated.
 
 When admission refuses a derived edit, nothing is stored and the original
-rejection stands. A run interrupted between the pin and the correction leaves
-an ordinary pinned candidate, which its worker repairs as before. A later
-check such as source validation can still reject the prepared successor. The
-task then stops with that candidate, as it does after a worker's edit.
-Verification and acceptance still apply to the result.
+rejection stands. A storage fault at that point stops the task instead. A
+later check such as evidence validation can still reject the prepared
+successor. The task then stops with `candidate_requires_review` and that
+reason, and no repair turn starts. If the successor is valid but its commit
+fails, an operator can finish it locally without a model, as after a worker's
+edit. Verification and acceptance still apply to the result.
 
 Offline tests cover each derived edit, the three exclusions, a mixed rejection,
 an unpinned contract and the interrupted pin, on a schema that belongs to no

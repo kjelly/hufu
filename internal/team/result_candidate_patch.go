@@ -16,6 +16,9 @@ import (
 )
 
 type resultPatchBaseKey struct{}
+
+// runtimeRepairKey marks edits the runtime derived itself.
+type runtimeRepairKey struct{}
 type originalSubmitResultSizeKey struct{}
 
 type resultCandidateEdit struct {
@@ -27,8 +30,8 @@ type resultCandidateEdit struct {
 
 func resultPatchToolInfo(candidate *ResultCandidate) fantasy.ToolInfo {
 	errors, _ := json.Marshal(candidate.Issues)
-	// Promise only what these issues admit. A permission for an edit that
-	// no listed issue allows invites a rejected call.
+	// List only the clauses for the issue codes present. A permission no
+	// listed issue can use invites a rejected call.
 	permitted := strings.Join(append([]string{"move preserves an existing misplaced value"}, repairPermissions(candidate.Issues)...), "; ")
 	return fantasy.ToolInfo{Name: submitResultToolName, Description: "Repair the runtime-pinned rejected candidate. Submit only edits, never regenerate the report. Permitted edits: " + permitted + ". Never overwrite valid fields. Runtime revalidates the complete result and evidence before committing. Issues: " + string(errors), Required: []string{"edits"}, Parameters: map[string]any{
 		"edits": map[string]any{"type": "array", "minItems": 1, "maxItems": 16, "items": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"operation", "path"}, "properties": map[string]any{
@@ -139,6 +142,11 @@ func (t *submitResultTool) applyMechanicalRepair(ctx context.Context, call fanta
 	if err != nil {
 		return fantasy.ToolResponse{}, false, nil
 	}
+	// Storage masks some text. An ordinary submission of masked text stops
+	// for its author to restate, so the runtime must not complete one here.
+	if submitted, err := decodeResultContractJSON([]byte(call.Input)); err != nil || !reflect.DeepEqual(submitted, any(document)) {
+		return fantasy.ToolResponse{}, false, nil
+	}
 	state, err := c.newRepairState(ctx, item, document, candidate.Issues)
 	if err != nil {
 		return fantasy.ToolResponse{}, false, nil
@@ -154,15 +162,24 @@ func (t *submitResultTool) applyMechanicalRepair(ctx context.Context, call fanta
 	repair := *t
 	repair.candidate = candidate
 	call.Input = string(input)
-	response, err := repair.runPatch(ctx, call)
-	// A refused edit stored nothing, so the original rejection still describes
-	// the candidate. Once a successor exists, only its outcome is current.
-	current := c.todoItemByID(t.todoID)
-	unchanged := current != nil && current.ResultCandidate != nil && current.ResultCandidate.SHA256 == candidate.SHA256
-	if err == nil && response.IsError && unchanged {
-		return fantasy.ToolResponse{}, false, nil
+	response, err := repair.runPatch(context.WithValue(ctx, runtimeRepairKey{}, true), call)
+	if err != nil || !response.IsError {
+		return response, true, err
 	}
-	return response, true, err
+	reason := submissionFailureMetadata(response.Metadata)
+	current := c.todoItemByID(t.todoID)
+	if current != nil && current.ResultCandidate != nil && current.ResultCandidate.SHA256 == candidate.SHA256 {
+		// A refused edit stored nothing, so the original rejection still
+		// describes the candidate. A storage or source fault is not a refusal.
+		return response, reason != RepairFailureInvalidSchema, nil
+	}
+	// The correction is stored but the corrected result was refused. No
+	// further edit can follow a prepared candidate, so stop with the reason
+	// instead of opening a repair turn that cannot run.
+	if reason == RepairFailureInvalidSchema {
+		response = submissionFailureResponse(RepairFailureContract, candidateReviewMarker+"the runtime corrected the submission, but the corrected result was rejected: "+response.Content)
+	}
+	return response, true, nil
 }
 
 // A canonical rejection is authoritative even when the portable schema
@@ -244,6 +261,10 @@ func (t *submitResultTool) runPatch(ctx context.Context, call fantasy.ToolCall) 
 	}
 	if err := incompleteCandidateEdit(t.candidate.Issues, issues, truncated, len(condensed) > 0); err != nil {
 		return fantasy.NewTextErrorResponse(err.Error()), nil
+	}
+	// The runtime corrects a candidate completely or leaves it to its worker.
+	if _, derived := ctx.Value(runtimeRepairKey{}).(bool); derived && (len(issues) > 0 || truncated) {
+		return fantasy.NewTextErrorResponse("invalid_schema: the derived correction leaves issues for the worker"), nil
 	}
 	if rejection, err := c.reviewCondensations(ctx, item, t.candidate.Attempt, condensed); err != nil {
 		return fantasy.ToolResponse{}, err

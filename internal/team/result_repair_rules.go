@@ -11,7 +11,8 @@ import (
 
 // A pinned candidate is the only source of result content, so each edit needs
 // a reason why it cannot replace a submitted judgment. A rule names that
-// reason as its class. An issue without a rule stops for review.
+// reason as its class. An issue without a rule is offered no edit, and any
+// edit aimed at it is refused.
 type repairClass string
 
 const (
@@ -59,6 +60,7 @@ type repairRule struct {
 	// guide runs with the rejected value. done suppresses the generic preview.
 	guide func(s *repairState, issue ResultSubmissionIssue, node map[string]any, value any) (text string, done bool, err error)
 	// frame is added once to the instructions when guide offered an edit.
+	// Frames appear in table order.
 	frame string
 	apply func(*repairState, ResultSubmissionIssue, resultCandidateEdit) (*resultCondensation, error)
 	// derive returns the only edit this rule admits, when one exists.
@@ -92,22 +94,6 @@ func init() {
 			},
 			// The key itself can carry a statement, so only its author withdraws it.
 			admit: admitUndeclared, apply: applyRemoveNull},
-		{name: "masked text", class: repairReword, code: maskedTextIssue,
-			permission: "replace restates explicitly offered masked text",
-			frame:      " Only a field explicitly offered for restating below may receive new wording.",
-			claims: func(_ *repairState, issue ResultSubmissionIssue, edit resultCandidateEdit) bool {
-				return issue.Pointer == edit.Path
-			},
-			guide: func(_ *repairState, issue ResultSubmissionIssue, _ map[string]any, value any) (string, bool, error) {
-				data, err := json.Marshal(value)
-				if err != nil {
-					return "", false, err
-				}
-				return maskedTextPrompt(issue.Pointer, string(data)), true, nil
-			},
-			apply: func(s *repairState, _ ResultSubmissionIssue, edit resultCandidateEdit) (*resultCondensation, error) {
-				return restateMaskedField(s.document, edit)
-			}},
 		{name: "shorter wording", class: repairReword, code: "max_length", operation: "replace",
 			permission: "replace supplies shorter wording only for a field explicitly offered for rewording",
 			frame:      " Only a field explicitly offered for rewording below may receive shorter wording.",
@@ -129,6 +115,22 @@ func init() {
 			guide:      guideTrim, derive: deriveTrim,
 			apply: func(s *repairState, issue ResultSubmissionIssue, edit resultCandidateEdit) (*resultCondensation, error) {
 				return nil, trimResultCandidateString(s.document, edit, issue, candidateSchemaAtPath(s.schema, edit.Path, true))
+			}},
+		{name: "masked text", class: repairReword, code: maskedTextIssue,
+			permission: "replace restates explicitly offered masked text",
+			frame:      " Only a field explicitly offered for restating below may receive new wording.",
+			claims: func(_ *repairState, issue ResultSubmissionIssue, edit resultCandidateEdit) bool {
+				return issue.Pointer == edit.Path
+			},
+			guide: func(_ *repairState, issue ResultSubmissionIssue, _ map[string]any, value any) (string, bool, error) {
+				data, err := json.Marshal(value)
+				if err != nil {
+					return "", false, err
+				}
+				return maskedTextPrompt(issue.Pointer, string(data)), true, nil
+			},
+			apply: func(s *repairState, _ ResultSubmissionIssue, edit resultCandidateEdit) (*resultCondensation, error) {
+				return restateMaskedField(s.document, edit)
 			}},
 		{name: "single citation", class: repairSelect, code: "max_items",
 			permission: "replace selects one original reference for an explicitly offered citation correction",
@@ -177,6 +179,7 @@ func init() {
 		{name: "scalar enum", class: repairUnpinned, code: "invalid_enum", operation: "replace", handles: unpinnedOnly,
 			permission: "replace corrects an invalid scalar",
 			apply:      applyScalar},
+		// Resolved by moving a field that belongs to another alternative.
 		{name: "exclusive alternatives", class: repairMechanical, code: "one_of_overlap", handles: pinnedOnly,
 			admit: func(s *repairState, issue ResultSubmissionIssue) (string, error) {
 				if !candidateOverlapResolvable(s.schema, s.document, issue.Pointer, s.issues) {
@@ -283,8 +286,9 @@ func (s *repairState) mechanicalEdits() ([]resultCandidateEdit, bool) {
 	return edits, true
 }
 
-// repairPermissions lists what the edit tool may promise for these issues.
-// It reads codes alone: the description is built before the candidate loads.
+// repairPermissions lists the clauses of every rule for these issue codes.
+// It reads codes alone, because the description is built before the candidate
+// loads. The prompt then says which of them applies to each field.
 func repairPermissions(issues []ResultSubmissionIssue) []string {
 	var clauses []string
 	for _, rule := range repairRules {
@@ -454,9 +458,9 @@ func deriveWrapper(s *repairState, issue ResultSubmissionIssue) (resultCandidate
 	return derivedReplace(issue.Pointer, wrapped)
 }
 
-// The projection follows what the result already lists. Reporting gaps for
-// listed entries loses nothing, but a clean success for an empty list would
-// erase the doubt its author stated, so that stays with the author.
+// The runtime never reports a clean success on its own. A projection to
+// success would erase the doubt its author stated, so that stays with the
+// author.
 func deriveProjectedStatus(_ *repairState, issue ResultSubmissionIssue) (resultCandidateEdit, bool) {
 	if len(issue.Expected) != 1 || issue.Expected[0] == TaskResultStatusSuccess {
 		return resultCandidateEdit{}, false

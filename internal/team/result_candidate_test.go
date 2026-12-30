@@ -204,7 +204,13 @@ func TestPinnedCandidateDiagnosesUnsupportedEdits(t *testing.T) {
 			c, item, ctx, journal := resultCandidateFixtureWithSchema(t, schema)
 			raw := `{"status":"success","summary":"audit","structured_payload":{` + tt.fields +
 				`"summary":"review","findings":[{"claim":"keep this finding","verdict":"supported"}]}}`
-			candidate := pinRejectedCandidate(t, c, item, ctx, raw)
+			// Padding has one admissible edit, which the runtime would apply
+			// itself. That case checks the worker's edit after an interrupted pin.
+			pin := rejectCandidate
+			if tt.patch == labelTrim {
+				pin = pinRejectedCandidate
+			}
+			candidate := pin(t, c, item, ctx, raw)
 			if !slices.ContainsFunc(candidate.Issues, func(issue ResultSubmissionIssue) bool {
 				return issue.Code == tt.code && issue.Pointer == tt.pointer
 			}) {

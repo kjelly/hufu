@@ -276,9 +276,19 @@ func TestPreparedCandidateWithProvisionalResultFinishesLocally(t *testing.T) {
 
 func TestPreparedCandidateOperatorContinuationGrantsNoModelTurns(t *testing.T) {
 	t.Parallel()
+	// The runtime can prepare a candidate in the submitting call, where a
+	// failed commit is recorded without any attempted repair.
+	for _, attempted := range []bool{true, false} {
+		testPreparedCandidateOperatorContinuation(t, attempted)
+	}
+}
+
+func testPreparedCandidateOperatorContinuation(t *testing.T, attempted bool) {
+	t.Helper()
 	c, item := preparedCandidateFixture(t)
 	receipt := cloneExecutionReceipt(item.ExecutionReceipt)
 	receipt.RepairProvenance.FailureReason = RepairFailureCommit
+	receipt.RepairProvenance.Attempted = attempted
 	if err := c.setAttemptReceipt(item.ID, &receipt); err != nil {
 		t.Fatal(err)
 	}
