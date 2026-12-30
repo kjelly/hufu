@@ -28,11 +28,9 @@ type resultCandidateEdit struct {
 	Value     jsontext.Value `json:"value,omitempty"`
 }
 
-func resultPatchToolInfo(candidate *ResultCandidate) fantasy.ToolInfo {
+func resultPatchToolInfo(candidate *ResultCandidate, permissions []string) fantasy.ToolInfo {
 	errors, _ := json.Marshal(candidate.Issues)
-	// List only the clauses for the issue codes present. A permission no
-	// listed issue can use invites a rejected call.
-	permitted := strings.Join(append([]string{"move preserves an existing misplaced value"}, repairPermissions(candidate.Issues)...), "; ")
+	permitted := strings.Join(append([]string{"move preserves an existing misplaced value"}, permissions...), "; ")
 	return fantasy.ToolInfo{Name: submitResultToolName, Description: "Repair the runtime-pinned rejected candidate. Submit only edits, never regenerate the report. Permitted edits: " + permitted + ". Never overwrite valid fields. Runtime revalidates the complete result and evidence before committing. Issues: " + string(errors), Required: []string{"edits"}, Parameters: map[string]any{
 		"edits": map[string]any{"type": "array", "minItems": 1, "maxItems": 16, "items": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"operation", "path"}, "properties": map[string]any{
 			"operation": map[string]any{"type": "string", "enum": []string{"add", "replace", "move", "remove"}},

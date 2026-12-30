@@ -235,9 +235,12 @@ resolves `one_of_overlap` when a field belongs to another alternative. An
 issue without a rule is offered no edit, and any edit aimed at it is refused,
 as before. Schemas that do not opt in keep their type and enum correction as a
 fifth, unpinned class. The prompt, the admitted edit and the tool description
-are read from the same rule. The description lists the clauses for the issue
-codes present. It cannot tell which rule of a shared code applies, so the
-prompt names the edit for each field.
+are read from the same rule. The description lists the clause of the rule that
+handles each issue of the loaded candidate, so it offers no edit the candidate
+cannot use. An undeclared key with a value is one such case: the description
+and the prompt say that `remove` is refused and that only a move to a declared
+field of the same name is admitted. A refused edit spends the worker's
+correction, so this is stated before the call, not after it.
 
 Rules read the schema and the candidate, never a team or a contract name.
 A team opts in through its schema and declares which text may be reworded.

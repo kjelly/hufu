@@ -56,6 +56,8 @@ func TestRepairRuleSelectionFollowsContractMode(t *testing.T) {
 		{code: "invalid_type", want: "scalar type", class: repairUnpinned},
 		{code: "invalid_enum", want: "scalar enum", class: repairUnpinned},
 		{code: maskedTextIssue, pinned: true, want: "masked text", class: repairReword},
+		// The title is declared, so this names a value that is not null.
+		{code: "additional_property", pinned: true, want: "undeclared value", class: repairMechanical},
 		// A judgment of the wrong enum has no value the runtime can justify.
 		{code: "invalid_enum", pinned: true},
 		{code: "empty_array"},
@@ -77,27 +79,43 @@ func TestRepairRuleSelectionFollowsContractMode(t *testing.T) {
 	}
 }
 
-func TestRepairToolPromisesOnlyWhatItsIssuesAdmit(t *testing.T) {
+// A refused edit spends the worker's only correction, so the tool and the
+// prompt offer what this candidate's values admit, not what its codes might.
+func TestRepairToolOffersOnlyEditsTheCandidateAdmits(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
-		name          string
-		codes         []string
+		name, payload string
 		want, exclude []string
+		prompt        string
+		refused       string
 	}{
-		{name: "missing field", codes: []string{"missing_property"}, want: []string{"add fills a missing property"}, exclude: []string{"citation", "masked", "empty_array", "additional_property"}},
-		{name: "length", codes: []string{"max_length"}, want: []string{"surrounding whitespace", "shorter wording"}, exclude: []string{"missing property", "citation"}},
-		{name: "repeated code", codes: []string{"invalid_type", "invalid_enum"}, want: []string{"singleton array", "invalid scalar"}},
-		{name: "unrepairable", codes: []string{"invalid_schema"}, want: []string{"move preserves"}, exclude: []string{"add ", "replace ", "remove "}},
+		{name: "undeclared value", payload: `{"title":"t","rows":[{"name":"a"}],"owner":"kept"}`,
+			want: []string{"has a value cannot be removed", "move it unchanged"}, exclude: []string{"remove withdraws", "replace ", "add "},
+			prompt:  "/structured_payload/owner is not declared and has a value. remove is refused for it.",
+			refused: `{"edits":[{"operation":"remove","path":"/structured_payload/owner"}]}`},
+		{name: "undeclared null", payload: `{"title":"t","rows":[{"name":"a"}],"owner":null}`,
+			want: []string{"remove withdraws only"}, exclude: []string{"cannot be removed", "replace ", "add "}},
+		{name: "padding", payload: `{"title":"  kept` + strings.Repeat(" ", 20) + `","rows":[{"name":"a"}]}`,
+			want: []string{"surrounding whitespace"}, exclude: []string{"shorter wording", "remove ", "add "}},
+		{name: "object for a list", payload: `{"title":"t","rows":{"name":"a"}}`,
+			want: []string{"singleton array"}, exclude: []string{"invalid scalar", "remove ", "add "}},
+		{name: "omission", payload: `{"rows":[{"name":"a"}]}`,
+			want: []string{"add fills a missing property"}, exclude: []string{"replace ", "remove "}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			candidate := &ResultCandidate{}
-			for _, code := range tc.codes {
-				candidate.Issues = append(candidate.Issues, ResultSubmissionIssue{Code: code, Pointer: "/structured_payload/title"})
+			c, item, ctx, _ := resultCandidateFixtureWithSchema(t, repairRulesSchema)
+			candidate := pinRejectedCandidate(t, c, item, ctx, `{"status":"success","summary":"done","structured_payload":`+tc.payload+"}")
+			ctx = context.WithValue(ctx, todoIDKey{}, item.ID)
+			tool, err := c.newResultSubmissionTool(ctx, item.ID, true)
+			if err != nil {
+				t.Fatal(err)
 			}
-			description := resultPatchToolInfo(candidate).Description
-			permitted, _, _ := strings.Cut(description, "Never overwrite")
+			permitted, _, _ := strings.Cut(tool.Info().Description, "Never overwrite")
+			if !strings.Contains(permitted, "move preserves") {
+				t.Errorf("description lacks the move clause: %s", permitted)
+			}
 			for _, want := range tc.want {
 				if !strings.Contains(permitted, want) {
 					t.Errorf("description lacks %q: %s", want, permitted)
@@ -108,8 +126,18 @@ func TestRepairToolPromisesOnlyWhatItsIssuesAdmit(t *testing.T) {
 					t.Errorf("description offers %q: %s", exclude, permitted)
 				}
 			}
-			if strings.Count(permitted, "invalid scalar") > 1 {
-				t.Errorf("description repeats a permission: %s", permitted)
+			if tc.prompt == "" {
+				return
+			}
+			prompt, err := c.resultCandidateRepairPrompt(ctx, "repair")
+			if err != nil || !strings.Contains(prompt, tc.prompt) || !strings.Contains(prompt, `"kept"`) {
+				t.Fatalf("prompt does not name the admitted edit (%v): %s", err, prompt)
+			}
+			response, err := tool.Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: tc.refused})
+			current := c.todoItemByID(item.ID).ResultCandidate
+			if err != nil || !response.IsError || !strings.Contains(response.Content, "moves unchanged") ||
+				current.SHA256 != candidate.SHA256 || c.GetTaskResult(item.ID) != nil {
+				t.Fatalf("removal of a value was not refused with the admitted edit: %+v (%v)", response, err)
 			}
 		})
 	}

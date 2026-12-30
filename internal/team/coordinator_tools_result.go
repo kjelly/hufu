@@ -156,6 +156,8 @@ type submitResultTool struct {
 	todoID      string
 	sink        TaskResultSink
 	candidate   *ResultCandidate
+	// permissions are the edit clauses the pinned candidate's issues admit.
+	permissions []string
 }
 
 func (*submitResultTool) DescribeWorkspaceScope() tools.ToolWorkspaceScopeDescriptor {
@@ -169,7 +171,7 @@ func (t *submitResultTool) SetProviderOptions(opts fantasy.ProviderOptions) {}
 
 func (t *submitResultTool) Info() fantasy.ToolInfo {
 	if t.candidate != nil {
-		return resultPatchToolInfo(t.candidate)
+		return resultPatchToolInfo(t.candidate, t.permissions)
 	}
 	return t.fullInfo()
 }

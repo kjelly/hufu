@@ -34,11 +34,17 @@ func (c *Coordinator) newResultSubmissionTool(ctx context.Context, taskID string
 		return submit, nil
 	}
 	submit.candidate = cloneResultCandidate(item.ResultCandidate)
-	if _, err := c.loadResultCandidate(ctx, item, submit.candidate); err != nil {
+	document, err := c.loadResultCandidate(ctx, item, submit.candidate)
+	if err != nil {
 		return nil, fmt.Errorf("prepare result candidate: %w", err)
 	}
 	if submit.candidate.Prepared {
 		return nil, fmt.Errorf("prepared candidate requires local submission recovery, not another model turn")
 	}
+	state, err := c.newRepairState(ctx, item, document, submit.candidate.Issues)
+	if err != nil {
+		return nil, fmt.Errorf("prepare result candidate: %w", err)
+	}
+	submit.permissions = state.permissions()
 	return submit, nil
 }

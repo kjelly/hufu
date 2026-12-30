@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 )
 
 // A pinned candidate is the only source of result content, so each edit needs
@@ -89,11 +90,22 @@ func init() {
 			}},
 		{name: "undeclared null", class: repairMechanical, code: "additional_property",
 			permission: "remove withdraws only an undeclared additional_property whose value is null",
-			claims: func(_ *repairState, issue ResultSubmissionIssue, edit resultCandidateEdit) bool {
-				return edit.Operation == "remove" && issue.Pointer == edit.Path
+			handles: func(s *repairState, issue ResultSubmissionIssue) bool {
+				return candidateRemovableNullProperty(s.schema, s.document, issue.Pointer)
 			},
+			claims: claimsRemoval,
 			// The key itself can carry a statement, so only its author withdraws it.
 			admit: admitUndeclared, apply: applyRemoveNull},
+		// A value under an undeclared key is a statement. No edit may drop it,
+		// so the worker is told before it spends its correction on a removal.
+		{name: "undeclared value", class: repairMechanical, code: "additional_property",
+			permission: "an undeclared additional_property that has a value cannot be removed; move it unchanged to a declared field of the same name",
+			claims:     claimsRemoval,
+			admit:      admitUndeclared, apply: applyRemoveNull,
+			guide: func(_ *repairState, issue ResultSubmissionIssue, _ map[string]any, _ any) (string, bool, error) {
+				_, name, _ := strings.CutLast(issue.Pointer, "/")
+				return fmt.Sprintf("\n%s is not declared and has a value. remove is refused for it. The only admitted edit moves it unchanged, with from %q, to a declared field named %q that its content belongs to. If no destination clearly fits, do not guess.\n", issue.Pointer, issue.Pointer, name), false, nil
+			}},
 		{name: "shorter wording", class: repairReword, code: "max_length", operation: "replace",
 			permission: "replace supplies shorter wording only for a field explicitly offered for rewording",
 			frame:      " Only a field explicitly offered for rewording below may receive shorter wording.",
@@ -188,6 +200,10 @@ func init() {
 				return "", nil
 			}},
 	}
+}
+
+func claimsRemoval(_ *repairState, issue ResultSubmissionIssue, edit resultCandidateEdit) bool {
+	return edit.Operation == "remove" && issue.Pointer == edit.Path
 }
 
 func pinnedOnly(s *repairState, _ ResultSubmissionIssue) bool   { return s.pinned }
@@ -286,17 +302,15 @@ func (s *repairState) mechanicalEdits() ([]resultCandidateEdit, bool) {
 	return edits, true
 }
 
-// repairPermissions lists the clauses of every rule for these issue codes.
-// It reads codes alone, because the description is built before the candidate
-// loads. The prompt then says which of them applies to each field.
-func repairPermissions(issues []ResultSubmissionIssue) []string {
+// permissions lists the clause of the rule that handles each issue of this
+// candidate. A clause for an edit the candidate cannot use invites a call the
+// runtime must refuse, and a refused call spends the worker's correction.
+func (s *repairState) permissions() []string {
 	var clauses []string
-	for _, rule := range repairRules {
-		if rule.permission == "" || slices.Contains(clauses, rule.permission) ||
-			!slices.ContainsFunc(issues, func(issue ResultSubmissionIssue) bool { return issue.Code == rule.code }) {
-			continue
+	for _, issue := range s.issues {
+		if rule := s.ruleForIssue(issue); rule != nil && rule.permission != "" && !slices.Contains(clauses, rule.permission) {
+			clauses = append(clauses, rule.permission)
 		}
-		clauses = append(clauses, rule.permission)
 	}
 	return clauses
 }
@@ -346,7 +360,7 @@ func applyRemoveNull(s *repairState, _ ResultSubmissionIssue, edit resultCandida
 	}
 	v, exists := parent[key]
 	if !exists || v != nil {
-		return nil, fmt.Errorf("remove only withdraws an undeclared property whose value is null")
+		return nil, fmt.Errorf("remove only withdraws an undeclared property whose value is null; a value moves unchanged to a declared field of the same name")
 	}
 	delete(parent, key)
 	return nil, nil
