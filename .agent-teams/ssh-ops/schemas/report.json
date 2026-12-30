@@ -157,5 +157,6 @@
         "maxProperties": 3
       }
     }
-  }
+  },
+  "x-hufu-final-report": "{{define \"read\"}}{{if .requested}}\n- {{.operation_id}} succeeded at {{.finished_at}} (receipt {{.receipt_id}}{{if .truncated}}, truncated{{end}}){{end}}{{end}}{{.cpu.target_id}} health is {{.health}}\n\n{{.assessment}}\n\nCompleted checks{{template \"read\" .cpu}}{{template \"read\" .memory}}{{template \"read\" .disk}}{{template \"read\" .service_status}}{{template \"read\" .recent_logs}}"
 }

@@ -90,7 +90,7 @@ func TestSSHDiagnosticWorkflow(t *testing.T) {
 	end = nil
 	next, recovered := restartDiagnostic(t, c, policy)
 	verifyDiagnosticReport(t, recovered, next, false)
-	finish, err := (&finishTool{coordinator: next}).Run(recovered, fantasy.ToolCall{Input: `{"response":"Web service inactive"}`})
+	finish, err := (&finishTool{coordinator: next}).Run(recovered, fantasy.ToolCall{Input: `{"response":"All healthy"}`})
 	if err != nil || finish.IsError {
 		t.Fatalf("finish: %v %.400s", err, finish.Content)
 	}
@@ -98,9 +98,22 @@ func TestSSHDiagnosticWorkflow(t *testing.T) {
 	if result == nil || !result.GoalSatisfied || result.Outcome != RunOutcomeCompleted {
 		t.Fatalf("unexpected outcome %.300v", result)
 	}
+	var replay string
+	for _, item := range next.taskTracker.TodoList().Items() {
+		if item.ContractID == "report" {
+			rendered, configured, err := RenderAcceptedResultReport("../../.agent-teams/ssh-ops", item.TypedResult)
+			if err != nil || !configured {
+				t.Fatalf("report replay: %v", err)
+			}
+			replay = rendered
+		}
+	}
+	if !strings.Contains(replay, "node-a health is unhealthy") || strings.Count(replay, "receipt ") != 5 || !strings.Contains(replay, "truncated") || result.Response != replay {
+		t.Fatalf("CLI report differs from replay: %.700s", result.Response)
+	}
 	wire, err := json.Marshal(result)
 	var projected RunResult
-	if err != nil || json.Unmarshal(wire, &projected) != nil || !projected.GoalSatisfied || FormatCanonicalStatus(&projected) != FormatCanonicalStatus(result) || !strings.Contains(string(wire), "inactive") {
+	if err != nil || json.Unmarshal(wire, &projected) != nil || !projected.GoalSatisfied || projected.Response != replay || FormatCanonicalStatus(&projected) != FormatCanonicalStatus(result) || !strings.Contains(string(wire), "inactive") {
 		t.Fatalf("CLI and JSON projection differ: %v %.400s", err, wire)
 	}
 	if a.connections.Load() != 5 || b.connections.Load() != 0 {
@@ -360,9 +373,13 @@ func TestSSHDiagnosticRefusals(t *testing.T) {
 }
 
 func TestSSHDiagnosticInterruptedRead(t *testing.T) {
-	for _, mode := range []string{"timeout", "cancel"} {
+	for _, mode := range []string{"timeout", "cancel", "remote failure"} {
 		t.Run(mode, func(t *testing.T) {
-			policy, a, b := diagnosticInventory(t, "memory", false)
+			stall := "memory"
+			if mode == "remote failure" {
+				stall = "fail"
+			}
+			policy, a, b := diagnosticInventory(t, stall, false)
 			c := sshDiagnosticCoordinator(t, loadDiagnosticTeam(t), policy)
 			ctx, end := c.beginInvocationExecutionRun(t.Context())
 			defer end()
@@ -393,6 +410,27 @@ func TestSSHDiagnosticInterruptedRead(t *testing.T) {
 			_, err := c.ExecuteTasks(ctx, diagnosticTasks())
 			if err == nil || !slices.Equal(a.calls(), []string{"node-a/cpu", "node-a/memory"}) || b.connections.Load() != 0 || c.phaseWorkflow.State() == PhaseDone {
 				t.Fatalf("partial result %.400v calls %v", err, a.calls())
+			}
+			if mode == "timeout" || mode == "remote failure" {
+				events, err := c.readActiveLineageEvents(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				rows, err := LoadStructuredStepReceipts(t.Context(), c.artifactStoreRootPath(), events)
+				if err != nil || len(rows) != 2 {
+					t.Fatalf("partial receipts: %d %v", len(rows), err)
+				}
+				r := rows[1].Receipt
+				item := c.todoItemByID(r.TaskID)
+				if r.StepID != "memory" || r.ExitCode == 0 || item.RuntimeError == nil {
+					t.Fatalf("missing failed step %s: %d", r.StepID, r.ExitCode)
+				}
+				if mode == "timeout" && item.RuntimeError.Category != CategoryTimeout {
+					t.Fatalf("timeout category: %v", item.RuntimeError.Category)
+				}
+				if mode == "remote failure" && (r.ExitCode != 7 || item.RuntimeError.ExitCode == nil || *item.RuntimeError.ExitCode != 7 || len(r.Stderr) > 64<<10 || strings.Count(r.Stderr, "\n") >= 100 || !strings.Contains(r.Stderr, "[truncated]") || !strings.Contains(r.Stderr, "last line") || strings.Contains(r.Stderr, "fixturesecret98765")) {
+					t.Fatalf("invalid failure evidence %d %.250s", r.ExitCode, r.Stderr)
+				}
 			}
 			if _, err := c.resolveRuntimeOutputValue(t.Context(), FactRef{Name: "first", TaskID: "cpu"}, "observation"); err != nil {
 				t.Fatal(err)

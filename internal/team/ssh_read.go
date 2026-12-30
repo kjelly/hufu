@@ -122,7 +122,16 @@ func (c *Coordinator) runSSHRead(ctx context.Context, task TaskDef, id string, a
 	}
 	ctx, read := tools.BindSSHRead(ctx, string(input), lines)
 	task.Execution.Steps = []ExecutionStep{step}
-	result, err := c.runStructuredSteps(ctx, id, attempt, &coordinatorDeclaredToolRunner{c: c}, task)
+	declared := &coordinatorDeclaredToolRunner{c: c}
+	runner := StructuredStepRunnerFunc(func(ctx context.Context, request StructuredStepRequest) (ExecutionStepResult, error) {
+		result, err := declared.RunStructuredStep(ctx, request)
+		if code, cause := read.Failure(); cause != nil {
+			result.ExitCode = code
+			return result, &ActionCommandError{Cause: cause, ExitCode: &code, Diagnostic: cause.Error()}
+		}
+		return result, err
+	})
+	result, err := c.runStructuredSteps(ctx, id, attempt, runner, task)
 	if err != nil {
 		return err
 	}

@@ -3,8 +3,10 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"strings"
 	"unicode/utf8"
 
@@ -21,6 +23,8 @@ type SSHRead struct {
 	output    string
 	completed bool
 	truncated bool
+	exitCode  int
+	cause     error
 }
 
 type sshReadKey struct{}
@@ -54,20 +58,79 @@ func (r *SSHRead) validate(input string, op sshpolicy.OperationSpec) error {
 	return nil
 }
 
-// Bound after masking and before the model display formatter can shorten
-// individual lines. Keep the most recent complete UTF-8 suffix.
+const sshReadBytes = 64 << 10
+
+// Drain both pipes even after exceeding the result budget. Keep a second
+// window for masking before trimming. Never expose a leading fragment whose
+// credential name may have fallen outside the capture window.
+func captureSSHStream(src io.Reader, bounded bool) (string, bool) {
+	var buf bytes.Buffer
+	if !bounded {
+		_, _ = io.Copy(&buf, src)
+		return buf.String(), false
+	}
+	dropped := false
+	for {
+		_, err := io.CopyN(&buf, src, sshReadBytes)
+		if buf.Len() > 2*sshReadBytes {
+			buf.Next(sshReadBytes)
+			dropped = true
+		}
+		if err != nil {
+			break
+		}
+	}
+	if dropped {
+		if i := bytes.IndexByte(buf.Bytes(), '\n'); i >= 0 {
+			buf.Next(i + 1)
+		} else {
+			buf.Reset()
+		}
+	}
+	return buf.String(), dropped
+}
+
+func (r *SSHRead) Failure() (int, error) { return r.exitCode, r.cause }
+
 func (r *SSHRead) finish(stdout, stderr string) fantasy.ToolResponse {
+	r.output = r.limit(stdout, stderr)
+	r.completed = true
+	return fantasy.NewTextResponse(r.output)
+}
+
+func (r *SSHRead) failure(stdout, stderr string, code int, cause error) fantasy.ToolResponse {
+	r.exitCode, r.cause = code, cause
+	text := r.limit(stdout, stderr)
+	if r.truncated {
+		const marker = "[truncated] "
+		text = marker + sshReadSuffix(text, sshReadBytes-len(marker))
+	}
+	return fantasy.NewTextErrorResponse(text)
+}
+
+func sshReadSuffix(text string, n int) string {
+	if len(text) <= n {
+		return text
+	}
+	text = text[len(text)-n:]
+	for len(text) > 0 && !utf8.RuneStart(text[0]) {
+		text = text[1:]
+	}
+	return text
+}
+
+// Bound after masking, before the display formatter shortens individual lines.
+func (r *SSHRead) limit(stdout, stderr string) string {
 	text := utils.SanitizeTerminalText(stdout)
 	if stderr != "" {
-		text += "\nSTDERR:\n" + utils.SanitizeTerminalText(stderr)
+		if text != "" {
+			text += "\nSTDERR:\n"
+		}
+		text += utils.SanitizeTerminalText(stderr)
 	}
 	text = strings.TrimSuffix(text, "\n")
-	const maxBytes = 64 << 10
-	if len(text) > maxBytes {
-		text = text[len(text)-maxBytes:]
-		for len(text) > 0 && !utf8.RuneStart(text[0]) {
-			text = text[1:]
-		}
+	if len(text) > sshReadBytes {
+		text = sshReadSuffix(text, sshReadBytes)
 		r.truncated = true
 	}
 	lines := strings.Split(text, "\n")
@@ -75,7 +138,5 @@ func (r *SSHRead) finish(stdout, stderr string) fantasy.ToolResponse {
 		text = strings.Join(lines[len(lines)-r.lines:], "\n")
 		r.truncated = true
 	}
-	r.output = text
-	r.completed = true
-	return fantasy.NewTextResponse(text)
+	return text
 }
