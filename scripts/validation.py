@@ -60,18 +60,18 @@ def plan(version):
     paths = output("git", "diff", "--name-only", "--no-renames", "-z",
                    version["base"] + "..." + version["head"], "--").split("\0")
     paths = [p for p in paths if p]
-    checks = {}
-    if any(p.startswith("docs/") for p in paths):
-        checks["docs"] = ["bin/check-docs"]
     code = [p for p in paths if p not in ("AGENTS.md", "README.md", "CONTRIBUTING.md")
             and not (p.startswith(("docs/", ".agents/skills/")) and p.endswith((".md", ".rst")))]
-    if any(p.endswith(".py") for p in code):
-        checks["scripts"] = ["python3", "-m", "unittest", "discover", "-s", "scripts", "-p", "*_test.py"]
     tested = any(not p.startswith("scripts/") or not p.endswith(".py") for p in code)
+    checks = {}
     if tested or REGRESSION_MAP in paths:
         # A renamed test breaks a documented map. Report that in seconds,
         # before the checks that take minutes.
         checks["test-maps"] = ["mise", "run", "test-maps"]
+    if any(p.startswith("docs/") for p in paths):
+        checks["docs"] = ["bin/check-docs"]
+    if any(p.endswith(".py") for p in code):
+        checks["scripts"] = ["python3", "-m", "unittest", "discover", "-s", "scripts", "-p", "*_test.py"]
     if code:
         checks["lint"] = ["mise", "run", "lint"]
     if tested:

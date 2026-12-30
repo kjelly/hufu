@@ -129,7 +129,7 @@ if [ "$2" = "$FAIL" ]; then exit 7; fi
         path.write_text("map\n")
         self.commit()
         (self.root / "log").unlink()
-        self.assertEqual(self.calls_after("run"), ["docs", "run test-maps"])
+        self.assertEqual(self.calls_after("run"), ["run test-maps", "docs"])
 
     def test_base_moves_during_validation(self):
         self.assertIn("changed", self.invoke("run", MOVE="lint", ok=False))
