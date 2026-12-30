@@ -47,7 +47,7 @@ func configuredPathPolicyHash(session *team.TeamSession, allowed []string, restr
 			return
 		}
 		hasPaths = true
-		fmt.Fprintf(h, "%q:%q:%q\n", owner, paths, bin)
+		_, _ = fmt.Fprintf(h, "%q:%q:%q\n", owner, paths, bin)
 	}
 	add("team", allowed, restricted)
 	for _, name := range slices.Sorted(maps.Keys(session.Agents)) {
