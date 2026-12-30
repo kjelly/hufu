@@ -60,6 +60,22 @@ completed work. Do not use the user repeatedly rerunning the full workflow as
 the primary test strategy. Diagnostic improvements can be delivered separately
 while the original workflow remains unresolved.
 
+## Counting recurring fixes
+
+Count recurrences by failure class as well as by workflow. A class is the
+rejecting boundary together with the kind of defect, such as a rejected result
+that has no repair path or a redaction rule that masks source text. A new
+Issue number, field name or role does not start a new class. Before the third
+fix for one class within two weeks, review the design with
+[hufu-retro](../../.agents/skills/hufu-retro/SKILL.md). Record in the PR the
+shared cause, or the evidence that the cases are unrelated. Inspect the target
+branch with
+`git log --first-parent --since='2 weeks ago' <base> -- <paths>`. Include
+shared code and other roles that use the same contract. Read the diffs and
+tests regardless of commit title. Count distinct fixes, grouping commits
+from one repair together. An isolated archive has no history, so run this
+query in the source repository against the verified base SHA.
+
 ## PR evidence contract
 
 Every non-documentation PR includes exactly one `hufu-fix-evidence` fenced JSON
