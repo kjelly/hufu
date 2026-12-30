@@ -167,7 +167,7 @@
       }
     },
     "findings": {
-      "description": "Each finding requires its own evidence array of observed keys. Never send structured_payload.evidence.",
+      "description": "Each finding requires its own evidence array of 1 to 4 observed keys. Never send structured_payload.evidence.",
       "type": "array",
       "maxItems": 30,
       "items": {
