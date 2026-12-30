@@ -191,9 +191,9 @@ func (t *submitResultTool) unknownEvidenceIssue(ctx context.Context, item *TodoI
 
 // Check the exact pinned slot and authenticate the selection again before
 // persisting a prepared successor (which may be submitted after a restart).
-func (c *Coordinator) correctUnknownEvidence(ctx context.Context, item *TodoItem, compiled *CompiledResultContract, document map[string]any, issue ResultSubmissionIssue, edits []resultCandidateEdit) error {
+func (c *Coordinator) correctUnknownEvidence(ctx context.Context, item *TodoItem, compiled *CompiledResultContract, document map[string]any, issue ResultSubmissionIssue, edit resultCandidateEdit) error {
 	if !allowsObservedKeyCorrection(item, compiled) || !selectsPayloadField(compiled.evidenceKeys.Pointers, issue.Pointer) ||
-		len(edits) != 1 || edits[0].Operation != "replace" || edits[0].Path != issue.Pointer || edits[0].From != "" {
+		edit.Operation != "replace" || edit.Path != issue.Pointer || edit.From != "" {
 		return fmt.Errorf("replace only the rejected evidence key at %s", issue.Pointer)
 	}
 	refs, err := c.verifiedResultEvidenceKeyRefs(ctx, item.ID, compiled)
@@ -203,7 +203,7 @@ func (c *Coordinator) correctUnknownEvidence(ctx context.Context, item *TodoItem
 	old, err := resolveJSONPointer(document, issue.Pointer)
 	key, ok := old.(string)
 	var selected string
-	if err != nil || !ok || !strings.HasPrefix(key, evidenceKeyPrefix) || refs[key].ID != "" || json.Unmarshal(edits[0].Value, &selected) != nil {
+	if err != nil || !ok || !strings.HasPrefix(key, evidenceKeyPrefix) || refs[key].ID != "" || json.Unmarshal(edit.Value, &selected) != nil {
 		return fmt.Errorf("invalid evidence correction at %s", issue.Pointer)
 	}
 	source, observed := refs[selected]

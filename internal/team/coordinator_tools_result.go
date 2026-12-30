@@ -152,11 +152,14 @@ func decodeSubmitResultInput(raw []byte, contract taskResultSubmissionContract) 
 }
 
 type submitResultTool struct {
-	coordinator  *Coordinator
-	todoID       string
-	sink         TaskResultSink
-	candidate    *ResultCandidate
+	coordinator *Coordinator
+	todoID      string
+	sink        TaskResultSink
+	candidate   *ResultCandidate
+	// propertyEdit is the only edit offered when one is set.
 	propertyEdit *resultCandidateEdit
+	// permissions are the edit clauses the pinned candidate's issues admit.
+	permissions []string
 }
 
 func (*submitResultTool) DescribeWorkspaceScope() tools.ToolWorkspaceScopeDescriptor {
@@ -173,7 +176,7 @@ func (t *submitResultTool) Info() fantasy.ToolInfo {
 		if t.propertyEdit != nil {
 			return propertyEditInfo(t.candidate, *t.propertyEdit)
 		}
-		return resultPatchToolInfo(t.candidate)
+		return resultPatchToolInfo(t.candidate, t.permissions)
 	}
 	return t.fullInfo()
 }

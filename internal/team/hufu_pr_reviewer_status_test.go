@@ -206,12 +206,14 @@ func TestHufuPRReviewerStatusFollowsLimitations(t *testing.T) {
 		{name: "complete without limitations", limitations: none, findings: none, want: TaskResultStatusSuccess},
 		{name: "candidate without limitations", limitations: none, findings: finding, want: TaskResultStatusSuccess},
 		{name: "candidate with a limitation", limitations: one, findings: finding, want: TaskResultStatusCompletedWithGaps},
-		{name: "success with a limitation is repaired in place", status: TaskResultStatusSuccess, limitations: one, findings: none,
-			edits: statusEdit(TaskResultStatusCompletedWithGaps), want: TaskResultStatusCompletedWithGaps, wantRepairs: 1},
+		// A listed limitation admits one status, so the runtime sets it. It
+		// never reports a clean success on its own.
+		{name: "success with a limitation is corrected by the runtime", status: TaskResultStatusSuccess, limitations: one, findings: none,
+			want: TaskResultStatusCompletedWithGaps},
 		{name: "gaps without a limitation are repaired in place", status: TaskResultStatusCompletedWithGaps, limitations: none, findings: none,
 			edits: statusEdit(TaskResultStatusSuccess), want: TaskResultStatusSuccess, wantRepairs: 1},
-		{name: "repair cannot delete the limitation", status: TaskResultStatusSuccess, limitations: one, findings: none,
-			edits: `{"edits":[{"operation":"remove","path":"/structured_payload/limitations/0"}]}`, wantRepairs: 1, wantStop: true},
+		{name: "repair cannot claim a limitation it did not list", status: TaskResultStatusCompletedWithGaps, limitations: none, findings: none,
+			edits: statusEdit(TaskResultStatusCompletedWithGaps), wantRepairs: 1, wantStop: true},
 		{name: "unfinished review is blocked", status: TaskResultStatusBlocked, limitations: one, findings: none, wantStop: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

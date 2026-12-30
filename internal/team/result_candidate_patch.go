@@ -1,6 +1,7 @@
 package team
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -16,6 +17,9 @@ import (
 )
 
 type resultPatchBaseKey struct{}
+
+// runtimeRepairKey marks edits the runtime derived itself.
+type runtimeRepairKey struct{}
 type originalSubmitResultSizeKey struct{}
 
 type resultCandidateEdit struct {
@@ -25,9 +29,10 @@ type resultCandidateEdit struct {
 	Value     jsontext.Value `json:"value,omitempty"`
 }
 
-func resultPatchToolInfo(candidate *ResultCandidate) fantasy.ToolInfo {
+func resultPatchToolInfo(candidate *ResultCandidate, permissions []string) fantasy.ToolInfo {
 	errors, _ := json.Marshal(candidate.Issues)
-	return fantasy.ToolInfo{Name: submitResultToolName, Description: "Repair the runtime-pinned rejected candidate. Submit only edits, never regenerate the report. Move preserves an existing value; add fills a missing property or appends one missing_item at the offered array path followed by /-; replace corrects an explicitly rejected unknown key using an observed key, selects one original reference for an explicitly offered citation correction, fills an explicitly rejected empty_array or corrects its conflicting array_choice, corrects an invalid scalar or wraps an object unchanged in a singleton array when explicitly offered; remove withdraws only an undeclared additional_property whose value is null. Only for explicitly offered undeclared text, move appends verbatim or remove proposes withdrawal of formatting noise, subject to independent review. Never overwrite valid fields. Runtime revalidates the complete result and evidence before committing. Issues: " + string(errors), Required: []string{"edits"}, Parameters: map[string]any{
+	permitted := cmp.Or(strings.Join(permissions, "; "), "none")
+	return fantasy.ToolInfo{Name: submitResultToolName, Description: "Repair the runtime-pinned rejected candidate. Submit only edits, never regenerate the report. Permitted edits: " + permitted + ". Never overwrite valid fields. Runtime revalidates the complete result and evidence before committing. Issues: " + string(errors), Required: []string{"edits"}, Parameters: map[string]any{
 		"edits": map[string]any{"type": "array", "minItems": 1, "maxItems": 16, "items": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"operation", "path"}, "properties": map[string]any{
 			"operation": map[string]any{"type": "string", "enum": []string{"add", "replace", "move", "remove"}},
 			"path":      map[string]any{"type": "string", "description": "Destination or target JSON Pointer in the COMPLETE submit_result arguments."},
@@ -107,16 +112,79 @@ func (t *submitResultTool) Run(ctx context.Context, call fantasy.ToolCall) (fant
 	if _, identityErr := submitResultRuntimeIdentityFromContext(ctx, t.coordinator, t.todoID); identityErr != nil {
 		return unpinnableResultSubmission(response, pinnedRepair), nil
 	}
-	if _, saveErr := t.coordinator.saveResultCandidate(ctx, t.todoID, call.Input, issues, truncated, nil); saveErr != nil {
+	saved, saveErr := t.coordinator.saveResultCandidate(ctx, t.todoID, call.Input, issues, truncated, nil)
+	if saveErr != nil {
 		if errors.Is(saveErr, errResultCandidatePinned) {
 			return submissionFailureResponse(RepairFailureContract, saveErr.Error()), nil
 		}
 		return resultPersistenceFailure(fmt.Errorf("result_candidate_persistence_failed: %w", saveErr)), nil
 	}
+	if pinnedRepair && !truncated {
+		if corrected, done, err := t.applyMechanicalRepair(ctx, call, saved); done {
+			return corrected, err
+		}
+	}
 	// Strict mode ends every turn that saved a candidate. Existing schemas
 	// still end the turn on length rejection so the next call uses edits.
 	response.StopTurn = response.StopTurn || pinnedRepair || slices.ContainsFunc(issues, isCandidateLengthIssue)
 	return response, nil
+}
+
+// applyMechanicalRepair corrects a pinned candidate without a model turn when
+// every issue admits exactly one edit. The edits pass the same rules and
+// revalidation as a worker's, and the candidate chain keeps both versions.
+// It reports false when the rejection must stand for the worker to repair.
+func (t *submitResultTool) applyMechanicalRepair(ctx context.Context, call fantasy.ToolCall, candidate *ResultCandidate) (fantasy.ToolResponse, bool, error) {
+	c := t.coordinator
+	item := c.todoItemByID(t.todoID)
+	// The finished receipt of an earlier dispatch says nothing about this submission.
+	// If this one stopped before its own receipt, resume could mistake the
+	// old one for its proof, so the worker repairs a retried submission.
+	if item == nil || hasFinishedReceipt(item) {
+		return fantasy.ToolResponse{}, false, nil
+	}
+	document, err := c.loadResultCandidate(ctx, item, candidate)
+	if err != nil {
+		return fantasy.ToolResponse{}, false, nil
+	}
+	// Storage masks some text. An ordinary submission of masked text stops
+	// for its author to restate, so the runtime must not complete one here.
+	if submitted, err := decodeResultContractJSON([]byte(call.Input)); err != nil || !reflect.DeepEqual(submitted, any(document)) {
+		return fantasy.ToolResponse{}, false, nil
+	}
+	state, err := c.newRepairState(ctx, item, document, candidate.Issues)
+	if err != nil {
+		return fantasy.ToolResponse{}, false, nil
+	}
+	edits, ok := state.mechanicalEdits()
+	if !ok {
+		return fantasy.ToolResponse{}, false, nil
+	}
+	input, err := json.Marshal(map[string]any{"edits": edits}, json.Deterministic(true))
+	if err != nil {
+		return fantasy.ToolResponse{}, false, nil
+	}
+	repair := *t
+	repair.candidate = candidate
+	call.Input = string(input)
+	response, err := repair.runPatch(context.WithValue(ctx, runtimeRepairKey{}, true), call)
+	if err != nil || !response.IsError {
+		return response, true, err
+	}
+	reason := submissionFailureMetadata(response.Metadata)
+	current := c.todoItemByID(t.todoID)
+	if current != nil && current.ResultCandidate != nil && current.ResultCandidate.SHA256 == candidate.SHA256 {
+		// A refused edit stored nothing, so the original rejection still
+		// describes the candidate. A storage or source fault is not a refusal.
+		return response, reason != RepairFailureInvalidSchema, nil
+	}
+	// The correction is stored but the corrected result was refused. No
+	// further edit can follow a prepared candidate, so stop with the reason
+	// instead of opening a repair turn that cannot run.
+	if reason == RepairFailureInvalidSchema {
+		response = submissionFailureResponse(RepairFailureContract, candidateReviewMarker+"the runtime corrected the submission, but the corrected result was rejected: "+response.Content)
+	}
+	return response, true, nil
 }
 
 // A canonical rejection is authoritative even when the portable schema
@@ -164,50 +232,24 @@ func (t *submitResultTool) runPatch(ctx context.Context, call fantasy.ToolCall) 
 	if err != nil {
 		return fantasy.NewTextErrorResponse(err.Error()), nil
 	}
-	compiled, err := c.compiledResultContract(item.ResultContract)
+	state, err := c.newRepairState(ctx, item, value, t.candidate.Issues)
 	if err != nil {
 		return submissionFailureResponse(RepairFailureSource, "candidate_unavailable: "+err.Error()), nil
 	}
-	pinnedRepair := c.usesPinnedCandidateRepair(item.ResultContract)
-	schema := submissionSchema(t.candidateValidationInfo())
-	note, err := t.validateCandidatePropertyPatch(ctx, item, compiled, schema, value, patch.Edits)
-	if err != nil {
+	if err := state.checkPropertyEdit(patch.Edits); err != nil {
 		return fantasy.NewTextErrorResponse("invalid_patch: " + err.Error()), nil
-	}
-	if len(t.candidate.Issues) == 1 && t.candidate.Issues[0].Code == unknownEvidenceIssue {
-		if err := c.correctUnknownEvidence(ctx, item, compiled, value, t.candidate.Issues[0], patch.Edits); err != nil {
-			return fantasy.NewTextErrorResponse("invalid_patch: " + err.Error()), nil
-		}
-		patch.Edits = nil
 	}
 	var condensed []resultCondensation
 	for _, edit := range patch.Edits {
-		var field *resultCondensation
-		if note != nil {
-			field, err = note.apply(value, edit)
-		} else {
-			field, err = restateMaskedField(value, edit, t.candidate.Issues)
+		if rule, _ := state.ruleForEdit(edit); rule != nil && rule.single && len(patch.Edits) != 1 {
+			return fantasy.NewTextErrorResponse("invalid_patch: expected exactly one " + rule.name + " edit"), nil
 		}
-		if err == nil && field == nil {
-			field, err = condenseCandidateField(value, edit, t.candidate.Issues, schema, compiled)
-		}
+		field, err := state.applyEdit(edit)
 		if err != nil {
 			return fantasy.NewTextErrorResponse("invalid_patch: " + err.Error()), nil
 		}
 		if field != nil {
 			condensed = append(condensed, *field)
-			continue
-		}
-		if slices.ContainsFunc(t.candidate.Issues, func(issue ResultSubmissionIssue) bool {
-			return issue.Pointer == edit.Path && singleEvidenceIssue(compiled, issue)
-		}) {
-			if err := replaceCandidateEvidence(value, edit); err != nil {
-				return fantasy.NewTextErrorResponse("invalid_patch: " + err.Error()), nil
-			}
-			continue
-		}
-		if err := applyResultCandidateEdit(value, edit, t.candidate.Issues, schema, pinnedRepair); err != nil {
-			return fantasy.NewTextErrorResponse("invalid_patch: " + err.Error()), nil
 		}
 	}
 	// A different status may retract the result.
@@ -227,6 +269,10 @@ func (t *submitResultTool) runPatch(ctx context.Context, call fantasy.ToolCall) 
 	}
 	if err := incompleteCandidateEdit(t.candidate.Issues, issues, truncated, len(condensed) > 0); err != nil {
 		return fantasy.NewTextErrorResponse(err.Error()), nil
+	}
+	// The runtime corrects a candidate completely or leaves it to its worker.
+	if _, derived := ctx.Value(runtimeRepairKey{}).(bool); derived && (len(issues) > 0 || truncated) {
+		return fantasy.NewTextErrorResponse("invalid_schema: the derived correction leaves issues for the worker"), nil
 	}
 	if rejection, err := c.reviewCondensations(ctx, item, t.candidate.Attempt, condensed); err != nil {
 		return fantasy.ToolResponse{}, err
@@ -260,7 +306,7 @@ func incompleteCandidateEdit(original, issues []ResultSubmissionIssue, truncated
 	}
 	// An append and its projected status are one correction. Never pin a
 	// partial edit that could consume another slot or change the projection.
-	if slices.ContainsFunc(original, func(i ResultSubmissionIssue) bool { return i.Code == "missing_item" }) {
+	if atomicRepair(original) {
 		return errors.New("invalid_schema: supply the required item and any projected status together")
 	}
 	if reworded {
@@ -291,70 +337,6 @@ func decodeCandidatePatch(input string) (resultCandidatePatch, error) {
 		patch.Status = nil // It may describe the repair itself; the preserved status stands.
 	}
 	return patch, nil
-}
-
-func applyResultCandidateEdit(document map[string]any, edit resultCandidateEdit, issues []ResultSubmissionIssue, schema map[string]any, pinnedRepair bool) error {
-	if edit.Path == "" || validateJSONPointer(edit.Path) != nil {
-		return fmt.Errorf("invalid destination pointer")
-	}
-	if pinnedRepair && edit.Operation == "add" && edit.From == "" {
-		for _, issue := range issues {
-			if issue.Code != "missing_item" || edit.Path != issue.Pointer+"/-" || len(issue.Expected) != 2 {
-				continue
-			}
-			parent, key, err := candidateObjectParent(document, issue.Pointer)
-			if err != nil {
-				return err
-			}
-			current, array := parent[key].([]any)
-			proposed, err := decodeResultContractJSON(edit.Value)
-			row, ok := proposed.(map[string]any)
-			if !array || err != nil || !ok || row[issue.Expected[0]] != issue.Expected[1] {
-				return fmt.Errorf("add must supply the missing item with its required tag")
-			}
-			parent[key] = append(current, row)
-			return nil
-		}
-	}
-	if edit.Operation == "move" {
-		return moveResultCandidateValue(document, edit, issues, schema)
-	}
-	if edit.Operation == "remove" {
-		return removeResultCandidateValue(document, edit, issues, schema)
-	}
-	if edit.Operation != "add" && edit.Operation != "replace" {
-		return fmt.Errorf("unknown edit operation")
-	}
-	return correctResultCandidateValue(document, edit, issues, schema, pinnedRepair)
-}
-
-func removeResultCandidateValue(document map[string]any, edit resultCandidateEdit, issues []ResultSubmissionIssue, schema map[string]any) error {
-	if edit.From != "" || len(edit.Value) != 0 {
-		return fmt.Errorf("remove cannot specify from or value")
-	}
-	allowed := false
-	for _, issue := range issues {
-		if issue.Code == "additional_property" && issue.Pointer == edit.Path {
-			allowed = true
-			break
-		}
-	}
-	if !allowed {
-		return fmt.Errorf("remove requires a diagnosed additional_property at the target path")
-	}
-	if candidateSchemaAt(schema, edit.Path) != nil {
-		return fmt.Errorf("remove cannot delete a declared schema property")
-	}
-	parent, key, err := candidateObjectParent(document, edit.Path)
-	if err != nil {
-		return err
-	}
-	v, exists := parent[key]
-	if !exists || v != nil {
-		return fmt.Errorf("remove only withdraws an undeclared property whose value is null")
-	}
-	delete(parent, key)
-	return nil
 }
 
 func candidateRemovableNullProperty(schema, document map[string]any, pointer string) bool {
@@ -453,81 +435,6 @@ func repairArrayConflict(document map[string]any, edit resultCandidateEdit, issu
 		return fmt.Errorf("empty_array repair may only fill a rejected empty array")
 	}
 	parent[key] = items
-	return nil
-}
-
-func correctResultCandidateValue(document map[string]any, edit resultCandidateEdit, issues []ResultSubmissionIssue, schema map[string]any, pinnedRepair bool) error {
-	if edit.Operation == "replace" && edit.From == "" {
-		for _, issue := range issues {
-			if issue.Pointer != edit.Path {
-				continue
-			}
-			if pinnedRepair && (issue.Code == "array_choice" || issue.Code == "empty_array") {
-				return repairArrayConflict(document, edit, issue, schema)
-			}
-			if pinnedRepair && issue.Code == "invalid_type" {
-				parent, key, err := candidateObjectParent(document, edit.Path)
-				if err != nil {
-					return err
-				}
-				wrapped := candidateArrayWrapper(issue, candidateSchemaAt(schema, edit.Path), parent[key])
-				proposed, err := decodeResultContractJSON(edit.Value)
-				if wrapped == nil || err != nil || !reflect.DeepEqual(proposed, wrapped) {
-					return fmt.Errorf("pinned type repair must wrap the unchanged object in a single-element array")
-				}
-				parent[key] = wrapped
-				return nil
-			}
-			if issue.Code == "projected_status" {
-				var status string
-				if len(issue.Expected) != 1 || json.Unmarshal(edit.Value, &status) != nil || status != issue.Expected[0] {
-					return fmt.Errorf("status must match the declared items projection")
-				}
-				document["status"] = status
-				return nil
-			}
-			if issue.Code == "max_length" {
-				return trimResultCandidateString(document, edit, issue, candidateSchemaAtPath(schema, edit.Path, true))
-			}
-		}
-	}
-	// A type or enum error diagnoses a representation mismatch; it does
-	// not tell us which value preserves the model's original judgment.
-	if pinnedRepair && edit.Operation == "replace" {
-		return fmt.Errorf("pinned replacement requires an exact length trim or runtime-projected status")
-	}
-	parent, key, err := candidateObjectParent(document, edit.Path)
-	if err != nil {
-		return err
-	}
-	_, present := parent[key]
-	code := "missing_property"
-	if edit.Operation == "replace" {
-		code = "invalid_type"
-	}
-	allowed := false
-	for _, issue := range issues {
-		if issue.Pointer == edit.Path && (issue.Code == code || edit.Operation == "replace" && issue.Code == "invalid_enum") {
-			allowed = true
-		}
-	}
-	if !allowed || edit.From != "" || len(edit.Value) == 0 || edit.Operation == "add" && present || edit.Operation == "replace" && !present {
-		return fmt.Errorf("edit is outside the rejected fields")
-	}
-	if _, ok := parent[key].(map[string]any); ok {
-		return fmt.Errorf("cannot replace an object")
-	}
-	if _, ok := parent[key].([]any); ok {
-		return fmt.Errorf("cannot replace an array")
-	}
-	if candidateSchemaAt(schema, edit.Path) == nil {
-		return fmt.Errorf("destination is not a declared model field")
-	}
-	v, err := decodeResultContractJSON(edit.Value)
-	if err != nil {
-		return err
-	}
-	parent[key] = v
 	return nil
 }
 

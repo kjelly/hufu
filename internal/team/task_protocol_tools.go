@@ -41,13 +41,14 @@ func (c *Coordinator) newResultSubmissionTool(ctx context.Context, taskID string
 	if submit.candidate.Prepared {
 		return nil, fmt.Errorf("prepared candidate requires local submission recovery, not another model turn")
 	}
-	compiled, err := c.compiledResultContract(item.ResultContract)
+	state, err := c.newRepairState(ctx, item, document, submit.candidate.Issues)
+	if err != nil {
+		return nil, fmt.Errorf("prepare result candidate: %w", err)
+	}
+	submit.propertyEdit, err = candidatePropertyEdit(state.compiled, state.schema, document, state.issues)
 	if err != nil {
 		return nil, err
 	}
-	submit.propertyEdit, err = candidatePropertyEdit(compiled, submissionSchema(submit.candidateValidationInfo()), document, submit.candidate.Issues)
-	if err != nil {
-		return nil, err
-	}
+	submit.permissions = state.permissions()
 	return submit, nil
 }

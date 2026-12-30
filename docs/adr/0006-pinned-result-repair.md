@@ -215,6 +215,93 @@ result. Any other status that differs may retract the result and is rejected. Th
 pinned candidate remains the only source of content. Any other field, including
 a replacement payload, is still rejected.
 
+## Edit classes
+
+Architecture review, 2026-12-30. Each amendment above added an issue code
+with its own branches in diagnosis, the repair prompt, edit admission and
+the tool description. Every one argued the same point: why this edit cannot
+replace a submitted judgment. There are four such reasons. A rule table in
+`result_repair_rules.go` now assigns each repairable issue to one class.
+
+| Class | Why no judgment is replaced | Issues |
+| --- | --- | --- |
+| mechanical | The runtime can compute the value | surrounding whitespace, object for a singleton array, undeclared null, `projected_status` |
+| fill | The target is absent or empty | `missing_property`, `empty_array`, `missing_item` |
+| select | The value comes from a set the runtime authenticates | `array_choice`, single citation, `evidence_reference_unknown` |
+| reword | A separate decision compares both texts | condensable and restatable fields, undeclared text |
+
+`move` belongs to the first class but is not tied to one issue. It also
+resolves `one_of_overlap` when a field belongs to another alternative. An
+issue without a rule is offered no edit, and any edit aimed at it is refused,
+as before. Schemas that do not opt in keep their type and enum correction as a
+fifth, unpinned class. The prompt, the admitted edit and the tool description
+are read from the same rule. The description lists the clause of the rule that
+handles each issue of the loaded candidate, so it offers no edit the candidate
+cannot use. An undeclared key with a value is one such case: the description
+and the prompt say that `remove` is refused and that only a move to a declared
+field of the same name is admitted. A refused edit spends the worker's
+correction, so this is stated before the call, not after it.
+
+Two undeclared-key cases are narrower than the table: a sole undeclared null,
+and a misplaced citation array. `candidatePropertyEdit` runs before the rules
+are consulted and offers exactly one bound edit, or stops for review. The
+bound edit then passes the same admission.
+
+Rules read the schema and the candidate, never a team or a contract name.
+A team opts in through its schema and declares which text may be reworded.
+Admission and application stay in the runtime. A team program that applied
+edits could not show that the pinned candidate remained the only source of
+content, which is the reason option 3 was chosen.
+
+### Amendment: the runtime applies a wholly mechanical correction (2026-12-30)
+
+A mechanical edit has one admissible value, so asking the worker for it adds a
+model turn and spends the only correction without adding a judgment. When every
+issue of a newly pinned candidate is mechanical, the runtime derives the edits
+and submits them through the same admission as a worker's edits. The complete
+contract is validated again, the prepared successor is stored, and the result
+commits in the original submission call. The rejected original remains the
+parent in the candidate chain.
+
+This applies only to pinned contracts. One issue of another class leaves the
+whole correction to the worker. So does a correction that reveals a further
+issue, such as a required field missing inside a wrapped object. The runtime
+therefore never stores a partial edit. It also declines when storage masked
+any text of the submission, because masked text needs its author to restate it.
+A task whose current receipt is already finished is also left to the worker,
+because that receipt was written before this submission and must not vouch for
+the correction after an interruption. Examples are a retry without an artifact
+scope and a repair turn after the worker omitted its submission.
+Three mechanical edits are left to the worker as well:
+
+- `move`, because a field can have more than one declared destination.
+- Removal of an undeclared null. Its key can carry a statement, and #231
+  requires that the author withdraws it explicitly.
+- A projected status of `success`. Gaps reported with an empty list project a
+  clean success, and setting it would erase a doubt the worker stated.
+
+When admission refuses a derived edit, nothing is stored and the original
+rejection stands. A storage fault at that point stops the task instead. A
+later check such as evidence validation can still reject the prepared
+successor. The task then stops with `candidate_requires_review` and that
+reason, and no repair turn starts. If the successor is valid but its commit
+fails, an operator can finish it locally without a model, as after a worker's
+edit. Verification and acceptance still apply to the result.
+
+The correction runs before the attempt has a finished receipt. An attempt with
+an artifact scope stores one when it starts, but it proves only that scope. If
+the process stops there, nothing proves the original evidence, even when the result had already
+committed. Resume blocks the task with that reason, keeps the candidate and
+starts no worker or model turn. The same holds for a candidate a worker
+completed on resume when the original attempt never finished its receipt. An
+isolated attempt whose world is gone is
+dispatched again, as before, because its changes are lost.
+
+Offline tests cover each derived edit, the three exclusions, a mixed rejection,
+an unpinned contract and the interrupted pin, on a schema that belongs to no
+team. The PR review lifecycle tests show the same corrections completing in
+the submitting call.
+
 ## Rejection dispositions
 
 For a pinned contract, first identify the rejection that actually stopped
@@ -229,23 +316,23 @@ test. See [Confirmation](#confirmation) for the broader workflow checks.
 
 | Rejection or edit | Disposition | Enforced in | Offline example |
 | --- | --- | --- | --- |
-| `max_length` exceeded only by surrounding whitespace | Exact trim that also meets `minLength` | `trimmedLengthRepair` | `TestCandidateCondensationKeepsWhitespaceTrimExact` |
+| `max_length` exceeded only by surrounding whitespace | Exact trim that also meets `minLength`. The runtime applies it when the whole correction is mechanical | `trimmedLengthRepair`, `deriveTrim` | `TestCandidateCondensationKeepsWhitespaceTrimExact`, `TestMechanicalRepairCommitsWithoutAnotherTurn` |
 | `max_length` in a condensable field | Original worker rewords. A separate decision must answer `equivalent` | `condenseCandidateField`, `reviewCondensations` | `TestCandidateCondensationChangesOnlyTheRejectedSummary` |
 | `max_length` in any other field | Stop for review before a model turn | `resultCandidateRepairPrompt` | `TestResultCandidateRepairPromptStopsForUntrimmableLength` |
-| `projected_status` | Set the exact status the runtime derives | `correctResultCandidateValue` | `TestHufuPRMissingGapLabelsFieldRepair` |
-| `invalid_type`: an object where an array of objects is required | Wrap the unchanged object in a one-element array | `candidateArrayWrapper` | `TestResultCandidateWrapsOnlyUnchangedObject` |
-| `invalid_type`: malformed JSON text where an object is required | Stop for review before a model turn | `writeCandidateValueGuidance` | `TestPinnedCandidateMalformedObjectText` |
-| Any other `invalid_type` or `invalid_enum` | Keep the candidate and refuse replacement | `correctResultCandidateValue` | `TestHufuPRReviewerUsesBoundSubmissionContractWithIndependentEffort` |
-| `invalid_schema` reported by candidate validation, such as `minLength` | Keep the candidate and refuse replacement | `correctResultCandidateValue` | Gap |
-| `missing_property`, including a conditionally required field | Original worker adds the absent value at a declared field | `correctResultCandidateValue` | `TestPinnedCandidateConditionalFields`, `TestHufuPRVerifierRepairsOnlyMissingDecisionFields` |
-| `missing_item` | Original worker appends one entry with the required tag, together with any projected status | `applyResultCandidateEdit`, `incompleteCandidateEdit` | `TestPinnedCandidateConditionalArrayAppend` |
+| `projected_status` | Set the exact status the runtime derives. The runtime applies it when the whole correction is mechanical and the status is not `success` | `applyProjectedStatus`, `deriveProjectedStatus` | `TestHufuPRMissingGapLabelsFieldRepair`, `TestResultEnvelopeLeavesCleanSuccessToItsWorker` |
+| `invalid_type`: an object where an array of objects is required | Wrap the unchanged object in a one-element array. The runtime applies it when the whole correction is mechanical | `candidateArrayWrapper`, `deriveWrapper` | `TestResultCandidateWrapsOnlyUnchangedObject`, `TestMechanicalRepairCommitsWithoutAnotherTurn` |
+| `invalid_type`: malformed JSON text where an object is required | Stop for review before a model turn | `guideWrapper` | `TestPinnedCandidateMalformedObjectText` |
+| Any other `invalid_type` or `invalid_enum` | Keep the candidate and refuse replacement | `applyEdit` | `TestHufuPRReviewerUsesBoundSubmissionContractWithIndependentEffort` |
+| `invalid_schema` reported by candidate validation, such as `minLength` | Keep the candidate and refuse replacement | `applyEdit` | Gap |
+| `missing_property`, including a conditionally required field | Original worker adds the absent value at a declared field | `applyScalar` | `TestPinnedCandidateConditionalFields`, `TestHufuPRVerifierRepairsOnlyMissingDecisionFields` |
+| `missing_item` | Original worker appends one entry with the required tag, together with any projected status | `applyTaggedItem`, `incompleteCandidateEdit` | `TestPinnedCandidateConditionalArrayAppend` |
 | `empty_array` with `array_choice` | Original worker fills the empty array or selects an offered alternative | `repairArrayConflict` | `TestPinnedCandidateEmptyArray` |
 | `max_items` of one on an observed evidence array | Original worker keeps one of the submitted references | `singleEvidenceIssue`, `replaceCandidateEvidence` | `TestArtifactEvidenceKeysPinnedSelection` |
 | One unknown evidence key, no structural issue, verified runtime-owned reads and no `evidence_from` | Original worker replaces only that slot with a key issued for its own reads | `unknownEvidenceIssue`, `correctUnknownEvidence` | `TestArtifactEvidenceKeysRepairUnknownSelection` |
 | Otherwise well-shaped submission with multiple unknown keys or an unknown key with `evidence_from` | Stop without offering a key edit | `allowsObservedKeyCorrection`, `unpinnableResultSubmission` | Gap |
 | Non-null extra property at the payload root named for an observed citation array | Only the original worker can confirm a move to one missing required field of the same name. Require verified reads, no `evidence_from`, no other issues and valid resolved references. Otherwise keep the rejected candidate and stop before the model turn | `candidatePropertyEdit`, `checkCitationMove` | `TestHufuPRReviewerEvidencePlacement`, `TestHufuPRReviewerCancelledEvidenceMove`, `TestArtifactEvidenceKeysMisplacedReferences` |
 | Other non-null `additional_property` with a declared destination of the same name | Move the value unchanged | `moveResultCandidateValue` | `TestPinnedCandidateDiagnosesUnsupportedEdits` |
-| `additional_property` whose value is null | Remove it | `removeResultCandidateValue` | `TestPinnedCandidateRemoveNullAdditionalProperty` |
+| `additional_property` whose value is null | Remove it | `applyRemoveNull` | `TestPinnedCandidateRemoveNullAdditionalProperty` |
 | Sole issue is an undeclared top-level string with no move destination | Offer verbatim append or withdrawal only with an unmasked note and an unmasked top-level restatable target. Require an `equivalent` decision | `reviewableNote` | `TestHufuPRIntegrationUndeclaredNote`, `TestCandidateCondensationUndeclaredTextGuards` |
 | No move destination and the note or all restatable targets are masked | Keep the pinned candidate and stop before a model turn | `reviewableNote`, `resultCandidateRepairPrompt` | `TestCandidateCondensationMaskedNoteStopsForReview` |
 | Any other `additional_property` | Stop for review before a model turn | `resultCandidateRepairPrompt` | `TestPinnedCandidateDiagnosesUnsupportedEdits` |
@@ -257,6 +344,7 @@ test. See [Confirmation](#confirmation) for the broader workflow checks.
 | Canonical-only rejection without an editable location, such as a payload `pattern` or a `maxItems` outside the evidence rule above | Stop for review without saving a candidate | `unpinnableResultSubmission` | `TestHufuPRReviewerUsesBoundSubmissionContractWithIndependentEffort` |
 | Submission exceeds the preservation limit | Stop without pinning a partial report | `submitResultTool.Run` | `TestResultCandidateStopsRepairWhenReportExceedsPreservationLimit` |
 | Truncated candidate diagnostics | Keep the candidate and stop for review before a model turn. Edits are also refused | `resultCandidateRepairPrompt`, `runPatch` | Gap |
+| A runtime correction whose stored result a later check rejects | Stop for review with the reason and without a repair turn | `applyMechanicalRepair` | `TestHufuPRReviewerUsesBoundSubmissionContractWithIndependentEffort` |
 | Repair envelope beside `edits` | Ignore `summary` and status `success`. Reject other extra fields or a different status from the result after edits | `decodeCandidatePatch`, `runPatch` | `TestResultCandidateEditsMayCarrySubmissionFields` |
 
 ### Masked submissions

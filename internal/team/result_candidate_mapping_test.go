@@ -73,7 +73,7 @@ func TestPinnedCandidateMappingTupleDoesNotBlockClaimRepair(t *testing.T) {
 	claim := strings.Repeat("a", 1200)
 	raw := fmt.Sprintf(`{"status":"success","summary":"audit","structured_payload":{"summary":"review",`+
 		`"gap_labels":{"key":["Display label","tag"]},"findings":[{"claim":%q,"verdict":"supported"}]}}`, claim+" ")
-	candidate := rejectCandidate(t, c, item, ctx, raw)
+	candidate := pinRejectedCandidate(t, c, item, ctx, raw)
 	if len(candidate.Issues) != 1 || candidate.Issues[0].Code != "max_length" || candidate.Issues[0].Pointer != pointer {
 		t.Fatalf("expected only the claim length issue; got %+v", candidate.Issues)
 	}
@@ -101,7 +101,7 @@ func TestPinnedCandidateDeclaredTupleTailRepair(t *testing.T) {
 	const pointer = "/structured_payload/tags/1"
 	const raw = `{"status":"success","summary":"audit","structured_payload":{"summary":"review",` +
 		`"tags":["id","tag "],"findings":[{"claim":"keep this finding","verdict":"supported"}]}}`
-	candidate := rejectCandidate(t, c, item, ctx, raw)
+	candidate := pinRejectedCandidate(t, c, item, ctx, raw)
 	if len(candidate.Issues) != 1 || candidate.Issues[0].Code != "max_length" || candidate.Issues[0].Pointer != pointer {
 		t.Fatalf("expected only the tuple tail length issue; got %+v", candidate.Issues)
 	}
@@ -161,7 +161,7 @@ func testPinnedMappingValueLimit(t *testing.T, schema, valueFormat, pointer stri
 				}
 				return
 			}
-			candidate := rejectCandidate(t, c, item, ctx, raw)
+			candidate := pinRejectedCandidate(t, c, item, ctx, raw)
 			_, err = c.resultCandidateRepairPrompt(context.WithValue(ctx, todoIDKey{}, item.ID), "repair")
 			if tt.review != "" {
 				if err == nil || !strings.Contains(err.Error(), "candidate_requires_review: "+pointer) || !strings.Contains(err.Error(), tt.review) {
