@@ -25,7 +25,7 @@ description: Hufu Issue 和 PR skills 的共用規範。隨所選流程載入，
 ## Hufu 的驗證
 
 - 修改行為前定義失敗觸發、預期結果、影響邊界與完成證據；區分根因、假設、source validation、bounded probe 與 full-target acceptance。驗證 invocation 或 runtime 變更時沿用適用的 Hufu 診斷、hardening 與 runtime review 規範。外部 target 缺少權限時記錄尚未驗收的範圍。
-- 依目標分支的 `docs/reference/fix-evidence.md` 與 `scripts/check-fix-evidence.py` 檢查 PR 說明。適用這份 evidence 規範時，除明列的文件路徑豁免外，建立或更新 PR 都須保留恰好一個 `hufu-fix-evidence` JSON 區塊。`.agents/skills/` 的 Markdown-only 變更可依 `docs/reference/fix-evidence.md` 使用精簡 `maintenance` 格式。按實際範圍選擇 `kind`，只記錄已取得的證據，區分作者宣稱與 CI 收據，並明列尚待驗證的項目。
+- 依目標分支的 `docs/reference/fix-evidence.md` 與 `scripts/check-fix-evidence.py` 檢查 PR 說明。適用這份 evidence 規範時，除明列的文件路徑豁免外，建立或更新 PR 都須保留恰好一個 `hufu-fix-evidence` JSON 區塊。`.agents/skills/` 的 Markdown-only 變更可依 `docs/reference/fix-evidence.md` 使用精簡 `maintenance` 格式。按實際範圍選擇 `kind`，只記錄已取得的證據，區分作者宣稱與 CI 收據，並明列尚待驗證的項目。建立或編輯 PR 前，先把說明存成檔案並在含該變更的 checkout 執行 `python3 scripts/check-fix-evidence.py --body-file <檔案>`，通過後才送出。`checks` 只列此變更必須通過的檢查。探索其他目標的試驗（例如對第二個 team 試開）連同結果寫進 `workflow.limitations`，不要列成 `failed` 的 check。
 - 用 `git log -- <paths>` 與 `git show` 查證變更涉及的歷史回歸。按範圍檢查授權與 tool gating、canonical task 狀態與 projections、receipt／redaction、persistence／replay、retry／rollback 的副作用，以及 TUI／CLI、PTY／Unix socket fixtures。追到 caller、callee、tests 與覆蓋不到的路徑。歷史問題需要當前 diff 的證據才列為 finding。
 - 同一乾淨版本、環境和參數需要同時驗證合約和完整套件時，執行一次 `mise run test-combined`，分別記錄 `test-contracts` 與完整 `test` 的結果。合約失敗時兩者都失敗，只有剩餘案例失敗時合約可通過。單項驗證仍用原命令。race、build tags 或輸入不同時分開驗證，不沿用部分結果。
 - Go／lint 從候選版本根目錄透過 mise 執行，工具版本、`GOMAXPROCS` 與 Go 套件平行度依該版本的 `.mise.toml` 和 `AGENTS.md`。程式碼變更須有 `mise run lint` 成功證據。依變更執行 focused tests、`mise run test`、`mise run vet` 及適用的 race／整合測試。合約變更（含 result、workflow、schema、receipt、repair、replay）依當前專案規範驗證，適用版本有 `test-contracts` 時於本機執行 `mise run test-contracts`（CI 已由 `test`、`integration`（經 `scripts/testlayers`）與 `cgo-free` 涵蓋同一批合約測試，不再另設重複的 `contracts` job）。序列執行重型驗證，避免與 live agent-team run 重疊。檢查磁碟與資源，保留設定的 `GOTMPDIR`、Go／lint caches。
@@ -37,9 +37,9 @@ description: Hufu Issue 和 PR skills 的共用規範。隨所選流程載入，
 
 **同一入口。** 在可信、乾淨的 kjelly/hufu 分支，先確認 origin 指向此 repo、已取得最新 main 物件，再執行 `mise run validation-status`。它查詢 live main、比對環境並列出私有紀錄來源與各項結果，有缺項時退出非零，不執行測試。用 `mise run validate` 依序補驗；任一失敗即停。用 `mise run validate -- --force` 逐項重跑。兩者均需 Git、mise、Python 3.11+ 及專案工具鏈。若無法核實設定或缺少工具，回到原有單項命令，勿宣稱已通過。
 
-工具按 merge-base 到 HEAD 的差異選取 docs 檢查、Python scripts 測試和程式碼 lint。除僅改 scripts 的 Python 程式外，程式碼變更也跑 vet 與 test-combined 共用的兩組命令，兩組都成功才算完整套件通過。仍需人工確認文件、skill、focused、race、整合與外部驗收的適用範圍，另列證據。不要把 PR 的 fix-evidence 作者聲明當作私有紀錄、GitHub CI 收據或獨立審查。
+工具按 merge-base 到 HEAD 的差異選取 docs 檢查、Python scripts 測試和程式碼 lint。會跑 Go 測試或改到離線回歸對照表時，最先執行 `mise run test-maps`，在幾秒內指出對照表仍引用已改名的測試。改了測試或子測試名稱後可單獨執行它。除僅改 scripts 的 Python 程式外，程式碼變更也跑 vet 與 test-combined 共用的兩組命令，兩組都成功才算完整套件通過。仍需人工確認文件、skill、focused、race、整合與外部驗收的適用範圍，另列證據。不要把 PR 的 fix-evidence 作者聲明當作私有紀錄、GitHub CI 收據或獨立審查。
 
-**交接範例。** 手動開 Draft 後，另一位 agent 僅用 PR、repo 和同帳號的可信紀錄即可核對。用 `python3 -m unittest discover -s scripts -p validation_test.py` 重現。對同一乾淨 head、live main、分支、Go 與 lint 版本、環境設定和命令，依 lint、vet、contracts、remaining 的順序，計數 fixture 首輪為 1/1/1/1，換 checkout 再跑新增 0/0/0/0，強制重跑新增 1/1/1/1。只有 focused 成功時新增 1/1/1/1；vet 首輪失敗時為 1/1/0/0，續跑新增 0/1/1/1。若 contracts 由兩個命令組成，第二個失敗後續跑只補第二個和 remaining。這些是替身命令次數。實際交接逐項列出完整 SHA、命令參數、涵蓋範圍、完成時間與退出碼。
+**交接範例。** 手動開 Draft 後，另一位 agent 僅用 PR、repo 和同帳號的可信紀錄即可核對。用 `python3 -m unittest discover -s scripts -p validation_test.py` 重現。對同一乾淨 head、live main、分支、Go 與 lint 版本、環境設定和命令，依 test-maps、lint、vet、contracts、remaining 的順序，計數 fixture 首輪為 1/1/1/1/1，換 checkout 再跑新增 0/0/0/0/0，強制重跑新增 1/1/1/1/1。只有 focused 成功時新增 1/1/1/1/1；vet 首輪失敗時為 1/1/1/0/0，續跑新增 0/0/1/1/1。若 contracts 由兩個命令組成，第二個失敗後續跑只補第二個和 remaining。這些是替身命令次數。實際交接逐項列出完整 SHA、命令參數、涵蓋範圍、完成時間與退出碼。
 
 **信任範圍。** 工具在下列 .md 路徑以 JSON 保存本機紀錄，環境設定只存摘要，舊文字紀錄不自動採用。工具會列出路徑並詢問來源。僅在已獨立核實可信驗證者和紀錄來源後回答 `y`，不要無條件自動確認。拒絕或 stdin 結束時，status 不採信舊成功，validate 從頭驗證。檔案權限不能證明同一帳號下的寫入者身分。若候選程式可能偽造紀錄或來源不明，隔離後按原命令重驗，不採用其結果。路徑不安全時工具停用沿用和寫入，照常執行檢查。
 
