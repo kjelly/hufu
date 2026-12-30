@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/kjelly/hufu/internal/sshpolicy"
+	"github.com/kjelly/hufu/internal/utils"
 )
 
 func TestRestrictedSSHReadBoundaries(t *testing.T) {
@@ -25,6 +26,7 @@ func TestRestrictedSSHReadBoundaries(t *testing.T) {
 		{"requested tail", "a\nb\n", "", 1, "b", true},
 		{"banner after data", "a\nb\n", "notice 1\nnotice 2\n", 2, "a\nb\nSTDERR:\nnotice 1\nnotice 2", false},
 		{"long banner", "a\n", "notice 1\nnotice 2\n", 1, "a\nSTDERR:\nnotice 2", true},
+		{"banner without data", "", "notice\n", 5, "STDERR:\nnotice", false},
 		{"no room for banner", strings.Repeat("a", 65536), "notice", 1, strings.Repeat("a", 65536), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -93,5 +95,23 @@ func TestRestrictedSSHReadMasksSplitCredentials(t *testing.T) {
 				t.Fatalf("unmasked response %q, error %v", response.Content, err)
 			}
 		})
+	}
+}
+
+func TestRestrictedSSHReadMatchesReceiptMasking(t *testing.T) {
+	// A receipt masks the complete text. Doing so again must change nothing.
+	for _, stdout := range []string{
+		"", "ok", "Enter password:", "password=", "token:", "export API_KEY=", "Authorization: Bearer", `msg="password=`,
+		`{"password":"jsonvalue73311"}`, "seen barevalue90412 earlier",
+	} {
+		for _, stderr := range []string{"", "notice", "\x1b[1mpassword\x1b[0m=barevalue90412"} {
+			for _, failed := range []bool{false, true} {
+				_, r := BindSSHRead(t.Context(), "approved", 100)
+				got := r.limit(stdout, stderr, failed)
+				if again := utils.RedactSecrets(got); again != got || r.truncated || (stderr != "" && strings.Contains(got, "barevalue90412")) {
+					t.Errorf("stdout %q stderr %q failed=%t: %q masks to %q", stdout, stderr, failed, got, again)
+				}
+			}
+		}
 	}
 }

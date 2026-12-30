@@ -40,7 +40,8 @@ a request object, a hostname, a command or a path as input.
    Enforce output limits at the server as well. The client keeps the masked
    tail up to the requested line count and 64 KiB and marks local truncation.
    SSH banners, client warnings and other stderr text have the same line limit
-   and use only the bytes left after the data. Keep a response well below
+   and follow the data under `STDERR:`, using only the bytes left. A failed read
+   gives stderr priority instead. Keep a response well below
    128 KiB. Beyond that the client discards the oldest part before masking and
    may no longer recognize a multiline secret cut at that point.
    A remote handler that shortens its own output should identify that in its

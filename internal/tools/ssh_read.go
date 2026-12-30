@@ -119,22 +119,31 @@ func sshReadSuffix(text string, n int) string {
 	return text
 }
 
-// limit bounds each stream after masking, before the display formatter shortens
-// individual lines. Both streams share the byte budget. The one that answers
-// the read goes first, so a banner or client warning cannot displace it.
+// limit bounds each stream before the display formatter shortens individual
+// lines. Both share the byte budget. The one that answers the read goes first,
+// so a banner or client warning cannot displace it. The receipt masks the whole
+// text, so mask the joined text last or the two could differ.
 func (r *SSHRead) limit(stdout, stderr string, failed bool) string {
 	const label = "STDERR:\n"
+	const reserve = 2 * len(label) // Masking can replace the label with a longer marker.
 	if failed {
-		stderr = r.trim(stderr, sshReadBytes)
-		stdout = r.trim(stdout, sshReadBytes-len(stderr)-len(label)-1)
+		stderr = r.trim(stderr, sshReadBytes-reserve)
+		stdout = r.trim(stdout, sshReadBytes-len(stderr)-reserve)
 	} else {
 		stdout = r.trim(stdout, sshReadBytes)
-		stderr = r.trim(stderr, sshReadBytes-len(stdout)-len(label)-1)
+		stderr = r.trim(stderr, sshReadBytes-len(stdout)-reserve)
 	}
-	if stdout == "" || stderr == "" {
-		return stdout + stderr
+	if stderr == "" {
+		return stdout
 	}
-	return stdout + "\n" + label + stderr
+	if stdout != "" {
+		stdout += "\n"
+	}
+	text := utils.RedactSecrets(stdout + label + stderr)
+	if len(text) > sshReadBytes {
+		r.truncated = true
+	}
+	return sshReadSuffix(text, sshReadBytes)
 }
 
 func (r *SSHRead) trim(text string, size int) string {
