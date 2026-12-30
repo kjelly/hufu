@@ -51,6 +51,27 @@ execution, extra-model execution, sidecar tasks, runtime actions, fast-path
 routing, unattended mode, dry-run mode, and crash-resume. A behavior fixed in
 only one path is not fixed.
 
+Trace the readers as well as the writers. When the runtime starts to produce a
+stored state in a new way, the code that reads that state still assumes the
+old producer. Examples are a candidate or result changed without a model turn,
+a result committed from a different call, and a receipt written with fewer
+fields. Before implementing such a path:
+
+1. Search for every reader of the fields the new path writes or leaves unset:
+   the candidate and its flags, the receipt, repair provenance, failure
+   reasons and the events.
+2. For each reader, write down what it must do with the new state. Cover
+   ordinary resume, operator result repair and its dry run, repair budgets and
+   attempt counts, the reported failure reason, and audit replay.
+3. Decide the outcome of each failure inside the new path: a refused step, a
+   storage fault, a later check that rejects the stored state, and an
+   interruption between two writes. Each one needs a recorded reason and a
+   way forward that does not start a step which cannot run.
+4. Turn each answer into an offline test before the change is reviewed.
+
+A new path that passes its own tests can still strand a valid result if a
+reader was not checked.
+
 ### 3. Preserve runtime invariants
 
 - Treat `Coordinator` as a state machine. Runtime state, typed results,
