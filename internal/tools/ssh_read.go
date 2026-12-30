@@ -128,7 +128,8 @@ func (r *SSHRead) limit(stdout, stderr string) string {
 		}
 		text += utils.SanitizeTerminalText(stderr)
 	}
-	text = strings.TrimSuffix(text, "\n")
+	// Removing control sequences can join a credential name to its value.
+	text = utils.RedactSecrets(strings.TrimSuffix(text, "\n"))
 	if len(text) > sshReadBytes {
 		text = sshReadSuffix(text, sshReadBytes)
 		r.truncated = true

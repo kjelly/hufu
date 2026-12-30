@@ -71,3 +71,24 @@ func TestRestrictedSSHReadFailure(t *testing.T) {
 		t.Fatal("failure became an observation")
 	}
 }
+
+func TestRestrictedSSHReadMasksSplitCredentials(t *testing.T) {
+	// Each value is unique because the redactor remembers values it has seen.
+	for _, tc := range []struct{ name, text, secret string }{
+		{"color", "\x1b[32mpassword\x1b[0m=splitbycolor48151", "splitbycolor48151"},
+		{"control byte", "pass\x00word=splitbynul62342", "splitbynul62342"},
+		{"stderr failure", "\x1b[1mpassword\x1b[0m=splitinstderr10807", "splitinstderr10807"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, r := BindSSHRead(t.Context(), "approved", 100)
+			outcome := restrictedSSHOutcome{rt: &sshpolicy.Runtime{}, stdout: tc.text}
+			if tc.name == "stderr failure" {
+				outcome.stdout, outcome.stderr, outcome.waitErr = "", tc.text, errors.New("remote failure")
+			}
+			response, err := classifyRestrictedSSHResult(ctx, outcome)
+			if err != nil || strings.Contains(response.Content, tc.secret) || strings.Contains(r.output, tc.secret) || !strings.Contains(response.Content, "password=") {
+				t.Fatalf("unmasked response %q, error %v", response.Content, err)
+			}
+		})
+	}
+}
