@@ -299,7 +299,7 @@ func readChatLine(pr *readline.PromptReader) (string, error) {
 // buildVars resolves template variables the same way the root command does:
 // --var-file + --var, merged on top of hufu.yaml vars.
 func buildVars() (map[string]string, error) {
-	vars, err := team.ResolveVars(opts.varFiles, opts.varFlags, profilePathNames)
+	vars, err := team.ResolveVars(opts.varFiles, opts.varFlags, opts.profilePathNames["var-file"])
 	if err != nil {
 		return nil, fmt.Errorf("failed to resolve template variables: %w", err)
 	}

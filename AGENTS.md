@@ -72,7 +72,10 @@ paths or `GOROOT`, or fall back to a different toolchain. `.mise.toml` is the
 source of truth for tool versions; use `mise install` if they are missing.
 When upgrading Go, keep `.mise.toml` aligned with `go.mod`. Check the minimum
 build version against `go.mod` and the development toolchain against `.mise.toml`
-in `README.md`, `README.tw.md`, and `AGENTS.md`.
+in `README.md`, `README.tw.md`, and `AGENTS.md`. Update the version in
+`.github/workflows/ci.yml`, `release.yml` and `test-baseline.yml`, in
+`scripts/test-baseline.py` and in the tests that pin it. Run
+`git grep -n '<old version>'` and account for every remaining match.
 `GOTOOLCHAIN=local` prevents Go from silently switching away from mise's version.
 Preserve the operator's Go/build/lint caches and `GOTMPDIR`.
 
@@ -247,6 +250,14 @@ invalid source. Check the rejection path and owner, distinguish omitted from
 rejected calls, and verify any allowed correction preserves accepted evidence
 without repeating completed work. Include restart and replay when applicable.
 
+Check the first request, not only the repair prompt. Every limit that
+validation enforces and the runtime already knows must reach the model before
+its first submission: lengths, required keys, allowed values, derived status,
+assigned IDs and the contracts that are due. Put it in the schema description
+or a runtime-built prompt section. Ask for text shorter than the hard limit.
+Assert on the request sent to the provider. A valid first submission that
+still needs a repair turn is a defect in the request.
+
 ## Core Mandates for Agents
 
 1. **Always Write Unit Tests:** Whenever you modify existing code or implement a new feature, you **MUST** write or update the corresponding unit tests to verify your changes. A task is considered incomplete without passing tests.
@@ -329,6 +340,15 @@ execution contracts that are easy to break with an apparently local change.
   acceptance checks pass. Otherwise report `partial`, `blocked`, or another
   truthful non-success status. Presentation layers (TUI, summaries, reports)
   must never synthesize terminal states.
+- **Check output limits on every changed model path.** For workers, direct
+  agents, extra models and sidecars, test the same usable-looking response
+  with both `stop` and `length`. On `length`, never accept the text as a
+  complete result or execute a partial tool call. Discard sidecar output that
+  must be complete. Keep a worker's partial text in its transcript, marked
+  incomplete. Retain usage and completed receipts, and exercise the existing
+  fallback or repair without replaying work. Check the downstream consumer.
+  A role that submits a structured result declares its reasoning effort or
+  inherits it from the team configuration.
 - **Fail-closed unattended rollback.** Unattended acceptance failure must never
   default to destructive commands (e.g. `git reset --hard`). Rollback requires an
   explicitly configured `rollback:` command in team configuration; without it,
@@ -364,6 +384,24 @@ execution contracts that are easy to break with an apparently local change.
 - Clone retained `bytes.Buffer.Bytes()` slices before resetting the buffer.
 - Keep secret learning selective. A credential-like key can accompany a
   source identifier or expression. Preserve key-based redaction.
+
+### Redaction rule changes
+
+- For every change to `internal/utils/redact*`, add cases in both directions
+  to the same test: text that must stay visible and a nearby credential that
+  must still be masked. Include the reported input and the shapes the new
+  exemption could let through. For comparison expressions, vary spacing,
+  nested assignments and credential names ending in `Key` (see #332 and #343).
+- Decide from the match itself. Do not infer from the surrounding text
+  whether a match is a setting or a citation; see
+  [ADR 0009](docs/adr/0009-source-locations-in-credential-redaction.md).
+  When the match cannot be told apart safely, keep masking and guide the
+  model to describe the code instead of quoting it.
+- Run plain text and JSON with fresh learner state. Keep one accepted and one
+  rejected submission through the affected team's result boundary; cover the
+  remaining shapes in unit tests.
+- A second commit that reverses part of the first is a signal to stop and
+  narrow the rule, not to add another context check.
 
 ## Security & Tooling Standards
 
@@ -420,6 +458,11 @@ execution contracts that are easy to break with an apparently local change.
 On a trusted clean branch with live `origin/main` available, run
 `mise run validation-status` to inspect local evidence and `mise run validate`
 to complete missing checks. Use `mise run validate -- --force` to rerun.
+When Go tests are selected or the regression map changed, it runs
+`mise run test-maps` first. That check takes seconds once the test binary is
+built and fails when a renamed test is still named in
+`docs/reference/hufu-pr-offline-regression.md`; run it alone after renaming a
+test or subtest.
 See [the handoff rules](.agents/skills/hufu-pr-workflow/SKILL.md#本機驗證交接)
 for trust, scope and examples. Keep change-specific focused, race, integration
 and external acceptance checks. If the tool is missing or cannot verify inputs,

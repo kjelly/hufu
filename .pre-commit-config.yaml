@@ -22,5 +22,6 @@ repos:
         entry: mise run lint-core --
         language: system
         types: [go]
-        args: [--timeout, 10m]
+        # A cold lint cache needs more than ten minutes on a shared host.
+        args: [--timeout, 25m]
         pass_filenames: false

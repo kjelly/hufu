@@ -23,7 +23,7 @@ func TestReadRunInputAssignmentsParsesQualifiedCLIAndFiles(t *testing.T) {
 	if err := os.WriteFile(path, []byte("demo::enabled: true\nreview.count: 3\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	assignments, err := readRunInputAssignments([]string{`demo::review.scope={"kind":"last_n","count":10}`}, []string{path})
+	assignments, err := readRunInputAssignments([]string{`demo::review.scope={"kind":"last_n","count":10}`}, []string{path}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -286,7 +286,7 @@ func TestRunInputFileReferenceErrors(t *testing.T) {
 		cmd, options := newRunCommandWithOptions()
 		err := cmd.ParseFlags([]string{"-i", arg})
 		if err == nil {
-			_, err = readRunInputAssignments(options.inputs, options.inputFiles)
+			_, err = readRunInputAssignments(options.inputs, options.inputFiles, nil)
 		}
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: got %v, want %s", arg, err, want)
