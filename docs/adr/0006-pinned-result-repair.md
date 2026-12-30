@@ -268,6 +268,9 @@ whole correction to the worker. So does a correction that reveals a further
 issue, such as a required field missing inside a wrapped object. The runtime
 therefore never stores a partial edit. It also declines when storage masked
 any text of the submission, because masked text needs its author to restate it.
+A task whose current receipt is a finished one, as after a retry, is also left
+to the worker: that receipt belongs to earlier work and must not vouch for this
+correction after an interruption.
 Three mechanical edits are left to the worker as well:
 
 - `move`, because a field can have more than one declared destination.
@@ -284,10 +287,12 @@ reason, and no repair turn starts. If the successor is valid but its commit
 fails, an operator can finish it locally without a model, as after a worker's
 edit. Verification and acceptance still apply to the result.
 
-The correction runs before the attempt has a receipt. If the process stops
-there, nothing proves the original evidence, even when the result had already
+The correction runs before the attempt has a finished receipt. An attempt with
+an artifact scope stores one when it starts, but it proves only that scope. If
+the process stops there, nothing proves the original evidence, even when the result had already
 committed. Resume blocks the task with that reason, keeps the candidate and
-starts no worker or model turn.
+starts no worker or model turn. An isolated attempt whose world is gone is
+dispatched again, as before, because its changes are lost.
 
 Offline tests cover each derived edit, the three exclusions, a mixed rejection,
 an unpinned contract and the interrupted pin, on a schema that belongs to no

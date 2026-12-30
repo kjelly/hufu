@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"charm.land/fantasy"
 )
@@ -270,6 +271,22 @@ func TestMechanicalRepairRequiresPinnedContract(t *testing.T) {
 	}
 }
 
+// An earlier dispatch can leave a receipt under the same attempt number. It
+// must never vouch for a later correction, so the worker repairs that one.
+func TestMechanicalRepairLeavesRetriedSubmissionToWorker(t *testing.T) {
+	t.Parallel()
+	c, item, ctx, _ := resultCandidateFixtureWithSchema(t, repairRulesSchema)
+	receipt := ExecutionReceipt{RunID: c.executionRunID, TaskID: item.ID, Attempt: 1, OccurrenceAttempt: 1, FinishedAt: time.Now(), ExitCode: new(1)}
+	if err := c.setAttemptReceipt(item.ID, &receipt); err != nil {
+		t.Fatal(err)
+	}
+	raw := `{"status":"success","summary":"done","structured_payload":{"title":"  kept title` + strings.Repeat(" ", 20) + `","rows":[{"name":"a"}]}}`
+	candidate := rejectCandidate(t, c, item, ctx, raw)
+	if candidate.Prepared || candidate.Version != 1 {
+		t.Fatalf("runtime corrected a submission that follows another receipt: %+v", candidate)
+	}
+}
+
 // The runtime corrects inside the worker's submission, before the attempt has
 // a receipt. An interruption there must stop with that reason: neither replay
 // the worker nor report completion without the original evidence.
@@ -280,20 +297,28 @@ func TestMechanicalRepairInterruptedBeforeReceipt(t *testing.T) {
 		name      string
 		sink      TaskResultSink
 		committed bool
+		scoped    bool
 	}{
 		{name: "result committed", committed: true},
+		// An artifact scope is recorded when the attempt starts.
+		{name: "result committed with only a scope receipt", committed: true, scoped: true},
 		{name: "only the correction stored", sink: interruptedCandidateCommitSink{}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			c, item, ctx, _ := resultCandidateFixtureWithSchema(t, repairRulesSchema)
+			if tc.scoped {
+				if err := c.setAttemptReceipt(item.ID, &ExecutionReceipt{RunID: c.executionRunID, TaskID: item.ID, Attempt: 1, OccurrenceAttempt: 1}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			tool := &submitResultTool{coordinator: c, todoID: item.ID, sink: tc.sink}
 			if _, err := tool.Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: raw}); err != nil {
 				t.Fatal(err)
 			}
 			item = todoByID(t, c, item.ID)
-			if item.ResultCandidate == nil || !item.ResultCandidate.Prepared || item.ExecutionReceipt != nil || (item.TypedResult != nil) != tc.committed {
+			if item.ResultCandidate == nil || !item.ResultCandidate.Prepared || hasFinishedReceipt(item) || (item.TypedResult != nil) != tc.committed {
 				t.Fatalf("fixture did not stop before the receipt: %+v", item)
 			}
 			worker, repair := scriptWorker(failTurn(errors.New("worker forbidden"))), scriptWorker(failTurn(errors.New("model forbidden")))
@@ -308,7 +333,7 @@ func TestMechanicalRepairInterruptedBeforeReceipt(t *testing.T) {
 			_, err := c.ResumeInterruptedTasks(withTestProtocolRepairInvocationContext(t.Context()))
 			current := todoByID(t, c, item.ID)
 			if current.Status != TaskBlocked || err == nil || !strings.Contains(err.Error(), candidateReviewMarker) ||
-				current.ExecutionReceipt != nil || !current.ResultCandidate.Prepared || (current.TypedResult != nil) != tc.committed || worker.Calls() != 0 || repair.Calls() != 0 {
+				hasFinishedReceipt(current) || !current.ResultCandidate.Prepared || (current.TypedResult != nil) != tc.committed || worker.Calls() != 0 || repair.Calls() != 0 {
 				t.Fatalf("status=%s err=%v worker=%d repair=%d", current.Status, err, worker.Calls(), repair.Calls())
 			}
 		})

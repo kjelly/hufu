@@ -137,6 +137,12 @@ func (t *submitResultTool) Run(ctx context.Context, call fantasy.ToolCall) (fant
 func (t *submitResultTool) applyMechanicalRepair(ctx context.Context, call fantasy.ToolCall, candidate *ResultCandidate) (fantasy.ToolResponse, bool, error) {
 	c := t.coordinator
 	item := c.todoItemByID(t.todoID)
+	// The finished receipt of an earlier dispatch says nothing about this submission.
+	// If this one stopped before its own receipt, resume could mistake the
+	// old one for its proof, so the worker repairs a retried submission.
+	if item == nil || hasFinishedReceipt(item) {
+		return fantasy.ToolResponse{}, false, nil
+	}
 	document, err := c.loadResultCandidate(ctx, item, candidate)
 	if err != nil {
 		return fantasy.ToolResponse{}, false, nil
