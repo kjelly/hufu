@@ -229,6 +229,9 @@ func (t *submitResultTool) runPatch(ctx context.Context, call fantasy.ToolCall) 
 	if err != nil {
 		return submissionFailureResponse(RepairFailureSource, "candidate_unavailable: "+err.Error()), nil
 	}
+	if err := state.checkPropertyEdit(patch.Edits); err != nil {
+		return fantasy.NewTextErrorResponse("invalid_patch: " + err.Error()), nil
+	}
 	var condensed []resultCondensation
 	for _, edit := range patch.Edits {
 		if rule, _ := state.ruleForEdit(edit); rule != nil && rule.single && len(patch.Edits) != 1 {

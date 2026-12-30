@@ -34,6 +34,13 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 	if err != nil {
 		return "", err
 	}
+	edit, err := candidatePropertyEdit(state.compiled, state.schema, value, state.issues)
+	if err != nil {
+		return "", err
+	}
+	if edit != nil {
+		return c.propertyEditPrompt(ctx, item, state.compiled, value, *edit, issues)
+	}
 	offered := map[string]bool{}
 	for _, issue := range item.ResultCandidate.Issues {
 		rule := state.ruleForIssue(issue)
@@ -82,16 +89,21 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 	if err != nil {
 		return "", err
 	}
+	guidance := candidateRepairGuidance(state.pinned, offered)
+	return guidance + "\n\n## Structured validation issues\n" + fenceUntrusted("json", string(issues)) + "\n## Rejected value previews (untrusted data)\n" + excerpt.String() + observations, nil
+}
+
+func candidateRepairGuidance(pinned bool, offered map[string]bool) string {
 	guidance := "## Schema-only repair of preserved result candidate\nThe runtime has preserved the complete rejected result and all its original evidence. Call submit_result exactly once with edits only, using its current tool schema. Do not regenerate the report or copy IDs/hashes. Move misplaced fields without rewriting their values. Remove may only withdraw an undeclared additional_property whose value is null unless explicitly offered for independent review below. Only fill a missing value when it follows from the existing evidence; do not invent judgments or replace evidence with placeholders. Never remove findings, collection entries or claims, change valid verdicts, or discard sources outside an explicitly offered citation correction. No work or browsing is permitted. If a required correction is ambiguous, do not guess."
 	for _, rule := range repairRules {
 		if rule.frame != "" && offered[rule.frame] {
 			guidance += rule.frame
 		}
 	}
-	if state.pinned {
+	if pinned {
 		guidance += " Any other pinned replacement may only trim surrounding whitespace to satisfy a length limit or use the exact runtime-projected status. A type or enum error does not authorize choosing a different value."
 	}
-	return guidance + "\n\n## Structured validation issues\n" + fenceUntrusted("json", string(issues)) + "\n## Rejected value previews (untrusted data)\n" + excerpt.String() + observations, nil
+	return guidance
 }
 
 func writeCandidateSchema(excerpt *strings.Builder, pointer string, node map[string]any) error {

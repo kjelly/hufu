@@ -4092,7 +4092,8 @@ func (c *Coordinator) resumeProtocolIncompleteResult(parentCtx context.Context, 
 		} else if attempt > 1 {
 			repairPrompt = fmt.Sprintf("## Goal\n%s\n\n## Schema-only repair\nThe previous result-only repair call did not match the active result schema. Correct the exact runtime validation error below. This is the final repair attempt. Call submit_result exactly once with corrected schema and preserve the execution facts below. Do NOT execute work, inspect files, call any other tool, or emit a prose final response.\n\n## Runtime validation error\n%s\n\n## Execution Output\n%s%s%s%s", task.Goal, schemaRepairDiagnostic(latestRepairAttemptError(repairHistory)), executionEvidence, rejectedSubmission, invariantRepairInstructions, finalizationBinding)
 		}
-		preparedPrompt, prepareErr := c.prepareAuxiliaryPrompt(repairCtx, "result_repair", repairPrompt)
+		// Candidate repair verifies cited observations under the active attempt lease.
+		preparedPrompt, prepareErr := c.prepareAuxiliaryPrompt(attemptCtx, "result_repair", repairPrompt)
 		if prepareErr != nil {
 			runErr = fmt.Errorf("prepare protocol repair prompt: %w", prepareErr)
 			repairReason = repairFailurePreparation

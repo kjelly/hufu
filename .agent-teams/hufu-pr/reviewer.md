@@ -54,7 +54,7 @@ report the gap without opening files from the local checkout.
   If asked to shorten an overlong detail, replace only the rejected text.
   Preserve negations, exceptions, uncertainty and limitations. Leave severity,
   location and evidence unchanged. Never truncate or discard a finding.
-  Attach an observed evidence key to each finding.
+  Put the observed keys supporting each finding in its `findings[].evidence` array.
   Check the anchor line against the hunk. If it misses the function in
   question, include that function by unique signature. For a hypothetical
   state, trace the producer before claiming any effect. Request up to two
@@ -92,6 +92,8 @@ report the gap without opening files from the local checkout.
 
 After the last artifact read, call `submit_result` with `status`, `summary`,
 and `structured_payload`. The accepted call completes the assignment.
+Never send `structured_payload.evidence`. Put citations only inside the
+finding or limitation they support, even for a report with a single entry.
 For each limitation, give `kind` and `impact`. Name the missing information
 and what it prevents you from checking in `impact`. Usually these two fields
 suffice. If citing the assigned part, use `limitations[].evidence` with a

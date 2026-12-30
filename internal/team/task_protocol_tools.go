@@ -45,6 +45,10 @@ func (c *Coordinator) newResultSubmissionTool(ctx context.Context, taskID string
 	if err != nil {
 		return nil, fmt.Errorf("prepare result candidate: %w", err)
 	}
+	submit.propertyEdit, err = candidatePropertyEdit(state.compiled, state.schema, document, state.issues)
+	if err != nil {
+		return nil, err
+	}
 	submit.permissions = state.permissions()
 	return submit, nil
 }

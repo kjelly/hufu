@@ -93,8 +93,9 @@ func TestRepairToolOffersOnlyEditsTheCandidateAdmits(t *testing.T) {
 			want: []string{"has a value cannot be removed", "move it unchanged"}, exclude: []string{"remove withdraws", "replace ", "add "},
 			prompt:  "/structured_payload/owner is not declared and has a value. remove is refused for it.",
 			refused: `{"edits":[{"operation":"remove","path":"/structured_payload/owner"}]}`},
-		{name: "undeclared null", payload: `{"title":"t","rows":[{"name":"a"}],"owner":null}`,
-			want: []string{"remove withdraws only"}, exclude: []string{"cannot be removed", "replace ", "add "}},
+		// A null that is the only issue gets the bound property edit instead.
+		{name: "undeclared null beside an omission", payload: `{"rows":[{"name":"a"}],"owner":null}`,
+			want: []string{"remove withdraws only", "add fills a missing property"}, exclude: []string{"cannot be removed", "replace "}},
 		{name: "padding", payload: `{"title":"  kept` + strings.Repeat(" ", 20) + `","rows":[{"name":"a"}]}`,
 			want: []string{"surrounding whitespace"}, exclude: []string{"shorter wording", "remove ", "add "}},
 		{name: "object for a list", payload: `{"title":"t","rows":{"name":"a"}}`,

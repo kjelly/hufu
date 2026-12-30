@@ -156,6 +156,8 @@ type submitResultTool struct {
 	todoID      string
 	sink        TaskResultSink
 	candidate   *ResultCandidate
+	// propertyEdit is the only edit offered when one is set.
+	propertyEdit *resultCandidateEdit
 	// permissions are the edit clauses the pinned candidate's issues admit.
 	permissions []string
 }
@@ -171,6 +173,9 @@ func (t *submitResultTool) SetProviderOptions(opts fantasy.ProviderOptions) {}
 
 func (t *submitResultTool) Info() fantasy.ToolInfo {
 	if t.candidate != nil {
+		if t.propertyEdit != nil {
+			return propertyEditInfo(t.candidate, *t.propertyEdit)
+		}
 		return resultPatchToolInfo(t.candidate, t.permissions)
 	}
 	return t.fullInfo()

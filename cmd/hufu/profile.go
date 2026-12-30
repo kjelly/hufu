@@ -24,6 +24,7 @@ import (
 //
 // worker-model is the one keyed flag: see applyProfileWorkerModels.
 func applyProfile(cmd *cobra.Command) error {
+	opts.profilePathNames = nil
 	profileName := opts.profileName
 	var diagnostics bytes.Buffer
 	var cfg *config.Config
@@ -81,7 +82,7 @@ func applyConfiguredProfile(cmd *cobra.Command, cfg *config.Config, profileName 
 		return fmt.Errorf("profile %q not found. Available: %s", profileName, strings.Join(names, ", "))
 	}
 
-	clear(profilePathNames)
+	opts.profilePathNames = make(map[string][]string)
 
 	// Resolve a flag by name against this command, then its root (for flags
 	// bound on the root command while a subcommand is executing).
@@ -158,6 +159,9 @@ func applyConfiguredProfile(cmd *cobra.Command, cfg *config.Config, profileName 
 		if err := applyProfileFlag(fs, cfg.ProfileSource(profileName), profileName, name, val); err != nil {
 			return err
 		}
+		if profilePathExpandedFlags[name] {
+			opts.profilePathNames[name] = val.Values()
+		}
 	}
 	// JSONL is a framing contract on diagnostics as well as status events.
 	// A profile may itself select JSONL, so inspect the now-resolved command
@@ -173,11 +177,6 @@ func applyConfiguredProfile(cmd *cobra.Command, cfg *config.Config, profileName 
 const profileCommandLocalFlag = "hufu.profile.command-local"
 
 const workerModelFlag = "worker-model"
-
-// profilePathNames maps each path a profile expanded back to the value as
-// configured, so file errors and input evidence name that value and never
-// one holding substituted environment values.
-var profilePathNames = map[string]string{}
 
 var profilePathExpandedFlags = map[string]bool{
 	"input-file": true,
@@ -213,9 +212,6 @@ func applyProfileFlag(fs *pflag.FlagSet, source, profileName, name string, val c
 			expandedItems[i] = expanded
 		}
 		for i, expanded := range expandedItems {
-			if expanded != items[i] {
-				profilePathNames[expanded] = items[i]
-			}
 			if err := fs.Set(name, expanded); err != nil {
 				return fmt.Errorf("profile %q: invalid value for --%s[%d]: %w", profileName, name, i+1, err)
 			}
@@ -236,9 +232,6 @@ func applyProfileFlag(fs *pflag.FlagSet, source, profileName, name string, val c
 		})
 		if err != nil {
 			return err
-		}
-		if expanded != value {
-			profilePathNames[expanded] = value
 		}
 		value = expanded
 	}

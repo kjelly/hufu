@@ -51,6 +51,36 @@ execution, extra-model execution, sidecar tasks, runtime actions, fast-path
 routing, unattended mode, dry-run mode, and crash-resume. A behavior fixed in
 only one path is not fixed.
 
+Trace the readers as well as the writers. When the runtime starts to produce a
+stored state in a new way, the code that reads that state still assumes the
+old producer. Examples are a candidate or result changed without a model turn,
+a result committed from a different call, and a receipt written with fewer
+fields. Before implementing such a path:
+
+1. Search for every reader of the fields the new path writes or leaves unset:
+   the candidate and its flags, the receipt, repair provenance, failure
+   reasons and the events.
+2. For each reader, write down what it must do with the new state. Cover
+   ordinary resume, operator result repair and its dry run, repair budgets and
+   attempt counts, the reported failure reason, and audit replay.
+3. Decide the outcome of each failure inside the new path: a refused step, a
+   storage fault, a later check that rejects the stored state, and an
+   interruption between two writes. Each one needs a recorded reason and a
+   way forward that does not start a step which cannot run.
+4. Turn each answer into an offline test before the change is reviewed.
+
+A new path that passes its own tests can still strand a valid result if a
+reader was not checked.
+
+For a provider output limit, test a parseable response ending in `length`
+against an identical response ending in `stop`. Assert what reaches the next
+prompt, decision or tool. Also check that a partial tool call cannot execute.
+Use `TestCompactorRequiresCompleteOutput` as the compaction example. At
+`5409678e`, `internal/sidecar/sidecar.go` checks the finish reason only for
+profiles with `RequireCompleteOutput`. The classifier, decision and judge
+profiles leave it unset. Trace their callers separately before claiming
+coverage. A reasoning-only response with no text exercises a different case.
+
 ### 3. Preserve runtime invariants
 
 - Treat `Coordinator` as a state machine. Runtime state, typed results,
@@ -132,6 +162,29 @@ Prefer deterministic validation before starting a worker or action provider:
 
 If a contract is invalid, fix the contract or fail with a diagnostic. Do not
 make the model discover a static configuration error through a failed action.
+
+A preflight command such as `hufu doctor` or `hufu team check` calls the check
+that run startup uses. A second implementation drifts and fails a working
+configuration.
+
+### Decide the repair path with the validation rule
+
+A new or changed validation rule creates a rejection that a worker can hit
+after its work is durable. Document the conditions for each applicable outcome.
+
+- The original worker may correct named fields within the existing budget.
+- An operator grant is required first.
+- The task stops for review. State whether a candidate can be retained safely.
+  Failed masking proofs and oversized submissions must not create a candidate.
+
+Record the choice in the
+[rejection table](../../../docs/adr/0006-pinned-result-repair.md#rejection-dispositions)
+and test it at the rejecting boundary. A rule that leaves the rejection
+without a location to edit needs the stop written down, not discovered in a
+live run. Before a third fix of the same class within two weeks, follow the
+[design review rule](../../../docs/reference/fix-evidence.md#counting-recurring-fixes).
+Test a permitted edit beside a refused one. Assert whether the candidate is
+kept, who can act next and whether completed work runs again.
 
 ### 6. Test the contract boundary
 

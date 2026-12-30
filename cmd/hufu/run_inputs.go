@@ -61,7 +61,7 @@ type parsedRunInputs struct {
 // the models admitted into the frozen policy.
 func invocationRunInputAssignments() ([]qualifiedRunInputAssignment, error) {
 	if cached := opts.parsedInputs; cached == nil || !slices.Equal(cached.flags, opts.inputFlags) || !slices.Equal(cached.files, opts.inputFiles) {
-		assignments, err := readRunInputAssignments(opts.inputFlags, opts.inputFiles)
+		assignments, err := readRunInputAssignments(opts.inputFlags, opts.inputFiles, opts.profilePathNames["input-file"])
 		if err != nil {
 			return nil, err
 		}
@@ -150,7 +150,7 @@ func runInputModelRouteAssignments(teamName string, session *team.TeamSession) (
 	return selected, nil
 }
 
-func readRunInputAssignments(flags, files []string) ([]qualifiedRunInputAssignment, error) {
+func readRunInputAssignments(flags, files, names []string) ([]qualifiedRunInputAssignment, error) {
 	assignments := make([]qualifiedRunInputAssignment, 0, len(flags))
 	for index, flag := range flags {
 		name, value, ok := strings.Cut(flag, "=")
@@ -163,8 +163,12 @@ func readRunInputAssignments(flags, files []string) ([]qualifiedRunInputAssignme
 			Location: fmt.Sprintf("--input[%d]", index+1),
 		}})
 	}
-	for _, path := range files {
-		fileAssignments, err := readRunInputFile(path)
+	for i, path := range files {
+		name := path
+		if i < len(names) {
+			name = names[i]
+		}
+		fileAssignments, err := readRunInputFile(path, name)
 		if err != nil {
 			return nil, err
 		}
@@ -173,13 +177,7 @@ func readRunInputAssignments(flags, files []string) ([]qualifiedRunInputAssignme
 	return assignments, nil
 }
 
-func readRunInputFile(path string) ([]qualifiedRunInputAssignment, error) {
-	// A profile-expanded path may hold environment values; name the value as
-	// configured instead.
-	name := path
-	if configured, ok := profilePathNames[path]; ok {
-		name = configured
-	}
+func readRunInputFile(path, name string) ([]qualifiedRunInputAssignment, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("read --input-file %q: %w", name, config.PathErrorNamed(err, name))

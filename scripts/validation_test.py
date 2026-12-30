@@ -78,6 +78,10 @@ if [ "$2" = "$FAIL" ]; then exit 7; fi
     def calls(self):
         return (self.root / "log").read_text().splitlines()
 
+    def calls_after(self, *args):
+        self.invoke(*args)
+        return self.calls()
+
     def record(self):
         return next((self.root / "state").rglob("*.md"))
 
@@ -85,7 +89,8 @@ if [ "$2" = "$FAIL" ]; then exit 7; fi
         self.assertIn("missing", self.invoke("status", ok=False))
         self.assertFalse((self.root / "state").exists())
         self.invoke("run")
-        expected = ["run lint", "run vet", "test ./contract", "test -p 2 -timeout 30m -count=1 ./pkg"]
+        expected = ["run test-maps", "run lint", "run vet", "test ./contract",
+                    "test -p 2 -timeout 30m -count=1 ./pkg"]
         self.assertEqual(self.calls(), expected)
         self.git("clone", "-q", ".", str(self.root / "other"))
         self.repo = self.root / "other"
@@ -106,11 +111,29 @@ if [ "$2" = "$FAIL" ]; then exit 7; fi
         self.record().write_text(json.dumps(data))
         self.assertIn("invalid command", self.invoke("status", ok=False))
         self.invoke("run")
-        self.assertEqual(self.calls()[4:], self.calls()[:4])
+        self.assertEqual(self.calls()[5:], self.calls()[:5])
+
+    def test_documented_map_runs_first_and_alone_for_its_document(self):
+        self.assertEqual(self.calls_after("run")[0], "run test-maps")
+        path = self.repo / "docs/reference/hufu-pr-offline-regression.md"
+        path.parent.mkdir(parents=True)
+        tasks = (self.repo / ".mise.toml").read_text()
+        self.git("checkout", "-q", "main")
+        (self.repo / ".mise.toml").write_text(tasks)
+        checker = self.repo / "bin/check-docs"
+        checker.parent.mkdir()
+        checker.write_text('#!/bin/sh\necho docs >> "$FIXTURE/log"\n')
+        checker.chmod(0o700)
+        self.commit()
+        self.git("switch", "-qc", "docs-only")
+        path.write_text("map\n")
+        self.commit()
+        (self.root / "log").unlink()
+        self.assertEqual(self.calls_after("run"), ["run test-maps", "docs"])
 
     def test_base_moves_during_validation(self):
         self.assertIn("changed", self.invoke("run", MOVE="lint", ok=False))
-        self.assertEqual(self.calls(), ["run lint"])
+        self.assertEqual(self.calls(), ["run test-maps", "run lint"])
         self.assertNotIn("exit", json.loads(self.record().read_text())["checks"]["lint"])
         self.assertEqual(len(list(self.record().parent.parent.glob("*/*.md"))), 1)
 
@@ -122,20 +145,20 @@ if [ "$2" = "$FAIL" ]; then exit 7; fi
         data["checks"]["test-contracts"]["exit"] = False
         self.record().write_text(json.dumps(data))
         self.invoke("run")
-        self.assertEqual(self.calls()[4:], self.calls()[:3])
+        self.assertEqual(self.calls()[5:], self.calls()[1:4])
         self.assertFalse((self.repo / "unexpected").exists())
 
     def test_partial_and_focused(self):
         self.invoke("run", FAIL="vet", ok=False)
         self.assertIn("vet failed", self.invoke("status", ok=False))
         self.invoke("run")
-        self.assertEqual(self.calls()[:3], ["run lint", "run vet", "run vet"])
-        self.assertEqual(len(self.calls()), 5)
+        self.assertEqual(self.calls()[:4], ["run test-maps", "run lint", "run vet", "run vet"])
+        self.assertEqual(len(self.calls()), 6)
         data = json.loads(self.record().read_text())
         data["checks"]["remaining tests"]["command"] = ["go", "test", "-run", "TestOne"]
         self.record().write_text(json.dumps(data))
         self.invoke("run")
-        self.assertEqual(self.calls()[5:], self.calls()[4:5])
+        self.assertEqual(self.calls()[6:], self.calls()[5:6])
 
     def test_resume_inside_contract_group(self):
         config = self.repo / ".mise.toml"
@@ -143,43 +166,43 @@ if [ "$2" = "$FAIL" ]; then exit 7; fi
                                                      '["go test ./contract", "go test ./second"]'))
         self.commit()
         self.invoke("run", FAIL="./second", ok=False)
-        self.assertEqual(self.calls(), ["run lint", "run vet", "test ./contract", "test ./second"])
+        self.assertEqual(self.calls(), ["run test-maps", "run lint", "run vet", "test ./contract", "test ./second"])
         self.invoke("run")
-        self.assertEqual(self.calls()[4:], ["test ./second", "test -p 2 -timeout 30m -count=1 ./pkg"])
+        self.assertEqual(self.calls()[5:], ["test ./second", "test -p 2 -timeout 30m -count=1 ./pkg"])
 
     def test_unverified_private_record(self):
         self.invoke("run")
         self.assertIn("unverified", self.invoke("status", ok=False, answer=""))
         self.assertIn("Unverified", self.invoke("run", answer="n"))
-        self.assertEqual(self.calls()[4:], self.calls()[:4])
+        self.assertEqual(self.calls()[5:], self.calls()[:5])
 
     def test_untrusted_and_corrupt(self):
         self.invoke("run")
         path = self.record()
         path.write_text("{")
         self.invoke("run")
-        self.assertEqual(len(self.calls()), 8)
+        self.assertEqual(len(self.calls()), 10)
         path.chmod(0o644)
         self.assertIn("untrusted", self.invoke("run"))
-        self.assertEqual(len(self.calls()), 12)
+        self.assertEqual(len(self.calls()), 15)
         target = path.with_suffix(".target")
         path.rename(target)
         path.symlink_to(target)
         self.assertIn("untrusted", self.invoke("run"))
         self.assertTrue(path.is_symlink())
-        self.assertEqual(len(self.calls()), 16)
+        self.assertEqual(len(self.calls()), 20)
 
     def test_environment_and_checkout(self):
         self.invoke("run", HUFU_SECRET="sensitive-value")
         self.assertNotIn("sensitive-value", self.record().read_text())
         self.invoke("run")
-        self.assertEqual(len(self.calls()), 8)
+        self.assertEqual(len(self.calls()), 10)
         self.invoke("run", "--force", DIRTY="vet", ok=False)
         self.assertIn("dirty", self.invoke("status", ok=False))
         (self.repo / "changed").unlink()
         self.assertIn("incomplete", self.invoke("status", ok=False))
         self.invoke("run")
-        self.assertEqual(self.calls()[8:], ["run lint", "run vet", "run vet"])
+        self.assertEqual(self.calls()[10:], ["run test-maps", "run lint", "run vet", "run vet"])
 
     def test_interrupted_force_and_concurrent_resume(self):
         self.invoke("run")
@@ -202,5 +225,5 @@ if [ "$2" = "$FAIL" ]; then exit 7; fi
                     self.assertEqual(second.returncode, 0)
             finally:
                 first.kill()
-        self.assertEqual(self.calls()[4:], ["run lint", "run vet", "run vet"])
+        self.assertEqual(self.calls()[5:], ["run test-maps", "run lint", "run vet", "run vet"])
         self.invoke("status")
