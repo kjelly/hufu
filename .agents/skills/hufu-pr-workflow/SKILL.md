@@ -39,7 +39,7 @@ description: Hufu Issue 和 PR skills 的共用規範。隨所選流程載入，
 
 ## 本機驗證交接
 
-**同一入口。** 在可信、乾淨的 kjelly/hufu 分支，先確認 origin 指向此 repo、已取得最新 main 物件，再執行 `mise run validation-status`。它查詢 live main、比對環境並列出私有紀錄來源與各項結果，有缺項時退出非零，不執行測試。用 `mise run validate` 依序補驗；任一失敗即停。用 `mise run validate -- --force` 逐項重跑。兩者均需 Git、mise、Python 3.11+ 及專案工具鏈。若無法核實設定或缺少工具，回到原有單項命令，勿宣稱已通過。
+**同一入口。** 在可信、乾淨的 kjelly/hufu 分支，先確認 origin 指向此 repo、已取得最新 main 物件，再執行 `mise run validation-status`。它查詢 live main、比對環境並列出私有紀錄來源與各項結果，有缺項時退出非零，不執行測試。若驗證期間只有 live base 前進，先按下方「HEAD 固定時的 base 變動」判斷補驗範圍。其餘情況用 `mise run validate` 依序補驗；任一失敗即停。用 `mise run validate -- --force` 逐項重跑。兩者均需 Git、mise、Python 3.11+ 及專案工具鏈。若無法核實設定或缺少工具，回到原有單項命令，勿宣稱已通過。
 
 工具按 merge-base 到 HEAD 的差異選取 docs 檢查、Python scripts 測試和程式碼 lint。會跑 Go 測試或改到離線回歸對照表時，最先執行 `mise run test-maps`，測試程式編譯完成後在幾秒內指出對照表仍引用已改名的測試。改了測試或子測試名稱後可單獨執行它。除僅改 scripts 的 Python 程式外，程式碼變更也跑 vet 與 test-combined 共用的兩組命令，兩組都成功才算完整套件通過。仍需人工確認文件、skill、focused、race、整合與外部驗收的適用範圍，另列證據。不要把 PR 的 fix-evidence 作者聲明當作私有紀錄、GitHub CI 收據或獨立審查。
 
@@ -64,10 +64,34 @@ description: Hufu Issue 和 PR skills 的共用規範。隨所選流程載入，
 | --- | --- |
 | 兩端 repo、分支與 SHA、工具鏈、設定、命令與範圍均一致，乾淨版本的完整結果可核實且退出碼為 0 | 沿用該項。只改 PR 說明或換工作樹無須重跑。 |
 | 只缺合約驗證、測試篩選較窄、設定改變或某項逾時 | 保留其他符合條件的項目。診斷失敗，按現行規範補驗缺口。 |
-| head 或 live base 改變（包括合併 main 或補文件 commit） | 重新核對 diff、整合與審查，按新版本查找紀錄並完成必要驗證。 |
+| head 固定，只有 live base 前進 | 先逐項判斷影響，見下節。 |
+| head 改變（包括合併 main 或補文件 commit） | 重新核對 diff、整合與審查，按新版本查找紀錄並完成必要驗證。 |
 | 無可信紀錄或只有 PR 內文的自述 | 按正常流程執行所有缺少證據的必要驗證。 |
 
 此紀錄只涵蓋本機驗證。獨立審查、外部驗收、GitHub CI 和 Ready gate 各自核實。維持一個 fix evidence 區塊，勿將本機路徑寫入 PR 或改用 tmux-ai 的 CI `handoff.json` 傳遞本機結果。確認 Ready 或候選版本淘汰後，由流程負責人清除該版本的私有紀錄，保留仍待續跑的版本。
+
+### HEAD 固定時的 base 變動
+
+1. **核對版本。** 每次重型檢查前後及提交、推送或更新 PR 前，重讀乾淨候選 `H`、遠端 head 與 base repo 的分支 tip。對照起跑時的完整 SHA，區分尚未推送的本機 commit 與遠端異動。有異動就暫停寫入，取回並核實物件。只有 head 固定、base 從 `B0` 前進到 `B1` 時才用以下流程。
+2. **確認整合結果。** 比對 `git diff B0 B1`、`git diff B0...H` 與 `git diff B1...H`，逐一核對 merge-base。以 `git merge-tree --write-tree B1 H` 檢查合併，只在退出碼為 0 時採用輸出的 tree，與每項實際受測的 tree（可能只有 `H`）做 `git diff`。無法確認整合結果就停止驗證。衝突、同檔需整合或規則要求更新時按 `pr-ready` 處理，合併後走新 head 流程。
+3. **列出決策。** 按新規範與完整 diff，逐項列出命令、範圍、原版本與證據、必跑或無影響、判斷依據。只有可信且完整通過、命令與環境一致、能證明所有輸入及涵蓋範圍不變的項目才列無影響。保留原 SHA，註明本輪未跑。新增、未完成、失敗或影響不明的必要項目均須補驗，範圍無法界定就跑完整必要套件。
+4. **在新整合版本補驗。** `mise run validation-status` 只查當前版本，換 base 後 `mise run validate` 會重跑所有缺項。改用原有單項命令，在隔離工作樹確認合併後的 tree 相符、工作樹乾淨，再依序補驗必跑項目。記錄 `H`、`B1`、受測 tree、實跑次數與結果，不搬移或改標舊紀錄。若驗證中又前進到 `B2`，停止後續命令，未核實完成的檢查仍算缺項。從各項原始證據重新比到最新整合結果，不能只看 `B1 → B2`。
+5. **交接。** 即使本機全無影響，仍須針對最新 head／live base 核對整合、完整 diff 的獨立審查與必要 CI。依委派終點列出待確認項目，不以舊結果宣稱新版本通過。
+
+判斷影響要看檢查實際讀取的輸入。
+
+- Go 變更要追到同套件其他檔案、共用依賴的直接與間接使用者。重跑涵蓋這些套件的檢查，保留必要的全庫 lint、vet 和完整測試。focused 通過不能取代完整驗證。
+- 文件、fixture、schema、產生檔可能是測試輸入。例如只改離線回歸對照表仍要跑 `test-maps` 與文件檢查。
+- 工具鏈、模組、build tags、測試篩選或任務設定改變時，重算選取範圍並重跑受影響的檢查。
+
+**重放 #378。** 固定 `H=70c868a3`、`B0=1829755e`，假設首輪在 H 完整通過。下表是兩個獨立情境按當時版本規劃的新增命令次數，並非實跑收據。兩者都要重新檢查整合與審查範圍。
+
+| B1 與整合差異 | 必跑 | 無影響及依據 |
+| --- | --- | --- |
+| 對照組從 B0 只改 `docs/archive/README.md` 的說明文字，合併後相對 H 也只有此差異 | `bin/check-docs` 1 次，檢查文件連結 | lint、vet、合約與完整 Go 測試各 0 次，已確認建置與測試不讀該說明，設定未變。 |
+| #376 合入後的 `6dbe9ae5`。合併無衝突，變更路徑無交集，H 和 B1 分別改了 `internal/team` 的 3 和 13 個 Go 檔 | `mise run lint`、`mise run vet` 各 1 次，涵蓋同套件與使用者。驗證器 schema 和提交處理改變，`mise run test-contracts` 1 次涵蓋 `TestHufuPR`，`mise run test` 1 次涵蓋 `TestIsolatedPhase` 與下游套件 | `bin/check-docs` 0 次，`docs/`、連結目標與函式錨點仍有效。 |
+
+現行版本先跑適用的 `mise run test-maps`，合約和完整測試都需要時用一次 `mise run test-combined` 覆蓋兩者。
 
 ## 獨立審查與遠端狀態
 
