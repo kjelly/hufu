@@ -285,9 +285,9 @@ fails, an operator can finish it locally without a model, as after a worker's
 edit. Verification and acceptance still apply to the result.
 
 The correction runs before the attempt has a receipt. If the process stops
-after the result commits, resume records the missing receipt and finishes
-locally. If only the corrected candidate was stored, nothing proves the
-original evidence, so the task blocks without a worker or model turn.
+there, nothing proves the original evidence, even when the result had already
+committed. Resume blocks the task with that reason, keeps the candidate and
+starts no worker or model turn.
 
 Offline tests cover each derived edit, the three exclusions, a mixed rejection,
 an unpinned contract and the interrupted pin, on a schema that belongs to no

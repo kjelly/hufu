@@ -1,6 +1,7 @@
 package team
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -30,7 +31,7 @@ type resultCandidateEdit struct {
 
 func resultPatchToolInfo(candidate *ResultCandidate, permissions []string) fantasy.ToolInfo {
 	errors, _ := json.Marshal(candidate.Issues)
-	permitted := strings.Join(append([]string{"move preserves an existing misplaced value"}, permissions...), "; ")
+	permitted := cmp.Or(strings.Join(permissions, "; "), "none")
 	return fantasy.ToolInfo{Name: submitResultToolName, Description: "Repair the runtime-pinned rejected candidate. Submit only edits, never regenerate the report. Permitted edits: " + permitted + ". Never overwrite valid fields. Runtime revalidates the complete result and evidence before committing. Issues: " + string(errors), Required: []string{"edits"}, Parameters: map[string]any{
 		"edits": map[string]any{"type": "array", "minItems": 1, "maxItems": 16, "items": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"operation", "path"}, "properties": map[string]any{
 			"operation": map[string]any{"type": "string", "enum": []string{"add", "replace", "move", "remove"}},

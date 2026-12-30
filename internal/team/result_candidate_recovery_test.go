@@ -289,6 +289,9 @@ func testPreparedCandidateOperatorContinuation(t *testing.T, attempted bool) {
 	receipt := cloneExecutionReceipt(item.ExecutionReceipt)
 	receipt.RepairProvenance.FailureReason = RepairFailureCommit
 	receipt.RepairProvenance.Attempted = attempted
+	if !attempted {
+		receipt.WorkSubmissionFailure = RepairFailureCommit
+	}
 	if err := c.setAttemptReceipt(item.ID, &receipt); err != nil {
 		t.Fatal(err)
 	}

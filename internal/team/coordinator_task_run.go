@@ -3761,6 +3761,12 @@ func (c *Coordinator) resumeProtocolIncompleteResult(parentCtx context.Context, 
 	if err := interruptedStoppedWorkSubmission(item); err != nil {
 		return "", c.persistStoppedWorkSubmission(item.Agent, task.Goal, item.ID, output, err)
 	}
+	// A runtime correction is stored before its attempt has a receipt. A
+	// receipt made up here could not prove the original work, so stop.
+	if item.ExecutionReceipt == nil && item.ResultCandidate != nil && item.ResultCandidate.Prepared {
+		return "", c.persistStoppedWorkSubmission(item.Agent, task.Goal, item.ID, output,
+			errors.New(candidateReviewMarker+"the attempt stopped before its execution receipt was saved; the preserved result cannot be accepted without it"))
+	}
 	hasCompletedResult := isCompletedLocalResult(item.TypedResult)
 	if err := unauthorizedMaskedText(item); err != nil && !hasCompletedResult {
 		return "", c.persistStoppedWorkSubmission(item.Agent, task.Goal, item.ID, output, err)
@@ -3803,9 +3809,7 @@ func (c *Coordinator) resumeProtocolIncompleteResult(parentCtx context.Context, 
 			materialize = func(item *TodoItem, agentName string, result *TaskResult) error {
 				return c.materializeNormalizedSchemaCorrection(item, agentName, result)
 			}
-		} else if item.ResultCandidate != nil && item.ResultCandidate.Prepared && item.ExecutionReceipt != nil {
-			// A runtime correction commits before the attempt has a receipt;
-			// the default then records the missing one.
+		} else if item.ResultCandidate != nil && item.ResultCandidate.Prepared {
 			materialize = func(item *TodoItem, _ string, result *TaskResult) error {
 				return c.materializePreparedCandidateReceipt(item, result)
 			}

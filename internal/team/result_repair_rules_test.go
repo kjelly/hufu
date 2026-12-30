@@ -89,14 +89,15 @@ func TestRepairToolOffersOnlyEditsTheCandidateAdmits(t *testing.T) {
 		want, exclude []string
 		prompt        string
 		refused       string
+		move          bool
 	}{
 		{name: "undeclared value", payload: `{"title":"t","rows":[{"name":"a"}],"owner":"kept"}`,
 			want: []string{"has a value cannot be removed", "move it unchanged"}, exclude: []string{"remove withdraws", "replace ", "add "},
 			prompt:  "/structured_payload/owner is not declared and has a value. remove is refused for it.",
-			refused: `{"edits":[{"operation":"remove","path":"/structured_payload/owner"}]}`},
+			refused: `{"edits":[{"operation":"remove","path":"/structured_payload/owner"}]}`, move: true},
 		// A null that is the only issue gets the bound property edit instead.
 		{name: "undeclared null beside an omission", payload: `{"rows":[{"name":"a"}],"owner":null}`,
-			want: []string{"remove withdraws only", "add fills a missing property"}, exclude: []string{"cannot be removed", "replace "}},
+			want: []string{"remove withdraws only", "add fills a missing property"}, exclude: []string{"cannot be removed", "replace "}, move: true},
 		{name: "padding", payload: `{"title":"  kept` + strings.Repeat(" ", 20) + `","rows":[{"name":"a"}]}`,
 			want: []string{"surrounding whitespace"}, exclude: []string{"shorter wording", "remove ", "add "}},
 		{name: "object for a list", payload: `{"title":"t","rows":{"name":"a"}}`,
@@ -115,8 +116,8 @@ func TestRepairToolOffersOnlyEditsTheCandidateAdmits(t *testing.T) {
 				t.Fatal(err)
 			}
 			permitted, _, _ := strings.Cut(tool.Info().Description, "Never overwrite")
-			if !strings.Contains(permitted, "move preserves") {
-				t.Errorf("description lacks the move clause: %s", permitted)
+			if strings.Contains(permitted, "move preserves") != tc.move {
+				t.Errorf("description offers move = %v, want %v: %s", !tc.move, tc.move, permitted)
 			}
 			for _, want := range tc.want {
 				if !strings.Contains(permitted, want) {
@@ -270,19 +271,18 @@ func TestMechanicalRepairRequiresPinnedContract(t *testing.T) {
 }
 
 // The runtime corrects inside the worker's submission, before the attempt has
-// a receipt. An interruption there must neither replay the worker nor strand
-// a committed result.
+// a receipt. An interruption there must stop with that reason: neither replay
+// the worker nor report completion without the original evidence.
 func TestMechanicalRepairInterruptedBeforeReceipt(t *testing.T) {
 	t.Parallel()
 	raw := `{"status":"success","summary":"done","structured_payload":{"title":"  kept title` + strings.Repeat(" ", 20) + `","rows":[{"name":"a"}]}}`
 	tests := []struct {
-		name string
-		sink TaskResultSink
-		want TaskStatus
+		name      string
+		sink      TaskResultSink
+		committed bool
 	}{
-		{name: "result committed", want: TaskDone},
-		// Without a receipt nothing proves the original evidence.
-		{name: "only the correction stored", sink: interruptedCandidateCommitSink{}, want: TaskBlocked},
+		{name: "result committed", committed: true},
+		{name: "only the correction stored", sink: interruptedCandidateCommitSink{}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -293,7 +293,7 @@ func TestMechanicalRepairInterruptedBeforeReceipt(t *testing.T) {
 				t.Fatal(err)
 			}
 			item = todoByID(t, c, item.ID)
-			if item.ResultCandidate == nil || !item.ResultCandidate.Prepared || item.ExecutionReceipt != nil || (item.TypedResult != nil) != (tc.want == TaskDone) {
+			if item.ResultCandidate == nil || !item.ResultCandidate.Prepared || item.ExecutionReceipt != nil || (item.TypedResult != nil) != tc.committed {
 				t.Fatalf("fixture did not stop before the receipt: %+v", item)
 			}
 			worker, repair := scriptWorker(failTurn(errors.New("worker forbidden"))), scriptWorker(failTurn(errors.New("model forbidden")))
@@ -307,7 +307,8 @@ func TestMechanicalRepairInterruptedBeforeReceipt(t *testing.T) {
 			}
 			_, err := c.ResumeInterruptedTasks(withTestProtocolRepairInvocationContext(t.Context()))
 			current := todoByID(t, c, item.ID)
-			if current.Status != tc.want || (err == nil) != (tc.want == TaskDone) || worker.Calls() != 0 || repair.Calls() != 0 {
+			if current.Status != TaskBlocked || err == nil || !strings.Contains(err.Error(), candidateReviewMarker) ||
+				current.ExecutionReceipt != nil || !current.ResultCandidate.Prepared || (current.TypedResult != nil) != tc.committed || worker.Calls() != 0 || repair.Calls() != 0 {
 				t.Fatalf("status=%s err=%v worker=%d repair=%d", current.Status, err, worker.Calls(), repair.Calls())
 			}
 		})

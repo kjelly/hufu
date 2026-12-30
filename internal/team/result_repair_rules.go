@@ -307,12 +307,34 @@ func (s *repairState) mechanicalEdits() ([]resultCandidateEdit, bool) {
 // runtime must refuse, and a refused call spends the worker's correction.
 func (s *repairState) permissions() []string {
 	var clauses []string
+	if s.offersMove() {
+		clauses = append(clauses, "move preserves an existing misplaced value")
+	}
 	for _, issue := range s.issues {
 		if rule := s.ruleForIssue(issue); rule != nil && rule.permission != "" && !slices.Contains(clauses, rule.permission) {
 			clauses = append(clauses, rule.permission)
 		}
 	}
 	return clauses
+}
+
+// offersMove reports whether some rejected value, or an object that holds it,
+// has a declared destination. Schemas that did not opt in always list move.
+func (s *repairState) offersMove() bool {
+	if !s.pinned {
+		return true
+	}
+	for _, issue := range s.issues {
+		if issue.Code == "one_of_overlap" {
+			return true
+		}
+		for source := issue.Pointer; source != ""; source, _, _ = strings.CutLast(source, "/") {
+			if candidateMoveSourceAllowed(source, s.issues) && candidateHasMoveDestination(s.schema, s.document, source, s.issues) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func atomicRepair(issues []ResultSubmissionIssue) bool {
