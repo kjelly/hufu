@@ -3245,6 +3245,12 @@ func (c *Coordinator) executeRuntimeAction(ctx context.Context, task TaskDef, to
 	if err != nil {
 		return "", c.failRuntimeAction(task, todoID, actionID, startedAt, err)
 	}
+	if isSSHReadAction(task) {
+		actionResult, err = c.executeSSHReadAction(ctx, task, todoID, attempt, actionResult)
+		if err != nil {
+			return "", c.failRuntimeAction(task, todoID, actionID, startedAt, err)
+		}
+	}
 	runtimeOutputs, runtimeOutputsHash, err := c.canonicalizeRuntimeActionOutputs(task, todoID, actionID, startedAt, actionResult)
 	if err != nil {
 		return "", err

@@ -11,6 +11,9 @@ import (
 // for this invocation. Merely loading an old session does not select its inputs
 // for a new request that might fail before input resolution completes.
 func (c *Coordinator) selectRecoveryRunInputSnapshot(snapshot *RunInputSnapshot) error {
+	if err := c.recheckSSHReads(snapshot); err != nil {
+		return err
+	}
 	if err := c.mutateSessionData(func(session *SessionData) error {
 		session.ActiveRunInputSnapshotID = snapshot.ID
 		return nil

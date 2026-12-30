@@ -63,6 +63,12 @@ func (c *Coordinator) runStructuredTask(ctx context.Context, todoID string, atte
 		return nil, fmt.Errorf("structured execution runner is required")
 	}
 	c.setCurrentTaskAttempt(todoID, attempt)
+	return c.runStructuredSteps(ctx, todoID, attempt, runner, task)
+}
+
+// runStructuredSteps uses the caller's already-open occurrence. A native
+// action and its declared read must share a single dispatch lease.
+func (c *Coordinator) runStructuredSteps(ctx context.Context, todoID string, attempt int, runner StructuredStepRunner, task TaskDef) (*StructuredExecutionResult, error) {
 	contract := task.Execution
 	upstream, err := c.resolveStructuredUpstreamOutputs(todoID, contract)
 	if err != nil {

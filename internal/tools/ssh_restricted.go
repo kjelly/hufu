@@ -496,6 +496,9 @@ func classifyRestrictedSSHResult(ctx context.Context, res restrictedSSHOutcome) 
 
 	rec.Outcome = sshpolicy.OutcomeExecutedSuccess
 	emitRestrictedSSHDecision(ctx, res.rt, rec)
+	if read := boundSSHRead(ctx); read != nil {
+		return read.finish(redactedStdout, redactedStderr), nil
+	}
 	return buildBashResponse(redactedStdout, redactedStderr, 0), nil
 }
 
@@ -566,6 +569,9 @@ func executeRestrictedSSH(ctx context.Context, call fantasy.ToolCall, command ss
 		return denyRestrictedSSH(ctx, rt, call, start, rec, sshpolicy.DenialOperationNotAllowed, fmt.Sprintf("operation %q is not authorized on target %q", args.OperationID, args.TargetID))
 	}
 
+	if err := boundSSHRead(ctx).validate(call.Input, op); err != nil {
+		return denyRestrictedSSH(ctx, rt, call, start, rec, sshpolicy.DenialOperationNotAllowed, err.Error())
+	}
 	canonicalParams, paramsHash, err := sshpolicy.ValidateOperationParams(op, args.Params)
 	if err != nil {
 		return denyRestrictedSSH(ctx, rt, call, start, rec, sshpolicy.DenialParamsSchemaViolation, err.Error())
