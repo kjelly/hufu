@@ -18,7 +18,7 @@ description: 實作並驗證 kjelly/hufu 的單一 Issue，建立或沿用指定
 
 ## 實作與交付
 
-在乾淨候選版本依共用交接規則執行 `mise run validation-status` 和 `mise run validate`。PR 說明列出版本、實際命令、沿用與補驗的範圍及缺口。工具不可用時逐項執行原有命令。
+在乾淨候選版本依共用交接規則執行 `mise run validation-status` 和 `mise run validate`。若只有 live base 前進，改依[HEAD 固定時的 base 變動](../hufu-pr-workflow/SKILL.md#head-固定時的-base-變動)補驗。PR 說明列出版本、實際命令、沿用與補驗的範圍及缺口。工具不可用時逐項執行原有命令。
 
 1. 單一 writer 在隔離分支實作，涵蓋根因及相應回歸。依共用流程先核對整合條件，再驗證候選 commit，安排獨立 reviewer 審查完整 diff 與驗收證據。修正證實的阻擋項後，針對新 commit 重驗並更新審查。
 2. push 前重新查 Issue、現有 PR、遠端分支與 base tip。範圍、base 或 head 移動時重新驗證，再做正常 push。建立 PR 前再查該 head/base 是否已有 PR，避免重跑或併行操作重複建立。命令逾時後先查遠端實際狀態。

@@ -12,7 +12,7 @@ description: 修正 kjelly/hufu 的單一既有 Draft PR，處理已證實的 re
 
 ## 修復與重驗
 
-手動建立的 Draft 也從 PR 和 repo 核對版本與需求。在可信 checkout 執行 `mise run validation-status`，列出每項來源、採用或拒絕理由，再用 `mise run validate` 補驗。工具不可用時按共用流程逐項執行原有命令。
+手動建立的 Draft 也從 PR 和 repo 核對版本與需求。在可信 checkout 執行 `mise run validation-status`，列出每項來源、採用或拒絕理由，再用 `mise run validate` 補驗。若只有 live base 前進，改依[HEAD 固定時的 base 變動](../hufu-pr-workflow/SKILL.md#head-固定時的-base-變動)補驗，並以該節的逐項決策及補驗結果作為 Ready gate 的本機證據。工具不可用時按共用流程逐項執行原有命令。
 
 先查[歷史回歸注意事項](references/merge-cautions.md)，按本 PR 變更選用。
 
