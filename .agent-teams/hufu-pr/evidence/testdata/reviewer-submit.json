@@ -18,7 +18,7 @@
         },
         "structured_payload": {
           "additionalProperties": false,
-          "description": "Structured payload that must satisfy result contract schemas/pr-report-v2.json (sha256 86d4245aa6da).",
+          "description": "Structured payload that must satisfy result contract schemas/pr-report-v2.json (sha256 205d1d0f8db9).",
           "properties": {
             "context_status": {
               "description": "insufficient requires 1-2 source requests. With requests=[] use unlocatable for a missing_context limitation without a safe locator, or sufficient only when the patch answers the question.",
@@ -77,6 +77,7 @@
                     "type": "array"
                   },
                   "detail": {
+                    "description": "State the trigger, cause and impact once (aim for 600, at most 1200 characters). To shorten, remove repetition and filler. Keep every condition, including negations, exceptions, uncertainty and limitations. Compare each claim with the original before replacing only this detail.",
                     "type": "string"
                   },
                   "evidence": {

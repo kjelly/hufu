@@ -621,7 +621,11 @@ func assertPRReviewerPrompt(t *testing.T, messages jsontext.Value, info fantasy.
 		}
 	}
 	structuredParam, _ := info.Parameters["structured_payload"].(map[string]any)
-	contextItems, _ := structuredParam["properties"].(map[string]any)["findings"].(map[string]any)["items"].(map[string]any)["properties"].(map[string]any)["context"].(map[string]any)["items"].(map[string]any)
+	finding := structuredParam["properties"].(map[string]any)["findings"].(map[string]any)["items"].(map[string]any)["properties"].(map[string]any)
+	detail, _ := finding["detail"].(map[string]any)
+	description, _ := detail["description"].(string)
+	assertReviewerDetailGuidance(t, description)
+	contextItems, _ := finding["context"].(map[string]any)["items"].(map[string]any)
 	choices, ok := contextItems["oneOf"].([]any)
 	if !ok || len(choices) != 2 {
 		t.Errorf("wire submit_result descriptor omitted context.items.oneOf: %#v", contextItems)
