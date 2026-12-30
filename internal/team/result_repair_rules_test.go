@@ -1,0 +1,200 @@
+package team
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"charm.land/fantasy"
+)
+
+// A contract with no connection to any team. Its fields exist only to reach
+// each kind of rejected value.
+const repairRulesSchema = `{"type":"object","additionalProperties":false,"x-hufu-pinned-candidate-repair":true,` +
+	`"x-hufu-submission-fields":["status","summary","structured_payload"],"required":["title","rows"],"properties":{` +
+	`"title":{"type":"string","maxLength":20},` +
+	`"rows":{"type":"array","minItems":1,"items":{"type":"object","additionalProperties":false,"required":["name"],` +
+	`"properties":{"name":{"type":"string"},"owner":{"type":"string"}}}}}}`
+
+func applyCandidateEditForTest(document map[string]any, edit resultCandidateEdit, issues []ResultSubmissionIssue, schema map[string]any, pinned bool) error {
+	_, err := (&repairState{document: document, issues: issues, schema: schema, pinned: pinned}).applyEdit(edit)
+	return err
+}
+
+// pinRejectedCandidate stores a rejection without the runtime's own
+// correction, as a run interrupted right after the pin leaves it. The worker
+// then repairs it in a result-only turn.
+func pinRejectedCandidate(t *testing.T, c *Coordinator, item *TodoItem, ctx context.Context, raw string) *ResultCandidate {
+	t.Helper()
+	issues, truncated, err := (&submitResultTool{coordinator: c, todoID: item.ID}).candidateIssues(ctx, raw)
+	if err != nil || len(issues) == 0 {
+		t.Fatalf("submission has no repairable issue: %+v %v", issues, err)
+	}
+	candidate, err := c.saveResultCandidate(ctx, item.ID, raw, issues, truncated, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return candidate
+}
+
+func TestRepairRuleSelectionFollowsContractMode(t *testing.T) {
+	t.Parallel()
+	document := map[string]any{"structured_payload": map[string]any{"title": "x"}}
+	tests := []struct {
+		code   string
+		pinned bool
+		want   string
+		class  repairClass
+	}{
+		{code: "missing_property", pinned: true, want: "missing property", class: repairFill},
+		{code: "missing_item", pinned: true, want: "tagged item", class: repairFill},
+		{code: "empty_array", pinned: true, want: "empty array", class: repairFill},
+		{code: "array_choice", pinned: true, want: "array selector", class: repairSelect},
+		{code: unknownEvidenceIssue, pinned: true, want: "observed key", class: repairSelect},
+		{code: "projected_status", pinned: true, want: "projected status", class: repairMechanical},
+		{code: "invalid_type", pinned: true, want: "singleton wrapper", class: repairMechanical},
+		{code: "invalid_type", want: "scalar type", class: repairUnpinned},
+		{code: "invalid_enum", want: "scalar enum", class: repairUnpinned},
+		{code: maskedTextIssue, pinned: true, want: "masked text", class: repairReword},
+		// A judgment of the wrong enum has no value the runtime can justify.
+		{code: "invalid_enum", pinned: true},
+		{code: "empty_array"},
+		{code: "invalid_schema", pinned: true},
+	}
+	for _, tc := range tests {
+		issue := ResultSubmissionIssue{Code: tc.code, Pointer: "/structured_payload/title"}
+		state := &repairState{document: document, issues: []ResultSubmissionIssue{issue}, pinned: tc.pinned}
+		rule := state.ruleForIssue(issue)
+		if tc.want == "" {
+			if rule != nil {
+				t.Errorf("%s (pinned=%v) selected %q, want review", tc.code, tc.pinned, rule.name)
+			}
+			continue
+		}
+		if rule == nil || rule.name != tc.want || rule.class != tc.class {
+			t.Errorf("%s (pinned=%v) selected %+v, want %q in class %q", tc.code, tc.pinned, rule, tc.want, tc.class)
+		}
+	}
+}
+
+func TestRepairToolPromisesOnlyWhatItsIssuesAdmit(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name          string
+		codes         []string
+		want, exclude []string
+	}{
+		{name: "missing field", codes: []string{"missing_property"}, want: []string{"add fills a missing property"}, exclude: []string{"citation", "masked", "empty_array", "additional_property"}},
+		{name: "length", codes: []string{"max_length"}, want: []string{"surrounding whitespace", "shorter wording"}, exclude: []string{"missing property", "citation"}},
+		{name: "repeated code", codes: []string{"invalid_type", "invalid_enum"}, want: []string{"singleton array", "invalid scalar"}},
+		{name: "unrepairable", codes: []string{"invalid_schema"}, want: []string{"move preserves"}, exclude: []string{"add ", "replace ", "remove "}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			candidate := &ResultCandidate{}
+			for _, code := range tc.codes {
+				candidate.Issues = append(candidate.Issues, ResultSubmissionIssue{Code: code, Pointer: "/structured_payload/title"})
+			}
+			description := resultPatchToolInfo(candidate).Description
+			permitted, _, _ := strings.Cut(description, "Never overwrite")
+			for _, want := range tc.want {
+				if !strings.Contains(permitted, want) {
+					t.Errorf("description lacks %q: %s", want, permitted)
+				}
+			}
+			for _, exclude := range tc.exclude {
+				if strings.Contains(permitted, exclude) {
+					t.Errorf("description offers %q: %s", exclude, permitted)
+				}
+			}
+			if strings.Count(permitted, "invalid scalar") > 1 {
+				t.Errorf("description repeats a permission: %s", permitted)
+			}
+		})
+	}
+}
+
+// The runtime corrects a rejection by itself only when every issue admits
+// exactly one edit. Anything that needs a choice still stops for its author.
+func TestMechanicalRepairCommitsWithoutAnotherTurn(t *testing.T) {
+	t.Parallel()
+	const prefix = `{"status":"success","summary":"done","structured_payload":`
+	tests := []struct {
+		name      string
+		payload   string
+		committed []string
+		issues    []string
+	}{
+		{name: "surrounding whitespace", payload: `{"title":"  kept title` + strings.Repeat(" ", 20) + `","rows":[{"name":"a"}]}`, committed: []string{`"title":"kept title"`}},
+		{name: "object for a list", payload: `{"title":"t","rows":{"name":"only row"}}`, committed: []string{`"rows":[{"name":"only row"}]`}},
+		{name: "two mechanical issues", payload: `{"title":"  both` + strings.Repeat(" ", 20) + `","rows":{"name":"a"}}`, committed: []string{`"title":"both"`, `"rows":[{"name":"a"}]`}},
+		{name: "content exceeds the limit", payload: `{"title":"` + strings.Repeat("x", 30) + `","rows":[{"name":"a"}]}`, issues: []string{"max_length"}},
+		// A key can carry a statement even when its value is null, so only
+		// its author withdraws it.
+		{name: "undeclared null", payload: `{"title":"t","rows":[{"name":"a"}],"extra":null}`, issues: []string{"additional_property"}},
+		{name: "undeclared value", payload: `{"title":"t","rows":[{"name":"a"}],"extra":"note"}`, issues: []string{"additional_property"}},
+		{name: "mechanical beside an omission", payload: `{"title":"  kept` + strings.Repeat(" ", 20) + `"}`, issues: []string{"missing_property", "max_length"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c, item, ctx, journal := resultCandidateFixtureWithSchema(t, repairRulesSchema)
+			response, err := (&submitResultTool{coordinator: c, todoID: item.ID}).Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: prefix + tc.payload + "}"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			candidate := c.todoItemByID(item.ID).ResultCandidate
+			result := c.GetTaskResult(item.ID)
+			if len(tc.issues) > 0 {
+				if !response.IsError || !response.StopTurn || result != nil || candidate == nil || candidate.Prepared || candidate.Version != 1 {
+					t.Fatalf("rejection was not preserved for its author: %+v candidate=%+v result=%+v", response, candidate, result)
+				}
+				var codes []string
+				for _, issue := range candidate.Issues {
+					codes = append(codes, issue.Code)
+				}
+				if strings.Join(codes, ",") != strings.Join(tc.issues, ",") {
+					t.Fatalf("issues = %v, want %v", codes, tc.issues)
+				}
+				return
+			}
+			if response.IsError || result == nil {
+				t.Fatalf("mechanical correction did not commit: %s", response.Content)
+			}
+			for _, want := range tc.committed {
+				if !strings.Contains(string(result.StructuredPayload.Value), want) {
+					t.Errorf("result lacks %s: %s", want, result.StructuredPayload.Value)
+				}
+			}
+			// The rejected original stays as the parent of what was committed.
+			if candidate == nil || !candidate.Prepared || candidate.Version != 2 || candidate.ParentSHA256 == "" || len(candidate.Issues) != 0 {
+				t.Fatalf("candidate chain = %+v", candidate)
+			}
+			var versions int
+			for _, event := range journal.events {
+				if event.Type == string(EventTaskResultCandidate) {
+					versions++
+				}
+			}
+			if versions != 2 {
+				t.Fatalf("recorded %d candidate versions, want the original and its correction", versions)
+			}
+		})
+	}
+}
+
+// A schema that did not opt in keeps full correction by its worker.
+func TestMechanicalRepairRequiresPinnedContract(t *testing.T) {
+	t.Parallel()
+	schema := strings.Replace(repairRulesSchema, `"x-hufu-pinned-candidate-repair":true,`, "", 1)
+	c, item, ctx, _ := resultCandidateFixtureWithSchema(t, schema)
+	raw := `{"status":"success","summary":"done","structured_payload":{"title":"  kept title` + strings.Repeat(" ", 20) + `","rows":[{"name":"a"}]}}`
+	response, err := (&submitResultTool{coordinator: c, todoID: item.ID}).Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: raw})
+	if err != nil || !response.IsError || c.GetTaskResult(item.ID) != nil {
+		t.Fatalf("unpinned contract was corrected by the runtime: %+v %v", response, err)
+	}
+	if candidate := c.todoItemByID(item.ID).ResultCandidate; candidate != nil && candidate.Prepared {
+		t.Fatalf("candidate = %+v", candidate)
+	}
+}

@@ -99,7 +99,7 @@ func TestResultCandidateLengthRepairPreservesFinding(t *testing.T) {
 	c, item, ctx, journal := resultCandidateFixture(t)
 	limit := strings.Repeat("證", 1200)
 	raw := `{"status":"success","summary":"audit","structured_payload":{"summary":"review","findings":[{"claim":"` + limit + ` ","verdict":"supported"},{"claim":"keep sibling","verdict":"unverified"}]}}`
-	candidate := rejectCandidate(t, c, item, ctx, raw)
+	candidate := pinRejectedCandidate(t, c, item, ctx, raw)
 	path := "/structured_payload/findings/0/claim"
 	if len(candidate.Issues) != 1 || candidate.Issues[0].Pointer != path || candidate.Issues[0].Code != "max_length" || candidateMoveSourceAllowed(path, candidate.Issues) {
 		t.Fatalf("unexpected repair authority: %+v", candidate.Issues)
@@ -204,7 +204,7 @@ func TestPinnedCandidateDiagnosesUnsupportedEdits(t *testing.T) {
 			c, item, ctx, journal := resultCandidateFixtureWithSchema(t, schema)
 			raw := `{"status":"success","summary":"audit","structured_payload":{` + tt.fields +
 				`"summary":"review","findings":[{"claim":"keep this finding","verdict":"supported"}]}}`
-			candidate := rejectCandidate(t, c, item, ctx, raw)
+			candidate := pinRejectedCandidate(t, c, item, ctx, raw)
 			if !slices.ContainsFunc(candidate.Issues, func(issue ResultSubmissionIssue) bool {
 				return issue.Code == tt.code && issue.Pointer == tt.pointer
 			}) {
@@ -397,7 +397,7 @@ func TestCandidateMovePreservesNumbersAndValidFields(t *testing.T) {
 	}
 	document := value.(map[string]any)
 	schema := map[string]any{"properties": map[string]any{"structured_payload": map[string]any{"properties": map[string]any{"misplaced": map[string]any{"type": "object"}}}}}
-	err = applyResultCandidateEdit(document, resultCandidateEdit{Operation: "move", From: "/misplaced", Path: "/structured_payload/misplaced"}, []ResultSubmissionIssue{{Code: "additional_property", Pointer: "/misplaced"}}, schema, true)
+	err = applyCandidateEditForTest(document, resultCandidateEdit{Operation: "move", From: "/misplaced", Path: "/structured_payload/misplaced"}, []ResultSubmissionIssue{{Code: "additional_property", Pointer: "/misplaced"}}, schema, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -643,7 +643,7 @@ func TestCandidateMoveBuildsOnlyMissingDeclaredContainers(t *testing.T) {
 			}
 			issues := []ResultSubmissionIssue{{Code: "additional_property", Pointer: "/row_a"}, {Code: "additional_property", Pointer: "/row_b"}, {Code: "missing_property", Pointer: "/structured_payload/decisions"}}
 			for _, key := range []string{"row_a", "row_b"} {
-				err = applyResultCandidateEdit(document, resultCandidateEdit{Operation: "move", From: "/" + key, Path: "/structured_payload/decisions/" + key}, issues, schema, true)
+				err = applyCandidateEditForTest(document, resultCandidateEdit{Operation: "move", From: "/" + key, Path: "/structured_payload/decisions/" + key}, issues, schema, true)
 				if shape != "missing" {
 					if err == nil {
 						t.Fatal("move overwrote or invented a parent")
@@ -681,7 +681,7 @@ func TestCandidateMoveRejectsAliasedArrayPointers(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = applyResultCandidateEdit(value.(map[string]any), resultCandidateEdit{Operation: "move", From: "/rows/0/findings", Path: "/rows/" + index + "/findings/sub/findings"}, []ResultSubmissionIssue{{Code: "additional_property", Pointer: "/rows/0/findings/wrong"}}, schema.(map[string]any), true)
+			err = applyCandidateEditForTest(value.(map[string]any), resultCandidateEdit{Operation: "move", From: "/rows/0/findings", Path: "/rows/" + index + "/findings/sub/findings"}, []ResultSubmissionIssue{{Code: "additional_property", Pointer: "/rows/0/findings/wrong"}}, schema.(map[string]any), true)
 			if err == nil {
 				t.Fatal("aliased pointer bypassed overlap protection")
 			}
@@ -711,7 +711,7 @@ func TestPinnedCandidateRemoveNullAdditionalProperty(t *testing.T) {
 	t.Parallel()
 	c, item, ctx, _ := resultCandidateFixture(t)
 	const raw = `{"status":"success","summary":"audit","structured_payload":{"summary":"review","requests_note_omitted":null,"findings":[{"claim":"keep","verdict":"supported"}]}}`
-	candidate := rejectCandidate(t, c, item, ctx, raw)
+	candidate := pinRejectedCandidate(t, c, item, ctx, raw)
 	if _, err := c.resultCandidateRepairPrompt(context.WithValue(ctx, todoIDKey{}, item.ID), "repair"); err != nil {
 		t.Fatalf("expected null additional_property to enter repair, got: %v", err)
 	}
@@ -750,7 +750,7 @@ func TestPinnedCandidateRemoveNullAdditionalProperty(t *testing.T) {
 	} {
 		t.Run("reject_"+name, func(t *testing.T) {
 			docVal, _ := decodeResultContractJSON([]byte(tc.doc))
-			if err := applyResultCandidateEdit(docVal.(map[string]any), tc.edit, tc.issues, fullSchema, true); err == nil {
+			if err := applyCandidateEditForTest(docVal.(map[string]any), tc.edit, tc.issues, fullSchema, true); err == nil {
 				t.Fatalf("expected remove rejection for %s", name)
 			}
 		})
@@ -767,7 +767,7 @@ func TestResultCandidateWrapsOnlyUnchangedObject(t *testing.T) {
 	t.Parallel()
 	c, item, ctx, journal := resultCandidateFixture(t)
 	const finding = `{"claim":"keep me","verdict":"unverified"}`
-	candidate := rejectCandidate(t, c, item, ctx, `{"status":"success","summary":"audit","structured_payload":{"summary":"review","findings":`+finding+`}}`)
+	candidate := pinRejectedCandidate(t, c, item, ctx, `{"status":"success","summary":"audit","structured_payload":{"summary":"review","findings":`+finding+`}}`)
 	replayed := ReduceToTodoList(journal.events)
 	if len(replayed) != 1 || replayed[0].ResultCandidate == nil || replayed[0].ResultCandidate.SHA256 != candidate.SHA256 {
 		t.Fatal("lost rejected object on replay")

@@ -26,7 +26,7 @@ func TestResultCandidateRepairPromptStopsForUntrimmableLength(t *testing.T) {
 			t.Parallel()
 			c, item, ctx, _ := resultCandidateFixture(t)
 			raw := `{"status":"completed_with_gaps","summary":"audit","structured_payload":{"summary":"review","findings":[{"claim":"keep","verdict":"supported"}],"limitations":["` + tt.limitation + `"]}}`
-			candidate := rejectCandidate(t, c, item, ctx, raw)
+			candidate := pinRejectedCandidate(t, c, item, ctx, raw)
 			if len(candidate.Issues) != 1 || candidate.Issues[0].Code != "max_length" {
 				t.Fatalf("issues = %+v", candidate.Issues)
 			}
