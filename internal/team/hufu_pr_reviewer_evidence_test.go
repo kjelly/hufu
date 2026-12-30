@@ -21,6 +21,7 @@ func TestHufuPRReviewerEvidencePlacement(t *testing.T) {
 		{"required citation", moveCitation, "move", false},
 		{"invalid remove", withdrawCitation, "move", true},
 		{"unknown source", moveCitation, "", true},
+		{"too many references", moveCitation, "", true},
 		{"optional destination", withdrawCitation, "", true},
 		{"multiple owners", withdrawCitation, "", true},
 	} {
@@ -58,6 +59,9 @@ func TestHufuPRReviewerEvidencePlacement(t *testing.T) {
 					delete(note, "evidence")
 				default:
 					delete(finding, "evidence")
+					if tc.name == "too many references" {
+						s.payload["evidence"] = []string{source, source, source, source, source}
+					}
 					if tc.name == "unknown source" {
 						s.payload["evidence"] = []string{"ev_000000000000"}
 					}

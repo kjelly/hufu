@@ -84,27 +84,40 @@ func (c *Coordinator) checkCitationMove(ctx context.Context, item *TodoItem, com
 	if err != nil {
 		return fmt.Errorf("candidate_requires_review: %s cannot verify original observations: %w", move.From, err)
 	}
-	observed := make(map[string]bool, len(refs)*2)
+	observed := make(map[string]string, len(refs)*2)
 	for key, ref := range refs {
 		if item.WorksetBinding != nil && !slices.ContainsFunc(item.WorksetBinding.Inputs, func(input ArtifactRef) bool {
 			return input.ID == ref.ID && input.SHA256 == ref.SHA256
 		}) {
 			continue
 		}
-		observed[key], observed[ref.ID] = true, true
+		observed[key], observed[ref.ID] = ref.ID, ref.ID
 	}
 	value, err := resolveJSONPointer(document, move.From)
 	keys, ok := value.([]any)
 	if err != nil || !ok || len(keys) == 0 {
 		return fmt.Errorf("candidate_requires_review: %s requires a nonempty reference array", move.From)
 	}
-	for _, raw := range keys {
+	canonical := make([]any, len(keys))
+	for i, raw := range keys {
 		key, ok := raw.(string)
-		if !ok || !observed[key] {
+		if !ok || observed[key] == "" {
 			return fmt.Errorf("candidate_requires_review: %s contains an unobserved reference", move.From)
 		}
+		canonical[i] = observed[key]
 	}
-	return nil
+	// The provider projection omits some constraints such as maxItems.
+	// Validate the resolved array, leaving the candidate's keys untouched.
+	for _, selector := range compiled.evidenceKeys.Pointers {
+		if !selectsPayloadField([]string{selector}, move.Path+"/0") {
+			continue
+		}
+		array := resultReferenceSchemaAt(compiled.schema, fixedCollectionPointerTokens(strings.TrimSuffix(selector, "/*")), 0)
+		if array != nil && array.Validate(canonical) == nil {
+			return nil
+		}
+	}
+	return fmt.Errorf("candidate_requires_review: %s does not satisfy the citation schema at %s", move.From, move.Path)
 }
 
 func (c *Coordinator) propertyEditPrompt(ctx context.Context, item *TodoItem, compiled *CompiledResultContract, document map[string]any, edit resultCandidateEdit, issues []byte) (string, error) {
