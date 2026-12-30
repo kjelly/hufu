@@ -29,6 +29,10 @@ description: Hufu Issue 和 PR skills 的共用規範。隨所選流程載入，
 - 用 `git log -- <paths>` 與 `git show` 查證變更涉及的歷史回歸。按範圍檢查授權與 tool gating、canonical task 狀態與 projections、receipt／redaction、persistence／replay、retry／rollback 的副作用，以及 TUI／CLI、PTY／Unix socket fixtures。追到 caller、callee、tests 與覆蓋不到的路徑。歷史問題需要當前 diff 的證據才列為 finding。
 - 同一乾淨版本、環境和參數需要同時驗證合約和完整套件時，執行一次 `mise run test-combined`，分別記錄 `test-contracts` 與完整 `test` 的結果。合約失敗時兩者都失敗，只有剩餘案例失敗時合約可通過。單項驗證仍用原命令。race、build tags 或輸入不同時分開驗證，不沿用部分結果。
 - Go／lint 從候選版本根目錄透過 mise 執行，工具版本、`GOMAXPROCS` 與 Go 套件平行度依該版本的 `.mise.toml` 和 `AGENTS.md`。程式碼變更須有 `mise run lint` 成功證據。依變更執行 focused tests、`mise run test`、`mise run vet` 及適用的 race／整合測試。合約變更（含 result、workflow、schema、receipt、repair、replay）依當前專案規範驗證，適用版本有 `test-contracts` 時於本機執行 `mise run test-contracts`（CI 已由 `test`、`integration`（經 `scripts/testlayers`）與 `cgo-free` 涵蓋同一批合約測試，不再另設重複的 `contracts` job）。序列執行重型驗證，避免與 live agent-team run 重疊。檢查磁碟與資源，保留設定的 `GOTMPDIR`、Go／lint caches。
+- 推送前依變更範圍核對下列項目。
+  - 改了 agent 提示詞或 result schema 時，執行該 team 的測試。比對供應商實際收到的首份請求，確認差異符合預期後才更新 schema 雜湊或請求 fixture（例如 `.agent-teams/hufu-pr/evidence/testdata/`）。
+  - `mise run lint` 會檢查 gocyclo。另用 `wc -l <檔案>` 核對新增或加長的 Go 檔案，依所在目錄的 800 行規範及例外處理。lint 通過不能證明檔案長度合規。
+  - 新增完整流程測試時，保留能觀察拒收、接受和必要的復原行為的案例，其他輸入變形用單元測試。依 [test layers](../../../docs/reference/test-layers.md) 找出受影響的分片，按 [CI 設定](../../../.github/workflows/ci.yml) 各自的 Go `-timeout` 核對套件耗時。例：`cgo-free` 為 20 分鐘，short race 分片依矩陣為 20 或 30 分鐘。另查 job 的 `timeout-minutes`。
 - 文件／skill-only 檢查 frontmatter、相對連結、適用規範及可用 validator。修改 `docs/` 時跑 `bin/check-docs`。依專案規範，文件／skill-only 可省略本機 Go lint，進入 Ready 或合併前仍須等該 PR 的 CI。
 - 審查外部 PR 時先檢視擬執行的 test、task、helper 及其呼叫的程式，只在獲准的隔離環境執行，無法安全執行時取同版本的 CI 證據，並記錄剩餘缺口。審查 `hufu-code-review` 的規範可讀 `.agent-teams/hufu-code-review/`，但此工作流程不啟動該 team、reviewprep、reviewgate 或 launcher，也不宣稱取得它們的 receipts。
 - 每筆驗證保留 command／check URL、SHA、範圍、退出碼與通過／失敗／未執行原因。準備轉 Ready 的本機證據須來自已知乾淨候選版本。Head 或 live base 改變後重新核對 diff、整合、審查及受影響驗證，不能把舊 SHA 的結論套到新版本。

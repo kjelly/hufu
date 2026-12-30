@@ -194,6 +194,18 @@ files:
 - What happens when it is partial, blocked, stale, or invalid?
 - Can retry replay a side effect? If so, require reconciliation or manual
   recovery instead of blind retry.
+- Does the worker see every enforced limit before its first submission? State
+  each length in the schema description and ask for less than the limit, for
+  example 300 characters under a 400-character limit. Name the required keys,
+  the allowed values and how the status follows from the other fields. Give
+  one example for each status, including a finished result with one gap.
+- Which other roles submit the same kind of field or share the setting? Apply
+  a prompt, schema or `reasoning-effort` fix to all of them in one change.
+  Write the test as a loop over the team's agents, so a new role is covered.
+
+Every new or changed role that submits a structured result sets
+`reasoning-effort` or inherits it from the team configuration. Without either,
+a role can spend its output limit on reasoning and never submit.
 
 Treat a model's prose as a claim, not evidence. A `success` result must mean
 the declared outcome and its required verification are both complete.
