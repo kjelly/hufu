@@ -92,8 +92,9 @@ python3 scripts/check-fix-evidence.py --body-file <draft.md>
 ```
 
 It compares `origin/main` with `HEAD`; `--base` and `--head` name other
-revisions. Run it from the checkout that holds the change, because regression
-paths must exist there.
+revisions. Commit first and run it from a clean checkout of the head revision:
+regression paths are looked up in the working tree, so an uncommitted test
+passes here and fails in CI.
 
 List under `checks` only the source checks the change must pass. A trial that
 explores another target, such as enabling the behavior for a second team,

@@ -458,8 +458,9 @@ execution contracts that are easy to break with an apparently local change.
 On a trusted clean branch with live `origin/main` available, run
 `mise run validation-status` to inspect local evidence and `mise run validate`
 to complete missing checks. Use `mise run validate -- --force` to rerun.
-It runs `mise run test-maps` first. That check takes seconds once the test
-binary is built and fails when a renamed test is still named in
+When Go tests are selected or the regression map changed, it runs
+`mise run test-maps` first. That check takes seconds once the test binary is
+built and fails when a renamed test is still named in
 `docs/reference/hufu-pr-offline-regression.md`; run it alone after renaming a
 test or subtest.
 See [the handoff rules](.agents/skills/hufu-pr-workflow/SKILL.md#本機驗證交接)

@@ -164,7 +164,7 @@ class FixEvidenceTests(unittest.TestCase):
         source.write_text('package example\n')
         self.git('add', '.')
         self.git('commit', '-qm', 'baseline')
-        self.git('branch', 'base')
+        self.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
         source.write_text('package example\n// change\n')
         self.git('add', '.')
         self.git('commit', '-qm', 'change')
@@ -173,7 +173,7 @@ class FixEvidenceTests(unittest.TestCase):
 
         def check(value, *extra):
             draft.write_text('Summary.\n\n' + body(value))
-            return subprocess.run([sys.executable, str(SCRIPT), '--body-file', str(draft), '--base', 'base',
+            return subprocess.run([sys.executable, str(SCRIPT), '--body-file', str(draft),
                                    '--root', str(self.root), *extra], capture_output=True, text=True)
         self.assertEqual(check(declaration()).returncode, 0)
         # A trial that failed is not a passed source check. It belongs in the
