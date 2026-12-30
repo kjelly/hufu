@@ -175,7 +175,7 @@ func TestRunProfileExpandsScalarInputAndVarFilesWithSpacesAndEscapes(t *testing.
 		t.Fatalf("varFiles = %q, want %q", resolved.varFiles, wantVarFiles)
 	}
 
-	vars, err := team.ResolveVars(resolved.varFiles, resolved.varFlags, profilePathNames)
+	vars, err := team.ResolveVars(resolved.varFiles, resolved.varFlags, resolved.profilePathNames["var-file"])
 	if err != nil {
 		t.Fatalf("ResolveVars: %v", err)
 	}
@@ -283,7 +283,7 @@ func TestRunProfileRelativePathAndNonPrefixTildePreserved(t *testing.T) {
 		t.Fatalf("inner varFiles = %q, want [dir/~/vars.env]", innerResolved.varFiles)
 	}
 
-	assignments, err := readRunInputAssignments(nil, resolved.inputFiles)
+	assignments, err := readRunInputAssignments(nil, resolved.inputFiles, resolved.profilePathNames["input-file"])
 	if err != nil {
 		t.Fatalf("readRunInputAssignments(relative): %v", err)
 	}
@@ -373,7 +373,7 @@ func TestRunProfileExpansionSelectionAndCLIOverride(t *testing.T) {
 			!slices.Equal(resolved.varFiles, []string{"cli-vars-1.env", "cli-vars-2.env"}) {
 			t.Fatalf("CLI override lost: input=%q var=%q", resolved.inputFiles, resolved.varFiles)
 		}
-		vars, err := team.ResolveVars(resolved.varFiles, resolved.varFlags, profilePathNames)
+		vars, err := team.ResolveVars(resolved.varFiles, resolved.varFlags, resolved.profilePathNames["var-file"])
 		if err != nil {
 			t.Fatalf("ResolveVars: %v", err)
 		}
@@ -416,7 +416,7 @@ func TestRunProfileExpansionSelectionAndCLIOverride(t *testing.T) {
 		if !slices.Equal(resolved.varFiles, []string{filepath.Join(cfgDir, "profile-vars.env")}) {
 			t.Fatalf("varFiles = %q", resolved.varFiles)
 		}
-		vars, err := team.ResolveVars(resolved.varFiles, resolved.varFlags, profilePathNames)
+		vars, err := team.ResolveVars(resolved.varFiles, resolved.varFlags, resolved.profilePathNames["var-file"])
 		if err != nil {
 			t.Fatalf("ResolveVars: %v", err)
 		}
@@ -461,11 +461,11 @@ func TestRunProfileFileErrorsAfterExpansionNameConfiguredValue(t *testing.T) {
 	}
 
 	readInputs := func(opts runOptions) error {
-		_, err := readRunInputAssignments(nil, opts.inputFiles)
+		_, err := readRunInputAssignments(nil, opts.inputFiles, opts.profilePathNames["input-file"])
 		return err
 	}
 	readVars := func(opts runOptions) error {
-		_, err := team.ResolveVars(opts.varFiles, opts.varFlags, profilePathNames)
+		_, err := team.ResolveVars(opts.varFiles, opts.varFlags, opts.profilePathNames["var-file"])
 		return err
 	}
 	tests := []struct {
@@ -545,7 +545,7 @@ func TestRunProfileFileErrorsAfterExpansionNameConfiguredValue(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolveCanonicalRunOptions: %v", err)
 	}
-	assignments, err := readRunInputAssignments(nil, resolved.inputFiles)
+	assignments, err := readRunInputAssignments(nil, resolved.inputFiles, resolved.profilePathNames["input-file"])
 	if err != nil {
 		t.Fatalf("readRunInputAssignments: %v", err)
 	}
@@ -649,7 +649,7 @@ profiles:
 		t.Fatalf("non-path input flag expanded unexpectedly: %q", resolved.inputFlags)
 	}
 
-	vars, err := team.ResolveVars(resolved.varFiles, resolved.varFlags, profilePathNames)
+	vars, err := team.ResolveVars(resolved.varFiles, resolved.varFlags, resolved.profilePathNames["var-file"])
 	if err != nil {
 		t.Fatalf("ResolveVars: %v", err)
 	}

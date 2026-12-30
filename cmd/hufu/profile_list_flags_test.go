@@ -66,7 +66,7 @@ func TestRunProfileListInputAndVarFilesPreserveOrderAndExpandPerItem(t *testing.
 		t.Fatalf("varFiles = %q, want %q", resolved.varFiles, wantVars)
 	}
 
-	vars, err := team.ResolveVars(resolved.varFiles, resolved.varFlags, profilePathNames)
+	vars, err := team.ResolveVars(resolved.varFiles, resolved.varFlags, resolved.profilePathNames["var-file"])
 	if err != nil {
 		t.Fatalf("ResolveVars: %v", err)
 	}
@@ -201,8 +201,8 @@ func TestRunProfileListRejectsInvalidEntriesAtomically(t *testing.T) {
 			if len(opts.inputFiles) != 0 || len(opts.varFiles) != 0 {
 				t.Fatalf("partial profile paths applied on error: input=%q var=%q", opts.inputFiles, opts.varFiles)
 			}
-			if len(profilePathNames) != 0 {
-				t.Fatalf("profilePathNames populated on error: %v", profilePathNames)
+			if len(opts.profilePathNames) != 0 {
+				t.Fatalf("profilePathNames populated on error: %v", opts.profilePathNames)
 			}
 		})
 	}
@@ -236,7 +236,7 @@ func TestRunProfileListMissingFileErrorReportsConfiguredName(t *testing.T) {
 		t.Fatalf("resolveProfileCommand: %v", err)
 	}
 
-	_, inErr := readRunInputAssignments(nil, resolved.inputFiles)
+	_, inErr := readRunInputAssignments(nil, resolved.inputFiles, resolved.profilePathNames["input-file"])
 	if inErr == nil {
 		t.Fatal("expected error for missing input-file")
 	}
@@ -248,12 +248,78 @@ func TestRunProfileListMissingFileErrorReportsConfiguredName(t *testing.T) {
 		t.Fatalf("PathError = %+v", pathErr)
 	}
 
-	_, varErr := team.ResolveVars(resolved.varFiles, resolved.varFlags, profilePathNames)
+	_, varErr := team.ResolveVars(resolved.varFiles, resolved.varFlags, resolved.profilePathNames["var-file"])
 	if varErr == nil {
 		t.Fatal("expected error for missing var-file")
 	}
 	if !strings.Contains(varErr.Error(), "${LIST_DIR}/missing.env") || strings.Contains(varErr.Error(), secret) {
 		t.Fatalf("var-file error = %q", varErr.Error())
+	}
+}
+
+func TestRunProfileFileNamesByOccurrence(t *testing.T) {
+	root := setupDryRunProject(t, "", `profiles:
+  scalar:
+    input-file: "~/review.yaml"
+    var-file: "$REVIEW_DIR/review.yaml"
+  list:
+    input-file: ["~/review.yaml", "$REVIEW_DIR/review.yaml"]
+    var-file: ["$REVIEW_DIR/review.yaml", "${REVIEW_DIR}/review.yaml"]
+`)
+	home := filepath.Join(root, "home")
+	t.Setenv("REVIEW_DIR", home)
+	path := filepath.Join(home, "review.yaml")
+	const tilde = "~/review.yaml"
+	const env = "$REVIEW_DIR/review.yaml"
+
+	for _, tc := range []struct {
+		name, profile string
+		args          []string
+		inputNames    []string
+		varName       string
+	}{
+		{"cross flag", "scalar", nil, []string{tilde}, env},
+		{"repeated paths", "list", nil, []string{tilde, env}, env},
+		{"CLI input", "scalar", []string{"--input-file", path}, []string{path}, env},
+		{"CLI var", "scalar", []string{"--var-file", path}, []string{tilde}, path},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resolved, err := resolveProfileCommand(t, tc.profile, tc.args...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkMissing := func(err error, want string) {
+				t.Helper()
+				var pe *fs.PathError
+				if !errors.Is(err, fs.ErrNotExist) || !errors.As(err, &pe) || pe.Path != want ||
+					!strings.Contains(err.Error(), want) || (want != path && strings.Contains(err.Error(), home)) {
+					t.Errorf("missing file error = %v, want configured name %q", err, want)
+				}
+			}
+			_, err = readRunInputAssignments(nil, resolved.inputFiles, resolved.profilePathNames["input-file"])
+			checkMissing(err, tc.inputNames[0])
+			_, err = team.ResolveVars(resolved.varFiles, resolved.varFlags, resolved.profilePathNames["var-file"])
+			checkMissing(err, tc.varName)
+
+			if err := os.WriteFile(path, []byte("note: example\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Remove(path) })
+			vars, err := team.ResolveVars(resolved.varFiles, resolved.varFlags, resolved.profilePathNames["var-file"])
+			if err != nil || vars["note"] != "example" {
+				t.Fatalf("resolved vars = %v, err = %v", vars, err)
+			}
+			opts = resolved
+			assignments, err := invocationRunInputAssignments()
+			if err != nil || len(assignments) != len(tc.inputNames) {
+				t.Fatalf("assignments = %v, err = %v", assignments, err)
+			}
+			for i, name := range tc.inputNames {
+				if got := assignments[i].assignment.Location; got != name+":note" {
+					t.Errorf("Location[%d] = %q, want %q", i, got, name+":note")
+				}
+			}
+		})
 	}
 }
 
