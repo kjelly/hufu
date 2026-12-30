@@ -236,8 +236,8 @@ test. See [Confirmation](#confirmation) for the broader workflow checks.
 | `invalid_type`: an object where an array of objects is required | Wrap the unchanged object in a one-element array | `candidateArrayWrapper` | `TestResultCandidateWrapsOnlyUnchangedObject` |
 | `invalid_type`: malformed JSON text where an object is required | Stop for review before a model turn | `writeCandidateValueGuidance` | `TestPinnedCandidateMalformedObjectText` |
 | Any other `invalid_type` or `invalid_enum` | Keep the candidate and refuse replacement | `correctResultCandidateValue` | `TestHufuPRReviewerUsesBoundSubmissionContractWithIndependentEffort` |
-| `invalid_schema` (any other keyword, such as `minLength` or `pattern`), or `max_items` outside the evidence rule below | Keep the candidate and refuse replacement | `correctResultCandidateValue` | Gap |
-| `missing_property`, including a conditionally required field | Original worker adds the absent value at a declared field | `correctResultCandidateValue` | `TestPinnedCandidateConditionalFields` |
+| `invalid_schema` reported by candidate validation, such as `minLength` | Keep the candidate and refuse replacement | `correctResultCandidateValue` | Gap |
+| `missing_property`, including a conditionally required field | Original worker adds the absent value at a declared field | `correctResultCandidateValue` | `TestPinnedCandidateConditionalFields`, `TestHufuPRVerifierRepairsOnlyMissingDecisionFields` |
 | `missing_item` | Original worker appends one entry with the required tag, together with any projected status | `applyResultCandidateEdit`, `incompleteCandidateEdit` | `TestPinnedCandidateConditionalArrayAppend` |
 | `empty_array` with `array_choice` | Original worker fills the empty array or selects an offered alternative | `repairArrayConflict` | `TestPinnedCandidateEmptyArray` |
 | `max_items` of one on an observed evidence array | Original worker keeps one of the submitted references | `singleEvidenceIssue`, `replaceCandidateEvidence` | `TestArtifactEvidenceKeysPinnedSelection` |
@@ -253,9 +253,9 @@ test. See [Confirmation](#confirmation) for the broader workflow checks.
 | Masking alone affects nested or multiple eligible fields | Stop. A verified operator grant can permit one reviewed restatement under the conditions below | `maskedTextRepairTarget` | `TestHufuPRMaskedTextRepairKeepsCompletedWork` |
 | Masking alone fails preservation checks | Reject as `source_invalid` without a new candidate | `maskedTextIssues`, `saveMaskedText` | `TestMaskedTextRejectionIsPreservedOnlyWithProof` |
 | Invalid JSON or a non-object submission | Stop for review | `unpinnableResultSubmission` | `TestResultCandidateStopsOnlyPinnedModeWhenInputCannotBeCaptured` |
-| Canonical-only rejection without an editable location | Stop for review | `unpinnableResultSubmission` | `TestHufuPRReviewerUsesBoundSubmissionContractWithIndependentEffort` |
+| Canonical-only rejection without an editable location, such as a payload `pattern` or a `maxItems` outside the evidence rule above | Stop for review without saving a candidate | `unpinnableResultSubmission` | `TestHufuPRReviewerUsesBoundSubmissionContractWithIndependentEffort` |
 | Submission exceeds the preservation limit | Stop without pinning a partial report | `submitResultTool.Run` | `TestResultCandidateStopsRepairWhenReportExceedsPreservationLimit` |
-| Truncated candidate diagnostics | Refuse edits to the incomplete issue list | `runPatch` | Gap |
+| Truncated candidate diagnostics | Keep the candidate and stop for review before a model turn. Edits are also refused | `resultCandidateRepairPrompt`, `runPatch` | Gap |
 | Repair envelope beside `edits` | Ignore `summary` and status `success`. Reject other extra fields or a different status from the result after edits | `decodeCandidatePatch`, `runPatch` | `TestResultCandidateEditsMayCarrySubmissionFields` |
 
 ### Masked submissions

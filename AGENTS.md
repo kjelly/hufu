@@ -342,8 +342,10 @@ execution contracts that are easy to break with an apparently local change.
   must never synthesize terminal states.
 - **Check output limits on every changed model path.** For workers, direct
   agents, extra models and sidecars, test the same usable-looking response
-  with both `stop` and `length`. On `length`, discard the text and partial
-  tool calls, retain usage and completed receipts, and exercise the existing
+  with both `stop` and `length`. On `length`, never accept the text as a
+  complete result or execute a partial tool call. Discard sidecar output that
+  must be complete. Keep a worker's partial text in its transcript, marked
+  incomplete. Retain usage and completed receipts, and exercise the existing
   fallback or repair without replaying work. Check the downstream consumer.
   A role that submits a structured result declares its reasoning effort or
   inherits it from the team configuration.

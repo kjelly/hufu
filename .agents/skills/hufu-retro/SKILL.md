@@ -44,6 +44,11 @@ Prefer repairing a skipped or ineffective check over adding another one.
 | A model call ended on its output limit and the output was still used | Check each path that calls a model for the length stop. See `2f7360a5`. |
 | A preflight check disagrees with the real startup | Call the startup check from the preflight. See `49971207` and `3d32370b`. |
 
+Use these as examples. Verify current behavior before reporting a defect.
+For repeated decisions in several paths, identify the canonical owner and
+propose a shared transition if semantics agree. For a judgment or navigation
+gap, put the decision or pointer where the next agent will need it.
+
 ## Count by failure class
 
 Before a third fix within two weeks, follow the
@@ -54,11 +59,6 @@ changes to `internal/team/result_masked_text_repair.go` in the 2026-12-16
 through 2026-12-29 window (#341 and #437). Inspect each change before deciding
 whether it corrected the same defect or introduced a new requirement.
 Reversals within one PR also warrant a design review.
-
-Use these as examples. Verify current behavior before reporting a defect.
-For repeated decisions in several paths, identify the canonical owner and
-propose a shared transition if semantics agree. For a judgment or navigation
-gap, put the decision or pointer where the next agent will need it.
 
 ## Close the loop
 
