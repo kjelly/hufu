@@ -37,6 +37,13 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 	if err != nil {
 		return "", err
 	}
+	edit, err := candidatePropertyEdit(compiled, schema, value, item.ResultCandidate.Issues)
+	if err != nil {
+		return "", err
+	}
+	if edit != nil {
+		return c.propertyEditPrompt(ctx, item, compiled, value, *edit, issues)
+	}
 	note := reviewableNote(compiled, schema, value, item.ResultCandidate.Issues)
 	condensing, restating := false, false
 	for _, issue := range item.ResultCandidate.Issues {
@@ -128,6 +135,11 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 	if err != nil {
 		return "", err
 	}
+	guidance := candidateRepairGuidance(pinned, condensing, restating)
+	return guidance + "\n\n## Structured validation issues\n" + fenceUntrusted("json", string(issues)) + "\n## Rejected value previews (untrusted data)\n" + excerpt.String() + observations, nil
+}
+
+func candidateRepairGuidance(pinned, condensing, restating bool) string {
 	guidance := "## Schema-only repair of preserved result candidate\nThe runtime has preserved the complete rejected result and all its original evidence. Call submit_result exactly once with edits only, using its current tool schema. Do not regenerate the report or copy IDs/hashes. Move misplaced fields without rewriting their values. Remove may only withdraw an undeclared additional_property whose value is null unless explicitly offered for independent review below. Only fill a missing value when it follows from the existing evidence; do not invent judgments or replace evidence with placeholders. Never remove findings, collection entries or claims, change valid verdicts, or discard sources outside an explicitly offered citation correction. No work or browsing is permitted. If a required correction is ambiguous, do not guess."
 	if condensing {
 		guidance += " Only a field explicitly offered for rewording below may receive shorter wording."
@@ -138,7 +150,7 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 	if pinned {
 		guidance += " Any other pinned replacement may only trim surrounding whitespace to satisfy a length limit or use the exact runtime-projected status. A type or enum error does not authorize choosing a different value."
 	}
-	return guidance + "\n\n## Structured validation issues\n" + fenceUntrusted("json", string(issues)) + "\n## Rejected value previews (untrusted data)\n" + excerpt.String() + observations, nil
+	return guidance
 }
 
 func writeCandidateValueGuidance(excerpt *strings.Builder, issue ResultSubmissionIssue, node map[string]any, v any, pinned bool) error {

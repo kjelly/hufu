@@ -152,10 +152,11 @@ func decodeSubmitResultInput(raw []byte, contract taskResultSubmissionContract) 
 }
 
 type submitResultTool struct {
-	coordinator *Coordinator
-	todoID      string
-	sink        TaskResultSink
-	candidate   *ResultCandidate
+	coordinator  *Coordinator
+	todoID       string
+	sink         TaskResultSink
+	candidate    *ResultCandidate
+	propertyEdit *resultCandidateEdit
 }
 
 func (*submitResultTool) DescribeWorkspaceScope() tools.ToolWorkspaceScopeDescriptor {
@@ -169,6 +170,9 @@ func (t *submitResultTool) SetProviderOptions(opts fantasy.ProviderOptions) {}
 
 func (t *submitResultTool) Info() fantasy.ToolInfo {
 	if t.candidate != nil {
+		if t.propertyEdit != nil {
+			return propertyEditInfo(t.candidate, *t.propertyEdit)
+		}
 		return resultPatchToolInfo(t.candidate)
 	}
 	return t.fullInfo()

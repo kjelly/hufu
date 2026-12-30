@@ -167,6 +167,7 @@
       }
     },
     "findings": {
+      "description": "Each finding requires its own evidence array of observed keys. Never send structured_payload.evidence.",
       "type": "array",
       "maxItems": 30,
       "items": {
@@ -202,7 +203,7 @@
       }
     },
     "limitations": {
-      "description": "Give kind and impact (the gap and its consequence). Optional evidence must be an array with one observed key for the assigned part.",
+      "description": "Give kind and impact (the gap and its consequence). Optional limitations[].evidence must be an array with one observed key for the assigned part. Never send structured_payload.evidence.",
       "type": "array",
       "maxItems": 30,
       "items": {

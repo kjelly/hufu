@@ -342,3 +342,50 @@ func TestArtifactEvidenceKeysRepairUnknownSelection(t *testing.T) {
 		})
 	}
 }
+
+func TestArtifactEvidenceKeysMisplacedReferences(t *testing.T) {
+	schema := strings.ReplaceAll(artifactKeysTestSchema, `"evidence"`, `"refs"`)
+	schema = strings.Replace(schema, "/evidence/*", "/refs/*", 1)
+	schema = strings.Replace(schema, `"x-hufu-evidence-keys":{`, `"x-hufu-pinned-candidate-repair":true,"x-hufu-evidence-keys":{"runtime_owned_files_read":true,`, 1)
+	const move = `{"edits":[{"operation":"move","from":"/structured_payload/refs","path":"/structured_payload/claims/0/refs"}]}`
+	for _, tc := range []struct {
+		name, claims   string
+		revoke, accept bool
+	}{
+		{"one omission", `[{"note":"keep"}]`, false, true},
+		{"two omissions", `[{"note":"keep"},{"note":"also keep"}]`, false, false},
+		{"revoked after offer", `[{"note":"keep"}]`, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := artifactKeysFixtureForSchema(t, schema)
+			f.readSource(t)
+			raw := fmt.Sprintf(`{"status":"success","summary":"checked","structured_payload":{"claims":%s,"refs":[%q]}}`, tc.claims, f.key)
+			pin := rejectCandidate(t, f.c, f.item, f.ctx, raw)
+			tool, err := f.c.newResultSubmissionTool(f.ctx, f.item.ID, true)
+			if tc.accept || tc.revoke {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err == nil || !strings.Contains(err.Error(), "candidate_requires_review") {
+					t.Fatalf("offered ambiguous attribution: %v", err)
+				}
+				// A direct patch must also be refused if it bypasses the provider schema.
+				tool = &submitResultTool{coordinator: f.c, todoID: f.item.ID, candidate: pin}
+			}
+			if tc.revoke {
+				scope, _ := artifactAccessScopeFromContext(f.ctx)
+				scope.AuthorizedRefs = nil
+			}
+			response, err := tool.Run(f.ctx, fantasy.ToolCall{Name: submitResultToolName, Input: move})
+			result := f.c.GetTaskResult(f.item.ID)
+			if tc.accept {
+				if err != nil || response.IsError || result == nil || !strings.Contains(string(result.StructuredPayload.Value), `"refs":["`+f.ref.ID+`"]`) || !strings.Contains(string(result.StructuredPayload.Value), `"note":"keep"`) {
+					t.Fatalf("lost claim or source: %s %v", response.Content, err)
+				}
+			} else if err != nil || !response.IsError || result != nil || f.c.todoItemByID(f.item.ID).ResultCandidate.SHA256 != pin.SHA256 {
+				t.Fatalf("unsafe move advanced candidate: %s %v", response.Content, err)
+			}
+		})
+	}
+}
