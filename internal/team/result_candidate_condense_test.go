@@ -210,6 +210,12 @@ func TestCandidateCondensationRefusals(t *testing.T) {
 			if err != nil || !response.IsError || !strings.Contains(response.Content, tt.wantText) {
 				t.Fatalf("response = %s, err = %v", response.Content, err)
 			}
+			if tt.wantReviews == 1 {
+				counts := fmt.Sprintf("original 415, revised %d characters", len([]rune(condensedSummary)))
+				if !strings.Contains(response.Content, counts) || strings.Contains(response.Content, long) || strings.Contains(response.Content, condensedSummary) {
+					t.Errorf("expected only lengths and decision in diagnostic: %s", response.Content)
+				}
+			}
 			if reason := submissionFailureMetadata(response.Metadata); reason != tt.wantReason {
 				t.Fatalf("reason = %s, want %s", reason, tt.wantReason)
 			}

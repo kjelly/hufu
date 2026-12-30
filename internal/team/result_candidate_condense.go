@@ -154,7 +154,7 @@ func condenseCandidateField(document map[string]any, edit resultCandidateEdit, i
 		return nil, fmt.Errorf("condensed value at %s must be a string", edit.Path)
 	}
 	if length := utf8.RuneCountInString(revised); length > limit {
-		return nil, fmt.Errorf("condensed value at %s has %d characters, above the limit of %d", edit.Path, length, limit)
+		return nil, fmt.Errorf("condensed value at %s has %d characters, above the limit of %d (original %d characters)", edit.Path, length, limit, utf8.RuneCountInString(original))
 	}
 	if truncatesText(original, revised) {
 		return nil, fmt.Errorf("condensed value at %s truncates the original text", edit.Path)
@@ -200,6 +200,9 @@ func (c *Coordinator) reviewCondensations(ctx context.Context, item *TodoItem, a
 	pointers := make([]string, len(fields))
 	for i, field := range fields {
 		pointers[i] = field.Field
+		if field.MaxLength > 0 {
+			pointers[i] += fmt.Sprintf(" (original %d, revised %d characters)", utf8.RuneCountInString(field.Original), utf8.RuneCountInString(field.Revised))
+		}
 	}
 	response := submissionFailureResponse(RepairFailureContract, fmt.Sprintf("%s%s for %s was not accepted; %s", candidateReviewMarker, wording, strings.Join(pointers, ", "), reason))
 	return &response, nil

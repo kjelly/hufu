@@ -108,29 +108,7 @@ func TestHufuPRReviewerDetailLength(t *testing.T) {
 			if !maps.Equal(parts, w.acceptedParts(t)) || w.counts() != want || githubCalls(t, w.logPath) != calls || !sameCanonicalEvidence(item.ExecutionReceipt, replayed.ExecutionReceipt) || replayed.ExecutionReceipt.WorkSubmissionRejection.ReceiptID == "" {
 				t.Fatal("replay repeated work or changed original rejection")
 			}
-			events, err := w.c.EventStore().ReadEvents()
-			if err != nil {
-				t.Fatal(err)
-			}
-			var original ResultCandidate
-			for _, event := range events {
-				if event.Type == string(EventTaskResultCandidate) && event.TaskID == item.ID {
-					if err := json.Unmarshal(event.Payload, &original); err != nil {
-						t.Fatal(err)
-					}
-					break
-				}
-			}
-			if len(original.Issues) != 1 || original.Issues[0].Code != "max_length" || original.Issues[0].Pointer != reviewerDetailPath || replayed.ResultCandidate.ParentSHA256 != original.SHA256 {
-				t.Fatalf("candidate history=%+v", original)
-			}
-			before := candidateArguments(t, w.c, &original)
-			if got, err := resolveJSONPointer(before, reviewerDetailPath); err != nil || got != tc.original {
-				t.Fatal("original detail lost")
-			}
-			if replaceJSONPointer(before, fixedCollectionPointerTokens(reviewerDetailPath), tc.revision) != nil || !reflect.DeepEqual(before, candidateArguments(t, w.c, replayed.ResultCandidate)) {
-				t.Fatal("repair changed another field")
-			}
+			assertReviewerFieldRepair(t, w, replayed, reviewerDetailPath, tc.original, tc.revision)
 			if err := w.dispatch("prepare-discovery"); err != nil {
 				t.Fatal(err)
 			}
@@ -173,5 +151,32 @@ func TestHufuPRReviewerDetailRepairRequiresOriginalSource(t *testing.T) {
 	}
 	if !maps.Equal(parts, w.acceptedParts(t)) || w.counts() != [4]int32{2, 0, 0, 0} || githubCalls(t, w.logPath) != calls {
 		t.Fatal("source check repeated work")
+	}
+}
+
+func assertReviewerFieldRepair(t *testing.T, w *condenseWorkflow, replayed *TodoItem, pointer, submitted, revision string) {
+	t.Helper()
+	events, err := w.c.EventStore().ReadEvents()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var original ResultCandidate
+	for _, event := range events {
+		if event.Type == string(EventTaskResultCandidate) && event.TaskID == replayed.ID {
+			if err := json.Unmarshal(event.Payload, &original); err != nil {
+				t.Fatal(err)
+			}
+			break
+		}
+	}
+	if len(original.Issues) != 1 || original.Issues[0].Code != "max_length" || original.Issues[0].Pointer != pointer || replayed.ResultCandidate.ParentSHA256 != original.SHA256 {
+		t.Fatalf("candidate history=%+v", original)
+	}
+	before := candidateArguments(t, w.c, &original)
+	if got, err := resolveJSONPointer(before, pointer); err != nil || got != submitted {
+		t.Fatal("original field lost")
+	}
+	if replaceJSONPointer(before, fixedCollectionPointerTokens(pointer), revision) != nil || !reflect.DeepEqual(before, candidateArguments(t, w.c, replayed.ResultCandidate)) {
+		t.Fatal("repair changed another field")
 	}
 }
