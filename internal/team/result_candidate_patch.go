@@ -170,9 +170,9 @@ func (t *submitResultTool) runPatch(ctx context.Context, call fantasy.ToolCall) 
 	}
 	pinnedRepair := c.usesPinnedCandidateRepair(item.ResultContract)
 	schema := submissionSchema(t.candidateValidationInfo())
-	note := reviewableNote(compiled, schema, value, t.candidate.Issues)
-	if note != nil && len(patch.Edits) != 1 {
-		return fantasy.NewTextErrorResponse("invalid_patch: expected exactly one note edit"), nil
+	note, err := t.validateCandidatePropertyPatch(ctx, item, compiled, schema, value, patch.Edits)
+	if err != nil {
+		return fantasy.NewTextErrorResponse("invalid_patch: " + err.Error()), nil
 	}
 	if len(t.candidate.Issues) == 1 && t.candidate.Issues[0].Code == unknownEvidenceIssue {
 		if err := c.correctUnknownEvidence(ctx, item, compiled, value, t.candidate.Issues[0], patch.Edits); err != nil {
