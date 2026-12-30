@@ -48,17 +48,17 @@ func startReviewerDetail(t *testing.T, index int, detail string, configure ...fu
 func TestHufuPRReviewerDetailLength(t *testing.T) {
 	exact := longReviewerDetail(1200)
 	for _, tc := range []struct {
-		name, original, revision, verdict string
-		index                             int
-		other, blocked, runtime           bool
+		name, original, revision, verdict, refusal string
+		index                                      int
+		other, blocked, runtime                    bool
 	}{
 		{name: "at limit", original: exact},
 		{name: "trim only", original: " " + exact, revision: exact, runtime: true},
 		{name: "one over", index: 1, original: longReviewerDetail(1201), revision: shorterDetail, verdict: reviewerEquivalent},
 		{name: "sixteen over", original: longReviewerDetail(1216), revision: shorterDetail, verdict: reviewerEquivalent},
-		{name: "still over", original: longReviewerDetail(1450), revision: longReviewerDetail(1365), blocked: true},
-		{name: "cut off", original: longReviewerDetail(1216), revision: exact, blocked: true},
-		{name: "lost exception", index: 1, original: longReviewerDetail(1216), revision: strings.Replace(shorterDetail, " unless the caller rejects it", "", 1), verdict: reviewerChanged, blocked: true},
+		{name: "still over", original: longReviewerDetail(1450), revision: shorterDetail + strings.Repeat("理", 1365-len(shorterDetail)), refusal: "above the limit of 1200", blocked: true},
+		{name: "cut off", original: longReviewerDetail(1216), revision: exact, refusal: "truncates the original text", blocked: true},
+		{name: "lost exception", index: 1, original: longReviewerDetail(1216), revision: strings.Replace(shorterDetail, " unless the caller rejects it", "", 1), verdict: reviewerChanged, refusal: "meaning review answered changed", blocked: true},
 		{name: "changed severity", original: longReviewerDetail(1216), revision: shorterDetail, other: true, blocked: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -106,10 +106,10 @@ func TestHufuPRReviewerDetailLength(t *testing.T) {
 				if provenance == nil || provenance.StoppingSubmission.ReceiptID == "" {
 					t.Fatal("missing refused repair")
 				}
-				if !tc.other {
+				if tc.refusal != "" {
 					diagnostic := provenance.Error
-					if !strings.Contains(diagnostic, pointer) || !strings.Contains(diagnostic, fmt.Sprintf("%d characters", utf8.RuneCountInString(tc.revision))) {
-						t.Fatalf("missing rejected path or revised length: %s", diagnostic)
+					if !strings.Contains(diagnostic, tc.refusal) || !strings.Contains(diagnostic, pointer) || !strings.Contains(diagnostic, fmt.Sprintf("%d characters", utf8.RuneCountInString(tc.revision))) {
+						t.Fatalf("missing refusal reason, rejected path or revised length: %s", diagnostic)
 					}
 				}
 				preview, err := w.previewRepair(t, item.ID, w.c.maxConcurrent, nil)
