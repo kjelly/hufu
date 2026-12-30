@@ -21,12 +21,16 @@ type reviewerTurn struct {
 	Messages json.RawMessage `json:"messages"`
 	Tools    []struct {
 		Function struct {
-			Name       string `json:"name"`
-			Parameters struct {
+			Name        string `json:"name"`
+			Description string `json:"description"`
+			Parameters  struct {
 				Properties map[string]struct {
-					Description string `json:"description"`
-					Properties  map[string]struct {
-						Description string `json:"description"`
+					Description          string          `json:"description"`
+					Items                json.RawMessage `json:"items"`
+					AdditionalProperties *bool           `json:"additionalProperties"`
+					Properties           map[string]struct {
+						Description string          `json:"description"`
+						Items       json.RawMessage `json:"items"`
 					} `json:"properties"`
 				} `json:"properties"`
 				Required []string `json:"required"`
@@ -47,6 +51,7 @@ type statusReview struct {
 	expectedRow  string
 	status       string
 	beforeSubmit func(*TodoItem, reviewerTurn)
+	beforeRepair func(reviewerTurn)
 	payload      map[string]any
 	edits        string
 	submissions  int
@@ -137,6 +142,9 @@ func (s *statusReview) serve(t *testing.T, rw http.ResponseWriter, request revie
 	tool := request.Tools[0].Function
 	if s.submissions > 0 {
 		s.repairs++
+		if s.beforeRepair != nil {
+			s.beforeRepair(request)
+		}
 		if !slices.Equal(tool.Parameters.Required, []string{"edits"}) {
 			t.Errorf("repair offered more than edits: %v", tool.Parameters.Required)
 		}
@@ -144,15 +152,16 @@ func (s *statusReview) serve(t *testing.T, rw http.ResponseWriter, request revie
 		return
 	}
 	s.submissions++
-	if s.beforeSubmit != nil {
-		s.beforeSubmit(item, request)
-	}
+
 	status := s.status
 	if status == "" {
 		status = advertisedStatus(tool.Parameters.Properties["status"].Description, len(s.payload["limitations"].([]map[string]any)))
 	}
 	for _, finding := range s.payload["findings"].([]map[string]any) {
 		finding["evidence"] = []string{item.WorksetBinding.Inputs[0].ID}
+	}
+	if s.beforeSubmit != nil {
+		s.beforeSubmit(item, request)
 	}
 	raw, err := json.Marshal(map[string]any{"status": status, "summary": "Reviewed the assigned part.", "structured_payload": s.payload})
 	if err != nil {
@@ -647,7 +656,8 @@ func TestHufuPRReviewerRejectsUnobservedLimitationCorrection(t *testing.T) {
 	}
 }
 
-func TestHufuPRReviewerCancelledLimitationCitationRepair(t *testing.T) {
+func startThreePartReview(t *testing.T) *condenseWorkflow {
+	t.Helper()
 	w := startCondenseWorkflow(t, finishPrimaryBeforeCancellation)
 	// Three patches too large to share a part, each reviewed by both models.
 	var files []map[string]any
@@ -667,6 +677,11 @@ func TestHufuPRReviewerCancelledLimitationCitationRepair(t *testing.T) {
 	}
 	t.Setenv("PR_LOOKUP_CHANGED_FILES", "3")
 	t.Setenv("PR_LOOKUP_FILE_PAGES", pages)
+	return w
+}
+
+func TestHufuPRReviewerCancelledLimitationCitationRepair(t *testing.T) {
+	w := startThreePartReview(t)
 	const path = "/structured_payload/limitations/4/evidence/0"
 	var target, source string
 	var want map[string]any

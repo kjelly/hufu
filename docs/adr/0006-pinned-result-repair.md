@@ -215,6 +215,68 @@ result. Any other status that differs may retract the result and is rejected. Th
 pinned candidate remains the only source of content. Any other field, including
 a replacement payload, is still rejected.
 
+## Rejection dispositions
+
+For a pinned contract, first identify the rejection that actually stopped
+submission. A structural error can pin a candidate even if a field also
+contains masked text. Only a rejection caused by masking alone follows the
+masked submission rules below. Every correction goes through full validation.
+
+When changing a rejection, update its disposition and name the offline test
+that observes it. The last column gives examples in `internal/team`. A gap
+marks a case where the implementation was inspected without a matching
+test. See [Confirmation](#confirmation) for the broader workflow checks.
+
+| Rejection or edit | Disposition | Enforced in | Offline example |
+| --- | --- | --- | --- |
+| `max_length` exceeded only by surrounding whitespace | Exact trim that also meets `minLength` | `trimmedLengthRepair` | `TestCandidateCondensationKeepsWhitespaceTrimExact` |
+| `max_length` in a condensable field | Original worker rewords. A separate decision must answer `equivalent` | `condenseCandidateField`, `reviewCondensations` | `TestCandidateCondensationChangesOnlyTheRejectedSummary` |
+| `max_length` in any other field | Stop for review before a model turn | `resultCandidateRepairPrompt` | `TestResultCandidateRepairPromptStopsForUntrimmableLength` |
+| `projected_status` | Set the exact status the runtime derives | `correctResultCandidateValue` | `TestHufuPRMissingGapLabelsFieldRepair` |
+| `invalid_type`: an object where an array of objects is required | Wrap the unchanged object in a one-element array | `candidateArrayWrapper` | `TestResultCandidateWrapsOnlyUnchangedObject` |
+| `invalid_type`: malformed JSON text where an object is required | Stop for review before a model turn | `writeCandidateValueGuidance` | `TestPinnedCandidateMalformedObjectText` |
+| Any other `invalid_type` or `invalid_enum` | Keep the candidate and refuse replacement | `correctResultCandidateValue` | `TestHufuPRReviewerUsesBoundSubmissionContractWithIndependentEffort` |
+| `invalid_schema` reported by candidate validation, such as `minLength` | Keep the candidate and refuse replacement | `correctResultCandidateValue` | Gap |
+| `missing_property`, including a conditionally required field | Original worker adds the absent value at a declared field | `correctResultCandidateValue` | `TestPinnedCandidateConditionalFields`, `TestHufuPRVerifierRepairsOnlyMissingDecisionFields` |
+| `missing_item` | Original worker appends one entry with the required tag, together with any projected status | `applyResultCandidateEdit`, `incompleteCandidateEdit` | `TestPinnedCandidateConditionalArrayAppend` |
+| `empty_array` with `array_choice` | Original worker fills the empty array or selects an offered alternative | `repairArrayConflict` | `TestPinnedCandidateEmptyArray` |
+| `max_items` of one on an observed evidence array | Original worker keeps one of the submitted references | `singleEvidenceIssue`, `replaceCandidateEvidence` | `TestArtifactEvidenceKeysPinnedSelection` |
+| One unknown evidence key, no structural issue, verified runtime-owned reads and no `evidence_from` | Original worker replaces only that slot with a key issued for its own reads | `unknownEvidenceIssue`, `correctUnknownEvidence` | `TestArtifactEvidenceKeysRepairUnknownSelection` |
+| Otherwise well-shaped submission with multiple unknown keys or an unknown key with `evidence_from` | Stop without offering a key edit | `allowsObservedKeyCorrection`, `unpinnableResultSubmission` | Gap |
+| Non-null extra property at the payload root named for an observed citation array | Only the original worker can confirm a move to one missing required field of the same name. Require verified reads, no `evidence_from`, no other issues and valid resolved references. Otherwise keep the rejected candidate and stop before the model turn | `candidatePropertyEdit`, `checkCitationMove` | `TestHufuPRReviewerEvidencePlacement`, `TestHufuPRReviewerCancelledEvidenceMove`, `TestArtifactEvidenceKeysMisplacedReferences` |
+| Other non-null `additional_property` with a declared destination of the same name | Move the value unchanged | `moveResultCandidateValue` | `TestPinnedCandidateDiagnosesUnsupportedEdits` |
+| `additional_property` whose value is null | Remove it | `removeResultCandidateValue` | `TestPinnedCandidateRemoveNullAdditionalProperty` |
+| Sole issue is an undeclared top-level string with no move destination | Offer verbatim append or withdrawal only with an unmasked note and an unmasked top-level restatable target. Require an `equivalent` decision | `reviewableNote` | `TestHufuPRIntegrationUndeclaredNote`, `TestCandidateCondensationUndeclaredTextGuards` |
+| No move destination and the note or all restatable targets are masked | Keep the pinned candidate and stop before a model turn | `reviewableNote`, `resultCandidateRepairPrompt` | `TestCandidateCondensationMaskedNoteStopsForReview` |
+| Any other `additional_property` | Stop for review before a model turn | `resultCandidateRepairPrompt` | `TestPinnedCandidateDiagnosesUnsupportedEdits` |
+| `one_of_overlap` that no move resolves | Stop for review before a model turn | `candidateOverlapResolvable` | `TestPinnedCandidateDiagnosesUnsupportedEdits` |
+| Masking alone affects one eligible top-level field on the original read-only attempt | Allow one reviewed restatement if the live checks below pass | `canRestateMaskedText` | `TestHufuPRMaskedReportAutomaticRepair` |
+| Masking alone affects nested or multiple eligible fields | Stop. A verified operator grant can permit one reviewed restatement under the conditions below | `maskedTextRepairTarget` | `TestHufuPRMaskedTextRepairKeepsCompletedWork` |
+| Masking alone fails preservation checks | Reject as `source_invalid` without a new candidate | `maskedTextIssues`, `saveMaskedText` | `TestMaskedTextRejectionIsPreservedOnlyWithProof` |
+| Invalid JSON or a non-object submission | Stop for review | `unpinnableResultSubmission` | `TestResultCandidateStopsOnlyPinnedModeWhenInputCannotBeCaptured` |
+| Canonical-only rejection without an editable location, such as a payload `pattern` or a `maxItems` outside the evidence rule above | Stop for review without saving a candidate | `unpinnableResultSubmission` | `TestHufuPRReviewerUsesBoundSubmissionContractWithIndependentEffort` |
+| Submission exceeds the preservation limit | Stop without pinning a partial report | `submitResultTool.Run` | `TestResultCandidateStopsRepairWhenReportExceedsPreservationLimit` |
+| Truncated candidate diagnostics | Keep the candidate and stop for review before a model turn. Edits are also refused | `resultCandidateRepairPrompt`, `runPatch` | Gap |
+| Repair envelope beside `edits` | Ignore `summary` and status `success`. Reject other extra fields or a different status from the result after edits | `decodeCandidatePatch`, `runPatch` | `TestResultCandidateEditsMayCarrySubmissionFields` |
+
+### Masked submissions
+
+Preservation and permission to edit are separate checks.
+
+1. `saveMaskedText` can preserve a masked copy only on the original submission.
+   Redaction must change only 1–16 declared restatable payload fields, each
+   with readable text remaining. The masked copy must pass claims validation
+   with the original sources and runtime bindings.
+2. Both paths require `preservedMaskedText`. An isolated workspace, side
+   effects, a previous repair or a missing transcript or receipt disqualifies
+   the task. See `TestMaskedTextRepairTarget`.
+3. The live path checks read-only metadata, at most one execution path, no
+   execution world and the original step receipt. The stopped path requires
+   a matching terminal failure receipt and an operator grant. Both authenticate
+   the evidence and require an independent `equivalent` decision before
+   accepting the restatement. See `TestHufuPRMaskedReportControls` and
+   `TestHufuPRMaskedTextRepairNeedsAuthenticEvidence`.
+
 ## Confirmation
 
 Offline tests exercise unrelated and truncated text, invalid collection types,

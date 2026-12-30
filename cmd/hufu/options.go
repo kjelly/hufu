@@ -116,6 +116,10 @@ type runOptions struct {
 	varFiles   []string
 	inputFlags []string
 	inputFiles []string
+	// Profile file names follow flag order, including literal paths. Different
+	// flags or occurrences can expand to the same file.
+	profilePathNames map[string][]string
+
 	// parsedInputs holds this invocation's single parse of inputFlags and
 	// inputFiles; see invocationRunInputAssignments.
 	parsedInputs     *parsedRunInputs
