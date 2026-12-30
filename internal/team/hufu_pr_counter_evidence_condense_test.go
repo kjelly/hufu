@@ -32,6 +32,8 @@ type condenseWorkflow struct {
 	edits     string       // the repair model's answer
 	work      atomic.Int32 // integrator work turns, across restarts
 	parts     atomic.Int32 // reviewer part turns, across restarts
+	// Cite the short key returned by view_artifact instead of the full ID.
+	citeReadKey bool
 	// analyze, when set, adjusts one reviewer part's payload before submission
 	// and returns the status to declare with it.
 	analyze func(item *TodoItem, payload map[string]any) string
@@ -162,6 +164,15 @@ func (w *condenseWorkflow) worker() *scriptedWorker {
 		case "analyze-pr":
 			payload = hufuPRDiscoveryFixture(item, 9, true, false)
 			payload["context_status"], payload["requests"] = "sufficient", []any{}
+			if w.citeReadKey {
+				key := issuedEvidenceKey.FindString(text.String())
+				if key == "" {
+					return nil, fmt.Errorf("review read returned no evidence key")
+				}
+				for _, finding := range payload["findings"].([]map[string]any) {
+					finding["evidence"] = []string{key}
+				}
+			}
 			w.parts.Add(1)
 			if w.analyze != nil {
 				status = w.analyze(item, payload)
