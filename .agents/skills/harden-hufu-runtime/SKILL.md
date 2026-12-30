@@ -133,6 +133,26 @@ Prefer deterministic validation before starting a worker or action provider:
 If a contract is invalid, fix the contract or fail with a diagnostic. Do not
 make the model discover a static configuration error through a failed action.
 
+A preflight command such as `hufu doctor` or `hufu team check` calls the check
+that run startup uses. A second implementation drifts and fails a working
+configuration.
+
+### Decide the repair path with the validation rule
+
+A new or changed validation rule creates a rejection that a worker can hit
+after its work is durable. In the same change, choose one disposition for it:
+
+- the original worker may correct named fields, within the existing budget;
+- an operator grant is required first; or
+- the task stops and keeps the candidate for review.
+
+Record the choice in the
+[rejection table](../../../docs/adr/0006-pinned-result-repair.md#rejection-dispositions)
+and test it at the rejecting boundary. A rule that leaves the rejection
+without a location to edit needs the stop written down, not discovered in a
+live run. When the table gains a third exception of the same shape, propose a
+general rule in the ADR before adding a fourth.
+
 ### 6. Test the contract boundary
 
 For runtime changes, add or update tests covering the applicable layers:

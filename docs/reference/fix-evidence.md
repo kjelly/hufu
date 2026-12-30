@@ -55,6 +55,15 @@ After two unsuccessful fixes for the same workflow failure, suspend further
 commits and open an architecture review. Record the observed transitions,
 contract expectations and test evidence in the ADR before resuming commits.
 
+Count recurrences by failure class as well as by workflow. A class is the
+rejecting boundary together with the kind of defect, such as a rejected result
+that has no repair path or a redaction rule that masks source text. A new
+Issue number, field name or role does not start a new class. Before the third
+fix for one class within two weeks, use
+[hufu-retro](../../.agents/skills/hufu-retro/SKILL.md). Record in the PR the
+shared cause, or the evidence that the cases are unrelated. Count earlier
+fixes with `git log --since='2 weeks ago' -- <paths>` on the affected paths.
+
 Record the remaining limitations and a supported recovery path that retains
 completed work. Do not use the user repeatedly rerunning the full workflow as
 the primary test strategy. Diagnostic improvements can be delivered separately

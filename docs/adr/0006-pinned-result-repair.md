@@ -215,6 +215,41 @@ result. Any other status that differs may retract the result and is rejected. Th
 pinned candidate remains the only source of content. Any other field, including
 a replacement payload, is still rejected.
 
+## Rejection dispositions
+
+This table summarizes how the code under `internal/team` disposes of each
+rejection for pinned contracts. Add or change a row in the same change that
+adds or changes a validation rule, and name its offline test under
+Confirmation. The sections above and the code remain authoritative. Every
+accepted correction is validated again against the complete contract.
+
+| Rejection | Disposition | Enforced in |
+| --- | --- | --- |
+| `max_length` exceeded only by surrounding whitespace | Exact trim that also meets `minLength` | `trimmedLengthRepair` |
+| `max_length` in a condensable field | Original worker rewords; a separate decision must answer `equivalent` | `condenseCandidateField`, `reviewCondensations` |
+| `max_length` in any other field | Stop for review before a model turn | `resultCandidateRepairPrompt` |
+| `projected_status` | Set the exact status the runtime derives | `correctResultCandidateValue` |
+| `invalid_type`: an object where an array of objects is required | Wrap the unchanged object in a one-element array | `candidateArrayWrapper` |
+| `invalid_type`: malformed JSON text where an object is required | Stop for review before a model turn | `writeCandidateValueGuidance` |
+| Any other `invalid_type` or `invalid_enum` | No replacement is accepted; the candidate is kept | `correctResultCandidateValue` |
+| `missing_property`, including a conditionally required field | Original worker adds the absent value at a declared field | `correctResultCandidateValue` |
+| `missing_item` | Original worker appends one entry with the required tag, together with any projected status | `applyResultCandidateEdit`, `incompleteCandidateEdit` |
+| `empty_array` with `array_choice` | Original worker fills the empty array or selects an offered alternative | `repairArrayConflict` |
+| `max_items` of one on an observed evidence array | Original worker keeps one of the submitted references | `singleEvidenceIssue`, `replaceCandidateEvidence` |
+| Exactly one unknown evidence key and no other issue | Original worker replaces it with a key issued for its own reads | `unknownEvidenceIssue`, `correctUnknownEvidence` |
+| Several unknown keys, or a task with `evidence_from` | Stop for review | `allowsObservedKeyCorrection`, `unpinnableResultSubmission` |
+| `additional_property` with a declared destination of the same name | Move the value unchanged | `moveResultCandidateValue` |
+| `additional_property` whose value is null | Remove it | `removeResultCandidateValue` |
+| A lone undeclared text field beside a restatable field | Its author appends it verbatim or withdraws it; a separate decision must answer `equivalent` | `reviewableNote` |
+| Any other `additional_property` | Stop for review before a model turn | `resultCandidateRepairPrompt` |
+| `one_of_overlap` that no move resolves | Stop for review before a model turn | `candidateOverlapResolvable` |
+| Redaction would rewrite one top-level restatable field of a read-only task | Keep a masked candidate; the original worker restates it once in the same attempt, and a separate decision must answer `equivalent` | `saveMaskedText`, `canRestateMaskedText` |
+| Redaction would rewrite nested or several restatable fields that still show text | Keep a masked candidate and stop; an operator grant allows one reviewed restatement | `saveMaskedText`, `maskedTextRepairTarget` |
+| Redaction would rewrite any other field | Refuse as `source_invalid` and keep no candidate | `maskedTextIssues` |
+| Invalid JSON, a non-object submission or a canonical-only rejection with no location | Stop for review | `unpinnableResultSubmission` |
+| Submission over the preservation limit or with too many diagnostics | Stop for review | `submitResultTool.Run`, `runPatch` |
+| Repair call with a field other than `edits`, `status` or `summary`, or a status that differs from the preserved one | Reject the call; `success` is ignored | `decodeCandidatePatch`, `runPatch` |
+
 ## Confirmation
 
 Offline tests exercise unrelated and truncated text, invalid collection types,
