@@ -481,7 +481,9 @@ func agentFrontmatterFromSimple(m map[string]string) agentFrontmatter {
 	fm.TopK = m["top-k"]
 	fm.ReasoningEffort = m["reasoning-effort"]
 	fm.ProviderURL = m["provider-url"]
-	fm.AllowedPaths = m["allowed-paths"]
+	if paths, ok := m["allowed-paths"]; ok {
+		fm.AllowedPaths = paths
+	}
 	fm.RestrictedPath = m["restricted-path"]
 	if v := m["no-net"]; v == "true" || v == "yes" || v == "1" {
 		fm.NoNet = true

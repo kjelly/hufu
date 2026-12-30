@@ -54,3 +54,14 @@ func TestLoadTeamConfiguredPaths(t *testing.T) {
 		})
 	}
 }
+
+func TestConfiguredPathsPreserveOmittedAgentGrants(t *testing.T) {
+	// A colon in an unquoted description selects the legacy frontmatter reader.
+	def, err := ValidateAgentContent([]byte("---\nrole: worker\ndescription: Read: files\n---\nRead.\n"), "reader.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(def.AllowedPaths) != 0 {
+		t.Fatalf("unexpected grants: %q", def.AllowedPaths)
+	}
+}

@@ -149,6 +149,9 @@ profiles:
 		ctx := t.Context()
 		saved := team.LoadSession(workspace)
 		if saved != nil {
+			if err := validateResumeProfile("review-preview", registry, nil); err != nil {
+				t.Fatalf("resume preflight: %v", err)
+			}
 			ctx = context.WithValue(ctx, resumeLaunchPolicyKey{}, saved.ExecutionPolicySnapshot)
 		}
 		loaded, err := loadTeamByName(ctx, "review-preview", registry, "", "", nil, nil, nil, false, false)

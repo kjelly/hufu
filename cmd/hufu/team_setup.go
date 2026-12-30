@@ -488,6 +488,12 @@ func loadTeamByName(ctx context.Context, teamName string, registry *team.TeamReg
 	return loadTeamByNameWithWorkspaceBinding(ctx, teamName, nil, registry, defaultProviderURL, defaultProviderAPIKey, pathConsent, vars, forcedSkills, planMode, autoSkillsMode)
 }
 
+// loadCommandTeam keeps run and resume preflight on the same path. Both
+// bind the command workspace separately, so the manifest default is unused.
+func loadCommandTeam(teamDir string, vars map[string]string, forcedSkills []string) (*team.TeamSession, error) {
+	return team.LoadTeamWithOptions(teamDir, vars, forcedSkills, team.DefaultProviderRegistry, team.TeamLoadOptions{ExternalWorkspace: true})
+}
+
 // loadTeamByNameWithWorkspaceBinding is the recovery-command seam: unlike
 // ordinary prompt execution, resume/recovery pass a resolution whose exact
 // workspace identity and lock were acquired before any session I/O.
@@ -497,7 +503,7 @@ func loadTeamByNameWithWorkspaceBinding(ctx context.Context, teamName string, bi
 		return nil, err
 	}
 
-	session, err := team.LoadTeamWithOptions(teamDir, vars, forcedSkills, team.DefaultProviderRegistry, team.TeamLoadOptions{ExternalWorkspace: true})
+	session, err := loadCommandTeam(teamDir, vars, forcedSkills)
 	if err != nil {
 		return nil, err
 	}

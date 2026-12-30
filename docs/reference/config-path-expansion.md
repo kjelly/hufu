@@ -105,7 +105,9 @@ Expansion does not grant exceptions to workspace isolation, sandbox rules,
 or canonical path and symlink checks. The launch policy records a digest of
 configured grants and restricted paths, including per-agent settings. Restore
 the original values and grant order when reopening the same workspace.
-A changed digest stops resume before provider preflight. Selecting a different
+A changed digest stops resume before provider preflight. Use a compatible
+profile to supply the original grants on `resume`, which has no direct
+`--allow-path` or `--workspace-root` flag. Selecting a different
 workspace selects its own history. A historical launch with no digest cannot
 prove equivalence to newly configured grants.
 
