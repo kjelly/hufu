@@ -130,7 +130,11 @@ Check each `requests[]` and `findings[].context[]` locator independently before
 calling `submit_result`:
 - Prefer `line` when the assigned evidence part proves the exact position.
   Check the frozen source, path (original path for an old-side rename) and
-  side. Count from the local `@@` header, counting context on both sides,
+  side. Read the label BEFORE the diff marker. For example, for
+  `[old 17] -` use `"side":"old","line":17`, for `[new 21] +` use
+  `"side":"new","line":21`. On `[old 18 new 22]` use the number on the
+  requested side. Never copy a labeled row into `match`. Labels are optional
+  when space is tight. For unlabeled rows count from the local `@@` header, counting context on both sides,
   additions only on new and deletions only on old. A hunk heading or a
   cross-file index entry alone cannot prove a line number.
 - Otherwise use only a unique, exact, non-sensitive source fragment in `match`,

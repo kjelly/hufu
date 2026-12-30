@@ -18,7 +18,7 @@
         },
         "structured_payload": {
           "additionalProperties": false,
-          "description": "Structured payload that must satisfy result contract schemas/pr-report-v2.json (sha256 3217a57b294f).",
+          "description": "Structured payload that must satisfy result contract schemas/pr-report-v2.json (sha256 cd5f53e41b56).",
           "properties": {
             "context_status": {
               "description": "insufficient requires 1-2 source requests. With requests=[] use unlocatable for a missing_context limitation without a safe locator, or sufficient only when the patch answers the question.",
@@ -225,7 +225,7 @@
               "type": "string"
             },
             "requests": {
-              "description": "For context_status=insufficient keep 1-2 safe requests. Give path, side and exactly one of line or match. For sensitive code use only a verified line from the assigned patch. Record unresolved impact in missing_context. If none are safe use unlocatable and []. For sufficient send [].",
+              "description": "For context_status=insufficient keep 1-2 safe requests. Give path, side and exactly one of line or match. Use the assigned patch row label for that side, e.g. [new 21] means line 21. For sensitive code use only a verified line from the assigned patch. Record unresolved impact in missing_context. If none are safe use unlocatable and []. For sufficient send [].",
               "items": {
                 "additionalProperties": false,
                 "description": "Mutually exclusive: provide exactly one of line or match; do not provide more than one.",
@@ -251,7 +251,7 @@
                     "type": "number"
                   },
                   "match": {
-                    "description": "Only a unique exact non-sensitive source fragment when no line is known. Never quote secrets, redaction patterns, test literals or masked text. Use a verified line for the same location or report the gap.",
+                    "description": "Omit for numbered rows. Only a unique exact non-sensitive source fragment when no line is known. Never quote secrets, redaction patterns, test literals or masked text. Use a verified line for the same location or report the gap.",
                     "type": "string"
                   },
                   "path": {

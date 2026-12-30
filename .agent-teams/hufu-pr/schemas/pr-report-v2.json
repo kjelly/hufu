@@ -150,7 +150,7 @@
     "context_status": {"type": "string", "description": "insufficient requires 1-2 source requests. With requests=[] use unlocatable for a missing_context limitation without a safe locator, or sufficient only when the patch answers the question.", "enum": ["sufficient", "insufficient", "unlocatable"]},
     "requests": {
       "type": "array",
-      "description": "For context_status=insufficient keep 1-2 safe requests. Give path, side and exactly one of line or match. For sensitive code use only a verified line from the assigned patch. Record unresolved impact in missing_context. If none are safe use unlocatable and []. For sufficient send [].",
+      "description": "For context_status=insufficient keep 1-2 safe requests. Give path, side and exactly one of line or match. Use the assigned patch row label for that side, e.g. [new 21] means line 21. For sensitive code use only a verified line from the assigned patch. Record unresolved impact in missing_context. If none are safe use unlocatable and []. For sufficient send [].",
       "maxItems": 2,
       "items": {
         "type": "object",
@@ -162,7 +162,7 @@
           "path": {"type": "string", "minLength": 1, "maxLength": 1024},
           "side": {"type": "string", "enum": ["new", "old"]},
           "line": {"description": "Preferred. Verify the exact line on this path and side in the assigned hunk. Never guess. Omit match.", "type": "number", "multipleOf": 1, "minimum": 1, "maximum": 2147483647},
-          "match": {"description": "Only a unique exact non-sensitive source fragment when no line is known. Never quote secrets, redaction patterns, test literals or masked text. Use a verified line for the same location or report the gap.", "type": "string", "minLength": 1, "maxLength": 160}
+          "match": {"description": "Omit for numbered rows. Only a unique exact non-sensitive source fragment when no line is known. Never quote secrets, redaction patterns, test literals or masked text. Use a verified line for the same location or report the gap.", "type": "string", "minLength": 1, "maxLength": 160}
         }
       }
     },

@@ -44,6 +44,7 @@ func (r reviewerTurn) only(tool string) bool {
 // edits. An empty status makes it apply the rule in the submission tool.
 type statusReview struct {
 	condenseWorkflow
+	expectedRow  string
 	status       string
 	beforeSubmit func(*TodoItem, reviewerTurn)
 	payload      map[string]any
@@ -83,8 +84,11 @@ func startStatusReview(t *testing.T, status string, limitations, findings []map[
 						t.Errorf("reviewer missing locator guidance %q", term)
 					}
 				}
-				if !strings.Contains(string(request.Messages), "subprocess()") {
-					t.Error("the requested symbol was absent from the reviewer's evidence")
+				if len(s.expectedRow) > 0 && !strings.Contains(string(request.Messages), s.expectedRow) {
+					t.Error("missing old-side label")
+				}
+				if !strings.Contains(string(request.Messages), "[new 1] +subprocess()") {
+					t.Error("the numbered source location was absent from the reviewer's evidence")
 				}
 				for _, term := range []string{"insufficient", "unlocatable", "sufficient", "requests=[]"} {
 					if !strings.Contains(request.Tools[0].Function.Parameters.Properties["structured_payload"].Properties["context_status"].Description, term) {
@@ -365,6 +369,67 @@ func TestHufuPRReviewerEmptyRequestsRepair(t *testing.T) {
 	s.payload["requests"] = []any{map[string]any{"path": "source.go", "side": "new", "match": "subprocess()"}}
 	s.assertPayloadKept(t, s.c.GetTaskResult(s.item("analyze-pr").ID))
 	s.checkDiscoveryGap(t, reviewerGapImpact)
+}
+
+func TestHufuPRReviewerNumberedRequestsReachIntegration(t *testing.T) {
+	old := map[string]any{"path": "old guard.go", "side": "old", "line": 1}
+	added := map[string]any{"path": "source.go", "side": "new", "line": 1}
+	exact := map[string]any{"path": "source.go", "side": "new", "match": "subprocess()"}
+	for _, tc := range []struct {
+		name     string
+		requests []map[string]any
+	}{
+		{"line first", []map[string]any{old, exact}},
+		{"line second", []map[string]any{exact, old}},
+		{"both lines", []map[string]any{added, old}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := startStatusReview(t, "", []map[string]any{}, []map[string]any{}, "")
+			s.expectedRow = "[old 1] -if quote"
+			t.Setenv("PR_LOOKUP_CHANGED_FILES", "3")
+			t.Setenv("PR_LOOKUP_FILE_PAGES", "")
+			s.payload["context_status"] = "insufficient"
+			s.payload["requests"] = tc.requests
+			for _, step := range []string{"fetch-pr", "analyze-pr", "prepare-discovery"} {
+				if err := s.dispatch(step); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s.assertPayloadKept(t, s.c.GetTaskResult(s.item("analyze-pr").ID))
+			s.integrate = func(_ *TodoItem, evidence string) (map[string]any, string, error) {
+				var data struct {
+					Source []struct {
+						Location       map[string]any
+						SHA, Text, Gap string
+					}
+				}
+				_, body, found := strings.Cut(evidence, "{")
+				if !found || json.NewDecoder(strings.NewReader("{"+body)).Decode(&data) != nil || len(data.Source) != 2 {
+					return nil, "", fmt.Errorf("expected two source excerpts")
+				}
+				for i, src := range data.Source {
+					want := tc.requests[i]
+					sha, text := strings.Repeat("b", 40), "subprocess()"
+					if want["side"] == "old" {
+						sha, text = strings.Repeat("c", 40), "if quote"
+					}
+					gotJSON, _ := json.Marshal(src.Location)
+					wantJSON, _ := json.Marshal(want)
+					if string(gotJSON) != string(wantJSON) || src.SHA != sha || src.Gap != "" || !strings.Contains(src.Text, text) {
+						t.Errorf("source %d differs from submitted location: %+v", i, src)
+					}
+				}
+				return map[string]any{"report": "Checked both locations.", "requests": []any{}, "findings": []any{}, "limitations": []any{}}, TaskResultStatusSuccess, nil
+			}
+			s.c.workerAgentOverride = s.worker()
+			if err := s.dispatch("integrate-pr"); err != nil {
+				t.Fatal(err)
+			}
+			if s.work.Load() != 1 || s.submissions != 1 || s.repairs != 0 {
+				t.Fatal("expected first submission and one integration")
+			}
+		})
+	}
 }
 
 func TestHufuPRReviewerKeepsSafeRequestAndUnlocatedGap(t *testing.T) {
