@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -189,4 +190,23 @@ func isValidEnvVarName(name string) bool {
 		}
 	}
 	return true
+}
+
+// ExpandAllowedPaths resolves authored roots against the invocation directory.
+// Already expanded roots (including profile values) must not pass through here.
+func ExpandAllowedPaths(paths []string, source, field string) ([]string, error) {
+	var result []string
+	for i, raw := range paths {
+		ctx := PathExpandContext{Source: source, Field: fmt.Sprintf("%s[%d]", field, i+1)}
+		expanded, err := ExpandConfigPath(strings.TrimSpace(raw), ctx)
+		if err != nil {
+			return nil, err
+		}
+		abs, err := filepath.Abs(expanded)
+		if err != nil {
+			return nil, ctx.errorf("cannot resolve absolute path")
+		}
+		result = append(result, abs)
+	}
+	return result, nil
 }

@@ -21,10 +21,12 @@ const (
 // startupStaticGate is what loadTeamCommon needs from its read-only setup
 // gate once every check passed.
 type startupStaticGate struct {
-	RoleModels   team.RoleModels
-	AllowedPaths []string
-	ForceMCP     bool
-	NoNet        bool
+	RoleModels     team.RoleModels
+	AllowedPaths   []string
+	RestrictedPath string
+	PathPolicyHash string
+	ForceMCP       bool
+	NoNet          bool
 }
 
 // runStartupStaticGate runs the read-only startup checks: role target
@@ -46,11 +48,21 @@ func runStartupStaticGate(session *team.TeamSession, registry *team.TeamRegistry
 		checks = append(checks, failedStaticCheck(staticCheckExecutionPreflight, "execution_target_invalid", err))
 	}
 
+	configured, err := configuredAllowedPaths(session, cfg)
+	if err != nil {
+		return startupStaticGate{}, err
+	}
+	restricted, err := resolveRestrictedPath(session, cfg)
+	if err != nil {
+		return startupStaticGate{}, err
+	}
 	gate := startupStaticGate{
-		RoleModels:   roleModels,
-		AllowedPaths: buildAllowedPaths(session, registry, cfg),
-		ForceMCP:     opts.forceMCP || cfg.ForceMCP || session.Config.ForceMCP,
-		NoNet:        opts.noNet || cfg.NoNet || session.Config.NoNet,
+		RoleModels:     roleModels,
+		AllowedPaths:   buildAllowedPaths(session, registry, configured),
+		RestrictedPath: restricted,
+		PathPolicyHash: configuredPathPolicyHash(session, configured, restricted),
+		ForceMCP:       opts.forceMCP || cfg.ForceMCP || session.Config.ForceMCP,
+		NoNet:          opts.noNet || cfg.NoNet || session.Config.NoNet,
 	}
 	findings := team.LintEffectiveTeamContracts(session, team.EffectiveTeamContractContext{
 		Unattended:        opts.unattended || session.Config.Unattended || execProfile.IsUnattended(),

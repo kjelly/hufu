@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kjelly/hufu/internal/config"
 	"github.com/kjelly/hufu/internal/team"
 	"github.com/kjelly/hufu/internal/tools"
 )
@@ -487,7 +486,7 @@ spec:
 	if err != nil {
 		t.Fatalf("LoadTeam(selectedDir) error = %v", err)
 	}
-	allowedPaths := buildAllowedPaths(selectedSession, registry, &config.Config{})
+	allowedPaths := buildAllowedPaths(selectedSession, registry, nil)
 
 	for _, denied := range []string{
 		externalDir,
@@ -526,7 +525,7 @@ spec:
 	if err != nil {
 		t.Fatalf("LoadTeam(linkPath) error = %v", err)
 	}
-	externalAllowed := buildAllowedPaths(selectedExternalSession, registry, &config.Config{})
+	externalAllowed := buildAllowedPaths(selectedExternalSession, registry, nil)
 	for _, allowed := range []string{
 		filepath.Join(externalDir, "team.yaml"),
 		filepath.Join(linkPath, "team.yaml"),

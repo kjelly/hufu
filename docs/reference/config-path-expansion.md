@@ -42,7 +42,7 @@ effective setting has been selected:
 - **Preserved relative base**: Relative paths (such as `./vars.yaml`) stay
   relative to the process working directory rather than the directory of
   `~/.config/hufu/hufu.yaml`.
-- **Effective-value timing and CLI precedence**: Expansion runs only for the
+- **Effective-value timing and CLI precedence**: Profile expansion runs only for the
   selected profile's effective values in
   [Go function: applyConfiguredProfile](../../cmd/hufu/profile.go) after
   explicit CLI flag precedence checks (`flag.Changed`). Unselected profiles,
@@ -71,7 +71,7 @@ effective setting has been selected:
 
 ## Repeatable profile flag inventory
 
-Only `input-file` and `var-file` accept YAML lists in `profiles.<name>` (#258).
+`input-file`, `var-file` and `allow-path` accept YAML lists in `profiles.<name>`.
 All other flags in `profiles.<name>` require scalar values and reject YAML
 sequences explicitly:
 
@@ -80,15 +80,36 @@ sequences explicitly:
 | `input-file` | `StringArrayVar` | Scalar or YAML list (#258) | Single-pass expanded per item in order; literal commas preserved; CLI `--input-file` or `-i @file` replaces profile setting as a whole |
 | `var-file` | `StringArrayVar` | Scalar or YAML list (#258) | Single-pass expanded per item in order; later files override earlier keys; literal commas preserved; CLI `--var-file` replaces profile setting as a whole |
 | `worker-model` | `StringSliceVar` | Scalar string only | Comma-separated `agent=target` pairs via pflag; CLI `--worker-model` merges per agent and CLI `-m`/`--model` suppresses profile entries; YAML list rejected |
-| `allow-path` | `StringSliceVar` | Scalar string only | Preserves pflag comma-separated parsing; YAML list rejected; path expansion deferred (#215) |
-| `image` | `StringArrayVar` | Scalar string only | YAML list rejected in profiles; CLI `--image` remains repeatable and ordered; path expansion deferred (#215) |
+| `allow-path` | `StringSliceVar` | Scalar or YAML list | Each occurrence uses pflag CSV syntax before expansion. CLI occurrences replace the entire profile value |
+| `image` | `StringArrayVar` | Scalar string only | YAML list rejected in profiles; CLI `--image` remains repeatable and ordered, without config expansion |
 | `var`, `input`, `skill`, `inherit-result`, `repair-reference`, `ignore` | `StringArrayVar` | Scalar string only | Non-path repeatable CLI flags; YAML list rejected in profiles; repeated flags remain available on the CLI |
 
-## Path-field inventory and support table
+## Workspace selection and authorization
 
-Fields implemented with the shared single-pass helper in #251 are marked
-**single-pass (#251)**. Fields whose existing behavior is preserved until
-follow-up #215 are marked **existing / deferred (#215)**.
+A profile can set either `workspace` or `workspace-root`. On `run`, the first
+selects an exact directory and the second appends the team name once. A
+command that supplies a workspace through the workspace manager, explicit
+flags or recovery ignores the manifest default. A loader that uses the
+manifest default expands it relative to the working directory.
+
+An `allow-path` list repeats the flag. For example,
+`allow-path: ['~/one,./two', '"./a,b",$EXTRA']` grants four paths, even
+when `EXTRA` contains a comma. Direct `--allow-path` arguments are also
+expanded after pflag parsing. The CLI replaces only the corresponding profile
+flag. Project `allowed-paths` replaces a non-empty user list when the project
+supplies a non-empty list. Team and CLI grants remain additive. The team
+`restricted-path` overrides the project or user setting and agents can
+supply their own restricted bash search path.
+
+Expansion does not grant exceptions to workspace isolation, sandbox rules,
+or canonical path and symlink checks. The launch policy records a digest of
+configured grants and restricted paths, including per-agent settings. Restore
+the original values and grant order when reopening the same workspace.
+A changed digest stops resume before provider preflight. Selecting a different
+workspace selects its own history. A historical launch with no digest cannot
+prove equivalence to newly configured grants.
+
+## Path-field inventory and support table
 
 ### Global and project `hufu.yaml`
 
@@ -96,38 +117,38 @@ follow-up #215 are marked **existing / deferred (#215)**.
 | --- | --- | --- | --- |
 | `profiles.<name>.input-file` | Typed run input file (`--input-file`) | single-pass (#251, #258) | Scalar string or YAML list; relative to CWD; expanded item-by-item after selection and CLI override |
 | `profiles.<name>.var-file` | Template variable file (`--var-file`) | single-pass (#251, #258) | Scalar string or YAML list; relative to CWD; expanded item-by-item after selection and CLI override |
-| `profiles.<name>.workspace` | Exact team workspace (`--workspace`) | existing / deferred (#215) | Passed verbatim to `--workspace` in #251 |
-| `profiles.<name>.workspace-root` | Workspace parent root (`--workspace-root`) | existing / deferred (#215) | Passed verbatim to `--workspace-root` in #251 |
-| `profiles.<name>.allow-path` | Allowed path flag (`--allow-path`) | existing / deferred (#215) | Passed verbatim to `--allow-path` in #251; `buildAllowedPaths` normalizes via `os.ExpandEnv` + `~` |
-| `profiles.<name>.agent-team-search-path` | Team search path (`--agent-team-search-path`) | existing / deferred (#215) | Comma-separated flag string; unexpanded in #251 |
-| `profiles.<name>.image` | Image attachment path (`--image`) | existing / deferred (#215) | Passed verbatim to `--image` in #251 |
-| `allowed-paths` | Top-level allowed path list | existing / deferred (#215) | Legacy `os.ExpandEnv` + `~` normalization in `normalizeAllowedPaths` |
-| `restricted-path` | Restricted bash path (`--rbash`) | existing / deferred (#215) | Passed verbatim from config |
-| `shell` | Configured shell path/name | existing / deferred (#215) | Unexpanded string |
+| `profiles.<name>.workspace` | Exact team workspace (`--workspace`) | single-pass | Exact directory on run |
+| `profiles.<name>.workspace-root` | Workspace parent root (`--workspace-root`) | single-pass | Team name appended once on run |
+| `profiles.<name>.allow-path` | Allowed path flag (`--allow-path`) | single-pass | One CSV record per occurrence, parsed before expansion |
+| `profiles.<name>.agent-team-search-path` | Team search path (`--agent-team-search-path`) | unchanged | Comma-separated flag string; unexpanded |
+| `profiles.<name>.image` | Image attachment path (`--image`) | unchanged | Passed verbatim to `--image` |
+| `allowed-paths` | Top-level allowed path list | single-pass | Each list entry is one path, relative to the working directory |
+| `restricted-path` | Restricted bash path (`--rbash`) | single-pass | Single string, passed to restricted bash after expansion |
+| `shell` | Configured shell path/name | unchanged | Unexpanded string |
 
 ### `team.yaml`
 
 | Field | Semantics | Status | Notes |
 | --- | --- | --- | --- |
-| `workspace` | Team default workspace path | existing / deferred (#215) | Existing team workspace resolution preserved |
-| `allowed-paths` | Team allowed filesystem paths | existing / deferred (#215) | Legacy `os.ExpandEnv` + `~` + `filepath.Abs` in `expandAllowedPaths` |
-| `restricted-path` | Team restricted bash path | existing / deferred (#215) | Legacy `os.ExpandEnv` + `~` in team parser |
-| `skills` | Skill references or `SKILL.md` paths | existing / deferred (#215) | Legacy `expandSkillPath` (`os.ExpandEnv` + `~`) |
-| `belief.model-file` / `belief.policy-file` | Team-local relative belief files | existing / deferred (#215) | Opened relative to team directory (`filepath.IsLocal` / `os.Root`) |
-| `diagnostic-loop.model-file` / `policy-file` / `adapter-file` | Team-local diagnostic files | existing / deferred (#215) | Opened relative to team directory |
-| `action-providers.<cap>.dir` | Working directory for command provider | existing / deferred (#215) | Passed to command working directory |
-| `verification.path` | File path for file-based verification | existing / deferred (#215) | Preserved as authored |
-| `shell` | Team default shell | existing / deferred (#215) | Preserved as authored |
+| `workspace` | Team default workspace path | single-pass | Expanded only when the loader uses the team default |
+| `allowed-paths` | Team allowed filesystem paths | single-pass | Each list entry is one path, relative to the working directory (scalar values split on commas) |
+| `restricted-path` | Team restricted bash path | single-pass | Single string, passed to restricted bash after expansion |
+| `skills` | Skill references or `SKILL.md` paths | unchanged | Legacy `expandSkillPath` (`os.ExpandEnv` + `~`) |
+| `belief.model-file` / `belief.policy-file` | Team-local relative belief files | unchanged | Opened relative to team directory (`filepath.IsLocal` / `os.Root`) |
+| `diagnostic-loop.model-file` / `policy-file` / `adapter-file` | Team-local diagnostic files | unchanged | Opened relative to team directory |
+| `action-providers.<cap>.dir` | Working directory for command provider | unchanged | Passed to command working directory |
+| `verification.path` | File path for file-based verification | unchanged | Preserved as authored |
+| `shell` | Team default shell | unchanged | Preserved as authored |
 
 ### Agent frontmatter (`*.md`)
 
 | Field | Semantics | Status | Notes |
 | --- | --- | --- | --- |
-| `allowed-paths` | Per-agent allowed filesystem paths | existing / deferred (#215) | Legacy `expandAllowedPaths` (`os.ExpandEnv` + `~` + `filepath.Abs`) |
-| `restricted-path` | Per-agent restricted bash path | existing / deferred (#215) | Preserved as authored |
-| `skills` | Per-agent skill references or paths | existing / deferred (#215) | Legacy `expandSkillPath` |
-| `mcp-tools.<name>.dir` | Working directory for inline MCP tool | existing / deferred (#215) | Preserved as authored |
-| `shell` | Per-agent shell override | existing / deferred (#215) | Preserved as authored |
+| `allowed-paths` | Per-agent allowed filesystem paths | single-pass | Each list entry is one path, relative to the working directory (scalar values split on commas) |
+| `restricted-path` | Per-agent restricted bash path | single-pass | Single string, passed to restricted bash after expansion |
+| `skills` | Per-agent skill references or paths | unchanged | Legacy `expandSkillPath` |
+| `mcp-tools.<name>.dir` | Working directory for inline MCP tool | unchanged | Preserved as authored |
+| `shell` | Per-agent shell override | unchanged | Preserved as authored |
 
 ### Non-path fields (never expanded)
 
@@ -144,13 +165,12 @@ verbatim:
 
 ## Known limitations
 
-- Only `profiles.<name>.input-file` and `profiles.<name>.var-file` use the
-  single-pass helper (#251) and support YAML lists (#258). Other repeatable
-  profile flags (`worker-model`, `allow-path`, `image`, `var`, `input`,
-  `skill`, etc.) remain scalar strings in `hufu.yaml` profiles and reject YAML
-  lists; repeated flags can still be passed on the command line. Profile
-  `workspace`, `workspace-root`, `allow-path`, and top-level/team
-  `allowed-paths` and `restricted-path` keep their existing behavior until #215.
+- Only the fields marked single-pass use this syntax. Search paths,
+  attachments, skills, requirement checks, shell settings, provider commands
+  and tool arguments retain their existing rules.
+- Expansion diagnostics omit substituted values. Resolved workspace names
+  can still appear in normal workspace output. Use path variables for
+  directories and keep credentials out of paths.
 - `~otheruser` is treated as a literal path component and is not resolved via
   system user databases.
 - Windows `%VAR%` and `~\` syntax are not supported; Hufu targets POSIX-style

@@ -396,21 +396,23 @@ func registerHooks(cfg *config.Config) *hooks.HookRegistry {
 
 // resolveRestrictedPath picks the restricted path (for rbash) from
 // hufu.yaml, the team config, or the rbash-bin convention.
-func resolveRestrictedPath(session *team.TeamSession, cfg *config.Config) string {
-	resolved := cfg.RestrictedPath
+func resolveRestrictedPath(session *team.TeamSession, cfg *config.Config) (string, error) {
 	if session.Config.RestrictedPath != "" {
-		resolved = session.Config.RestrictedPath
+		return session.Config.RestrictedPath, nil
 	}
-	if opts.rbashMode && resolved == "" {
+	if cfg.RestrictedPath != "" {
+		return config.ExpandConfigPath(cfg.RestrictedPath, config.PathExpandContext{Source: cfg.Source("restricted-path"), Field: "restricted-path"})
+	}
+	if opts.rbashMode {
 		home, _ := os.UserHomeDir()
 		if home != "" {
 			rbashBin := filepath.Join(home, ".rbash-bin")
 			if fi, err := os.Stat(rbashBin); err == nil && fi.IsDir() {
-				resolved = rbashBin
+				return rbashBin, nil
 			}
 		}
 	}
-	return resolved
+	return "", nil
 }
 
 // displayResolvedConfig prints the resolved skill/model/role/max-concurrent
