@@ -2,6 +2,7 @@ package team
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -265,5 +266,50 @@ func TestMechanicalRepairRequiresPinnedContract(t *testing.T) {
 	}
 	if candidate := c.todoItemByID(item.ID).ResultCandidate; candidate != nil && candidate.Prepared {
 		t.Fatalf("candidate = %+v", candidate)
+	}
+}
+
+// The runtime corrects inside the worker's submission, before the attempt has
+// a receipt. An interruption there must neither replay the worker nor strand
+// a committed result.
+func TestMechanicalRepairInterruptedBeforeReceipt(t *testing.T) {
+	t.Parallel()
+	raw := `{"status":"success","summary":"done","structured_payload":{"title":"  kept title` + strings.Repeat(" ", 20) + `","rows":[{"name":"a"}]}}`
+	tests := []struct {
+		name string
+		sink TaskResultSink
+		want TaskStatus
+	}{
+		{name: "result committed", want: TaskDone},
+		// Without a receipt nothing proves the original evidence.
+		{name: "only the correction stored", sink: interruptedCandidateCommitSink{}, want: TaskBlocked},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c, item, ctx, _ := resultCandidateFixtureWithSchema(t, repairRulesSchema)
+			tool := &submitResultTool{coordinator: c, todoID: item.ID, sink: tc.sink}
+			if _, err := tool.Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: raw}); err != nil {
+				t.Fatal(err)
+			}
+			item = todoByID(t, c, item.ID)
+			if item.ResultCandidate == nil || !item.ResultCandidate.Prepared || item.ExecutionReceipt != nil || (item.TypedResult != nil) != (tc.want == TaskDone) {
+				t.Fatalf("fixture did not stop before the receipt: %+v", item)
+			}
+			worker, repair := scriptWorker(failTurn(errors.New("worker forbidden"))), scriptWorker(failTurn(errors.New("model forbidden")))
+			c.workerAgentOverride, c.repairAgentOverride = worker, repair
+			if err := c.migrateLegacyExecutionTarget(t.Context(), item); err != nil {
+				t.Fatal(err)
+			}
+			item = todoByID(t, c, item.ID)
+			if _, err := c.admitTaskOccurrence(t.Context(), item, item.ID, item.Retries+1); err != nil {
+				t.Fatal(err)
+			}
+			_, err := c.ResumeInterruptedTasks(withTestProtocolRepairInvocationContext(t.Context()))
+			current := todoByID(t, c, item.ID)
+			if current.Status != tc.want || (err == nil) != (tc.want == TaskDone) || worker.Calls() != 0 || repair.Calls() != 0 {
+				t.Fatalf("status=%s err=%v worker=%d repair=%d", current.Status, err, worker.Calls(), repair.Calls())
+			}
+		})
 	}
 }

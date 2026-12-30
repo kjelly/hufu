@@ -284,6 +284,11 @@ reason, and no repair turn starts. If the successor is valid but its commit
 fails, an operator can finish it locally without a model, as after a worker's
 edit. Verification and acceptance still apply to the result.
 
+The correction runs before the attempt has a receipt. If the process stops
+after the result commits, resume records the missing receipt and finishes
+locally. If only the corrected candidate was stored, nothing proves the
+original evidence, so the task blocks without a worker or model turn.
+
 Offline tests cover each derived edit, the three exclusions, a mixed rejection,
 an unpinned contract and the interrupted pin, on a schema that belongs to no
 team. The PR review lifecycle tests show the same corrections completing in

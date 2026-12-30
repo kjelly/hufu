@@ -3803,7 +3803,9 @@ func (c *Coordinator) resumeProtocolIncompleteResult(parentCtx context.Context, 
 			materialize = func(item *TodoItem, agentName string, result *TaskResult) error {
 				return c.materializeNormalizedSchemaCorrection(item, agentName, result)
 			}
-		} else if item.ResultCandidate != nil && item.ResultCandidate.Prepared {
+		} else if item.ResultCandidate != nil && item.ResultCandidate.Prepared && item.ExecutionReceipt != nil {
+			// A runtime correction commits before the attempt has a receipt;
+			// the default then records the missing one.
 			materialize = func(item *TodoItem, _ string, result *TaskResult) error {
 				return c.materializePreparedCandidateReceipt(item, result)
 			}
