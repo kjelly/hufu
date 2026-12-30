@@ -215,6 +215,66 @@ result. Any other status that differs may retract the result and is rejected. Th
 pinned candidate remains the only source of content. Any other field, including
 a replacement payload, is still rejected.
 
+## Edit classes
+
+Architecture review, 2026-12-30. Each amendment above added an issue code
+with its own branches in diagnosis, the repair prompt, edit admission and
+the tool description. Every one argued the same point: why this edit cannot
+replace a submitted judgment. There are four such reasons. A rule table in
+`result_repair_rules.go` now assigns each repairable issue to one class.
+
+| Class | Why no judgment is replaced | Issues |
+| --- | --- | --- |
+| mechanical | The runtime can compute the value | surrounding whitespace, object for a singleton array, undeclared null, `projected_status` |
+| fill | The target is absent or empty | `missing_property`, `empty_array`, `missing_item` |
+| select | The value comes from a set the runtime authenticates | `array_choice`, single citation, `evidence_reference_unknown` |
+| reword | A separate decision compares both texts | condensable and restatable fields, undeclared text |
+
+`move` belongs to the first class but is not tied to one issue. An issue
+without a rule stops with `candidate_requires_review`, as before. Schemas that
+do not opt in keep their type and enum correction as a fifth, unpinned class.
+The prompt, the admitted edit and the tool description are read from the same
+rule, and the description lists only what the candidate's issues admit.
+
+Rules read the schema and the candidate, never a team or a contract name.
+A team opts in through its schema and declares which text may be reworded.
+Admission and application stay in the runtime. A team program that applied
+edits could not show that the pinned candidate remained the only source of
+content, which is the reason option 3 was chosen.
+
+### Amendment: the runtime applies a wholly mechanical correction (2026-12-30)
+
+A mechanical edit has one admissible value, so asking the worker for it adds a
+model turn and spends the only correction without adding a judgment. When every
+issue of a newly pinned candidate is mechanical, the runtime derives the edits
+and submits them through the same admission as a worker's edits. The complete
+contract is validated again, the prepared successor is stored, and the result
+commits in the original submission call. The rejected original remains the
+parent in the candidate chain.
+
+This applies only to pinned contracts. One issue of another class leaves the
+whole correction to the worker, so the runtime never stores a partial edit.
+Three mechanical edits are left to the worker as well:
+
+- `move`, because a field can have more than one declared destination.
+- Removal of an undeclared null. Its key can carry a statement, and #231
+  requires that the author withdraws it explicitly.
+- A projected status of `success`. Gaps reported with an empty list project a
+  clean success, and setting it would erase a doubt the worker stated. The
+  runtime sets a projected status only when listed entries require it.
+
+When admission refuses a derived edit, nothing is stored and the original
+rejection stands. A run interrupted between the pin and the correction leaves
+an ordinary pinned candidate, which its worker repairs as before. A later
+check such as source validation can still reject the prepared successor. The
+task then stops with that candidate, as it does after a worker's edit.
+Verification and acceptance still apply to the result.
+
+Offline tests cover each derived edit, the three exclusions, a mixed rejection,
+an unpinned contract and the interrupted pin, on a schema that belongs to no
+team. The PR review lifecycle tests show the same corrections completing in
+the submitting call.
+
 ## Confirmation
 
 Offline tests exercise unrelated and truncated text, invalid collection types,
