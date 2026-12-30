@@ -158,6 +158,35 @@ class FixEvidenceTests(unittest.TestCase):
         value['workflow']['claim'] = 'workflow_complete'
         self.assertNotEqual(self.run_check(base, head, body(value)).returncode, 0)
 
+    def test_drafted_description_is_checked_before_the_pr_exists(self):
+        self.git('init', '-q')
+        source = self.root / 'internal/example.go'
+        source.write_text('package example\n')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'baseline')
+        self.git('branch', 'base')
+        source.write_text('package example\n// change\n')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'change')
+        draft = self.root.parent / (self.root.name + '-draft.md')
+        self.addCleanup(draft.unlink, missing_ok=True)
+
+        def check(value, *extra):
+            draft.write_text('Summary.\n\n' + body(value))
+            return subprocess.run([sys.executable, str(SCRIPT), '--body-file', str(draft), '--base', 'base',
+                                   '--root', str(self.root), *extra], capture_output=True, text=True)
+        self.assertEqual(check(declaration()).returncode, 0)
+        # A trial that failed is not a passed source check. It belongs in the
+        # limitations, or the claim must drop to partial.
+        trial = declaration()
+        trial['checks'].append({'command': 'trial on another team', 'result': 'failed', 'evidence': 'one test failed'})
+        rejected = check(trial)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn('passed source checks', rejected.stderr)
+        self.assertNotEqual(check(declaration(), '--refresh-pr').returncode, 0)
+        self.assertNotEqual(check(declaration(), '--base', 'missing').returncode, 0)
+        self.assertNotEqual(check(declaration(), '--base', '--output=x').returncode, 0)
+
     def test_pr_gate_cannot_treat_missing_payload_as_push_exemption(self):
         event = self.root / 'event.json'
         event.write_text('{}')
