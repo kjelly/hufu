@@ -1,0 +1,157 @@
+{
+  "team": {
+    "name": "ssh-ops",
+    "description": "Attended read-only diagnostics for one explicitly selected inventory target",
+    "max_rounds": 10,
+    "timeout": 600,
+    "verify_timeout": 120,
+    "max_retries": 0,
+    "max_concurrent": 1,
+    "acceptance_spec": {
+      "required_workers": [
+        "verifier"
+      ],
+      "require_no_unresolved_tasks": true,
+      "mode": "blocking"
+    },
+    "goal_mode": "outcome",
+    "tools_denied": [
+      "todo",
+      "memory_query",
+      "view",
+      "write",
+      "edit",
+      "multiedit",
+      "grep",
+      "glob",
+      "ls",
+      "random",
+      "math",
+      "load_skill",
+      "team_info",
+      "reconcile_task",
+      "approve_plan",
+      "modify_plan",
+      "reject_plan",
+      "stm_write",
+      "ltm_update"
+    ],
+    "workflow": {
+      "phases": [
+        "prepare",
+        "execute",
+        "verify"
+      ]
+    },
+    "policies": {
+      "require_phase_success": true,
+      "allow_phase_skip": true,
+      "fail_fast": true
+    },
+    "capabilities": {
+      "required": [
+        "prepare-reads"
+      ]
+    },
+    "verification": {
+      "required": true
+    },
+    "delegation": {
+      "AllowedWorkers": [
+        "scope-resolver",
+        "inspector",
+        "verifier"
+      ],
+      "InitialBatch": null,
+      "RequireExactInitialBatch": false,
+      "InitialCoordinatorTool": "",
+      "BindInitialTaskContracts": false,
+      "BindTaskGoalContracts": true,
+      "NoRedispatchAfterSuccess": null,
+      "ForbidContextFiles": true,
+      "TaskGoalInvariants": null,
+      "CapabilityRouting": null,
+      "RequireTaskContract": null,
+      "ShareRequestWith": null
+    }
+  },
+  "agents": [
+    {
+      "name": "coordinator",
+      "role": "coordinator",
+      "tools": "ask_user",
+      "max_retries": -1
+    },
+    {
+      "name": "Helper",
+      "role": "worker",
+      "tools": "view,write,edit,multiedit,grep,glob,ls,random,math",
+      "max_retries": -1
+    },
+    {
+      "name": "inspector",
+      "role": "worker",
+      "tools": "ssh",
+      "side_effect": "none",
+      "max_retries": -1
+    },
+    {
+      "name": "scope-resolver",
+      "role": "worker",
+      "tools": "submit_result",
+      "side_effect": "none",
+      "max_retries": -1
+    },
+    {
+      "name": "verifier",
+      "role": "worker",
+      "tools": "submit_result",
+      "side_effect": "none",
+      "max_retries": -1
+    }
+  ],
+  "tasks": [
+    {
+      "id": "scope",
+      "agent": "scope-resolver",
+      "phase": "PREPARE",
+      "side_effect": "none"
+    },
+    {
+      "id": "cpu",
+      "agent": "inspector",
+      "phase": "EXECUTE",
+      "side_effect": "none"
+    },
+    {
+      "id": "memory",
+      "agent": "inspector",
+      "phase": "EXECUTE",
+      "side_effect": "none"
+    },
+    {
+      "id": "disk",
+      "agent": "inspector",
+      "phase": "EXECUTE",
+      "side_effect": "none"
+    },
+    {
+      "id": "service_status",
+      "agent": "inspector",
+      "phase": "EXECUTE",
+      "side_effect": "none"
+    },
+    {
+      "id": "recent_logs",
+      "agent": "inspector",
+      "phase": "EXECUTE",
+      "side_effect": "none"
+    },
+    {
+      "id": "report",
+      "agent": "verifier",
+      "phase": "VERIFY",
+      "side_effect": "none"
+    }
+  ]
+}
