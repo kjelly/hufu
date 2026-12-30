@@ -119,7 +119,15 @@ func TestSSHDiagnosticWorkflow(t *testing.T) {
 	if a.connections.Load() != 5 || b.connections.Load() != 0 {
 		t.Fatal("repeated reads on recovery")
 	}
-	if err := os.WriteFile(policy.InventoryPath, []byte("invalid"), 0600); err != nil {
+	inventory, err := os.ReadFile(policy.InventoryPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	drifted := strings.Replace(string(inventory), "fixture-1", "fixture-2", 1)
+	if drifted == string(inventory) {
+		t.Fatal("inventory version not found")
+	}
+	if err := os.WriteFile(policy.InventoryPath, []byte(drifted), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := next.selectRecoveryRunInputSnapshot(next.RunInputSnapshot()); err == nil {
@@ -368,6 +376,9 @@ func TestSSHDiagnosticRefusals(t *testing.T) {
 			if err == nil || a.connections.Load() != want || b.connections.Load() != 0 || len(a.calls())+len(b.calls()) != 0 {
 				t.Fatalf("err %.400v connections %d %d ops %v %v", err, a.connections.Load(), b.connections.Load(), a.calls(), b.calls())
 			}
+			if tc.name == "wrong key" && !strings.Contains(err.Error(), string(sshpolicy.DenialHostKeyMismatch)) {
+				t.Fatalf("missing denial category: %.400v", err)
+			}
 		})
 	}
 }
@@ -428,7 +439,7 @@ func TestSSHDiagnosticInterruptedRead(t *testing.T) {
 				if mode == "timeout" && item.RuntimeError.Category != CategoryTimeout {
 					t.Fatalf("timeout category: %v", item.RuntimeError.Category)
 				}
-				if mode == "remote failure" && (r.ExitCode != 7 || item.RuntimeError.ExitCode == nil || *item.RuntimeError.ExitCode != 7 || len(r.Stderr) > 64<<10 || strings.Count(r.Stderr, "\n") >= 100 || !strings.Contains(r.Stderr, "[truncated]") || !strings.Contains(r.Stderr, "last line") || strings.Contains(r.Stderr, "fixturesecret98765")) {
+				if mode == "remote failure" && (r.ExitCode != 7 || item.RuntimeError.ExitCode == nil || *item.RuntimeError.ExitCode != 7 || len(r.Stderr) > 64<<10 || strings.Count(r.Stderr, "\n") > 100+12 || !strings.Contains(r.Stderr, "[truncated]") || !strings.Contains(r.Stderr, "last line") || strings.Contains(r.Stderr, "fixturesecret98765")) {
 					t.Fatalf("invalid failure evidence %d %.250s", r.ExitCode, r.Stderr)
 				}
 			}

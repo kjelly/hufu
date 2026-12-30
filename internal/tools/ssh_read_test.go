@@ -14,15 +14,18 @@ import (
 
 func TestRestrictedSSHReadBoundaries(t *testing.T) {
 	for _, tc := range []struct {
-		name, stdout string
-		lines        int
-		want         string
-		truncated    bool
+		name, stdout, stderr string
+		lines                int
+		want                 string
+		truncated            bool
 	}{
-		{"exact", strings.Repeat("a", 65536), 100, strings.Repeat("a", 65536), false},
-		{"UTF-8", "界" + strings.Repeat("z", 65535), 100, strings.Repeat("z", 65535), true},
-		{"lines", strings.Repeat("first\n", 100) + "last\n", 100, strings.Repeat("first\n", 99) + "last", true},
-		{"requested tail", "a\nb\n", 1, "b", true},
+		{"exact", strings.Repeat("a", 65536), "", 100, strings.Repeat("a", 65536), false},
+		{"UTF-8", "界" + strings.Repeat("z", 65535), "", 100, strings.Repeat("z", 65535), true},
+		{"lines", strings.Repeat("first\n", 100) + "last\n", "", 100, strings.Repeat("first\n", 99) + "last", true},
+		{"requested tail", "a\nb\n", "", 1, "b", true},
+		{"banner after data", "a\nb\n", "notice 1\nnotice 2\n", 2, "a\nb\nSTDERR:\nnotice 1\nnotice 2", false},
+		{"long banner", "a\n", "notice 1\nnotice 2\n", 1, "a\nSTDERR:\nnotice 2", true},
+		{"no room for banner", strings.Repeat("a", 65536), "notice", 1, strings.Repeat("a", 65536), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, r := BindSSHRead(t.Context(), "approved", tc.lines)
@@ -34,7 +37,7 @@ func TestRestrictedSSHReadBoundaries(t *testing.T) {
 				r.validate("approved", sshpolicy.OperationSpec{Mode: sshpolicy.OperationModeMutating}) == nil {
 				t.Fatal("incorrect admission")
 			}
-			response := r.finish(tc.stdout, "")
+			response := r.finish(tc.stdout, tc.stderr)
 			data, truncated, err := r.Observation()
 			if err != nil || truncated != tc.truncated || data != tc.want || response.Content != data || !utf8.ValidString(data) {
 				t.Fatalf("read %d bytes truncated=%v error %v", len(data), truncated, err)

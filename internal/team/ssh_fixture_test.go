@@ -53,6 +53,9 @@ func startDiagnosticHost(t *testing.T, target *sshpolicy.TargetSpec, client ssh.
 		}
 		return nil, nil
 	}}
+	// More banner lines than any requested log tail. The client prints them on
+	// stderr of every read.
+	config.BannerCallback = func(ssh.ConnMetadata) string { return strings.Repeat("authorized use only\n", 12) }
 	config.AddHostKey(key)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

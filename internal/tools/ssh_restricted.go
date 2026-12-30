@@ -414,12 +414,15 @@ func classifyRestrictedSSHResult(ctx context.Context, res restrictedSSHOutcome) 
 			cause = res.ctxErr
 		}
 		defer func() {
+			if rec.DenialCategory != "" {
+				cause = fmt.Errorf("%s: %w", rec.DenialCategory, cause)
+			}
 			response = read.failure(redactedStdout, redactedStderr, exitCode, cause)
 			if response.Content == "" {
 				response.Content = cause.Error()
 			}
 		}()
-		redactedStderr = read.limit("", redactedStderr)
+		redactedStderr = read.trim(redactedStderr, sshReadBytes)
 	}
 
 	// Classify host-key verification failure before remote execution. Only
