@@ -41,7 +41,7 @@ Prefer repairing a skipped or ineffective check over adding another one.
 | The first submission breaks a limit the runtime already knew | Assert on the first provider request: lengths, required keys, allowed values and assigned IDs. See `02813a48`, `3af6bb1f` and `b445f78d`. |
 | A redaction fix for one direction breaks the other | Add a kept case and a masked case together and avoid reading the surrounding text. See `afc4b209` and `905f9e4a`. |
 | A prompt or setting fix reached one role only | List every role that submits the same kind of field and test them in one loop. Compare `4d30dd68` with `2a45b02c`, and see `2e274c30`. |
-| A model call ended on its output limit and the output was still used | Check each path that calls a model for the length stop. See `2f7360a5` and `3c4c3fab`. |
+| A model call ended on its output limit and the output was still used | Check each path that calls a model for the length stop. See `2f7360a5`. |
 | A preflight check disagrees with the real startup | Call the startup check from the preflight. See `49971207` and `3d32370b`. |
 
 ## Count by failure class

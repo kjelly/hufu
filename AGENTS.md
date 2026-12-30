@@ -345,7 +345,8 @@ execution contracts that are easy to break with an apparently local change.
   with both `stop` and `length`. On `length`, discard the text and partial
   tool calls, retain usage and completed receipts, and exercise the existing
   fallback or repair without replaying work. Check the downstream consumer.
-  A role that submits a structured result declares its reasoning effort.
+  A role that submits a structured result declares its reasoning effort or
+  inherits it from the team configuration.
 - **Fail-closed unattended rollback.** Unattended acceptance failure must never
   default to destructive commands (e.g. `git reset --hard`). Rollback requires an
   explicitly configured `rollback:` command in team configuration; without it,

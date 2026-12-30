@@ -203,8 +203,9 @@ files:
   a prompt, schema or `reasoning-effort` fix to all of them in one change.
   Write the test as a loop over the team's agents, so a new role is covered.
 
-Every role that submits a structured result sets `reasoning-effort`. A role
-without it can spend its output limit on reasoning and never submit.
+Every new or changed role that submits a structured result sets
+`reasoning-effort` or inherits it from the team configuration. Without either,
+a role can spend its output limit on reasoning and never submit.
 
 Treat a model's prose as a claim, not evidence. A `success` result must mean
 the declared outcome and its required verification are both complete.

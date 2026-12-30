@@ -236,6 +236,7 @@ test. See [Confirmation](#confirmation) for the broader workflow checks.
 | `invalid_type`: an object where an array of objects is required | Wrap the unchanged object in a one-element array | `candidateArrayWrapper` | `TestResultCandidateWrapsOnlyUnchangedObject` |
 | `invalid_type`: malformed JSON text where an object is required | Stop for review before a model turn | `writeCandidateValueGuidance` | `TestPinnedCandidateMalformedObjectText` |
 | Any other `invalid_type` or `invalid_enum` | Keep the candidate and refuse replacement | `correctResultCandidateValue` | `TestHufuPRReviewerUsesBoundSubmissionContractWithIndependentEffort` |
+| `invalid_schema` (any other keyword, such as `minLength` or `pattern`), or `max_items` outside the evidence rule below | Keep the candidate and refuse replacement | `correctResultCandidateValue` | Gap |
 | `missing_property`, including a conditionally required field | Original worker adds the absent value at a declared field | `correctResultCandidateValue` | `TestPinnedCandidateConditionalFields` |
 | `missing_item` | Original worker appends one entry with the required tag, together with any projected status | `applyResultCandidateEdit`, `incompleteCandidateEdit` | `TestPinnedCandidateConditionalArrayAppend` |
 | `empty_array` with `array_choice` | Original worker fills the empty array or selects an offered alternative | `repairArrayConflict` | `TestPinnedCandidateEmptyArray` |
