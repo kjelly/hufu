@@ -87,9 +87,18 @@ func TestPolicyLaunchSettingsAreFixedDuringComparison(t *testing.T) {
 		t.Fatal(err)
 	}
 	var previous string
-	for _, timeout := range []int64{30, 60} {
+	for _, tc := range []struct {
+		timeout  int64
+		pathHash string
+	}{
+		{30, ""},
+		{60, ""},
+		{60, strings.Repeat("a", 64)},
+		{60, strings.Repeat("b", 64)},
+	} {
 		policy := testPolicy(t, project, "model")
-		policy.Launch = &team.LaunchSettings{Version: 1, Timeout: timeout, Agents: map[string]team.LaunchAgentSettings{}}
+		policy.Launch = &team.LaunchSettings{Version: 1, Timeout: tc.timeout, Agents: map[string]team.LaunchAgentSettings{}}
+		policy.Launch.Options.PathPolicyHash = tc.pathHash
 		policy.ConfigurationHash = ""
 		raw, err := json.Marshal(policy, json.FormatNilSliceAsNull(true), json.FormatNilMapAsNull(true))
 		if err != nil {

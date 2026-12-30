@@ -13,6 +13,8 @@ import (
 // Never add argv, environment values, provider URLs/keys, prompt text or shell
 // commands here. Secrets remain supplied by the current host environment.
 type LaunchOptions struct {
+	// Recomputed from the current grants at startup. Never restore path values.
+	PathPolicyHash   string   `json:"path_policy_hash,omitempty"`
 	ExecutionProfile string   `json:"execution_profile"`
 	NoNet            bool     `json:"no_net"`
 	ForceMCP         bool     `json:"force_mcp"`
@@ -142,6 +144,9 @@ func (g LaunchGeneration) validate() error {
 func (s *LaunchSettings) validate() error {
 	if s.Version != 1 || s.Agents == nil || s.Timeout < 0 || s.VerifyTimeout < 0 || s.MaxConcurrent < 0 || s.MaxRounds < 0 || s.MaxSteps < 0 {
 		return fmt.Errorf("invalid launch settings")
+	}
+	if s.Options.PathPolicyHash != "" && !validFullContentHash(s.Options.PathPolicyHash) {
+		return fmt.Errorf("invalid launch path policy hash")
 	}
 	if err := s.Generation.validate(); err != nil {
 		return fmt.Errorf("invalid team launch generation: %w", err)

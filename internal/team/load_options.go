@@ -6,6 +6,9 @@ type TeamLoadOptions struct {
 	// paths when non-nil. An empty non-nil slice disables skill discovery.
 	// Callers requiring reproducibility must provide absolute, validated paths.
 	SkillSearchPaths []string
+	// ExternalWorkspace leaves the manifest default unused when the caller
+	// binds a managed, explicit or recovery workspace immediately after load.
+	ExternalWorkspace bool
 }
 
 // LoadTeamWithOptions loads a team with explicit discovery inputs. The default

@@ -331,7 +331,7 @@ func loadTeamCommon(ctx context.Context, teamName string, session *team.TeamSess
 		hookRegistry.SetFailureMode(hooks.PolicyFailureMode(execProfile.HookFailureMode))
 	}
 
-	resolvedRestrictedPath := resolveRestrictedPath(session, cfg)
+	resolvedRestrictedPath := gate.RestrictedPath
 	// Each team receives its own consent store. The store persists explicit
 	// "always" decisions in the team directory and prevents one team's policy
 	// from granting access to another team in a multi-team prompt.
@@ -488,6 +488,12 @@ func loadTeamByName(ctx context.Context, teamName string, registry *team.TeamReg
 	return loadTeamByNameWithWorkspaceBinding(ctx, teamName, nil, registry, defaultProviderURL, defaultProviderAPIKey, pathConsent, vars, forcedSkills, planMode, autoSkillsMode)
 }
 
+// loadCommandTeam keeps run and resume preflight on the same path. Both
+// bind the command workspace separately, so the manifest default is unused.
+func loadCommandTeam(teamDir string, vars map[string]string, forcedSkills []string) (*team.TeamSession, error) {
+	return team.LoadTeamWithOptions(teamDir, vars, forcedSkills, team.DefaultProviderRegistry, team.TeamLoadOptions{ExternalWorkspace: true})
+}
+
 // loadTeamByNameWithWorkspaceBinding is the recovery-command seam: unlike
 // ordinary prompt execution, resume/recovery pass a resolution whose exact
 // workspace identity and lock were acquired before any session I/O.
@@ -497,7 +503,7 @@ func loadTeamByNameWithWorkspaceBinding(ctx context.Context, teamName string, bi
 		return nil, err
 	}
 
-	session, err := team.LoadTeam(teamDir, vars, forcedSkills, team.DefaultProviderRegistry)
+	session, err := loadCommandTeam(teamDir, vars, forcedSkills)
 	if err != nil {
 		return nil, err
 	}
@@ -555,7 +561,7 @@ func loadDefaultTeam(ctx context.Context, defaultProviderURL, defaultProviderAPI
 	return loaded, nil
 }
 
-func buildAllowedPaths(session *team.TeamSession, registry *team.TeamRegistry, cfg *config.Config) []string {
+func buildAllowedPaths(session *team.TeamSession, registry *team.TeamRegistry, configured []string) []string {
 	seen := make(map[string]bool)
 	var paths []string
 
@@ -591,21 +597,7 @@ func buildAllowedPaths(session *team.TeamSession, registry *team.TeamRegistry, c
 		}
 	}
 
-	for _, p := range normalizeAllowedPaths(cfg.AllowedPaths) {
-		if !seen[p] {
-			seen[p] = true
-			paths = append(paths, p)
-		}
-	}
-
-	for _, p := range normalizeAllowedPaths(session.Config.AllowedPaths) {
-		if !seen[p] {
-			seen[p] = true
-			paths = append(paths, p)
-		}
-	}
-
-	for _, p := range normalizeAllowedPaths(opts.allowPaths) {
+	for _, p := range configured {
 		if !seen[p] {
 			seen[p] = true
 			paths = append(paths, p)
@@ -634,33 +626,6 @@ func sessionSubjectRoot(session *team.TeamSession) string {
 		return session.Scope.SubjectRoot
 	}
 	return currentWorkingDir()
-}
-
-func normalizeAllowedPaths(paths []string) []string {
-	var result []string
-	seen := make(map[string]bool)
-	for _, p := range paths {
-		expanded := os.ExpandEnv(strings.TrimSpace(p))
-		if expanded == "" {
-			continue
-		}
-		if strings.HasPrefix(expanded, "~") {
-			if home, err := os.UserHomeDir(); err == nil {
-				expanded = filepath.Join(home, expanded[1:])
-			}
-		}
-		abs, err := filepath.Abs(expanded)
-		if err != nil {
-			continue
-		}
-		abs = filepath.Clean(abs)
-		if seen[abs] {
-			continue
-		}
-		seen[abs] = true
-		result = append(result, abs)
-	}
-	return result
 }
 
 func currentWorkingDir() string {

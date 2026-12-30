@@ -710,7 +710,11 @@ profiles:
 	}
 
 	// Existing path authorization boundaries remain enforced.
-	allowedPaths := buildAllowedPaths(tcLoaded.session, registry, config.LoadConfig())
+	configured, err := configuredAllowedPaths(tcLoaded.session, config.LoadConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowedPaths := buildAllowedPaths(tcLoaded.session, registry, configured)
 	outside := filepath.Join(t.TempDir(), "outside-secret.txt")
 	if tools.IsPathAllowed(outside, allowedPaths) {
 		t.Fatalf("IsPathAllowed(%q) = true, want false outside project/allowed-paths", outside)

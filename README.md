@@ -699,6 +699,10 @@ profiles:
     plan: "true"
   pr-review-a:
     team: hufu-pr
+    workspace-root: "${HOME}/hufu work"
+    allow-path:
+      - "~/src"
+      - '"./data,archive",${REVIEW_DIR}'
     input-file:
       - ${HOME}/.config/hufu/pr-review-base.yaml
       - "${CFG_DIR}/extra inputs.yaml"
@@ -725,7 +729,15 @@ keep scalar profile strings and reject YAML lists. Passing `--input-file` or
 `--var-file` on the CLI replaces the corresponding profile scalar or list as a
 whole. Unset/empty variables and home lookup failures fail closed without
 printing variable values, while prompts, `vars`, `inputs` payloads, schemas, and
-commands remain unexpanded. See
+commands remain unexpanded.
+
+The same expansion applies to profile `workspace` (exact directory),
+`workspace-root` (parent of the team directory), and `allow-path`. Each
+`allow-path` scalar or list entry uses the flag's CSV syntax before expansion.
+Repeated CLI grants replace the profile list. Global, project, team and agent
+`allowed-paths` and `restricted-path` also expand once. Keep the same grants
+when resuming a workspace. A change to their resolved values blocks resume.
+See
 [Configuration path expansion](docs/reference/config-path-expansion.md) for the
 full path-field inventory, repeatable profile flag rules, and limitations.
 

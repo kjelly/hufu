@@ -72,6 +72,7 @@ func restoreResumeLaunchDefaults(cmd *cobra.Command, source *team.ResumeSource) 
 
 func captureLaunchOptions(session *team.TeamSession, profile team.ExecutionProfile, gate startupStaticGate, planMode, autoSkills bool) *team.LaunchOptions {
 	return &team.LaunchOptions{
+		PathPolicyHash:   gate.PathPolicyHash,
 		ExecutionProfile: string(profile.Name), NoNet: gate.NoNet, ForceMCP: gate.ForceMCP,
 		RestrictedBash: opts.rbashMode, PlanFirst: planMode, AutoSkills: autoSkills,
 		ForcedSkills: slices.Clone(opts.forcedSkills),

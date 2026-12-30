@@ -323,26 +323,6 @@ func (r rawWorkerMemoryPolicy) isSet() bool {
 		r.MaxItems != nil || r.MaxTokens != nil || r.SessionTTL != "" || r.PersistentTTL != ""
 }
 
-func parseAllowedPaths(raw interface{}) []string {
-	if raw == nil {
-		return nil
-	}
-	switch v := raw.(type) {
-	case string:
-		return parseCommaList(v)
-	case []interface{}:
-		var result []string
-		for _, item := range v {
-			if s, ok := item.(string); ok && s != "" {
-				result = append(result, s)
-			}
-		}
-		return result
-	default:
-		return nil
-	}
-}
-
 func parseCommaList(s string) []string {
 	if s == "" {
 		return nil
@@ -447,7 +427,7 @@ func anyToInt(v any, fallback int) int {
 	return fallback
 }
 
-func expandAllowedPaths(paths []string) []string {
+func expandRequirementPaths(paths []string) []string {
 	var result []string
 	for _, p := range paths {
 		expanded := os.ExpandEnv(p)
@@ -501,7 +481,9 @@ func agentFrontmatterFromSimple(m map[string]string) agentFrontmatter {
 	fm.TopK = m["top-k"]
 	fm.ReasoningEffort = m["reasoning-effort"]
 	fm.ProviderURL = m["provider-url"]
-	fm.AllowedPaths = m["allowed-paths"]
+	if paths, ok := m["allowed-paths"]; ok {
+		fm.AllowedPaths = paths
+	}
 	fm.RestrictedPath = m["restricted-path"]
 	if v := m["no-net"]; v == "true" || v == "yes" || v == "1" {
 		fm.NoNet = true
@@ -662,6 +644,10 @@ func normalizeAgentDefinition(fm agentFrontmatter, body, path, inferredRole stri
 		}
 	}
 
+	allowedPaths, restrictedPath, err := expandAuthorizationPaths(fm.AllowedPaths, fm.RestrictedPath, path)
+	if err != nil {
+		return nil, err
+	}
 	skillsList := anyToStrList(fm.Skills)
 	expanded := strings.Split(agent.ExpandImpliedTools(strings.Join(toolsList, ",")), ",")
 	toolsStr := strings.Join(subtractToolNames(expanded, deniedList), ",")
@@ -679,8 +665,8 @@ func normalizeAgentDefinition(fm agentFrontmatter, body, path, inferredRole stri
 		Guard:          fm.Guard,
 		MaxRetries:     maxRetries,
 		MaxSteps:       fm.MaxSteps,
-		AllowedPaths:   expandAllowedPaths(anyToStrList(fm.AllowedPaths)),
-		RestrictedPath: fm.RestrictedPath,
+		AllowedPaths:   allowedPaths,
+		RestrictedPath: restrictedPath,
 		NoNet:          fm.NoNet,
 		ForceMCP:       fm.ForceMCP,
 		RestrictedSSH:  fm.RestrictedSSH,
@@ -690,7 +676,7 @@ func normalizeAgentDefinition(fm agentFrontmatter, body, path, inferredRole stri
 			Tools:       append([]string(nil), fm.Requirements.Tools...),
 			Model:       fm.Requirements.Model,
 			Environment: append([]string(nil), fm.Requirements.Environment...),
-			Paths:       expandAllowedPaths(fm.Requirements.Paths),
+			Paths:       expandRequirementPaths(fm.Requirements.Paths),
 			Interactive: fm.Requirements.Interactive,
 			Network:     fm.Requirements.Network,
 			PlanFirst:   fm.Requirements.PlanFirst,
@@ -982,16 +968,9 @@ func parseTeamYMLWithAuthoring(teamDir string, vars map[string]string) (agent.Te
 	if yc.Notify.Enabled() {
 		cfg.Notify = yc.Notify
 	}
-	if paths := parseAllowedPaths(yc.AllowedPaths); len(paths) > 0 {
-		cfg.AllowedPaths = expandAllowedPaths(paths)
-	}
-	if yc.RestrictedPath != "" {
-		cfg.RestrictedPath = os.ExpandEnv(yc.RestrictedPath)
-		if strings.HasPrefix(cfg.RestrictedPath, "~") {
-			if home, err := os.UserHomeDir(); err == nil {
-				cfg.RestrictedPath = filepath.Join(home, cfg.RestrictedPath[1:])
-			}
-		}
+	cfg.AllowedPaths, cfg.RestrictedPath, err = expandAuthorizationPaths(yc.AllowedPaths, yc.RestrictedPath, dataFilename)
+	if err != nil {
+		return cfg, authoringMetadata, err
 	}
 	cfg.RequestAcceptance = yc.RequestAcceptance
 	if yc.NoNet {
@@ -1201,7 +1180,7 @@ func parseTeamYMLWithAuthoring(teamDir string, vars map[string]string) (agent.Te
 		Tools:       append([]string(nil), yc.Requirements.Tools...),
 		Model:       yc.Requirements.Model,
 		Environment: append([]string(nil), yc.Requirements.Environment...),
-		Paths:       expandAllowedPaths(yc.Requirements.Paths),
+		Paths:       expandRequirementPaths(yc.Requirements.Paths),
 		Interactive: yc.Requirements.Interactive,
 		Network:     yc.Requirements.Network,
 		PlanFirst:   yc.Requirements.PlanFirst,
@@ -1566,6 +1545,12 @@ func loadTeamWithOptions(teamDir string, vars map[string]string, forcedSkills []
 		return nil, err
 	}
 
+	if !options.ExternalWorkspace {
+		cfg.WorkspaceDir, err = config.ExpandConfigPath(cfg.WorkspaceDir, config.PathExpandContext{Source: absDir, Field: "workspace"})
+		if err != nil {
+			return nil, err
+		}
+	}
 	var workspace string
 	if filepath.IsAbs(cfg.WorkspaceDir) {
 		workspace = cfg.WorkspaceDir

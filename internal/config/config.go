@@ -384,6 +384,7 @@ func (c *Config) mergeScalarFields(fileCfg *Config) {
 		{&c.StallThreshold, &fileCfg.StallThreshold},
 		{&c.GracefulWrapUpTimeout, &fileCfg.GracefulWrapUpTimeout},
 		{&c.DefaultProfile, &fileCfg.DefaultProfile},
+		{&c.RestrictedPath, &fileCfg.RestrictedPath},
 		{&c.Presentation.Theme, &fileCfg.Presentation.Theme},
 		{&c.Presentation.DisplayPreset, &fileCfg.Presentation.DisplayPreset},
 	} {
@@ -446,6 +447,7 @@ func (c *Config) mergeScalarFields(fileCfg *Config) {
 // file sets. Later files overwrite earlier entries, matching the merge.
 func (c *Config) recordSources(fileCfg *Config, path string) {
 	for key, set := range map[string]bool{
+		"allowed-paths": len(fileCfg.AllowedPaths) > 0, "restricted-path": fileCfg.RestrictedPath != "",
 		"model": fileCfg.Model != "", "worker-model": fileCfg.WorkerModel != "",
 		"coordinator-model": fileCfg.CoordinatorModel != "", "sidecar-model": fileCfg.SidecarModel != "",
 		"guard-model": fileCfg.GuardModel != "", "judge-model": fileCfg.JudgeModel != "",

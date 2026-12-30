@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/csv"
 	"fmt"
 	"io"
 	"sort"
@@ -179,6 +180,7 @@ const profileCommandLocalFlag = "hufu.profile.command-local"
 const workerModelFlag = "worker-model"
 
 var profilePathExpandedFlags = map[string]bool{
+	"workspace": true, "workspace-root": true, "allow-path": true,
 	"input-file": true,
 	"var-file":   true,
 }
@@ -189,6 +191,9 @@ var profileListFlags = map[string]bool{
 }
 
 func applyProfileFlag(fs *pflag.FlagSet, source, profileName, name string, val config.ProfileValue) error {
+	if name == "allow-path" {
+		return applyProfileAllowPaths(fs, source, profileName, val.Values())
+	}
 	if val.IsList() {
 		if !profileListFlags[name] {
 			return profileFlagError(source, profileName, "--"+name, "list values are not supported")
@@ -239,6 +244,36 @@ func applyProfileFlag(fs *pflag.FlagSet, source, profileName, name string, val c
 		return fmt.Errorf("profile %q: invalid value for --%s: %w", profileName, name, err)
 	}
 	return nil
+}
+
+// Each occurrence has pflag StringSlice CSV syntax. Split before expanding
+// so a comma or quote in an environment value cannot create another grant.
+func applyProfileAllowPaths(fs *pflag.FlagSet, source, profile string, values []string) error {
+	if len(values) == 0 {
+		return profileFlagError(source, profile, "--allow-path", "list must not be empty")
+	}
+	var paths []string
+	for i, raw := range values {
+		field := fmt.Sprintf("--allow-path[%d]", i+1)
+		items, err := csv.NewReader(strings.NewReader(raw)).Read()
+		if err != nil {
+			return profileFlagError(source, profile, field, "expected a non-empty CSV path list")
+		}
+		for _, item := range items {
+			path, err := config.ExpandConfigPath(strings.TrimSpace(item), config.PathExpandContext{Source: source, Profile: profile, Field: field})
+			if err != nil {
+				return err
+			}
+			paths = append(paths, path)
+		}
+	}
+	// Let pflag mark the flag changed only after every item is valid.
+	var encoded bytes.Buffer
+	w := csv.NewWriter(&encoded)
+	if err := w.WriteAll([][]string{paths}); err != nil {
+		return err
+	}
+	return fs.Set("allow-path", encoded.String())
 }
 
 func profileFlagError(source, profileName, field, msg string) error {

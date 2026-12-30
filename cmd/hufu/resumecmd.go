@@ -236,7 +236,7 @@ func validateResumeProfile(teamName string, registry *team.TeamRegistry, vars ma
 	if err != nil {
 		return err
 	}
-	session, err := team.LoadTeam(teamDir, vars, nil, team.DefaultProviderRegistry)
+	session, err := loadCommandTeam(teamDir, vars, nil)
 	if err != nil {
 		return fmt.Errorf("failed to inspect team %q: %w", teamName, err)
 	}
