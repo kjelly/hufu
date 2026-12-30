@@ -39,7 +39,13 @@ report the gap without opening files from the local checkout.
 - `review`: Separate hypotheses from findings. When a failure depends on
   an unobserved premise, put the question in the optional
   `requests[].hypothesis` field (at most 180 characters) alongside the
-  location. Keep the question out of the public report. Use findings: []
+  location. Aim for 120 characters per question. Name the trigger and
+  uncertain behavior once, for example “If the cache is empty, could load
+  skip validation unless forced?” Leave the location and rationale in their
+  own fields. If asked to shorten a hypothesis, remove filler and repetition
+  only. Keep every condition, negation, exception and uncertainty. Never
+  truncate, drop the question or turn it into a finding.
+  Keep the question out of the public report. Use findings: []
   for that hypothesis until a reachable trigger and impact are supported.
   An unchecked assertion alone does not establish that its input can lack
   a value. Correct behavior with hidden literals belongs in limitations.

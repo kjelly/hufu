@@ -136,15 +136,19 @@ func condenseCandidateField(document map[string]any, edit resultCandidateEdit, o
 		return nil, fmt.Errorf("condensed value at %s must be a string", edit.Path)
 	}
 	if length := utf8.RuneCountInString(revised); length > limit {
-		return nil, fmt.Errorf("condensed value at %s has %d characters, above the limit of %d", edit.Path, length, limit)
+		return nil, fmt.Errorf("condensed value at %s has %d characters, above the limit of %d (original %d characters)", edit.Path, length, limit, utf8.RuneCountInString(original))
 	}
 	if truncatesText(original, revised) {
-		return nil, fmt.Errorf("condensed value at %s truncates the original text", edit.Path)
+		return nil, fmt.Errorf("condensed value at %s truncates the original text (%s)", edit.Path, condensationLengths(original, revised))
 	}
 	if err := replaceJSONPointer(document, fixedCollectionPointerTokens(edit.Path), revised); err != nil {
 		return nil, err
 	}
 	return &resultCondensation{Field: edit.Path, MaxLength: limit, Original: original, Revised: revised}, nil
+}
+
+func condensationLengths(original, revised string) string {
+	return fmt.Sprintf("original %d, revised %d characters", utf8.RuneCountInString(original), utf8.RuneCountInString(revised))
 }
 
 // truncatesText reports whether revised is blank or only a leading part of
@@ -182,6 +186,9 @@ func (c *Coordinator) reviewCondensations(ctx context.Context, item *TodoItem, a
 	pointers := make([]string, len(fields))
 	for i, field := range fields {
 		pointers[i] = field.Field
+		if field.MaxLength > 0 {
+			pointers[i] += " (" + condensationLengths(field.Original, field.Revised) + ")"
+		}
 	}
 	response := submissionFailureResponse(RepairFailureContract, fmt.Sprintf("%s%s for %s was not accepted; %s", candidateReviewMarker, wording, strings.Join(pointers, ", "), reason))
 	return &response, nil

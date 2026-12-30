@@ -269,7 +269,6 @@ func TestHufuPRReviewerRequestHypothesisLengthBoundary(t *testing.T) {
 			var mu sync.Mutex
 			turns := map[string]int{}
 			var coordinator *Coordinator
-			var checkedWire bool
 			var reviews atomic.Int32
 
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -307,38 +306,29 @@ func TestHufuPRReviewerRequestHypothesisLengthBoundary(t *testing.T) {
 				mu.Unlock()
 
 				if turn == 1 {
-					mu.Lock()
-					already := checkedWire
-					checkedWire = true
-					mu.Unlock()
-					if !already {
-						var found bool
-						for _, tool := range rawReq.Tools {
-							if tool.Function.Name != submitResultToolName {
-								continue
-							}
-							found = true
-							props, _ := tool.Function.Parameters["properties"].(map[string]any)
-							sp, _ := props["structured_payload"].(map[string]any)
-							spProps, _ := sp["properties"].(map[string]any)
-							reqs, _ := spProps["requests"].(map[string]any)
-							items, _ := reqs["items"].(map[string]any)
-							itemProps, _ := items["properties"].(map[string]any)
-							hyp, _ := itemProps["hypothesis"].(map[string]any)
-							if hyp["type"] != "string" {
-								t.Errorf("wire hypothesis type = %v, want string", hyp["type"])
-							}
-							if _, hasMax := hyp["maxLength"]; hasMax {
-								t.Errorf("wire hypothesis unexpectedly retained maxLength: %v", hyp["maxLength"])
-							}
-							desc, _ := hyp["description"].(string)
-							if !strings.Contains(desc, "at most 180 characters") {
-								t.Errorf("wire hypothesis description = %q, want limit mention", desc)
-							}
+					if !strings.Contains(string(rawReq.Messages), "Aim for 120 characters") || !strings.Contains(string(rawReq.Messages), "at most 180 characters") || !strings.Contains(string(rawReq.Messages), "unverified") {
+						t.Error("initial reviewer prompt lacks hypothesis guidance")
+					}
+					var found bool
+					for _, tool := range rawReq.Tools {
+						if tool.Function.Name != submitResultToolName {
+							continue
 						}
-						if !found {
-							t.Error("wire tools omitted submit_result")
+						found = true
+						hyp := candidateSchemaAt(tool.Function.Parameters, pointer)
+						if hyp["type"] != "string" {
+							t.Errorf("wire hypothesis type = %v, want string", hyp["type"])
 						}
+						if _, hasMax := hyp["maxLength"]; hasMax {
+							t.Errorf("wire hypothesis unexpectedly retained maxLength: %v", hyp["maxLength"])
+						}
+						desc, _ := hyp["description"].(string)
+						if !strings.Contains(desc, "at most 180 characters") || !strings.Contains(desc, "unverified premise") || !strings.Contains(desc, "aim for 120") {
+							t.Errorf("wire hypothesis description = %q, want limit mention", desc)
+						}
+					}
+					if !found {
+						t.Error("wire tools omitted submit_result")
 					}
 				}
 				if turn == 4 && rawReq.Model == deepseek && tc.revision != "" {

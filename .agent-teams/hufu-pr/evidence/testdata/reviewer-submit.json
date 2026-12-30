@@ -18,7 +18,7 @@
         },
         "structured_payload": {
           "additionalProperties": false,
-          "description": "Structured payload that must satisfy result contract schemas/pr-report-v2.json (sha256 e1ca8204e6fe).",
+          "description": "Structured payload that must satisfy result contract schemas/pr-report-v2.json (sha256 86d4245aa6da).",
           "properties": {
             "context_status": {
               "description": "insufficient requires 1-2 source requests. With requests=[] use unlocatable for a missing_context limitation without a safe locator, or sufficient only when the patch answers the question.",
@@ -244,7 +244,7 @@
                 ],
                 "properties": {
                   "hypothesis": {
-                    "description": "An unverified premise to test at this source location (at most 180 characters; optional). Keep it out of findings.",
+                    "description": "Optional unverified premise to test here. Ask one question (aim for 120, at most 180 characters). When shortening, remove repetition but keep every condition, negation, exception and uncertainty. Keep it out of findings.",
                     "type": "string"
                   },
                   "line": {
