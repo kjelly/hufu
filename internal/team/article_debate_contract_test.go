@@ -3,6 +3,7 @@ package team
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -103,11 +104,13 @@ func checkArticleInputs(t *testing.T, inputs []TaskResult, want map[string]strin
 	if len(inputs) != len(want) {
 		t.Fatalf("got %d article inputs, want %d", len(inputs), len(want))
 	}
+	remaining := maps.Clone(want)
 	for _, input := range inputs {
 		var got, expected any
 		if input.StructuredPayload == nil || json.Unmarshal(input.StructuredPayload.Value, &got) != nil ||
-			json.Unmarshal([]byte(want[input.TaskID]), &expected) != nil || !sameCanonicalEvidence(got, expected) {
-			t.Fatalf("lost judgment or citation from %s", input.TaskID)
+			json.Unmarshal([]byte(remaining[input.TaskID]), &expected) != nil || !sameCanonicalEvidence(got, expected) {
+			t.Fatalf("unexpected task or lost judgment or citation from %s", input.TaskID)
 		}
+		delete(remaining, input.TaskID)
 	}
 }

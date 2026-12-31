@@ -230,7 +230,10 @@ func TestHufuPRReviewerFindingLocators(t *testing.T) {
 				return
 			}
 			candidate := item.ResultCandidate
-			if err == nil || item.Status != TaskBlocked || (item.TypedResult != nil && taskResultStatusIsSuccessful(item.TypedResult.Status)) || candidate == nil || candidate.Prepared || len(candidate.Issues) != 2 {
+			if result := item.TypedResult; result != nil && (taskResultStatusIsSuccessful(result.Status) || result.StructuredPayload != nil) {
+				t.Fatal("rejected locators produced an accepted payload")
+			}
+			if err == nil || item.Status != TaskBlocked || candidate == nil || candidate.Prepared || len(candidate.Issues) != 2 {
 				t.Fatalf("expected both rejected locators: status=%s, err=%v, candidate=%+v", item.Status, err, candidate)
 			}
 			for i, issue := range candidate.Issues {
@@ -242,7 +245,8 @@ func TestHufuPRReviewerFindingLocators(t *testing.T) {
 			if proof == nil || proof.FailureReason != repairFailurePreparation || !strings.Contains(proof.Error, "candidate_requires_review") {
 				t.Fatalf("unexpected repair decision: %+v", proof)
 			}
-			s.restart(t)
+			// Preserve startStatusReview's single-model policy on restore.
+			s.restart(t, RunInputAssignment{Name: "pr.review-models", RawValue: []byte(`[]`), Source: RunInputSourceCLI})
 			preview, err := s.previewRepair(t, item.ID, s.c.maxConcurrent, nil)
 			if err != nil || preview.Disposition != RecoveryBlocked || preview.AdditionalTurns != 0 {
 				t.Fatalf("unexpected preview: %+v %v", preview, err)
