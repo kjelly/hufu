@@ -21,6 +21,7 @@ type SSHRead struct {
 	input     string
 	lines     int
 	output    string
+	stdout    string
 	completed bool
 	truncated bool
 	exitCode  int
@@ -50,6 +51,9 @@ func (r *SSHRead) Observation() (string, bool, error) {
 	}
 	return r.output, r.truncated, nil
 }
+
+// Stdout returns the bounded, sanitized data stream without any stderr banners.
+func (r *SSHRead) Stdout() string { return r.stdout }
 
 func (r *SSHRead) validate(input string, op sshpolicy.OperationSpec) error {
 	if r != nil && (op.Mode != sshpolicy.OperationModeReadOnly || r.input != input || r.lines <= 0) {
@@ -131,6 +135,7 @@ func (r *SSHRead) limit(stdout, stderr string, failed bool) string {
 		stdout = r.trim(stdout, sshReadBytes-len(stderr)-reserve)
 	} else {
 		stdout = r.trim(stdout, sshReadBytes)
+		r.stdout = stdout
 		stderr = r.trim(stderr, sshReadBytes-len(stdout)-reserve)
 	}
 	if stderr == "" {

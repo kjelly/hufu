@@ -2478,8 +2478,11 @@ func (c *Coordinator) runRequest(ctx context.Context, userPrompt string) (string
 	// Replay the persistent task journal (crash-safe complement to the
 	// session checkpoint) and start appending to it for this run.
 	c.initTaskJournal()
-	// Settle isolated attempt worlds before any resume decision: a task
-	// whose verified changes were already applied must complete, not re-run.
+	// Reconcile durable side effects before selecting any work for resume.
+	if err := c.reconcileSSHIntent(ctx); err != nil {
+		c.finalizePublicInvocationFailure(err)
+		return "", err
+	}
 	if err := c.reconcileAttemptWorlds(ctx); err != nil {
 		c.finalizePublicInvocationFailure(err)
 		return "", err
@@ -2597,6 +2600,10 @@ func (c *Coordinator) ContinueWithPrompt(ctx context.Context, additionalPrompt s
 		return "", err
 	}
 	if err := c.resolveRunInputsForInvocation(ctx, additionalPrompt); err != nil {
+		c.finalizePublicInvocationFailure(err)
+		return "", err
+	}
+	if err := c.reconcileSSHIntent(ctx); err != nil {
 		c.finalizePublicInvocationFailure(err)
 		return "", err
 	}

@@ -25,6 +25,7 @@ func TestRestrictedSSHReadBoundaries(t *testing.T) {
 		{"lines", strings.Repeat("first\n", 100) + "last\n", "", 100, strings.Repeat("first\n", 99) + "last", true},
 		{"requested tail", "a\nb\n", "", 1, "b", true},
 		{"banner after data", "a\nb\n", "notice 1\nnotice 2\n", 2, "a\nb\nSTDERR:\nnotice 1\nnotice 2", false},
+		{"literal label", "a\nSTDERR:\nb", "notice", 3, "a\nSTDERR:\nb\nSTDERR:\nnotice", false},
 		{"long banner", "a\n", "notice 1\nnotice 2\n", 1, "a\nSTDERR:\nnotice 2", true},
 		{"banner without data", "", "notice\n", 5, "STDERR:\nnotice", false},
 		{"no room for banner", strings.Repeat("a", 65536), "notice", 1, strings.Repeat("a", 65536), true},
@@ -41,6 +42,9 @@ func TestRestrictedSSHReadBoundaries(t *testing.T) {
 			}
 			response := r.finish(tc.stdout, tc.stderr)
 			data, truncated, err := r.Observation()
+			if !truncated && r.Stdout() != strings.TrimSuffix(tc.stdout, "\n") {
+				t.Fatalf("unexpected stdout %q", r.Stdout())
+			}
 			if err != nil || truncated != tc.truncated || data != tc.want || response.Content != data || !utf8.ValidString(data) {
 				t.Fatalf("read %d bytes truncated=%v error %v", len(data), truncated, err)
 			}

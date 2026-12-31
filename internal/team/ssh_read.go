@@ -60,7 +60,10 @@ func (c *Coordinator) checkSSHReadSelection(task TaskDef, target string) error {
 	return fmt.Errorf("restricted SSH requires an explicitly selected matching target")
 }
 
-func (c *Coordinator) executeSSHReadAction(ctx context.Context, task TaskDef, id string, attempt int, prepared ActionResult) (ActionResult, error) {
+func (c *Coordinator) executeSSHWorkflowAction(ctx context.Context, task TaskDef, id string, attempt int, prepared ActionResult) (ActionResult, error) {
+	if isSSHChangeAction(task) {
+		return c.executeSSHChange(ctx, task, id, attempt, prepared)
+	}
 	if c.unattended || c.restrictedSSH == nil || !c.restrictedSSH.OperatorPolicy.Enabled || !c.phaseWorkflow.Enabled() || task.SideEffect != SideEffectNone || task.CatalogAction != nil || c.EventStore() == nil {
 		return ActionResult{}, fmt.Errorf("restricted SSH reads require an attended, journaled read-only workflow and operator policy")
 	}
@@ -156,6 +159,9 @@ func (c *Coordinator) runSSHRead(ctx context.Context, task TaskDef, id string, a
 	observation["exit_code"] = receipt.ExitCode
 	observation["params"] = step.Input["params"]
 	observation["truncated"] = truncated
+	if isSSHChangeAction(task) {
+		return decodeSSHState(read.Stdout(), truncated, observation)
+	}
 	observation["data"] = fenceUntrusted("untrusted remote data", output)
 	return nil
 }
@@ -163,14 +169,14 @@ func (c *Coordinator) runSSHRead(ctx context.Context, task TaskDef, id string, a
 // Re-admit the original policy for completed reads too. Later tasks must
 // not silently start a new inventory generation in the same frozen run.
 func (c *Coordinator) recheckSSHReads(snapshot *RunInputSnapshot) error {
-	if c.session == nil || !slices.ContainsFunc(c.session.ContractTasks, isSSHReadAction) {
+	if c.session == nil || !slices.ContainsFunc(c.session.ContractTasks, isSSHWorkflowAction) {
 		return nil
 	}
 	if snapshot == nil || ValidateRunInputSnapshot(snapshot) != nil || c.unattended || c.restrictedSSH == nil || !c.restrictedSSH.OperatorPolicy.Enabled || c.sshBindings == nil {
 		return fmt.Errorf("attended restricted SSH is required")
 	}
 	for _, item := range c.taskTracker.TodoList().Items() {
-		if item.RunInputSnapshotID != snapshot.ID || item.Status != TaskDone || !isSSHReadAction(taskDefFromTodoItem(item)) {
+		if item.RunInputSnapshotID != snapshot.ID || item.Status != TaskDone || !isSSHWorkflowAction(taskDefFromTodoItem(item)) {
 			continue
 		}
 		def, _, err := c.AgentPool().ResolveAgentName(item.Agent)

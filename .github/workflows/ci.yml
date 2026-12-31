@@ -87,7 +87,7 @@ jobs:
           # .agent-teams package roots must match go vet, scripts/testlayers and
           # the .mise.toml lint-*, vet and test tasks; scripts/agent_teams_packages_test.py
           # fails on drift.
-          args: --timeout 10m ./... ./.agent-teams/hufu-dev/diagnostic-pilot/... ./.agent-teams/hufu-dev/review-repair ./.agent-teams/hufu-code-review/reviewprep/... ./.agent-teams/hufu-code-review/reviewgate/... ./.agent-teams/hufu-code-review/reports/review-scope ./.agent-teams/hufu-pr/evidence ./.agent-teams/hufu-pr/stability ./.agent-teams/web-research/tests ./.agent-teams/taiex-forecast/tests ./.agent-teams/taiex-forecast/cutoff ./.agent-teams/ssh-ops/scope
+          args: --timeout 10m ./... ./.agent-teams/hufu-dev/diagnostic-pilot/... ./.agent-teams/hufu-dev/review-repair ./.agent-teams/hufu-code-review/reviewprep/... ./.agent-teams/hufu-code-review/reviewgate/... ./.agent-teams/hufu-code-review/reports/review-scope ./.agent-teams/hufu-pr/evidence ./.agent-teams/hufu-pr/stability ./.agent-teams/web-research/tests ./.agent-teams/taiex-forecast/tests ./.agent-teams/taiex-forecast/cutoff ./.agent-teams/ssh-ops/scope ./.agent-teams/ssh-ops-change/scope
           only-new-issues: true
 
   checks:
@@ -127,7 +127,7 @@ jobs:
 
       - name: go vet
         if: always() && steps.setup-go.outcome == 'success'
-        run: go vet -p 2 ./... ./.agent-teams/hufu-dev/diagnostic-pilot/... ./.agent-teams/hufu-dev/review-repair ./.agent-teams/hufu-code-review/reviewprep/... ./.agent-teams/hufu-code-review/reviewgate/... ./.agent-teams/hufu-code-review/reports/review-scope ./.agent-teams/hufu-pr/evidence ./.agent-teams/hufu-pr/stability ./.agent-teams/web-research/tests ./.agent-teams/taiex-forecast/tests ./.agent-teams/taiex-forecast/cutoff ./.agent-teams/ssh-ops/scope
+        run: go vet -p 2 ./... ./.agent-teams/hufu-dev/diagnostic-pilot/... ./.agent-teams/hufu-dev/review-repair ./.agent-teams/hufu-code-review/reviewprep/... ./.agent-teams/hufu-code-review/reviewgate/... ./.agent-teams/hufu-code-review/reports/review-scope ./.agent-teams/hufu-pr/evidence ./.agent-teams/hufu-pr/stability ./.agent-teams/web-research/tests ./.agent-teams/taiex-forecast/tests ./.agent-teams/taiex-forecast/cutoff ./.agent-teams/ssh-ops/scope ./.agent-teams/ssh-ops-change/scope
 
       - name: Build
         id: build

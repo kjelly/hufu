@@ -1,0 +1,198 @@
+{
+  "team": {
+    "name": "ssh-ops-change",
+    "description": "Supervised restart of one running inventory service",
+    "max_rounds": 10,
+    "timeout": 600,
+    "verify_timeout": 120,
+    "max_retries": 0,
+    "max_concurrent": 1,
+    "acceptance_spec": {
+      "required_workers": [
+        "planner",
+        "safety-reviewer",
+        "reporter"
+      ],
+      "require_no_unresolved_tasks": true,
+      "mode": "blocking"
+    },
+    "goal_mode": "outcome",
+    "tools_denied": [
+      "todo",
+      "memory_query",
+      "view",
+      "write",
+      "edit",
+      "multiedit",
+      "grep",
+      "glob",
+      "ls",
+      "random",
+      "math",
+      "load_skill",
+      "team_info",
+      "reconcile_task",
+      "approve_plan",
+      "modify_plan",
+      "reject_plan",
+      "stm_write",
+      "ltm_update"
+    ],
+    "workflow": {
+      "phases": [
+        "prepare",
+        "execute",
+        "verify"
+      ]
+    },
+    "policies": {
+      "require_phase_success": true,
+      "allow_phase_skip": true,
+      "fail_fast": true
+    },
+    "capabilities": {
+      "required": [
+        "prepare-change"
+      ]
+    },
+    "verification": {
+      "required": true
+    },
+    "delegation": {
+      "AllowedWorkers": [
+        "scope-resolver",
+        "inspector",
+        "planner",
+        "safety-reviewer",
+        "executor",
+        "verifier",
+        "reporter"
+      ],
+      "InitialBatch": null,
+      "RequireExactInitialBatch": false,
+      "InitialCoordinatorTool": "",
+      "BindInitialTaskContracts": false,
+      "BindTaskGoalContracts": true,
+      "NoRedispatchAfterSuccess": null,
+      "ForbidContextFiles": true,
+      "TaskGoalInvariants": null,
+      "CapabilityRouting": null,
+      "RequireTaskContract": null,
+      "ShareRequestWith": [
+        "planner",
+        "safety-reviewer"
+      ]
+    }
+  },
+  "agents": [
+    {
+      "name": "coordinator",
+      "role": "coordinator",
+      "tools": "ask_user",
+      "max_retries": -1
+    },
+    {
+      "name": "executor",
+      "role": "worker",
+      "tools": "ssh",
+      "side_effect": "infra_mutation",
+      "max_retries": -1
+    },
+    {
+      "name": "Helper",
+      "role": "worker",
+      "tools": "view,write,edit,multiedit,grep,glob,ls,random,math",
+      "max_retries": -1
+    },
+    {
+      "name": "inspector",
+      "role": "worker",
+      "tools": "ssh",
+      "side_effect": "none",
+      "max_retries": -1
+    },
+    {
+      "name": "planner",
+      "role": "worker",
+      "tools": "submit_result",
+      "side_effect": "none",
+      "max_retries": -1
+    },
+    {
+      "name": "reporter",
+      "role": "worker",
+      "tools": "submit_result",
+      "side_effect": "none",
+      "max_retries": -1
+    },
+    {
+      "name": "safety-reviewer",
+      "role": "worker",
+      "tools": "submit_result",
+      "side_effect": "none",
+      "max_retries": -1
+    },
+    {
+      "name": "scope-resolver",
+      "role": "worker",
+      "tools": "submit_result",
+      "side_effect": "none",
+      "max_retries": -1
+    },
+    {
+      "name": "verifier",
+      "role": "worker",
+      "tools": "ssh",
+      "side_effect": "none",
+      "max_retries": -1
+    }
+  ],
+  "tasks": [
+    {
+      "id": "scope",
+      "agent": "scope-resolver",
+      "phase": "PREPARE",
+      "side_effect": "none"
+    },
+    {
+      "id": "baseline",
+      "agent": "inspector",
+      "phase": "EXECUTE",
+      "side_effect": "none",
+      "optional": true
+    },
+    {
+      "id": "plan",
+      "agent": "planner",
+      "phase": "EXECUTE",
+      "side_effect": "none",
+      "optional": true
+    },
+    {
+      "id": "review",
+      "agent": "safety-reviewer",
+      "phase": "EXECUTE",
+      "side_effect": "none",
+      "optional": true
+    },
+    {
+      "id": "dispatch",
+      "agent": "executor",
+      "phase": "EXECUTE",
+      "side_effect": "infra_mutation",
+      "recovery": "manual"
+    },
+    {
+      "id": "check",
+      "agent": "verifier",
+      "phase": "EXECUTE",
+      "side_effect": "none"
+    },
+    {
+      "id": "report",
+      "agent": "reporter",
+      "phase": "VERIFY",
+      "side_effect": "none"
+    }
+  ]
+}

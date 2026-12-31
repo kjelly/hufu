@@ -1,0 +1,34 @@
+{
+  "type": "object",
+  "properties": {
+    "assessment": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 320
+    },
+    "outcome": {
+      "type": "object",
+      "required": [
+        "target_id",
+        "operation_id",
+        "params",
+        "before",
+        "after",
+        "receipt_id"
+      ]
+    }
+  },
+  "required": [
+    "assessment",
+    "outcome"
+  ],
+  "additionalProperties": false,
+  "x-hufu-runtime-inputs": [
+    {
+      "source_task": "check",
+      "output": "outcome",
+      "target": "/outcome"
+    }
+  ],
+  "x-hufu-final-report": "{{.outcome.operation_id}} on {{.outcome.target_id}} for {{.outcome.params.service_id}} verified healthy. Instance {{.outcome.before.instance_id}} changed to {{.outcome.after.instance_id}}. Receipt {{.outcome.receipt_id}}."
+}

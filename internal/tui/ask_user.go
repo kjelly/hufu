@@ -3,12 +3,12 @@ package tui
 import (
 	"encoding/json"
 	"strings"
-	"unicode/utf8"
 
 	"charm.land/bubbles/v2/textinput"
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // ── Public types ──────────────────────────────────────────────────────────────
@@ -195,7 +195,8 @@ func (m Model) askUserView() string {
 	innerW := dialogW - 6        // border(1) + padding(2) each side
 	contentW := max(innerW-6, 1) // askBox width includes its border and padding
 
-	question := wordWrap(req.Question, contentW)
+	// Approval parameters can be one long token. Keep every cell accessible.
+	question := ansi.Wrap(req.Question, contentW, "")
 	var sb strings.Builder
 	sb.WriteString(m.styles.askQuestion.Render(question))
 	sb.WriteString("\n")
@@ -310,68 +311,4 @@ func optValue(o AskUserOption) string {
 		return o.Value
 	}
 	return o.Label
-}
-
-func wordWrap(text string, width int) string {
-	if width <= 0 || utf8.RuneCountInString(text) <= width {
-		return text
-	}
-
-	paragraphs := strings.Split(text, "\n\n")
-	var result strings.Builder
-	for pi, para := range paragraphs {
-		if pi > 0 {
-			result.WriteString("\n\n")
-		}
-		words := strings.Fields(para)
-		if len(words) == 0 {
-			continue
-		}
-		lineLen := 0
-		for i, w := range words {
-			wLen := utf8.RuneCountInString(w)
-			// Handle long words that exceed width by truncating
-			if wLen > width {
-				if i == 0 {
-					result.WriteString(truncateWord(w, width))
-				} else if lineLen > 0 {
-					result.WriteString("\n")
-					result.WriteString(truncateWord(w, width))
-				} else {
-					result.WriteString(truncateWord(w, width))
-				}
-				lineLen = 0
-				continue
-			}
-			if i == 0 {
-				result.WriteString(w)
-				lineLen = wLen
-			} else if lineLen+1+wLen > width {
-				result.WriteString("\n")
-				result.WriteString(w)
-				lineLen = wLen
-			} else {
-				result.WriteString(" ")
-				result.WriteString(w)
-				lineLen += 1 + wLen
-			}
-		}
-	}
-	return result.String()
-}
-
-// truncateWord truncates a word to fit within maxWidth runes, appending "…" if truncated.
-func truncateWord(w string, maxWidth int) string {
-	if maxWidth <= 0 {
-		return ""
-	}
-	if maxWidth == 1 {
-		return "…"
-	}
-	// Ensure we have room for the ellipsis
-	runes := []rune(w)
-	if len(runes) <= maxWidth {
-		return w
-	}
-	return string(runes[:maxWidth-1]) + "…"
 }
