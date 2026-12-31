@@ -51,6 +51,8 @@ Then read the skill for the requested outcome. An Issue or PR number alone
 grants no write access. Respect the user's scope and stop point even if the
 skill describes further steps.
 
+- Draft or file a new Issue with
+  [hufu-create-issue](.agents/skills/hufu-create-issue/SKILL.md).
 - Implement a specified Issue through a Draft PR with
   [issue-to-pr](.agents/skills/issue-to-pr/SKILL.md).
 - Fix an existing Draft PR for review with
@@ -128,8 +130,16 @@ Run heavyweight validation tasks sequentially, not as parallel mise tasks.
 - For bug fixes and behavior changes, define the failing trigger, expected
   outcome, affected boundary, and completion evidence before implementation.
   Follow the [fix evidence workflow](docs/reference/fix-evidence.md).
-- Separate confirmed causes from hypotheses. Missing evidence permits diagnostic
-  improvements, but does not establish that the original failure is fixed.
+- For new and existing bug reports, focus acceptance on preventing recurrence.
+  Use available historical evidence. Missing logs, submissions or workspaces
+  alone do not block closure. Document gaps and leave unproven historical
+  causes unresolved. Demonstrate the failure and the corrected behavior with
+  a redacted fixture, a synthetic case or a fresh run at the affected boundary.
+  Diagnostic improvements alone cannot establish a fix.
+- Recovering old data or resuming a particular run requires an explicit request.
+  Preserve existing evidence and all required live checks. When the feature
+  under test is persistence, data integrity or recovery, verify those guarantees
+  even if the original workspace is unavailable.
 - Cover the observed failure and relevant failure class before broad checks.
   For long workflows, include bounded repair, partial progress, restart/reuse,
   cancellation and data preservation where applicable. Reuse passed checks for
