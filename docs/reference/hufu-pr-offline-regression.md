@@ -58,6 +58,35 @@ The `test` rows run on source pushes to `main` and on manual runs. A pull reques
 runs these cases in `cgo-free`. See [test layers](test-layers.md) for the
 partitions and their limits.
 
+## Cross-team result contracts
+
+Only hufu-pr currently opts into pinned candidate repair. Three of its schemas
+enable pinning, and two of those declare text fields for shortening or
+restatement. The other teams below need ordinary validation or evidence
+binding. They serve as compatibility controls for advanced repair. A second
+independent requirement for that repair is still missing. Keep its policy in
+the declaring schemas. Synthetic variants test portability without enabling
+features in a team.
+
+| Consumer and boundary observed | Test | Package |
+| --- | --- | --- |
+| hufu-pr, actual repair consumer. The scripted provider sees the locator schema. Two finding-level matches stop before a correction (#460). Preview and restart retain the rejection. Nested matches and citations survive the dependency view. Safe requests reach integration. | `TestHufuPRReviewerFindingLocators`, `TestHufuPRReviewerNumberedRequestsReachIntegration` | `internal/team` |
+| hufu-pr, unsafe request match in either slot or both (#461). A scripted worker stops at submission with a model-field source rejection. Cancellation, preview and replay preserve accepted work without more reads. | `TestHufuPRMaskedReviewerMatchStops` | `internal/team` |
+| hufu-pr, cancelled citation move and operator authorization. Check the spent turn, accepted peers, changed policy, original receipts, execution counts and replay. | `TestHufuPRReviewerCancelledEvidenceMove`, `TestHufuPRMaskedTextRepairNeedsAuthenticEvidence`, `TestHufuPRMaskedTextRepairKeepsCompletedWork` | `internal/team` |
+| web-research, compatibility control. Research, audit and synthesis v3 use local payload admission and external proposals with fixture task storage. Check nested limits, fixed membership, stale bindings, verification, accepted gaps and rendered citations. The separate transcript case checks quote delivery and downgrade at validation. | `TestContractDataflowResearchAcceptsEmptyAndMixedFindings`, `TestContractDataflowPreservesResearchBeyondPresentationLimits`, `TestContractDataflowBindsEveryResearchSourceDiagnostic` | `internal/team` |
+| article-debate, compatibility control. Reading, audit and answer v1 reject an invalid judgment and allow full resubmission. Compare external canonicalization with local tool submission, then read the local judgments and quotes through dependencies and event replay. | `TestContractDataflowArticleDebate` | `internal/team` |
+| ssh-ops, compatibility control. One simulated host, read-only checks, local verifier submission and report replay. Compare redacted receipt hashes and read counts across restart. Reject model overrides and inventory drift. | `TestSSHDiagnosticWorkflow`, `TestSSHDiagnosticOverride` | `internal/team` |
+| Shared bindings. Both submission paths preserve the full observation in the task journal and reject changed native data. | `TestRuntimeResultInputsSubmissionAndReplay` | `internal/team` |
+| hufu-code-review, supplemental compatibility coverage. Six legacy findings bind to local and external critic decisions at submission. | `TestHufuCodeReviewCriticSubmitsOnlyDecisionsForAllFindings` | `internal/team` |
+| Synthetic contracts. Rename and reorder fields, nest the text and move the rejected row. Check the rejection pointer, permitted edit, reviewed result and disabled capability. | `TestCandidateCondensationFollowsContractShape` | `internal/team` |
+| Architecture. Inspect Go comparisons, switch cases, indexes and string tests in production team code. Reject literal team decisions and concrete payload pointers while allowing fixture data and generic envelope fields. | `TestContractDataflowRuntimeDecisions`, `TestContractDataflowBusinessBranchCounterexample` | `internal/team` |
+
+These cases use the existing short and full layers above. The syntax check
+covers direct literals in the team package. Computed names and indirect
+dispatch still need behavioral tests and review. No cloud model or real SSH
+host is involved. Record focused timings with the tested revision in the PR.
+Small cloud probes and the 34 hufu-pr samples in #331 are separate evidence.
+
 ## Completion and multi-part review
 
 | Case | Test | Package |

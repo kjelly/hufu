@@ -2,6 +2,7 @@ package team
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -176,5 +177,82 @@ func TestHufuPRReviewerCancelledEvidenceMove(t *testing.T) {
 	after := w.c.todoItemByID(target)
 	if len(w.acceptedParts(t)) != 6 || !sameCanonicalEvidence(repaired.TypedResult, after.TypedResult) || !sameCanonicalEvidence(repaired.ExecutionReceipt, after.ExecutionReceipt) || after.ExecutionReceipt.TranscriptRef != stopped.ExecutionReceipt.TranscriptRef {
 		t.Fatal("replay changed the repaired result or original read receipt")
+	}
+}
+
+// A match on a finding has no unique owner. The reviewer must provide
+// context with its own path and side before the result can be handed off.
+func TestHufuPRReviewerFindingLocators(t *testing.T) {
+	for _, misplaced := range []bool{true, false} {
+		t.Run(fmt.Sprintf("misplaced=%t", misplaced), func(t *testing.T) {
+			findings := []map[string]any{
+				{"path": "source.go", "line": 1, "side": "new", "severity": "warning", "summary": "New invocation", "detail": "The added call has no guard."},
+				{"path": "source.go", "line": 1, "side": "old", "severity": "info", "summary": "Old implementation", "detail": "The former call was removed."},
+			}
+			for i, match := range []string{"subprocess()", "old"} {
+				if misplaced {
+					findings[i]["match"] = match
+				} else {
+					findings[i]["context"] = []any{map[string]any{"path": "source.go", "side": findings[i]["side"], "match": match}}
+				}
+			}
+			s := startStatusReview(t, "", []map[string]any{}, findings, "")
+			s.beforeSubmit = func(_ *TodoItem, request reviewerTurn) {
+				fields := request.Tools[0].Function.Parameters.Properties["structured_payload"].Properties
+				var row, locator struct{ Properties map[string]json.RawMessage }
+				var context struct{ Items json.RawMessage }
+				if json.Unmarshal(fields["findings"].Items, &row) != nil || row.Properties["match"] != nil ||
+					json.Unmarshal(row.Properties["context"], &context) != nil || json.Unmarshal(context.Items, &locator) != nil ||
+					locator.Properties["match"] == nil || locator.Properties["side"] == nil || locator.Properties["line"] == nil {
+					t.Error("provider schema lost locator placement")
+				}
+			}
+			if err := s.dispatch("fetch-pr"); err != nil {
+				t.Fatal(err)
+			}
+			calls := githubCalls(t, s.logPath)
+			err := s.dispatch("analyze-pr")
+			item := s.item("analyze-pr")
+			if s.submissions != 1 || s.repairs != 0 || s.parts.Load() != 1 || githubCalls(t, s.logPath) != calls {
+				t.Fatal("expected one read, one submission and no repair call")
+			}
+			if !misplaced {
+				if err != nil || item.Status != TaskDone {
+					t.Fatalf("valid context blocked: %v", err)
+				}
+				s.assertPayloadKept(t, item.TypedResult)
+				reader := s.c.taskTracker.TodoList().AddBatch([]TodoSpec{{Agent: "integrator", EvidenceFrom: []string{item.ID}}})[0]
+				inputs := s.c.dependencyResultsForTask(reader.ID)
+				if len(inputs) != 1 || inputs[0].TaskID != item.ID {
+					t.Fatal("accepted review missing from dependency view")
+				}
+				s.assertPayloadKept(t, &inputs[0])
+				return
+			}
+			candidate := item.ResultCandidate
+			if err == nil || item.Status != TaskBlocked || (item.TypedResult != nil && taskResultStatusIsSuccessful(item.TypedResult.Status)) || candidate == nil || candidate.Prepared || len(candidate.Issues) != 2 {
+				t.Fatalf("expected both rejected locators: status=%s, err=%v, candidate=%+v", item.Status, err, candidate)
+			}
+			for i, issue := range candidate.Issues {
+				if issue.Code != "additional_property" || issue.Pointer != fmt.Sprintf("/structured_payload/findings/%d/match", i) {
+					t.Fatalf("unexpected locator issue: %+v", issue)
+				}
+			}
+			proof := item.ExecutionReceipt.RepairProvenance
+			if proof == nil || proof.FailureReason != repairFailurePreparation || !strings.Contains(proof.Error, "candidate_requires_review") {
+				t.Fatalf("unexpected repair decision: %+v", proof)
+			}
+			s.restart(t)
+			preview, err := s.previewRepair(t, item.ID, s.c.maxConcurrent, nil)
+			if err != nil || preview.Disposition != RecoveryBlocked || preview.AdditionalTurns != 0 {
+				t.Fatalf("unexpected preview: %+v %v", preview, err)
+			}
+			replayed := s.c.todoItemByID(item.ID)
+			doc, err := s.c.loadResultCandidate(s.ctx, replayed, replayed.ResultCandidate)
+			if err != nil || !sameCanonicalEvidence(doc["structured_payload"], s.payload) ||
+				!sameCanonicalEvidence(item.ExecutionReceipt, replayed.ExecutionReceipt) || githubCalls(t, s.logPath) != calls || s.parts.Load() != 1 {
+				t.Fatalf("replay changed judgments or repeated collection: %v", err)
+			}
+		})
 	}
 }
