@@ -44,6 +44,12 @@ The [25 December baseline](https://github.com/kjelly/hufu/issues/331)
 used default routing even for #255. The [26 December run](../../.agent-teams/hufu-pr/docs/compactor.md)
 used an earlier revision. Neither contributes to these rates.
 
+Two reviews earlier on 31 December also blocked. They ran at `e68b2d7e` with
+DeepSeek and MiniMax as reviewers, so they are a separate configuration and
+are not counted here. [#460](https://github.com/kjelly/hufu/issues/460)
+records #255 and [#461](https://github.com/kjelly/hufu/issues/461) records
+#298. The direct pass of #298 below does not show that #461 is fixed.
+
 The coordinator and sidecar used `ollama/deepseek-v4.1-flash:cloud`.
 The default reviewer route used `ollama/glm-5.3-flash:cloud`. Each
 `dual_model` target requested DeepSeek then GLM for every part. The limits
@@ -108,6 +114,12 @@ failures, [#281](https://github.com/kjelly/hufu/issues/281) covers shortening,
 and [#330](https://github.com/kjelly/hufu/issues/330) covers masked text.
 These earlier issues are closed. The live evidence identifies the rejected
 fields but cannot establish why the models produced them.
+
+Issue #331 stays open to track the missed targets and these blockers. #460
+and #461 are open for the misplaced lookup fields and masked lookup text seen
+in the earlier configuration. Neither covers the malformed payloads, the
+overlong summaries, the masked detail on #214 or the extra fields on #255
+and #290.
 
 ## First-run ledger
 
