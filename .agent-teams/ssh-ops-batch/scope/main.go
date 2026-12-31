@@ -67,6 +67,7 @@ func Run(_ context.Context, in io.Reader, out io.Writer) error {
 			stage["max_lines"] = e.Params["lines"]
 		}
 		if e.Operation == "restart_service" {
+			stage["receipted_change"] = true
 			stage["probe"] = "service_status"
 			stage["plan_contract"] = "plan" + suffix
 			stage["review_contract"] = "review" + suffix

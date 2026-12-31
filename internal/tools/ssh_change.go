@@ -45,3 +45,18 @@ func (c *SSHChange) approvalStore(rt *sshpolicy.Runtime, snap *sshpolicy.PolicyS
 func (c *SSHChange) expired(rt *sshpolicy.Runtime, approval sshpolicy.MutationApproval) bool {
 	return c != nil && !rt.EffectiveNow().Before(approval.ExpiresAt)
 }
+
+type sshPreflightKey struct{}
+
+// WithSSHPreflight rechecks revocable native authorization after tool hooks
+// and credential preparation, immediately before starting the SSH client.
+func WithSSHPreflight(ctx context.Context, check func(context.Context) error) context.Context {
+	return context.WithValue(ctx, sshPreflightKey{}, check)
+}
+
+func checkSSHPreflight(ctx context.Context) error {
+	if check, ok := ctx.Value(sshPreflightKey{}).(func(context.Context) error); ok {
+		return check(ctx)
+	}
+	return nil
+}

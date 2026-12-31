@@ -238,7 +238,10 @@ func (w *runtimeWorkflow) permitActionRetry(task TaskDef, previousRetries int, e
 	if !CanAutomaticallyReplay(task) {
 		return false
 	}
-	if w.policies.FailFast {
+	// An explicitly transient read is still in progress until its bounded
+	// recovery budget is spent. Fail-fast stops the batch on terminal failure.
+	_, temporaryRead := errors.AsType[*sshTemporaryRead](err)
+	if w.policies.FailFast && !temporaryRead {
 		return false
 	}
 	var validation ActionValidationError
@@ -246,7 +249,7 @@ func (w *runtimeWorkflow) permitActionRetry(task TaskDef, previousRetries int, e
 		return false
 	}
 	var providerErr ActionProviderError
-	if !errors.As(err, &providerErr) && !errors.Is(err, context.DeadlineExceeded) {
+	if !temporaryRead && !errors.As(err, &providerErr) && !errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
 	w.mu.Lock()
@@ -257,6 +260,9 @@ func (w *runtimeWorkflow) permitActionRetry(task TaskDef, previousRetries int, e
 	}
 	if limit <= 0 {
 		limit = task.MaxRetries
+	}
+	if temporaryRead {
+		limit = min(limit, min(task.MaxRetries, 2))
 	}
 	if limit <= 0 || previousRetries >= limit {
 		return false

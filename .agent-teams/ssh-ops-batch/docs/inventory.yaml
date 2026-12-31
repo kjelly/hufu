@@ -36,6 +36,7 @@ operations:
       required: [service_id]
       properties:
         service_id: {type: string, enum: [web]}
+        request_id: {type: string, pattern: "^[a-f0-9]{64}$"}
   - operation_id: restart_service
     mode: mutating
     remote_entrypoint: /usr/local/bin/service-guard
@@ -46,6 +47,7 @@ operations:
       required: [service_id, expected_instance_id, expected_healthy]
       properties:
         service_id: {type: string, enum: [web]}
+        request_id: {type: string, pattern: "^[a-f0-9]{64}$"}
         expected_instance_id: {type: string, pattern: "^[A-Za-z0-9_-]{1,128}$"}
         expected_healthy: {type: boolean}
   - operation_id: cpu

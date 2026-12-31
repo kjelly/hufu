@@ -16,6 +16,7 @@ import (
 // The trusted provider selects logical operations and source contracts.
 // The runtime owns the replace-if-current protocol and all SSH calls.
 type sshChange struct {
+	Request   string         `json:"request_id,omitempty"`
 	Position  int            `json:"position,omitempty"`
 	Target    string         `json:"target_id"`
 	Operation string         `json:"operation_id"`
@@ -55,6 +56,7 @@ func isSSHWorkflowAction(t TaskDef) bool {
 }
 
 type sshChangeAttempt struct {
+	grant *sshBatchGrant
 	sshChange
 	task    TaskDef
 	id      string
@@ -138,12 +140,25 @@ func (x sshChangeAttempt) input(operation string, params map[string]any) map[str
 
 func (c *Coordinator) probeSSHChange(ctx context.Context, x sshChangeAttempt) (map[string]any, error) {
 	step := x.task.Execution.Steps[0]
-	step.Input = x.input(x.Probe, x.Params)
+	step.Input = x.input(x.Probe, x.guardParams())
 	observation := x.input(x.Operation, x.Params)
 	observation["environment"] = x.snap.Targets[x.Target].Environment
 	observation["inventory_digest"] = x.snap.InventoryDigest
 	if err := c.runSSHRead(ctx, x.task, x.id, x.attempt, step, 100, observation); err != nil {
 		return nil, err
+	}
+	if x.grant != nil {
+		// The observation remains useful to an operator when the subsequent
+		// precondition or verification rejects the action result.
+		if err := c.recordSSHGuardObservation(x, observation, ""); err != nil {
+			return nil, err
+		}
+		observation["params"] = x.Params
+		if x.task.ContractID == x.Baseline || x.task.ContractID == x.Dispatch {
+			if observation["remote_receipt"] != (sshRemoteReceipt{Request: x.Request, Status: "unused"}) {
+				return nil, fmt.Errorf("SSH guard cannot confirm unused request")
+			}
+		}
 	}
 	return observation, nil
 }
@@ -205,6 +220,11 @@ func (c *Coordinator) verifySSHChange(ctx context.Context, x sshChangeAttempt) (
 			return ActionResult{}, err
 		}
 	}
+	if x.grant != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, dispatched.Deadline)
+		defer cancel()
+	}
 	// The probe has its own restricted operation timeout. Even after the
 	// acceptance deadline, collect evidence for manual reconciliation.
 	after, err := c.probeSSHChange(ctx, x)
@@ -212,7 +232,12 @@ func (c *Coordinator) verifySSHChange(ctx context.Context, x sshChangeAttempt) (
 		return ActionResult{}, fmt.Errorf("SSH change outcome unknown; inspect manually: %w", err)
 	}
 	state := after["state"].(sshInstance)
-	if dispatched.Outcome != sshpolicy.OutcomeExecutedSuccess || ctx.Err() != nil || !time.Now().Before(dispatched.Deadline) {
+	confirmed := dispatched.Outcome == sshpolicy.OutcomeExecutedSuccess
+	if x.grant != nil {
+		remote := after["remote_receipt"].(sshRemoteReceipt)
+		confirmed = (confirmed || dispatched.Outcome == sshpolicy.OutcomeUnknown) && remote.completed(x.Request, before, state) && (dispatched.Remote == nil || *dispatched.Remote == remote)
+	}
+	if !confirmed || ctx.Err() != nil || !time.Now().Before(dispatched.Deadline) {
 		return ActionResult{}, fmt.Errorf("SSH change unconfirmed (%s), observed instance %q running=%t healthy=%t; reconcile manually, do not resend", dispatched.Outcome, state.Instance, state.Running, state.Healthy)
 	}
 	if state.Instance == before.Instance || !state.Running || !state.Healthy {
@@ -224,6 +249,9 @@ func (c *Coordinator) verifySSHChange(ctx context.Context, x sshChangeAttempt) (
 		return ActionResult{}, fmt.Errorf("SSH verification failed: instance %q running=%t healthy=%t; investigate manually", state.Instance, state.Running, state.Healthy)
 	}
 	outcome := x.input(x.Operation, x.Params)
+	if x.grant != nil {
+		outcome["remote_receipt"] = after["remote_receipt"]
+	}
 	outcome["before"], outcome["after"], outcome["receipt_id"], outcome["intent_id"] = before, state, after["receipt_id"], dispatched.IntentID
 	return decodeActionResult(map[string]any{"outputs": map[string]any{"verified": true, "outcome": outcome}})
 }

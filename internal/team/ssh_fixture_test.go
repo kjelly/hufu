@@ -31,6 +31,7 @@ type diagnosticHost struct {
 	state       string
 	ready       chan struct{}
 	stall       string
+	remote      sshRemoteReceipt
 }
 
 func (h *diagnosticHost) calls() []string {
@@ -148,6 +149,9 @@ func (h *diagnosticHost) serve(conn net.Conn, config *ssh.ServerConfig) {
 			}
 			if exec.Command == "/usr/local/bin/service-guard" {
 				output, code = h.serviceGuard(payload.Operation, payload.Params)
+				if request, ok := payload.Params["request_id"].(string); ok && h.stall != "legacy" {
+					output, code = h.recordedGuard(request, payload.Operation, output, code)
+				}
 				if h.stall == "timeout" && payload.Operation == "restart_service" {
 					_ = s.Wait()
 					return
@@ -155,6 +159,9 @@ func (h *diagnosticHost) serve(conn net.Conn, config *ssh.ServerConfig) {
 				if code == 255 {
 					return
 				}
+			}
+			if payload.Operation == "cpu" && (h.stall == "transient" || h.stall == "once" && len(h.calls()) == 1) {
+				code = 75
 			}
 			_, _ = io.WriteString(channel, output)
 			_, _ = channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Code uint32 }{code}))
@@ -219,4 +226,24 @@ func diagnosticClient(t *testing.T) (string, ssh.Signer) {
 		t.Fatal(err)
 	}
 	return keyPath, signer
+}
+
+// The local server, independent of the client process, retains the operation
+// record even when the client exits before accepting the dispatch result.
+func (h *diagnosticHost) recordedGuard(request, operation, output string, code uint32) (string, uint32) {
+	if operation == "restart_service" {
+		if code == 0 || h.stall == "lost" {
+			h.remote = sshRemoteReceipt{Request: request, Status: "completed", Before: "instance-0", After: "instance-1"}
+		}
+		return output, code
+	}
+	receipt := h.remote
+	if receipt.Request == "" || h.stall == "missing" {
+		receipt = sshRemoteReceipt{Request: request, Status: "unused"}
+	}
+	if h.stall == "conflict" && receipt.Status == "completed" {
+		receipt.After = "another"
+	}
+	data, _ := json.Marshal(map[string]any{"receipt": receipt, "state": json.RawMessage(output)})
+	return string(data), code
 }
