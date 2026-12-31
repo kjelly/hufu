@@ -585,6 +585,18 @@ func TestHufuPRIntegrationUndeclaredNote(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			w := startCondenseWorkflow(t)
 			w.edits, w.repairPrompt, w.revision, w.verdict = tc.edits, pointer, tc.note, tc.verdict
+			// Keep the full dual review as the valid control. For note repairs
+			// only the secondary findings feed prCounterEvidencePayload. Submit
+			// an empty primary review so discovery and verification don't have
+			// to process six unrelated findings in every fresh workspace.
+			if tc.note != "" {
+				w.analyze = func(item *TodoItem, payload map[string]any) string {
+					if item.ExecutionTarget.String() == "ollama/primary" {
+						payload["findings"] = []map[string]any{}
+					}
+					return "success"
+				}
+			}
 			var report string
 			w.integrate = func(_ *TodoItem, read string) (map[string]any, string, error) {
 				payload, err := prCounterEvidencePayload(w.c, read)
@@ -598,6 +610,9 @@ func TestHufuPRIntegrationUndeclaredNote(t *testing.T) {
 			}
 			w.dispatchUntilIntegration(t)
 			parts := w.acceptedParts(t)
+			if len(parts) != 2 {
+				t.Fatalf("accepted parts = %v, want both models", parts)
+			}
 			err := w.dispatch("integrate-pr")
 			if (err != nil) != tc.blocked {
 				t.Fatalf("integration: %v", err)
@@ -618,6 +633,7 @@ func TestHufuPRIntegrationUndeclaredNote(t *testing.T) {
 				if got, err := resolveJSONPointer(doc, pointer); err != nil || got != tc.note {
 					t.Fatalf("lost original: %v %v", got, err)
 				}
+				w.assertNoDownstream(t)
 			} else {
 				if item.Status != TaskDone || !isVerifySuccess(item.VerifyResult) {
 					t.Fatal("unverified integration")
@@ -634,8 +650,12 @@ func TestHufuPRIntegrationUndeclaredNote(t *testing.T) {
 				}
 				w.finish(t)
 			}
+			calls := githubCalls(t, w.logPath)
 			w.restart(t)
-			if !maps.Equal(parts, w.acceptedParts(t)) || w.counts() != want || w.item("integrate-pr").Status != item.Status {
+			if tc.blocked {
+				w.assertNoDownstream(t)
+			}
+			if !maps.Equal(parts, w.acceptedParts(t)) || w.counts() != want || w.item("integrate-pr").Status != item.Status || githubCalls(t, w.logPath) != calls {
 				t.Fatal("replay changed accepted work")
 			}
 		})
