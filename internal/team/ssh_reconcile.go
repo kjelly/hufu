@@ -45,55 +45,60 @@ func (c *Coordinator) reconcileSSHIntent(ctx context.Context) error {
 }
 
 func (c *Coordinator) observeUnknownSSHChange(ctx context.Context, item *TodoItem, event RunEvent, intent sshIntent) error {
-	state, err := c.readInterruptedSSHChange(ctx, item, event, intent)
+	observation, err := c.readInterruptedSSHChange(ctx, item, event, intent)
 	if err != nil {
 		return fmt.Errorf("SSH change outcome unknown; reconcile manually: %w", err)
 	}
+	state := observation["state"].(sshInstance)
 	if err := c.emitEvent(string(EventPolicyDecision), "coordinator", item.ID, map[string]any{"kind": "ssh_change_reconciliation", "intent_id": event.ID, "before": intent.Before, "observed": state, "outcome": "unknown"}); err != nil {
 		return err
 	}
 	return fmt.Errorf("SSH change outcome unknown; prior instance %q, now %q running=%t healthy=%t; reconcile manually, do not resend", intent.Before.Instance, state.Instance, state.Running, state.Healthy)
 }
 
-func (c *Coordinator) readInterruptedSSHChange(ctx context.Context, item *TodoItem, event RunEvent, intent sshIntent) (sshInstance, error) {
+func (c *Coordinator) readInterruptedSSHChange(ctx context.Context, item *TodoItem, event RunEvent, intent sshIntent) (map[string]any, error) {
 	task := taskDefFromTodoItem(item)
 	if !isSSHBatchAction(task) {
 		if err := c.checkSSHReadSelection(task, intent.Change.Target); err != nil {
-			return sshInstance{}, err
+			return nil, err
 		}
 	}
 	if err := c.validateMaterializedActionIdentity(task); err != nil {
-		return sshInstance{}, err
+		return nil, err
 	}
 	def, _, err := c.AgentPool().ResolveAgentName(item.Agent)
 	if err != nil {
-		return sshInstance{}, err
+		return nil, err
 	}
 	ctx, err = c.bindRestrictedSSHContext(ctx, def, item.ID, event.Attempt)
 	if err != nil {
-		return sshInstance{}, err
+		return nil, err
 	}
 	policy, ok := tools.GetRestrictedSSHContext(ctx)
 	if !ok || policy.Snapshot == nil || policy.Snapshot.PolicyVersion != intent.Policy || len(task.Execution.Steps) != 1 || task.Execution.Steps[0].Input["operation_id"] != intent.Change.Probe {
-		return sshInstance{}, fmt.Errorf("SSH change policy or probe changed")
+		return nil, fmt.Errorf("SSH change policy or probe changed")
 	}
-	args := map[string]any{"target_id": intent.Change.Target, "operation_id": intent.Change.Probe, "params": intent.Change.Params}
+	x := sshChangeAttempt{sshChange: intent.Change}
+	args := x.input(x.Probe, x.guardParams())
 	input, err := json.Marshal(args)
 	if err != nil {
-		return sshInstance{}, err
+		return nil, err
 	}
 	ctx, read := tools.BindSSHRead(ctx, string(input), 100)
 	result, err := (&coordinatorDeclaredToolRunner{c: c}).RunStructuredStep(ctx, StructuredStepRequest{TaskID: item.ID, Attempt: event.Attempt, Step: ExecutionStep{ID: "reconcile", Tool: "ssh", Effect: ExecutionEffectRead}, ResolvedInput: args})
 	if err != nil {
-		return sshInstance{}, err
+		return nil, err
 	}
 	output, truncated, err := read.Observation()
 	if err != nil || result.ExitCode != 0 || output != result.Stdout {
-		return sshInstance{}, fmt.Errorf("SSH reconciliation read failed")
+		return nil, fmt.Errorf("SSH reconciliation read failed")
 	}
 	observation := map[string]any{}
-	if err := decodeSSHState(read.Stdout(), truncated, observation); err != nil {
-		return sshInstance{}, err
+	if x.Request != "" {
+		return observation, decodeSSHGuard(read.Stdout(), truncated, x.Request, observation)
 	}
-	return observation["state"].(sshInstance), nil
+	if err := decodeSSHState(read.Stdout(), truncated, observation); err != nil {
+		return nil, err
+	}
+	return observation, nil
 }

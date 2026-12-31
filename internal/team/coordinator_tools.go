@@ -1024,6 +1024,9 @@ func acceptanceSpecHasChecks(spec AcceptanceSpec) bool {
 
 // runRollback runs the team's explicitly configured rollback command.
 func (c *Coordinator) runRollback(parentCtx context.Context) error {
+	if c.unattended && c.HasSSHBatch() {
+		return fmt.Errorf("unattended SSH batch grants authorize no rollback operation")
+	}
 	cmd := strings.TrimSpace(c.rollbackCmd)
 	if cmd == "" {
 		return fmt.Errorf("no explicit rollback command configured; refusing implicit destructive rollback")

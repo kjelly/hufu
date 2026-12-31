@@ -28,7 +28,7 @@ func TestOrderedOperations(t *testing.T) {
 			if (err == nil) != tc.valid || (!tc.valid && out.Len() != 0) {
 				t.Fatalf("scope: %s %v", out.String(), err)
 			}
-			if tc.valid && (!strings.Contains(out.String(), "dispatch-1") || strings.Contains(out.String(), "dispatch-2") || !strings.Contains(out.String(), `"max_lines":5`)) {
+			if tc.valid && (strings.Count(out.String(), `"receipted_change":true`) != 1 || !strings.Contains(out.String(), "dispatch-1") || strings.Contains(out.String(), "dispatch-2") || !strings.Contains(out.String(), `"max_lines":5`)) {
 				t.Fatal(out.String())
 			}
 		})

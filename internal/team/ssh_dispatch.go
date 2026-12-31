@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"os"
 	"slices"
 	"time"
@@ -28,6 +27,7 @@ type sshIntent struct {
 }
 
 type sshDispatch struct {
+	Remote   *sshRemoteReceipt          `json:"remote_receipt,omitempty"`
 	IntentID string                     `json:"intent_id"`
 	Before   sshInstance                `json:"before"`
 	Deadline time.Time                  `json:"deadline"`
@@ -135,7 +135,7 @@ func (c *Coordinator) dispatchSSHChange(ctx context.Context, x sshChangeAttempt)
 	if !x.snap.AllowMutations || !x.snap.TargetOperations[x.Target][x.Operation] || x.snap.Operations[x.Operation].Mode != sshpolicy.OperationModeMutating {
 		return ActionResult{}, fmt.Errorf("SSH mutation is not authorized")
 	}
-	params := maps.Clone(x.Params)
+	params := x.guardParams()
 	params["expected_instance_id"] = intent.Before.Instance
 	params["expected_healthy"] = intent.Before.Healthy
 	_, hash, err := sshpolicy.ValidateOperationParams(x.snap.Operations[x.Operation], params)
@@ -148,7 +148,11 @@ func (c *Coordinator) dispatchSSHChange(ctx context.Context, x sshChangeAttempt)
 		return ActionResult{}, err
 	}
 	intent.Expires = time.Now().UTC().Add(2 * time.Minute)
-	if err := confirmSSHChange(ctx, x, intent, input, plan); err != nil {
+	if x.grant != nil {
+		if err := x.authorizeChange(&intent, window); err != nil {
+			return ActionResult{}, err
+		}
+	} else if err := confirmSSHChange(ctx, x, intent, input, plan); err != nil {
 		return ActionResult{}, err
 	}
 	current, err := c.probeSSHChange(ctx, x)
@@ -167,6 +171,10 @@ func (c *Coordinator) dispatchSSHChange(ctx context.Context, x sshChangeAttempt)
 		return ActionResult{}, fmt.Errorf("SSH approval expired or plan changed; replan")
 	}
 	intent.Deadline = time.Now().UTC().Add(window)
+	deadline, limited := ctx.Deadline()
+	if x.grant != nil && (!limited || !intent.Deadline.Before(deadline)) {
+		return ActionResult{}, fmt.Errorf("SSH grant expires before verification")
+	}
 	intentID, err := consumeSSHIntent(ctx, c.EventStore(), x, intent)
 	if err != nil {
 		return ActionResult{}, err
