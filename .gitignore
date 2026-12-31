@@ -1,4 +1,7 @@
-.claude
+# Claude Code local state stays untracked, except the link that exposes
+# .agents/skills as project skills.
+**/.claude/*
+!/.claude/skills
 /hufu
 hufu.exe
 bin/*
