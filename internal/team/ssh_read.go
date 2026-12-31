@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/kjelly/hufu/internal/sshpolicy"
@@ -122,6 +123,11 @@ func (c *Coordinator) executeSSHWorkflowAction(ctx context.Context, task TaskDef
 }
 
 func (c *Coordinator) runSSHRead(ctx context.Context, task TaskDef, id string, attempt int, step ExecutionStep, lines int, observation map[string]any) error {
+	if c.unattended && isSSHBatchAction(task) {
+		if err := c.reserveSSHRead(ctx, task, id, attempt, task.ContractID, 1+min(2, task.MaxRetries)); err != nil {
+			return err
+		}
+	}
 	input, err := json.Marshal(step.Input)
 	if err != nil {
 		return err
@@ -139,6 +145,11 @@ func (c *Coordinator) runSSHRead(ctx context.Context, task TaskDef, id string, a
 	})
 	result, err := c.runStructuredSteps(ctx, id, attempt, runner, task)
 	if err != nil {
+		// EX_TEMPFAIL is the guard's only transient read disposition. An
+		// OpenSSH 255 could be a key or authentication failure.
+		if code, cause := read.Failure(); c.unattended && isSSHBatchAction(task) && task.SideEffect == SideEffectNone && cause != nil && code == 75 && ctx.Err() == nil && c.hasProviderRecoveryBudget() {
+			return &sshTemporaryRead{err}
+		}
 		return err
 	}
 	receipt := result.Receipts[0]
@@ -163,6 +174,10 @@ func (c *Coordinator) runSSHRead(ctx context.Context, task TaskDef, id string, a
 	observation["params"] = step.Input["params"]
 	observation["truncated"] = truncated
 	if isSSHChangeAction(task) || (isSSHBatchAction(task) && observation["operation_id"] != step.Input["operation_id"]) {
+		if params, ok := step.Input["params"].(map[string]any); ok && c.unattended {
+			request, _ := params["request_id"].(string)
+			return decodeSSHGuard(read.Stdout(), truncated, request, observation)
+		}
 		return decodeSSHState(read.Stdout(), truncated, observation)
 	}
 	observation["data"] = fenceUntrusted("untrusted remote data", output)
@@ -175,7 +190,7 @@ func (c *Coordinator) recheckSSHReads(snapshot *RunInputSnapshot) error {
 	if c.session == nil || !slices.ContainsFunc(c.session.ContractTasks, isSSHWorkflowAction) {
 		return nil
 	}
-	if snapshot == nil || ValidateRunInputSnapshot(snapshot) != nil || c.unattended || c.restrictedSSH == nil || !c.restrictedSSH.OperatorPolicy.Enabled || c.sshBindings == nil {
+	if snapshot == nil || ValidateRunInputSnapshot(snapshot) != nil || (c.unattended && !c.HasSSHBatch()) || c.restrictedSSH == nil || !c.restrictedSSH.OperatorPolicy.Enabled || c.sshBindings == nil {
 		return fmt.Errorf("attended restricted SSH is required")
 	}
 	for _, item := range c.taskTracker.TodoList().Items() {
@@ -212,6 +227,38 @@ func (c *Coordinator) recheckSSHReads(snapshot *RunInputSnapshot) error {
 		if err != nil || digest != policy.Snapshot.InventoryDigest {
 			return fmt.Errorf("restricted SSH inventory has changed; reauthorize the request")
 		}
+	}
+	return nil
+}
+
+type sshTemporaryRead struct{ error }
+
+func (e *sshTemporaryRead) Unwrap() error { return e.error }
+
+// Charge the logical read before transport so a new process, task ID or
+// concurrent recovery cannot reset the attempt count.
+func (c *Coordinator) reserveSSHRead(ctx context.Context, task TaskDef, id string, attempt int, stage string, limit int) error {
+	events, err := c.readActiveLineageEvents(ctx)
+	if err != nil {
+		return err
+	}
+	prefix := fmt.Sprintf("ssh-read:%s:%s:", task.RunInputSnapshotID, stage)
+	n := 1
+	for _, event := range events {
+		if strings.HasPrefix(event.IdempotencyKey, prefix) {
+			n++
+		}
+	}
+	if n > limit {
+		return fmt.Errorf("SSH read recovery budget exhausted")
+	}
+	event := RunEvent{ID: generateEventID(), Type: string(EventPolicyDecision), BranchID: c.activeBranchID(), TaskID: id, Attempt: attempt, Actor: "coordinator", IdempotencyKey: fmt.Sprintf("%s%d", prefix, n), Payload: json.RawMessage(`{"kind":"ssh_read_reserved"}`)}
+	stored, err := c.EventStore().AppendPersistedContext(ctx, event)
+	if err != nil {
+		return err
+	}
+	if stored.ID != event.ID {
+		return fmt.Errorf("concurrent SSH read reservation")
 	}
 	return nil
 }

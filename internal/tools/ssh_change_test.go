@@ -3,6 +3,8 @@
 package tools
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +21,7 @@ func TestSSHChangeBinding(t *testing.T) {
 		{"substitute target", "task-1", strings.Replace(input, "target-a", "target-b", 1)},
 		{"substitute parameter", "task-1", strings.Replace(input, "rev-1", "rev-2", 1)},
 		{"substitute operation", "task-1", `{"target_id":"target-a","operation_id":"read_status","params":{}}`},
+		{"revoked at launch", "task-1", input},
 		{"expired", "task-1", input},
 		{"policy drift", "task-1", input},
 	} {
@@ -40,6 +43,9 @@ func TestSSHChangeBinding(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if tc.name == "revoked at launch" {
+				ctx = WithSSHPreflight(ctx, func(context.Context) error { return errors.New("grant revoked") })
+			}
 			tool := f.tool("")
 			call := fantasy.ToolCall{ID: "call", Input: tc.args}
 			for i := range 2 {
@@ -54,6 +60,11 @@ func TestSSHChangeBinding(t *testing.T) {
 				want = 1
 				if change.Outcome() != sshpolicy.OutcomeExecutedSuccess {
 					t.Fatal(change.Outcome())
+				}
+			}
+			if tc.name == "revoked at launch" {
+				if change.Outcome() == sshpolicy.OutcomeExecutedSuccess {
+					t.Fatal("revoked command ran")
 				}
 			}
 			if len(*f.calls) != want {

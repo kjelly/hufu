@@ -658,13 +658,15 @@ func executeRestrictedSSH(ctx context.Context, call fantasy.ToolCall, command ss
 	cmdCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cmd := command(cmdCtx, "ssh", sshArgsList...)
-	cmd.Env = sanitizedRestrictedSSHEnv(emptyHome)
-	cmd.Stdin = bytes.NewReader(payloadBytes)
-
+	if err := checkSSHPreflight(ctx); err != nil {
+		return denyRestrictedSSH(ctx, rt, call, start, rec, sshpolicy.DenialPolicyRevoked, err.Error())
+	}
 	if change.expired(rt, reserved) {
 		return denyRestrictedSSH(ctx, rt, call, start, rec, sshpolicy.DenialApprovalExpired, "SSH approval expired before dispatch")
 	}
+	cmd := command(cmdCtx, "ssh", sshArgsList...)
+	cmd.Env = sanitizedRestrictedSSHEnv(emptyHome)
+	cmd.Stdin = bytes.NewReader(payloadBytes)
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
 		return denyRestrictedSSH(ctx, rt, call, start, rec, sshpolicy.DenialInvalidArguments, "failed to create stdout pipe")

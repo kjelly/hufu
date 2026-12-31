@@ -24,13 +24,14 @@ type sshBatchEntry struct {
 }
 
 type sshBatchStage struct {
-	Baseline string `json:"baseline_contract"`
-	Plan     string `json:"plan_contract"`
-	Review   string `json:"review_contract"`
-	Dispatch string `json:"dispatch_contract"`
-	Check    string `json:"check_contract"`
-	Probe    string `json:"probe"`
-	Lines    int    `json:"max_lines"`
+	Receipted bool   `json:"receipted_change,omitempty"`
+	Baseline  string `json:"baseline_contract"`
+	Plan      string `json:"plan_contract"`
+	Review    string `json:"review_contract"`
+	Dispatch  string `json:"dispatch_contract"`
+	Check     string `json:"check_contract"`
+	Probe     string `json:"probe"`
+	Lines     int    `json:"max_lines"`
 }
 
 type sshBatch struct {
@@ -202,24 +203,31 @@ func (c *Coordinator) checkSSHBatchAccess(ctx context.Context) error {
 	if !c.HasSSHBatch() {
 		return nil
 	}
-	original, _ := ctx.Value(sshBatchAccess{}).(string)
-	if original == "" || c.unattended || tools.IsUnattended(ctx) || ctx.Err() != nil {
+	original, _ := ctx.Value(sshBatchAccess{}).(sshBatchPermit)
+	if original.binding == "" || ctx.Err() != nil {
 		return fmt.Errorf("SSH batch requires a confirmed native step")
 	}
 	entries, err := c.frozenSSHBatch(c.RunInputSnapshot())
 	if err != nil {
 		return err
 	}
-	_, current, err := c.batchPolicy(entries)
-	if err != nil || current != original {
+	policy, binding, err := c.batchPolicy(entries)
+	if err != nil || !equalJSONValues(entries, original.batch.Entries) {
+		return fmt.Errorf("SSH batch scope changed before connection")
+	}
+	current, err := c.authorizeSSHBatch(ctx, original.batch, policy, binding, false)
+	if err != nil {
+		return err
+	}
+	if current.binding != original.binding {
 		return fmt.Errorf("SSH batch authorization changed before connection")
 	}
 	return nil
 }
 
 func (c *Coordinator) executeSSHBatch(ctx context.Context, x sshChangeAttempt, prepared ActionResult) (ActionResult, error) {
-	if c.unattended || tools.IsUnattended(ctx) || c.EventStore() == nil || !c.phaseWorkflow.Enabled() || x.task.CatalogAction != nil || c.restrictedSSH == nil || !c.restrictedSSH.OperatorPolicy.Enabled || c.maxConcurrent != 1 || c.session.Config.MaxConcurrent != 1 {
-		return ActionResult{}, fmt.Errorf("SSH batch requires serial attended restricted execution and a journal")
+	if c.EventStore() == nil || !c.phaseWorkflow.Enabled() || x.task.CatalogAction != nil || c.restrictedSSH == nil || !c.restrictedSSH.OperatorPolicy.Enabled || c.maxConcurrent != 1 || c.session.Config.MaxConcurrent != 1 {
+		return ActionResult{}, fmt.Errorf("SSH batch requires serial restricted execution and a journal")
 	}
 	snapshot := c.RunInputSnapshot()
 	entries, err := c.frozenSSHBatch(snapshot)
@@ -258,10 +266,20 @@ func (c *Coordinator) executeSSHBatch(ctx context.Context, x sshChangeAttempt, p
 	}
 	x.snap = admitted.Snapshot
 	x.branch = c.activeBranchID()
-	prepared.Outputs["binding"] = binding
-	if x.task.ContractID == b.Scope && c.phaseWorkflow.State() == PhasePrepare {
+	scope := x.task.ContractID == b.Scope && c.phaseWorkflow.State() == PhasePrepare
+	if scope {
 		if err := c.checkSSHBatchRoles(b); err != nil {
 			return ActionResult{}, err
+		}
+	}
+	permit, err := c.authorizeSSHBatch(ctx, b, policy, binding, scope)
+	if err != nil {
+		return ActionResult{}, err
+	}
+	if scope {
+		prepared.Outputs["binding"] = permit.binding
+		if permit.grant != nil {
+			return prepared, nil
 		}
 		if err := b.confirm(ctx, policy, 0); err != nil {
 			return ActionResult{}, err
@@ -272,10 +290,12 @@ func (c *Coordinator) executeSSHBatch(ctx context.Context, x sshChangeAttempt, p
 	if err != nil {
 		return ActionResult{}, err
 	}
-	if original != binding || !equalJSONValues(accepted, b) {
+	if original != permit.binding || !equalJSONValues(accepted, b) {
 		return ActionResult{}, fmt.Errorf("SSH batch scope, credentials or authorization changed")
 	}
-	return c.runSSHBatchStage(context.WithValue(ctx, sshBatchAccess{}, binding), x, b)
+	ctx, cancel := c.withSSHBatchPermit(ctx, permit)
+	defer cancel()
+	return c.runSSHBatchStage(ctx, x, b)
 }
 
 func (c *Coordinator) runSSHBatchStage(ctx context.Context, x sshChangeAttempt, b sshBatch) (ActionResult, error) {
@@ -286,6 +306,7 @@ func (c *Coordinator) runSSHBatchStage(ctx context.Context, x sshChangeAttempt, 
 				return ActionResult{}, fmt.Errorf("SSH batch requires a single active step")
 			}
 			x.sshChange = b.change(i)
+			x.bindSSHGrant(ctx)
 			if err := c.checkSSHBatchPosition(ctx, x); err != nil {
 				return ActionResult{}, err
 			}

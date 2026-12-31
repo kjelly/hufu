@@ -60,6 +60,9 @@ func batchFixture(t *testing.T, scenario string) (*Coordinator, *sshpolicy.Opera
 	for i := range inv.Targets {
 		target := &inv.Targets[i]
 		stall := ""
+		if guard, ok := strings.CutPrefix(scenario, "guard-"); i == 0 && ok {
+			stall = guard
+		}
 		if i == 0 && scenario == "unhealthy" || i == 1 && scenario == "lost" {
 			stall = scenario
 		}

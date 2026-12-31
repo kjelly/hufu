@@ -89,6 +89,7 @@ contracts:
         - {pointer: /runtime_outputs/binding, op: exists}
   - &baseline
     id: baseline-1
+    max_retries: 2
     optional: true
     agent: inspector
     phase: execute
@@ -152,6 +153,7 @@ contracts:
         - {pointer: /runtime_outputs/dispatch, op: exists}
   - &check
     id: check-1
+    max_retries: 2
     optional: true
     agent: verifier
     phase: execute
