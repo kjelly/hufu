@@ -43,6 +43,7 @@ type jsonRunOutput struct {
 }
 
 type jsonRunTeam struct {
+	SSHBatch             json.RawMessage                   `json:"ssh_batch,omitempty"`
 	Name                 string                            `json:"name"`
 	RunIDs               []string                          `json:"run_ids,omitempty"`
 	Tokens               int64                             `json:"tokens"`
@@ -136,6 +137,9 @@ func printResultJSONForInvocation(result string, loadedTeams map[string]*teamCon
 		jt := jsonRunTeam{Name: name, RunIDs: slices.Clone(runIDsByTeam[name]), Tokens: tc.coordinator.TokensUsed(), MemoryLearning: tc.coordinator.MemoryLearningReport(), DeprecatedMemory: tc.coordinator.DeprecatedMemoryToolReport(), ContextRouting: tc.coordinator.ContextManifestReport()}
 		if lastRes := tc.coordinator.LastRunResult(); lastRes != nil {
 			jt.RunInputs = redactedJSONRunInputs(lastRes.RunInputs)
+			if tc.coordinator.HasSSHBatch() && lastRes.RunInputs != nil && json.Valid([]byte(lastRes.Response)) {
+				jt.SSHBatch = json.RawMessage(lastRes.Response)
+			}
 			jt.InputBoundAssertions = slices.Clone(lastRes.InputBoundAssertions)
 		}
 		jt.Decisions, _ = tc.coordinator.DecisionIndexEntries()

@@ -39,7 +39,7 @@ func (h *diagnosticHost) calls() []string {
 	return append([]string(nil), h.ops...)
 }
 
-func startDiagnosticHost(t *testing.T, target *sshpolicy.TargetSpec, client ssh.PublicKey, stall string) *diagnosticHost {
+func startDiagnosticHost(t *testing.T, target *sshpolicy.TargetSpec, client ssh.PublicKey, stall string, trace ...*sshBatchTrace) *diagnosticHost {
 	t.Helper()
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -76,7 +76,13 @@ func startDiagnosticHost(t *testing.T, target *sshpolicy.TargetSpec, client ssh.
 			}
 			h.connections.Add(1)
 			_ = conn.SetDeadline(time.Now().Add(8 * time.Second))
+			if len(trace) > 0 {
+				trace[0].enter(target.TargetID)
+			}
 			h.serve(conn, config)
+			if len(trace) > 0 {
+				trace[0].leave()
+			}
 			_ = conn.Close()
 		}
 	}()
@@ -170,23 +176,8 @@ func sshFixtureInventory(t *testing.T, team, stall string, wrongKey bool) (*sshp
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	signer, err := ssh.NewSignerFromKey(priv)
-	if err != nil {
-		t.Fatal(err)
-	}
-	key, err := ssh.MarshalPrivateKey(priv, "fixture")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	keyPath := filepath.Join(dir, "fixture")
-	if err := os.WriteFile(keyPath, pem.EncodeToMemory(key), 0600); err != nil {
-		t.Fatal(err)
-	}
+	keyPath, signer := diagnosticClient(t)
+	dir := filepath.Dir(keyPath)
 	a := startDiagnosticHost(t, &inv.Targets[0], signer.PublicKey(), stall)
 	b := startDiagnosticHost(t, &inv.Targets[1], signer.PublicKey(), "")
 	if wrongKey {
@@ -206,4 +197,26 @@ func sshFixtureInventory(t *testing.T, team, stall string, wrongKey bool) (*sshp
 		t.Fatal(err)
 	}
 	return &sshpolicy.OperatorPolicy{Enabled: true, InventoryPath: path, AllowedTargets: []string{"node-a"}, Credentials: map[string]string{"observer-key": keyPath}}, a, b
+}
+
+func diagnosticClient(t *testing.T) (string, ssh.Signer) {
+	t.Helper()
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ssh.MarshalPrivateKey(priv, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	keyPath := filepath.Join(dir, "fixture")
+	if err := os.WriteFile(keyPath, pem.EncodeToMemory(key), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return keyPath, signer
 }

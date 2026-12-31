@@ -61,6 +61,9 @@ func (c *Coordinator) checkSSHReadSelection(task TaskDef, target string) error {
 }
 
 func (c *Coordinator) executeSSHWorkflowAction(ctx context.Context, task TaskDef, id string, attempt int, prepared ActionResult) (ActionResult, error) {
+	if isSSHBatchAction(task) {
+		return c.executeSSHBatch(ctx, sshChangeAttempt{task: task, id: id, attempt: attempt}, prepared)
+	}
 	if isSSHChangeAction(task) {
 		return c.executeSSHChange(ctx, task, id, attempt, prepared)
 	}
@@ -159,7 +162,7 @@ func (c *Coordinator) runSSHRead(ctx context.Context, task TaskDef, id string, a
 	observation["exit_code"] = receipt.ExitCode
 	observation["params"] = step.Input["params"]
 	observation["truncated"] = truncated
-	if isSSHChangeAction(task) {
+	if isSSHChangeAction(task) || (isSSHBatchAction(task) && observation["operation_id"] != step.Input["operation_id"]) {
 		return decodeSSHState(read.Stdout(), truncated, observation)
 	}
 	observation["data"] = fenceUntrusted("untrusted remote data", output)
