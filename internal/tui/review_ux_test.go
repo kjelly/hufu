@@ -179,6 +179,25 @@ func TestDashboardMouseUsesRenderedCardCoordinates(t *testing.T) {
 	}
 }
 
+func TestAskUserShowsCompleteApprovalParameters(t *testing.T) {
+	m := New("", TeamInfo{})
+	m.width, m.height = 80, 24
+	question := `{"operation_id":"restart_service","params":{"expected_healthy":true,"expected_instance_id":"instance-0","service_id":"web"},"target_id":"node-a"}`
+	next, _ := m.Update(AskUserMsg{Question: question, Type: "single_choice",
+		Options: []AskUserOption{{Label: "Reject"}, {Label: "Approve once"}}, ReplyCh: make(chan string, 1)})
+	m = next.(Model)
+	view := ansi.Strip(m.askUserView())
+	compact := strings.Map(func(r rune) rune {
+		if r == ' ' || r == '\n' || r == '│' {
+			return -1
+		}
+		return r
+	}, view)
+	if !strings.Contains(compact, question) || lipgloss.Width(view) > m.width {
+		t.Fatalf("approval data lost in dialog:\n%s", view)
+	}
+}
+
 func TestAskUserLongOptionsStayInViewport(t *testing.T) {
 	m := New("", TeamInfo{})
 	m.width, m.height = 80, 24

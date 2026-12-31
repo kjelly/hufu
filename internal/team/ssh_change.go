@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/kjelly/hufu/internal/sshpolicy"
@@ -37,13 +36,10 @@ type sshInstance struct {
 var sshInstanceID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
 func decodeSSHState(output string, truncated bool, observation map[string]any) error {
-	// The status protocol uses exactly one stdout line. A banner on stderr
-	// cannot supply a missing field or a replacement status.
-	line, _, _ := strings.Cut(output, "\nSTDERR:\n")
 	var state sshInstance
 	var fields map[string]any
-	if truncated || jsonv2.Unmarshal([]byte(line), &state, jsonv2.RejectUnknownMembers(true)) != nil ||
-		json.Unmarshal([]byte(line), &fields) != nil || fields["running"] == nil || fields["healthy"] == nil || !sshInstanceID.MatchString(state.Instance) {
+	if truncated || jsonv2.Unmarshal([]byte(output), &state, jsonv2.RejectUnknownMembers(true)) != nil ||
+		json.Unmarshal([]byte(output), &fields) != nil || fields["running"] == nil || fields["healthy"] == nil || !sshInstanceID.MatchString(state.Instance) {
 		return fmt.Errorf("missing or invalid SSH instance health evidence")
 	}
 	observation["state"] = state
@@ -200,8 +196,8 @@ func (c *Coordinator) verifySSHChange(ctx context.Context, x sshChangeAttempt) (
 	if err != nil || json.Unmarshal(data, &dispatched) != nil || item.ContractID != x.Dispatch || item.Agent == x.task.Agent || dispatched.Before != before || dispatched.IntentID == "" {
 		return ActionResult{}, fmt.Errorf("missing independent SSH dispatch evidence")
 	}
-	ctx, cancel := context.WithDeadline(ctx, dispatched.Deadline)
-	defer cancel()
+	// The probe has its own restricted operation timeout. Even after the
+	// acceptance deadline, collect evidence for manual reconciliation.
 	after, err := c.probeSSHChange(ctx, x)
 	if err != nil {
 		return ActionResult{}, fmt.Errorf("SSH change outcome unknown; inspect manually: %w", err)

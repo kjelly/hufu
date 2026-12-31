@@ -142,6 +142,10 @@ func (h *diagnosticHost) serve(conn net.Conn, config *ssh.ServerConfig) {
 			}
 			if exec.Command == "/usr/local/bin/service-guard" {
 				output, code = h.serviceGuard(payload.Operation, payload.Params)
+				if h.stall == "timeout" && payload.Operation == "restart_service" {
+					_ = s.Wait()
+					return
+				}
 				if code == 255 {
 					return
 				}

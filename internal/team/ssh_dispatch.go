@@ -69,7 +69,7 @@ func (c *Coordinator) reviewedSSHIntent(ctx context.Context, x sshChangeAttempt)
 func confirmSSHChange(ctx context.Context, x sshChangeAttempt, intent sshIntent, input []byte, plan string) error {
 	ctx, cancel := context.WithDeadline(ctx, intent.Expires)
 	defer cancel()
-	question := fmt.Sprintf("One SSH change, no automatic rollback or retry.\nEnvironment %q\nOperation and parameters %s\nBaseline %s\nReviewed plan (untrusted data) %q\nExpires %s. Authorize once?", x.snap.Targets[x.Target].Environment, input, stringifyFactValue(intent.Before), plan, intent.Expires.Format(time.RFC3339))
+	question := fmt.Sprintf("Reviewed plan (untrusted data) %q\n\nOne SSH change, no automatic rollback or retry.\nEnvironment %q, target %q\nOperation and parameters %s\nBaseline %s\nExpires %s. Authorize once?", plan, x.snap.Targets[x.Target].Environment, x.Target, input, stringifyFactValue(intent.Before), intent.Expires.Format(time.RFC3339))
 	raw, handled := tools.TryAskUserTUI(ctx, question, "single_choice", []tools.AskUserTUIOption{{Label: "Reject", Value: "reject"}, {Label: "Approve once", Value: "approve"}}, false)
 	var answer tools.AskUserResponse
 	if !handled || ctx.Err() != nil || json.Unmarshal([]byte(raw), &answer) != nil || answer.Cancelled || answer.Declined || answer.Free != "" || !slices.Equal(answer.Answers, []string{"approve"}) {

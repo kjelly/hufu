@@ -102,7 +102,7 @@ func loadChangeTeam(t *testing.T, workspace, subject string) *TeamSession {
 }
 
 func TestSSHChangeWorkflow(t *testing.T) {
-	for _, scenario := range []string{"approved", "preview", "deny", "uncertain", "missing", "reject", "expired", "stopped", "drift", "lost", "unhealthy", "unchanged", "override"} {
+	for _, scenario := range []string{"approved", "timeout", "preview", "deny", "uncertain", "missing", "reject", "expired", "stopped", "drift", "lost", "unhealthy", "unchanged", "override"} {
 		t.Run(scenario, func(t *testing.T) {
 			s := loadChangeTeam(t, t.TempDir(), t.TempDir())
 			policy, a, b := sshFixtureInventory(t, "ssh-ops-change", scenario, false)
@@ -115,7 +115,7 @@ func TestSSHChangeWorkflow(t *testing.T) {
 			prompts := 0
 			tools.SetOnAskUserTUI(func(_ context.Context, q, kind string, options []tools.AskUserTUIOption, any bool) (string, bool) {
 				prompts++
-				for _, want := range []string{"node-a", "lab", "web", "restart_service", "instance-0", "Brief outage", "rollback", "120"} {
+				for _, want := range []string{"node-a", "lab", "web", "restart_service", "instance-0", "Brief outage", "rollback", "verification_seconds"} {
 					if !strings.Contains(q, want) {
 						t.Errorf("missing %q in %s", want, q)
 					}
@@ -163,7 +163,11 @@ func TestSSHChangeWorkflow(t *testing.T) {
 				return
 			}
 			baseline := runDiagnosticTask(t, ctx, c, "inspector", "baseline")
-			plan, err := submitChange(t, ctx, c, changeTask("planner", "plan", baseline.ID), changePlan, "instance-0")
+			proposal := changePlan
+			if scenario == "timeout" {
+				proposal = strings.Replace(changePlan, "120", "1", 1)
+			}
+			plan, err := submitChange(t, ctx, c, changeTask("planner", "plan", baseline.ID), proposal, "instance-0")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -197,8 +201,8 @@ func TestSSHChangeWorkflow(t *testing.T) {
 			if !slices.Equal(a.calls(), []string{"node-a/service_status", "node-a/service_status", "node-a/restart_service", "node-a/service_status"}) {
 				t.Fatalf("calls %v %v", a.calls(), err)
 			}
-			if scenario == "lost" || scenario == "unhealthy" || scenario == "unchanged" {
-				wantReason := map[string]string{"lost": "outcome_unknown", "unchanged": "verification failed", "unhealthy": "healthy=false"}
+			if scenario == "timeout" || scenario == "lost" || scenario == "unhealthy" || scenario == "unchanged" {
+				wantReason := map[string]string{"timeout": "outcome_unknown", "lost": "outcome_unknown", "unchanged": "verification failed", "unhealthy": "healthy=false"}
 				if err == nil || !strings.Contains(err.Error(), wantReason[scenario]) || c.phaseWorkflow.State() != PhaseFailed {
 					t.Fatalf("wrong verification result %v %.500s", err, out)
 				}
@@ -407,7 +411,7 @@ func TestSSHChangeProbeProtocol(t *testing.T) {
 		cut, valid bool
 	}{
 		{good, false, true},
-		{good + "\nSTDERR:\nbanner", false, true},
+		{good + "\nSTDERR:\n" + good, false, false},
 		{good, true, false},
 		{good + "\n" + good, false, false},
 		{`{"instance_id":"a","running":true}`, false, false},

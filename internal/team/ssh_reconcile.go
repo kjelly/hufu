@@ -83,7 +83,7 @@ func (c *Coordinator) readInterruptedSSHChange(ctx context.Context, item *TodoIt
 		return sshInstance{}, fmt.Errorf("SSH reconciliation read failed")
 	}
 	observation := map[string]any{}
-	if err := decodeSSHState(output, truncated, observation); err != nil {
+	if err := decodeSSHState(read.Stdout(), truncated, observation); err != nil {
 		return sshInstance{}, err
 	}
 	return observation["state"].(sshInstance), nil

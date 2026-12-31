@@ -48,6 +48,10 @@ No client precheck alone can close the race at the remote service.
 
 ## Preview, review and apply
 
+Configure the worker and coordinator models in your local Hufu configuration.
+A CLI `--dry-run` without a semantic model candidate stops at `input_ambiguous`.
+The attended preview below uses the model and makes a real read-only query.
+
 ```sh
 hufu run --agent-team ssh-ops-change --input target=node-a 'Restart web on node-a'
 hufu run --agent-team ssh-ops-change --input target=node-a --input mode=apply 'Restart web on node-a'
@@ -63,16 +67,16 @@ estimates interruption and sets a verification window of 1–300 seconds.
 Missing evidence, a negative review or uncertainty blocks the change.
 
 The runtime dialog defaults to rejection. Inspect the environment, target,
-operation, parameters, baseline, plan and deadline. Only **Approve once** in
-this dialog authorizes execution. The local effective user ID identifies the
+operation, parameters, baseline, plan and deadline. Use Page Up and Page Down
+to read the full dialog. Only **Approve once** in this dialog authorizes execution. The local effective user ID identifies the
 operator. The approval expires after two minutes. Rejection, cancellation,
 missing UI, stale policy or changed baseline requires a fresh plan. No model
 response grants permission. Keep the workspace and event log private.
 
 The executor rechecks the baseline and records a one-use intent before
 dispatch. The independent verifier makes one fresh status query within the
-plan's window, including dispatch time. Allow time for the coordinator to
-schedule it. A successful command alone is insufficient. A new running,
+plan's window, including dispatch and scheduling time. A late observation
+can help manual reconciliation but cannot qualify for success. A successful command alone is insufficient. A new running,
 healthy instance and a confirmed response are required. The final report
 binds actual before and after data and the verification receipt.
 

@@ -160,7 +160,7 @@ func (c *Coordinator) runSSHRead(ctx context.Context, task TaskDef, id string, a
 	observation["params"] = step.Input["params"]
 	observation["truncated"] = truncated
 	if isSSHChangeAction(task) {
-		return decodeSSHState(output, truncated, observation)
+		return decodeSSHState(read.Stdout(), truncated, observation)
 	}
 	observation["data"] = fenceUntrusted("untrusted remote data", output)
 	return nil
