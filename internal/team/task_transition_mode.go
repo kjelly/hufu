@@ -10,6 +10,15 @@ import (
 // worker resets and operator-authorized submission repair. The caller holds
 // the projection lock and commits through the same event-first owner.
 func (c *Coordinator) validateTaskTransitionMode(ctx context.Context, current *TodoItem, next TaskStatus, metadata map[string]any) (bool, *ResultRepairGrant, error) {
+	if next == TaskDone && c.phaseWriter(current) {
+		id, _ := metadata["phase_publish_id"].(string)
+		if id == "" {
+			return false, nil, errContributionEvidence
+		}
+		if err := c.requirePhasePublication(ctx, []*TodoItem{current}, id); err != nil {
+			return false, nil, err
+		}
+	}
 	reset, _ := metadata["reset_for_resume"].(bool)
 	release, _ := metadata["release_deferred_dispatch"].(bool)
 	if release && (!reset || next != TaskPending || !collectionDispatchDeferred(current, current)) {

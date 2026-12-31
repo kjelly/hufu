@@ -144,6 +144,9 @@ func validateCurrentEventPayload(event RunEvent) error {
 
 func validateNonMediaEventPayload(event RunEvent) error {
 	switch EventType(event.Type) {
+	case EventPhasePublishIntent, EventPhasePathStarted, EventPhasePublished:
+		_, err := decodePhasePublish(event)
+		return err
 	case EventContributionStaged:
 		return validateContributionEvent(event)
 	case EventDecisionArtifactObserved, EventArtifactEvidenceObserved:

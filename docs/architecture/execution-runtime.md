@@ -727,8 +727,42 @@ as their working directory and use the bounded path context from
 `bindWorld`. Binding checks world ownership, the private copy and the current
 subject against the frozen baseline. The initial policy rejects managed
 symlinks and, in a Git project, nested repositories. These checks provide no
-OS sandbox or continuous monitoring of external edits. Scheduling, candidate
-verification and publication remain unwired.
+OS sandbox or continuous monitoring of external edits. Public scheduling remains disabled.
+
+### Internal isolated phase publication
+
+The internal publisher requires a managed subject with active workspace
+versioning and a shared project lock. It rebuilds one private candidate and
+checks the live combined verification seal, required reviewers, staged
+contributions, acceptance contract and original baseline. A serialized
+acceptance result cannot start publication.
+
+Before changing the subject, the coordinator retains the owned candidate,
+baseline and combined delta. It records a branch-scoped `phase_publish_intent`
+in the event store. This binds the originating run, workspace, subject,
+phase, occurrences, evidence and candidate digests. A project barrier names
+that intent. Each `phase_path_started` event records progress in write
+then delete order. The coordinator compares the complete managed manifest
+against the expected state, rechecks destinations and verifies the complete
+final digest before recording `phase_published`. Only this receipt permits
+the writers to finish. The normal run acceptance and evidence gates still
+apply.
+
+A phase reader takes a private snapshot under the project lock. An existing
+reader keeps its pinned copy. New readers and version checkpoints cannot
+capture an interrupted publication. On restart only the original branch may
+resume the intent. Attempted paths must already match their final state.
+Every remaining path and unrelated managed file must match the baseline.
+With a receipt, recovery only finishes missing task transitions. Ambiguous
+progress, including a crash between recording a path and changing it, stops
+for human reconciliation. Retain the barrier, event log and worlds for
+inspection. Recovery never rolls back external edits.
+
+This protocol covers cooperating phase readers and workspace version
+operations. External readers can see intermediate changes. Noncooperating
+writers can race a final check and rename or deletion. The project lock
+does not provide filesystem-wide atomicity. Publication performs no Git
+commit or push.
 
 ### Staged work-item evidence
 

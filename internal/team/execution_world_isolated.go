@@ -86,6 +86,9 @@ func (w *IsolatedCopyExecutionWorld) Prepare(ctx context.Context, spec Execution
 	if err != nil {
 		return nil, err
 	}
+	lock := attemptWorkspaceIntegrationLock(subject)
+	lock.RLock()
+	defer lock.RUnlock()
 	set, err := versionstore.DiscoverManagedPaths(ctx, subject, versionstore.DiscoveryOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", workspaceIsolationUnavailableCode, err)
@@ -93,10 +96,6 @@ func (w *IsolatedCopyExecutionWorld) Prepare(ctx context.Context, spec Execution
 	if len(set.Nested) > 0 {
 		return nil, fmt.Errorf("%s: the project contains nested repositories or submodules (%s) that an isolated copy cannot represent", workspaceIsolationUnavailableCode, strings.Join(set.Nested, ", "))
 	}
-
-	lock := attemptWorkspaceIntegrationLock(subject)
-	lock.RLock()
-	defer lock.RUnlock()
 
 	source, err := os.OpenRoot(subject)
 	if err != nil {
