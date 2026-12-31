@@ -389,6 +389,15 @@ func TestIsolatedPhaseRequiredLockDoesNotReplaceBarrier(t *testing.T) {
 	if b, err := v.readPhaseBarrier(); err != nil || b != original {
 		t.Fatal("overwrote first publisher")
 	}
+	workspaceVersionStageHook = func(stage string) error {
+		if stage == "phase:between" {
+			if err := c.admitWorkspaceVersion(t.Context()); !errors.Is(err, versionstore.ErrVersionOperationInProgress) {
+				t.Fatalf("concurrent admission: %v", err)
+			}
+		}
+		return nil
+	}
+	defer noCrash()
 	if err := c.reconcileAttemptWorlds(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -408,5 +417,41 @@ func TestIsolatedPhasePreservesConcurrentEdit(t *testing.T) {
 	}
 	if readFixtureFile(t, s.subject, "other") != "external" || c.todoItemByID("writer").Status != TaskBlocked {
 		t.Fatal("external edit lost or group not blocked")
+	}
+}
+
+func TestIsolatedPhaseRecoveryRefreshesProgress(t *testing.T) {
+	c, s, r := acceptedPhaseFixture(t)
+	var stale *EventStore
+	workspaceVersionStageHook = func(stage string) error {
+		switch stage {
+		case "phase:intent":
+			var err error
+			stale, err = NewEventStore(s.control, "resume", "session")
+			if err != nil {
+				return err
+			}
+			t.Cleanup(func() { _ = stale.Close() })
+		case "phase:between":
+			return errSimulatedCrash
+		}
+		return nil
+	}
+	defer noCrash()
+	if err := c.publishPhaseCandidate(t.Context(), s, r); !errors.Is(err, errSimulatedCrash) {
+		t.Fatal(err)
+	}
+	noCrash()
+	if err := c.eventStore.Close(); err != nil {
+		t.Fatal(err)
+	}
+	c.eventStore = stale
+	c.executionRunID = "resume"
+	writeFixtureFile(t, s.subject, "file", "base")
+	if err := c.reconcileAttemptWorlds(t.Context()); !errors.Is(err, errContributionEvidence) {
+		t.Fatalf("reverted change accepted: %v", err)
+	}
+	if readFixtureFile(t, s.subject, "file") != "base" {
+		t.Fatal("overwrote a reverted file")
 	}
 }

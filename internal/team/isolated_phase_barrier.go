@@ -117,34 +117,48 @@ func (v WorkspaceVersionContext) releasePhaseBarrier() error {
 }
 
 func (c *Coordinator) reconcilePhasePublish(ctx context.Context) error {
-	groups, err := storedPhasePublications(c.eventStore)
-	if err != nil {
-		return err
-	}
 	v := c.session.WorkspaceVersion
-	var pending *phasePublication
-	for _, p := range groups {
-		if !p.settled() {
-			if pending != nil {
+	if !v.Active() || v.checkPhaseBarrier() == nil {
+		groups, err := storedPhasePublications(c.eventStore)
+		if err != nil {
+			return err
+		}
+		for _, p := range groups {
+			if !p.settled() {
 				return errPhasePending
 			}
-			pending = p
 		}
-	}
-	if pending == nil && (!v.Active() || v.checkPhaseBarrier() == nil) {
 		return nil
 	}
+	if !c.workspaceRecoveryMu.TryLock() {
+		return versionstore.ErrVersionOperationInProgress
+	}
+	defer c.workspaceRecoveryMu.Unlock()
 	lock, err := v.phaseLock(c.projectDir, c.session.Workspace)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = lock.Close() }()
+	// Another process can have advanced the journal since this handle
+	// opened. Refresh under exclusion before trusting a path position.
+	if err := c.eventStore.VerifyHashChain(); err != nil {
+		return errors.Join(errPhasePending, err)
+	}
+	groups, err := storedPhasePublications(c.eventStore)
+	if err != nil {
+		return errors.Join(errPhasePending, err)
+	}
 	b, err := v.readPhaseBarrier()
 	if err != nil {
 		return errors.Join(errPhasePending, err)
 	}
+	for id, p := range groups {
+		if !p.settled() && id != b.Intent {
+			return errPhasePending
+		}
+	}
 	p := groups[b.Intent]
-	if p == nil || pending != nil && p != pending || p.Branch != c.activeBranchID() || p.Branch != effectiveBranchID(c.eventStore.BranchID()) || p.Subject != versionstore.SubjectKey(v.SubjectRoot) || p.Workspace != v.WorkspaceID {
+	if p == nil || p.Branch != c.activeBranchID() || p.Branch != effectiveBranchID(c.eventStore.BranchID()) || p.Subject != versionstore.SubjectKey(v.SubjectRoot) || p.Workspace != v.WorkspaceID {
 		return errPhasePending
 	}
 	return c.finishPhasePublish(context.WithoutCancel(ctx), p)

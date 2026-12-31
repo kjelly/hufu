@@ -23,6 +23,12 @@ func (c *Coordinator) publishPhaseCandidate(ctx context.Context, s *isolatedPhas
 	if c.eventStore == nil || effectiveBranchID(c.eventStore.BranchID()) != s.branchID || s.subject != c.projectDir || s.control != c.session.Workspace || r == nil {
 		return errContributionEvidence
 	}
+	// Required mode owns the project lock across the entire invocation.
+	// Exclude a concurrent admission in this coordinator through terminalization.
+	if !c.workspaceRecoveryMu.TryLock() {
+		return versionstore.ErrVersionOperationInProgress
+	}
+	defer c.workspaceRecoveryMu.Unlock()
 	lock, err := c.phaseReadLock(s.subject, s.control)
 	if err != nil {
 		return err
