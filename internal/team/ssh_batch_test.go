@@ -305,6 +305,36 @@ func TestSSHBatchWorkflow(t *testing.T) {
 	}
 }
 
+// An operator can stop between hosts by declining the next step. The skipped
+// host never connected, so the report must not call it a failed operation.
+func TestSSHBatchDeclinedStepNotStarted(t *testing.T) {
+	c, _, hosts, _ := batchFixture(t, "mixed")
+	ctx, end := beginBatch(t, c)
+	defer end()
+	tools.SetOnAskUserTUI(func(context.Context, string, string, []tools.AskUserTUIOption, bool) (string, bool) {
+		return `{"answers":["approve"]}`, true
+	})
+	t.Cleanup(func() { tools.SetOnAskUserTUI(nil) })
+	runDiagnosticTask(t, ctx, c, "scope-resolver", "scope")
+	runDiagnosticTask(t, ctx, c, "inspector", "baseline-1")
+	c.SetStepConfirmFn(func(context.Context, []TaskDef) (bool, error) { return false, nil })
+	_, err := c.ExecuteTasks(ctx, []TaskDef{changeTask("inspector", "baseline-2")})
+	if err == nil {
+		t.Fatal("declined step ran")
+	}
+	c.finalizePublicInvocationFailure(err)
+	var report sshBatchReport
+	if err := json.Unmarshal([]byte(c.LastRunResult().Response), &report); err != nil {
+		t.Fatal(err)
+	}
+	if hosts[0].connections.Load() != 1 || hosts[1].connections.Load()+hosts[2].connections.Load() != 0 {
+		t.Fatalf("unexpected connections: %v %v %v", hosts[0].calls(), hosts[1].calls(), hosts[2].calls())
+	}
+	if len(report.Hosts) != 3 || report.Hosts[1].Status != "not_started" || report.Hosts[1].Attempt != 0 || report.Totals["success"] != 1 || report.Totals["not_started"] != 2 || report.Stop == "" {
+		t.Fatalf("progress %+v", report)
+	}
+}
+
 func TestSSHBatchReconcilePending(t *testing.T) {
 	c, policy, hosts, _ := batchFixture(t, "lost")
 	ctx, end := beginBatch(t, c)

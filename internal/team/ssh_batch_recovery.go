@@ -194,6 +194,10 @@ func (c *Coordinator) sshBatchRow(ctx context.Context, b sshBatch, i int, items 
 		if item.RunInputSnapshotID != snapshotID || item.ContractID == "" || !slices.Contains([]string{s.Baseline, s.Plan, s.Review, s.Dispatch, s.Check}, item.ContractID) {
 			continue
 		}
+		// Queued or skipped work never ran, so it cannot fail the host.
+		if item.Status == TaskPending || item.Status == TaskPlanned || item.Status == TaskSkipped {
+			continue
+		}
 		row.Attempt = item.Retries + 1
 		if verified && item.Status == TaskDone && ((s.Probe == "" && item.ContractID == s.Baseline) || item.ContractID == s.Check) {
 			key := "baseline"
@@ -204,9 +208,6 @@ func (c *Coordinator) sshBatchRow(ctx context.Context, b sshBatch, i int, items 
 			row.Receipt, _ = data["receipt_id"].(string)
 			row.Status = "success"
 			return row, ""
-		}
-		if item.Status == TaskPending || item.Status == TaskPlanned {
-			continue
 		}
 		if row.Status != "unknown" || (item.ContractID == s.Check && item.VerifyResult != nil && item.VerifyResult.ExitCode != 0) {
 			row.Status = "failed"
