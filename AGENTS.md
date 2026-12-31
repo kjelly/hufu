@@ -26,6 +26,9 @@ For TUI or CLI reporter changes, follow [the TUI rules](internal/tui/AGENTS.md).
 
 ## Choose the workflow
 
+Project skills live in `.agents/skills/`. Claude Code reads them through the
+tracked symlink `.claude/skills`; add or edit skills only in `.agents/skills/`.
+
 - For a failed invocation, start with [hufu-diagnose-invocation](.agents/skills/hufu-diagnose-invocation/SKILL.md).
   Use [hufu-run-and-recover](.agents/skills/hufu-run-and-recover/SKILL.md)
   for authorized execution and recovery. Diagnosis alone grants no retry.
