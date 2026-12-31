@@ -57,9 +57,14 @@ report the gap without opening files from the local checkout.
   omit `line` and use `old` for a removed file or `new` for a file at head.
   Write each `detail` in two or three sentences, aiming for 600 characters
   within the 1,200-character limit. Keep the trigger, cause and impact together.
-  If asked to shorten an overlong detail, replace only the rejected text.
-  Preserve negations, exceptions, uncertainty and limitations. Leave severity,
-  location and evidence unchanged. Never truncate or discard a finding.
+  If a detail is too long, remove repeated explanations and filler first.
+  For example, “If the guard is absent, an empty quote may match every line
+  because every string contains it, unless the caller rejects it. Other
+  callers were not checked.” Keep “may”, “unless” and the unchecked scope.
+  Before replacing only the rejected detail, check each claim against the
+  original. Preserve negations, exceptions, uncertainty and limitations.
+  Leave severity, location and evidence unchanged. Never truncate or discard
+  a finding. Stop if you cannot preserve the meaning within the limit.
   Put the observed keys supporting each finding in its `findings[].evidence` array.
   Check the anchor line against the hunk. If it misses the function in
   question, include that function by unique signature. For a hypothetical

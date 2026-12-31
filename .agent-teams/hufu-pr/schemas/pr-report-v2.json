@@ -181,7 +181,7 @@
           "side": {"type": "string", "enum": ["new", "old"]},
           "severity": {"type": "string", "enum": ["error", "warning", "info"]},
           "summary": {"type": "string", "minLength": 1, "maxLength": 200},
-          "detail": {"type": "string", "minLength": 1, "maxLength": 1200},
+          "detail": {"type": "string", "minLength": 1, "maxLength": 1200, "description": "State the trigger, cause and impact once (aim for 600, at most 1200 characters). To shorten, remove repetition and filler. Keep every condition, including negations, exceptions, uncertainty and limitations. Compare each claim with the original before replacing only this detail."},
           "context": {
             "type": "array",
             "maxItems": 2,

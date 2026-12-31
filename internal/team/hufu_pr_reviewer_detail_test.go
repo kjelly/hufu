@@ -10,20 +10,31 @@ import (
 	"unicode/utf8"
 )
 
-const reviewerDetailPath = "/structured_payload/findings/0/detail"
 const shorterDetail = "Without the guard, an empty quote can match every line as a substring unless the caller rejects it. Other callers were not checked."
+
+func assertReviewerDetailGuidance(t *testing.T, text string) {
+	t.Helper()
+	for _, want := range []string{"aim for 600", "at most 1200 characters", "remove repetition and filler", "trigger, cause and impact", "negations, exceptions, uncertainty and limitations"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing reviewer detail guidance %q", want)
+		}
+	}
+}
 
 func longReviewerDetail(length int) string {
 	const claim = "If the guard is absent, an empty quote may match every line because it is a substring of every line, unless the caller rejects it. Other callers were not checked. "
 	return claim + strings.Repeat("理", length-len(claim))
 }
 
-func startReviewerDetail(t *testing.T, detail string, configure ...func(*TeamSession)) *condenseWorkflow {
+func startReviewerDetail(t *testing.T, index int, detail string, configure ...func(*TeamSession)) *condenseWorkflow {
 	t.Helper()
 	w := startCondenseWorkflow(t, configure...)
+	w.citeReadKey = true
 	w.analyze = func(item *TodoItem, payload map[string]any) string {
 		if item.ExecutionTarget.String() == "ollama/secondary" {
-			payload["findings"].([]map[string]any)[0]["detail"] = detail
+			findings := payload["findings"].([]map[string]any)
+			findings[0], findings[index] = findings[index], findings[0]
+			findings[index]["detail"] = detail
 		}
 		return "success"
 	}
@@ -37,22 +48,24 @@ func startReviewerDetail(t *testing.T, detail string, configure ...func(*TeamSes
 func TestHufuPRReviewerDetailLength(t *testing.T) {
 	exact := longReviewerDetail(1200)
 	for _, tc := range []struct {
-		name, original, revision, verdict string
-		other, blocked, runtime           bool
+		name, original, revision, verdict, refusal string
+		index                                      int
+		other, blocked, runtime                    bool
 	}{
 		{name: "at limit", original: exact},
 		{name: "trim only", original: " " + exact, revision: exact, runtime: true},
-		{name: "one over", original: longReviewerDetail(1201), revision: shorterDetail, verdict: reviewerEquivalent},
+		{name: "one over", index: 1, original: longReviewerDetail(1201), revision: shorterDetail, verdict: reviewerEquivalent},
 		{name: "sixteen over", original: longReviewerDetail(1216), revision: shorterDetail, verdict: reviewerEquivalent},
-		{name: "still over", original: longReviewerDetail(1216), revision: longReviewerDetail(1201), blocked: true},
-		{name: "cut off", original: longReviewerDetail(1216), revision: exact, blocked: true},
-		{name: "lost exception", original: longReviewerDetail(1216), revision: "An empty quote always matches every line.", verdict: reviewerChanged, blocked: true},
+		{name: "still over", original: longReviewerDetail(1450), revision: shorterDetail + strings.Repeat("理", 1365-len(shorterDetail)), refusal: "above the limit of 1200", blocked: true},
+		{name: "cut off", original: longReviewerDetail(1216), revision: exact, refusal: "truncates the original text", blocked: true},
+		{name: "lost exception", index: 1, original: longReviewerDetail(1216), revision: strings.Replace(shorterDetail, " unless the caller rejects it", "", 1), verdict: reviewerChanged, refusal: "meaning review answered changed", blocked: true},
 		{name: "changed severity", original: longReviewerDetail(1216), revision: shorterDetail, other: true, blocked: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			w := startReviewerDetail(t, tc.original)
+			pointer := fmt.Sprintf("/structured_payload/findings/%d/detail", tc.index)
+			w := startReviewerDetail(t, tc.index, tc.original)
 			calls := githubCalls(t, w.logPath)
-			edits := []any{replaceEdit(reviewerDetailPath, tc.revision)}
+			edits := []any{replaceEdit(pointer, tc.revision)}
 			if tc.other {
 				edits = append(edits, replaceEdit("/structured_payload/findings/0/severity", "error"))
 			}
@@ -70,20 +83,40 @@ func TestHufuPRReviewerDetailLength(t *testing.T) {
 			if tc.verdict != "" {
 				want[3] = 1
 			}
-			if tc.revision == exact && !tc.blocked {
-				w.repairPrompt = reviewerDetailPath
-			}
 			err = w.dispatch("analyze-pr")
 			item := w.c.todoItemByID("3")
 			if (err != nil) != tc.blocked || w.counts() != want || item == nil {
 				t.Fatalf("review=%v counts=%v want %v", err, w.counts(), want)
 			}
 			parts := w.acceptedParts(t)
+			if want[2] == 1 {
+				assertDetailRepairRequests(t, w, pointer, tc.original)
+				w.restart(t)
+				replayed := w.c.todoItemByID(item.ID)
+				if !maps.Equal(parts, w.acceptedParts(t)) || w.counts() != want || githubCalls(t, w.logPath) != calls || !sameCanonicalEvidence(item.ExecutionReceipt, replayed.ExecutionReceipt) || replayed.ExecutionReceipt.WorkSubmissionRejection.ReceiptID == "" {
+					t.Fatal("replay repeated work or changed original rejection")
+				}
+				item = replayed
+			}
 			if tc.blocked {
 				if item.Status != TaskBlocked || len(parts) != 1 || item.ResultCandidate == nil || item.ResultCandidate.Version != 1 {
 					t.Fatalf("refusal=%v parts=%v", err, parts)
 				}
-				got, err := resolveJSONPointer(candidateArguments(t, w.c, item.ResultCandidate), reviewerDetailPath)
+				provenance := item.ExecutionReceipt.RepairProvenance
+				if provenance == nil || provenance.StoppingSubmission.ReceiptID == "" {
+					t.Fatal("missing refused repair")
+				}
+				if tc.refusal != "" {
+					diagnostic := provenance.Error
+					if !strings.Contains(diagnostic, tc.refusal) || !strings.Contains(diagnostic, pointer) || !strings.Contains(diagnostic, fmt.Sprintf("%d characters", utf8.RuneCountInString(tc.revision))) {
+						t.Fatalf("missing refusal reason, rejected path or revised length: %s", diagnostic)
+					}
+				}
+				preview, err := w.previewRepair(t, item.ID, w.c.maxConcurrent, nil)
+				if err != nil || preview.Disposition != RecoveryBlocked || preview.AdditionalTurns != 0 {
+					t.Fatalf("spent repair reset: %+v %v", preview, err)
+				}
+				got, err := resolveJSONPointer(candidateArguments(t, w.c, item.ResultCandidate), pointer)
 				if err != nil || got != tc.original {
 					t.Fatal("lost rejected detail")
 				}
@@ -97,22 +130,13 @@ func TestHufuPRReviewerDetailLength(t *testing.T) {
 				expected = tc.revision
 			}
 			var payload struct{ Findings []struct{ Detail string } }
-			if err := json.Unmarshal(item.TypedResult.StructuredPayload.Value, &payload); err != nil || len(payload.Findings) != 3 || payload.Findings[0].Detail != expected {
+			if err := json.Unmarshal(item.TypedResult.StructuredPayload.Value, &payload); err != nil || len(payload.Findings) != 3 || payload.Findings[tc.index].Detail != expected {
 				t.Fatalf("canonical findings=%v err=%v", payload, err)
 			}
 			if tc.verdict == "" {
 				return
 			}
-			var req struct{ Model string }
-			if json.Unmarshal([]byte(w.requests[0]), &req) != nil || req.Model != "secondary" || !strings.Contains(w.requests[1], tc.original) {
-				t.Fatal("wrong reviewer or missing original in meaning check")
-			}
-			w.restart(t)
-			replayed := w.c.todoItemByID(item.ID)
-			if !maps.Equal(parts, w.acceptedParts(t)) || w.counts() != want || githubCalls(t, w.logPath) != calls || !sameCanonicalEvidence(item.ExecutionReceipt, replayed.ExecutionReceipt) || replayed.ExecutionReceipt.WorkSubmissionRejection.ReceiptID == "" {
-				t.Fatal("replay repeated work or changed original rejection")
-			}
-			assertReviewerFieldRepair(t, w, replayed, reviewerDetailPath, tc.original, tc.revision)
+			assertReviewerFieldRepair(t, w, item, pointer, tc.original, tc.revision)
 			if err := w.dispatch("prepare-discovery"); err != nil {
 				t.Fatal(err)
 			}
@@ -128,14 +152,72 @@ func TestHufuPRReviewerDetailLength(t *testing.T) {
 					t.Fatal(err)
 				}
 				w.finish(t)
+				assertReviewerDetailHandoff(t, w, item.ID+"/0")
 				assertPRPublicationCalls(t, w.logPath, false)
 			}
 		})
 	}
 }
 
+func assertDetailRepairRequests(t *testing.T, w *condenseWorkflow, pointer, original string) {
+	t.Helper()
+	var req struct{ Model string }
+	if json.Unmarshal([]byte(w.requests[0]), &req) != nil || req.Model != "secondary" {
+		t.Fatal("repair did not use the original reviewer")
+	}
+	assertReviewerDetailGuidance(t, w.requests[0])
+	for _, request := range w.requests {
+		if !strings.Contains(request, pointer) || !strings.Contains(request, original) {
+			t.Fatal("repair or meaning check omitted the original detail or its path")
+		}
+	}
+}
+
+func assertReviewerDetailHandoff(t *testing.T, w *condenseWorkflow, candidateID string) {
+	t.Helper()
+	found := false
+	for _, task := range w.c.taskTracker.TodoList().Items() {
+		if task.ContractID != "verify-findings" {
+			continue
+		}
+		for _, ref := range task.WorksetBinding.Inputs {
+			raw, err := readWholeArtifact(t, w.c, w.ctx, ref.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var input struct {
+				Candidate struct {
+					ID      string
+					Finding struct{ Detail string }
+				}
+			}
+			if err := json.Unmarshal([]byte(raw), &input); err != nil {
+				t.Fatal(err)
+			}
+			if input.Candidate.ID == candidateID {
+				found = true
+				if input.Candidate.Finding.Detail != shorterDetail {
+					t.Fatal("verifier lost the corrected detail")
+				}
+			}
+		}
+	}
+	// The report records the verifier's disposition, not the reviewer's prose.
+	completion, _ := w.item("finish-finding-review").TypedResult.RuntimeOutputs["review_completion"].(map[string]any)
+	report, _ := completion["detail_report"].(string)
+	if !found {
+		t.Fatal("missing corrected candidate in verifier inputs")
+	}
+	for row := range strings.SplitSeq(report, "\n- **") {
+		if strings.HasPrefix(row, "Empty quote may match**") && strings.Contains(row, "ollama/secondary") && strings.Contains(row, "The runtime guard rejects empty quotes") {
+			return
+		}
+	}
+	t.Fatal("missing independent refutation of the secondary reviewer's candidate")
+}
+
 func TestHufuPRReviewerDetailRepairRequiresOriginalSource(t *testing.T) {
-	w := startReviewerDetail(t, longReviewerDetail(1216), finishPrimaryBeforeCancellation)
+	w := startReviewerDetail(t, 0, longReviewerDetail(1216), finishPrimaryBeforeCancellation)
 	w.cancelRepair(t, "analyze-pr")
 	parts, calls := w.acceptedParts(t), githubCalls(t, w.logPath)
 	w.restart(t)
