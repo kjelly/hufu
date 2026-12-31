@@ -45,11 +45,7 @@ func (c *Coordinator) reconcileAttemptWorlds(ctx context.Context) error {
 		return nil
 	}
 	if c.eventStore != nil {
-		events, err := c.eventStore.QueryEvents(EventQuery{Types: []string{string(EventPhasePublishIntent), string(EventPhasePublished), string(EventTaskCompleted)}})
-		if err != nil {
-			return err
-		}
-		if err := c.reconcilePhasePublish(ctx, events); err != nil {
+		if err := c.reconcilePhasePublish(ctx); err != nil {
 			return err
 		}
 	}

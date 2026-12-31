@@ -76,17 +76,12 @@ func (c *Coordinator) admitWorkspaceVersion(ctx context.Context) error {
 	if !ok {
 		return nil
 	}
-	if err := run.version.checkPhaseBarrier(); err != nil {
-		if run.events == nil {
+	if run.events != nil {
+		if err := c.reconcilePhasePublish(ctx); err != nil {
 			return err
 		}
-		events, readErr := run.events.ReadEvents()
-		if readErr != nil {
-			return readErr
-		}
-		if err := c.reconcilePhasePublish(ctx, events); err != nil {
-			return err
-		}
+	} else if err := run.version.checkPhaseBarrier(); err != nil {
+		return err
 	}
 	c.workspaceRecoveryMu.Lock()
 	defer c.workspaceRecoveryMu.Unlock()

@@ -171,19 +171,39 @@ func (c *Coordinator) recordTerminalTypedTaskResult(todoID string) {
 		if item == nil || item.ID != todoID || item.Status != TaskDone || item.TypedResult == nil {
 			continue
 		}
-		copyResult := cloneTaskResult(item.TypedResult)
-		if data, err := json.Marshal(copyResult); err == nil {
-			if redacted, err := redactJSONPreservingRuntimeOutputs(data); err == nil {
-				_ = json.Unmarshal(redacted, copyResult)
-			}
-		}
-		runID := c.executionRunID
-		if runID == "" {
-			runID = c.taskTracker.TodoList().RunID()
-		}
-		_ = c.journal.append(journalRecord{HufuBuild: new(buildinfo.Current()), Op: "result", MediaBinding: item.MediaBinding.Clone(), MediaInputDigest: item.MediaInputDigest, Agent: item.Agent, TaskID: item.ID, RunID: runID, Desc: item.Desc, TypedResult: copyResult, ContextManifests: normalizeContextManifests(item.ContextManifests), DynamicToolAuthorization: cloneDynamicToolAuthorizationSnapshot(item.DynamicToolAuthorization), ResourceScopeSnapshot: cloneTaskResourceScopeSnapshot(item.ResourceScopeSnapshot), ResultContract: item.ResultContract.clone(), DependencyResultView: item.DependencyResultView.clone(), WorkerWorkspace: item.WorkerWorkspace.clone(), WorkItem: item.WorkItem.clone(), ExecutionRoute: item.ExecutionRoute.clone(), CatalogAction: item.CatalogAction.clone(), TS: time.Now().Format(time.RFC3339)})
+		_ = c.journal.append(c.terminalResultRecord(item))
 		return
 	}
+}
+
+func (c *Coordinator) terminalResultRecord(item *TodoItem) journalRecord {
+	copyResult := cloneTaskResult(item.TypedResult)
+	if data, err := json.Marshal(copyResult); err == nil {
+		if redacted, err := redactJSONPreservingRuntimeOutputs(data); err == nil {
+			_ = json.Unmarshal(redacted, copyResult)
+		}
+	}
+	runID := c.executionRunID
+	if runID == "" {
+		runID = c.taskTracker.TodoList().RunID()
+	}
+	return journalRecord{HufuBuild: new(buildinfo.Current()), Op: "result", MediaBinding: item.MediaBinding.Clone(), MediaInputDigest: item.MediaInputDigest, Agent: item.Agent, TaskID: item.ID, RunID: runID, Desc: item.Desc, TypedResult: copyResult, ContextManifests: normalizeContextManifests(item.ContextManifests), DynamicToolAuthorization: cloneDynamicToolAuthorizationSnapshot(item.DynamicToolAuthorization), ResourceScopeSnapshot: cloneTaskResourceScopeSnapshot(item.ResourceScopeSnapshot), ResultContract: item.ResultContract.clone(), DependencyResultView: item.DependencyResultView.clone(), WorkerWorkspace: item.WorkerWorkspace.clone(), WorkItem: item.WorkItem.clone(), ExecutionRoute: item.ExecutionRoute.clone(), CatalogAction: item.CatalogAction.clone(), TS: time.Now().Format(time.RFC3339)}
+}
+
+// Admission can resume a phase before the ordinary cache journal opens.
+// Commit the terminal result projection once, with its canonical transition.
+func (c *Coordinator) appendPhaseTerminal(ctx context.Context, event RunEvent, item *TodoItem) (RunEvent, error) {
+	rec := c.terminalResultRecord(item)
+	rec.Desc = utils.RedactSecrets(rec.Desc)
+	row, err := json.Marshal(rec)
+	if err != nil {
+		return RunEvent{}, err
+	}
+	events, err := c.eventStore.appendEventsWithProjection(ctx, []RunEvent{event}, nil, func(ctx context.Context, tx *sql.Tx) error { return insertTaskJournalRecord(ctx, tx, row) })
+	if err != nil {
+		return RunEvent{}, err
+	}
+	return events[0], nil
 }
 
 func (c *Coordinator) recordTaskFailureWithEventAndOutput(agentName, taskDesc, detail string, event *FailureEventPayload, failureOutput string, fingerprints ...[]FailureFingerprint) {

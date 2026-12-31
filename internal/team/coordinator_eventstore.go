@@ -1153,6 +1153,8 @@ func (c *Coordinator) appendTaskTransition(ctx context.Context, item *TodoItem, 
 			return RunEvent{}, fmt.Errorf("recovery requires conditional event append")
 		}
 		durable, err = journal.AppendAtHead(ctx, event, grant.Recovery.JournalHeadID)
+	} else if item.Status == TaskDone && c.phaseWriter(item) {
+		durable, err = c.appendPhaseTerminal(appendCtx, event, item)
 	} else if item.MediaBinding != nil && event.Type == string(EventTaskCreated) {
 		durable, err = c.appendMediaTaskReset(appendCtx, event)
 	} else {

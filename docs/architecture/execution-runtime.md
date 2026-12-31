@@ -741,7 +741,7 @@ Before changing the subject, the coordinator retains the owned candidate,
 baseline and combined delta. It records a branch-scoped `phase_publish_intent`
 in the event store. This binds the originating run, workspace, subject,
 phase, occurrences, evidence and candidate digests. A project barrier names
-that intent and records how many paths the publisher has started, in write
+that intent. Each `phase_path_started` event records progress in write
 then delete order. The coordinator compares the complete managed manifest
 against the expected state, rechecks destinations and verifies the complete
 final digest before recording `phase_published`. Only this receipt permits

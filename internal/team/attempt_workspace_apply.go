@@ -73,7 +73,7 @@ func applyAttemptWorkspaceDelta(ctx context.Context, subjectRoot, worldRoot stri
 
 // before runs in write-then-delete order, immediately before each mutation.
 // A phase records the position durably so restart never repeats a reverted edit.
-func applyAttemptDeltaLocked(ctx context.Context, subjectRoot, worldRoot string, delta *AttemptWorkspaceDelta, before func() error) (AttemptWorkspaceApplyResult, error) {
+func applyAttemptDeltaLocked(ctx context.Context, subjectRoot, worldRoot string, delta *AttemptWorkspaceDelta, before func(int) error) (AttemptWorkspaceApplyResult, error) {
 	canonical, err := os.OpenRoot(subjectRoot)
 	if err != nil {
 		return AttemptWorkspaceApplyResult{}, fmt.Errorf("%s: open project: %w", workspaceApplyIncompleteCode, err)
@@ -90,7 +90,11 @@ func applyAttemptDeltaLocked(ctx context.Context, subjectRoot, worldRoot string,
 		return AttemptWorkspaceApplyResult{}, err
 	}
 	var result AttemptWorkspaceApplyResult
+	position := 0
 	for i, change := range delta.Changes {
+		if change.Op != AttemptPathDelete {
+			position++
+		}
 		if err := ctx.Err(); err != nil {
 			return result, fmt.Errorf("%s: %w", workspaceApplyIncompleteCode, err)
 		}
@@ -98,26 +102,29 @@ func applyAttemptDeltaLocked(ctx context.Context, subjectRoot, worldRoot string,
 			continue
 		}
 		if before != nil {
-			if err := before(); err != nil {
+			if err := before(position); err != nil {
 				return result, err
 			}
 		}
-		if err := writeAttemptChange(canonical, world, change); err != nil {
+		if err := writeAttemptChange(canonical, world, change, before != nil); err != nil {
 			return result, fmt.Errorf("%s: write %s: %w", workspaceApplyIncompleteCode, change.Path, err)
 		}
 		result.FilesWritten++
 	}
 	for i, change := range delta.Changes {
+		if change.Op == AttemptPathDelete {
+			position++
+		}
 		if actions[i] != attemptApplyDelete {
 			continue
 		}
 		if before != nil {
-			if err := before(); err != nil {
+			if err := before(position); err != nil {
 				return result, err
 			}
-		}
-		if err := checkAttemptDestination(canonical, change); err != nil {
-			return result, err
+			if err := checkAttemptDestination(canonical, change); err != nil {
+				return result, err
+			}
 		}
 		if err := canonical.Remove(filepath.FromSlash(change.Path)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return result, fmt.Errorf("%s: delete %s: %w", workspaceApplyIncompleteCode, change.Path, err)
@@ -188,7 +195,7 @@ func checkAttemptDestination(root *os.Root, change AttemptPathChange) error {
 
 // writeAttemptChange stages the world's final state for one path in a temp
 // entry beside it and renames it into place.
-func writeAttemptChange(canonical, world *os.Root, change AttemptPathChange) error {
+func writeAttemptChange(canonical, world *os.Root, change AttemptPathChange, recheck bool) error {
 	name := filepath.FromSlash(change.Path)
 	if dir := path.Dir(change.Path); dir != "." {
 		if err := canonical.MkdirAll(filepath.FromSlash(dir), 0o755); err != nil {
@@ -213,9 +220,11 @@ func writeAttemptChange(canonical, world *os.Root, change AttemptPathChange) err
 	default:
 		return fmt.Errorf("unsupported final kind %q", change.After.Kind)
 	}
-	if err := checkAttemptDestination(canonical, change); err != nil {
-		_ = canonical.Remove(tempName)
-		return err
+	if recheck {
+		if err := checkAttemptDestination(canonical, change); err != nil {
+			_ = canonical.Remove(tempName)
+			return err
+		}
 	}
 	if err := canonical.Rename(tempName, name); err != nil {
 		_ = canonical.Remove(tempName)

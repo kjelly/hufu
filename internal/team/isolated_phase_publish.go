@@ -59,7 +59,7 @@ func (c *Coordinator) publishPhaseCandidate(ctx context.Context, s *isolatedPhas
 	if err != nil {
 		return err
 	}
-	return c.finishPhasePublish(context.WithoutCancel(ctx), &phasePublication{i, false, map[string]bool{}}, phaseBarrier{Intent: i.id()})
+	return c.finishPhasePublish(context.WithoutCancel(ctx), &phasePublication{phasePublishIntent: i, completed: map[string]bool{}})
 }
 
 func (c *Coordinator) beginPhasePublish(ctx context.Context, s *isolatedPhaseSnapshot, r *phaseAcceptance, w *PreparedExecutionWorld, d *AttemptWorkspaceDelta, retain *bool) (*phasePublishIntent, error) {
@@ -80,7 +80,7 @@ func (c *Coordinator) beginPhasePublish(ctx context.Context, s *isolatedPhaseSna
 	}
 	i := &phasePublishIntent{Version: 1, Subject: versionstore.SubjectKey(s.subject), Workspace: v.WorkspaceID,
 		World: w.ID, Delta: d.Digest, Manifest: manifest, Run: s.runID, Branch: s.branchID, Phase: s.phase, Baseline: s.baseline,
-		Candidate: r.CandidateDigest, Acceptance: r.seal, Contract: r.ContractDigest, Revision: r.Revision,
+		Candidate: r.CandidateDigest, Acceptance: r.seal, Contract: r.ContractDigest, Revision: r.Revision, Changes: len(d.Changes),
 		Writers: slices.Clone(r.Contributions), Reviews: maps.Clone(r.Reviews), Occurrences: map[string]int{}}
 	for _, writer := range i.Writers {
 		item := c.todoItemByID(writer.TaskID)
@@ -100,11 +100,11 @@ func (c *Coordinator) beginPhasePublish(ctx context.Context, s *isolatedPhaseSna
 	}
 	// Establish exclusion before the event. An uncertain append leaves the
 	// barrier and the candidate intact. Only the canonical event permits apply.
-	*retain = true
 	if err := (phaseBarrier{Intent: i.id()}).persist(v); err != nil {
 		return nil, err
 	}
-	if err := c.recordPhasePublish(ctx, i, false); err != nil {
+	*retain = true
+	if err := c.recordPhasePublish(ctx, i, EventPhasePublishIntent, 0); err != nil {
 		return nil, err
 	}
 	return i, workspaceStage("phase:intent")
@@ -145,8 +145,8 @@ func (c *Coordinator) checkPublishMembers(ctx context.Context, p *phasePublicati
 	return nil
 }
 
-func (c *Coordinator) finishPhasePublish(ctx context.Context, p *phasePublication, b phaseBarrier) error {
-	if err := c.applyPhasePublish(ctx, p, b); err != nil {
+func (c *Coordinator) finishPhasePublish(ctx context.Context, p *phasePublication) error {
+	if err := c.applyPhasePublish(ctx, p); err != nil {
 		if errors.Is(err, errContributionEvidence) {
 			for _, w := range p.Writers {
 				item := c.todoItemByID(w.TaskID)
@@ -164,10 +164,10 @@ func (c *Coordinator) finishPhasePublish(ctx context.Context, p *phasePublicatio
 			continue
 		}
 		expected := TaskVerifying
-		if err := c.commitTaskTransition(ctx, w.TaskID, &expected, p.Occurrences[w.TaskID], TaskDone, "", "", map[string]any{"phase_publish_id": b.Intent}); err != nil {
+		if err := c.commitTaskTransition(ctx, w.TaskID, &expected, p.Occurrences[w.TaskID], TaskDone, "", "", map[string]any{"phase_publish_id": p.id()}); err != nil {
 			return err
 		}
-		c.recordTerminalTypedTaskResult(w.TaskID)
+
 		c.reconcileTaskStatusProjection()
 		if err := workspaceStage("phase:terminal"); err != nil {
 			return err
@@ -193,7 +193,7 @@ func (c *Coordinator) publishWriterItems(p *phasePublication) []*TodoItem {
 
 // Only this section mutates the subject. A receipt makes it permanently
 // read-only on restart, even if a user later changes the published files.
-func (c *Coordinator) applyPhasePublish(ctx context.Context, p *phasePublication, b phaseBarrier) error {
+func (c *Coordinator) applyPhasePublish(ctx context.Context, p *phasePublication) error {
 	c.taskProjectionMu.Lock()
 	defer c.taskProjectionMu.Unlock()
 	if err := c.checkPublishMembers(ctx, p); err != nil {
@@ -203,7 +203,7 @@ func (c *Coordinator) applyPhasePublish(ctx context.Context, p *phasePublication
 	lock.Lock()
 	defer lock.Unlock()
 	if !p.published {
-		if err := c.applyPhasePaths(ctx, p, b); err != nil {
+		if err := c.applyPhasePaths(ctx, p); err != nil {
 			return err
 		}
 	}
@@ -214,13 +214,13 @@ func (c *Coordinator) applyPhasePublish(ctx context.Context, p *phasePublication
 	if p.published {
 		return nil
 	}
-	if err := c.recordPhasePublish(ctx, p.phasePublishIntent, true); err != nil {
+	if err := c.recordPhasePublish(ctx, p.phasePublishIntent, EventPhasePublished, 0); err != nil {
 		return err
 	}
 	return workspaceStage("phase:receipt")
 }
 
-func (c *Coordinator) applyPhasePaths(ctx context.Context, p *phasePublication, b phaseBarrier) error {
+func (c *Coordinator) applyPhasePaths(ctx context.Context, p *phasePublication) error {
 	dir := filepath.Join(attemptWorldsDir(c.session.Workspace), p.World)
 	root, err := filepath.EvalSymlinks(dir)
 	if err != nil || root != dir {
@@ -236,24 +236,29 @@ func (c *Coordinator) applyPhasePaths(ctx context.Context, p *phasePublication, 
 		return errors.Join(errContributionEvidence, err)
 	}
 	digest, err := normalizedDeltaDigest(d)
-	if err != nil || digest != p.Manifest || d.WorldID != w.ID || d.BaselineDigest != p.Baseline || d.FinalDigest != p.Candidate {
+	if err != nil || digest != p.Manifest || len(d.Changes) != p.Changes || d.WorldID != w.ID || d.BaselineDigest != p.Baseline || d.FinalDigest != p.Candidate {
 		return errContributionEvidence
 	}
 	final, err := scanAttemptRoot(ctx, w.Root)
 	if err != nil || final.digest() != p.Candidate || !sameCanonicalEvidence(d, computeAttemptWorkspaceDelta(w.ID, w.isolated.baseline, final)) {
 		return errors.Join(errContributionEvidence, err)
 	}
-	if err := checkPhaseProgress(ctx, c.projectDir, w.isolated.baseline, d, b.Started); err != nil {
+	// A started path must be final. An interruption before its syscall
+	// and an external revert cannot safely be distinguished.
+	if err := checkPhaseProgress(ctx, c.projectDir, w.isolated.baseline, d, p.started); err != nil {
 		return err
 	}
-	_, err = applyAttemptDeltaLocked(ctx, c.projectDir, w.Root, d, func() error {
-		if b.Started > 0 {
+	_, err = applyAttemptDeltaLocked(ctx, c.projectDir, w.Root, d, func(position int) error {
+		if position != p.started+1 {
+			return errContributionEvidence
+		}
+		if p.started > 0 {
 			if err := workspaceStage("phase:between"); err != nil {
 				return err
 			}
 		}
-		b.Started++
-		return b.persist(c.session.WorkspaceVersion)
+		p.started++
+		return c.recordPhasePublish(ctx, p.phasePublishIntent, EventPhasePathStarted, p.started)
 	})
 	if err != nil {
 		if _, conflict := errors.AsType[*AttemptWorkspaceConflictError](err); conflict || errors.Is(err, errAttemptDeltaSourceChanged) {
@@ -261,7 +266,7 @@ func (c *Coordinator) applyPhasePaths(ctx context.Context, p *phasePublication, 
 		}
 		return err
 	}
-	if b.Started != len(d.Changes) {
+	if p.started != len(d.Changes) {
 		return errContributionEvidence
 	}
 	return workspaceStage("phase:applied")

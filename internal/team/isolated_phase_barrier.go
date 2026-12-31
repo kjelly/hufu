@@ -48,19 +48,45 @@ func (c *Coordinator) phaseReadLock(subject, control string) (*versionstore.Proj
 	if err != nil {
 		return nil, err
 	}
-	if err := v.checkPhaseBarrier(); err != nil {
+	if err := v.checkPhaseRead(c.eventStore); err != nil {
 		return nil, errors.Join(err, lock.Close())
 	}
 	return lock, nil
 }
 
-// The cursor counts attempted mutations, in apply order. Advance before
-// rename/remove. On restart every attempted path must be final, including
-// the last one. A crash before its syscall and an external revert cannot be
-// distinguished safely. Neither authorizes another write.
+// Only events can prove progress. A missing marker must not turn a
+// partially applied subject into an admissible baseline or checkpoint.
+func (v WorkspaceVersionContext) checkPhaseRead(store *EventStore) error {
+	if err := v.checkPhaseBarrier(); err != nil || store == nil {
+		return err
+	}
+	groups, err := storedPhasePublications(store)
+	if err != nil {
+		return errors.Join(errPhasePending, err)
+	}
+	for _, p := range groups {
+		if !p.settled() {
+			return errPhasePending
+		}
+	}
+	return nil
+}
+
+func storedPhasePublications(store *EventStore) (map[string]*phasePublication, error) {
+	// Avoid copying terminal payloads in ordinary sessions.
+	events, err := store.QueryEvents(EventQuery{Types: []string{string(EventPhasePublishIntent), string(EventPhasePublished)}})
+	if err != nil || len(events) == 0 {
+		return nil, err
+	}
+	events, err = store.QueryEvents(EventQuery{Types: []string{string(EventPhasePublishIntent), string(EventPhasePathStarted), string(EventPhasePublished), string(EventTaskCompleted)}})
+	if err != nil {
+		return nil, err
+	}
+	return phasePublications(events)
+}
+
 type phaseBarrier struct {
-	Intent  string
-	Started int
+	Intent string
 }
 
 func (b phaseBarrier) persist(v WorkspaceVersionContext) error {
@@ -68,7 +94,7 @@ func (b phaseBarrier) persist(v WorkspaceVersionContext) error {
 	if err != nil {
 		return err
 	}
-	return fsutil.AtomicWriteFile(v.phaseBarrierPath(), data, 0600)
+	return fsutil.AtomicCreateFile(v.phaseBarrierPath(), data, 0600)
 }
 
 func (v WorkspaceVersionContext) readPhaseBarrier() (phaseBarrier, error) {
@@ -77,7 +103,7 @@ func (v WorkspaceVersionContext) readPhaseBarrier() (phaseBarrier, error) {
 	if err != nil {
 		return b, err
 	}
-	if json.Unmarshal(data, &b) != nil || !validCollectionDigest(b.Intent) || b.Started < 0 {
+	if json.Unmarshal(data, &b) != nil || !validCollectionDigest(b.Intent) {
 		return b, errContributionEvidence
 	}
 	return b, nil
@@ -90,8 +116,8 @@ func (v WorkspaceVersionContext) releasePhaseBarrier() error {
 	return fsutil.SyncDir(versionstore.StorageRoot(v.StateDir))
 }
 
-func (c *Coordinator) reconcilePhasePublish(ctx context.Context, events []RunEvent) error {
-	groups, err := phasePublications(events)
+func (c *Coordinator) reconcilePhasePublish(ctx context.Context) error {
+	groups, err := storedPhasePublications(c.eventStore)
 	if err != nil {
 		return err
 	}
@@ -121,5 +147,5 @@ func (c *Coordinator) reconcilePhasePublish(ctx context.Context, events []RunEve
 	if p == nil || pending != nil && p != pending || p.Branch != c.activeBranchID() || p.Branch != effectiveBranchID(c.eventStore.BranchID()) || p.Subject != versionstore.SubjectKey(v.SubjectRoot) || p.Workspace != v.WorkspaceID {
 		return errPhasePending
 	}
-	return c.finishPhasePublish(context.WithoutCancel(ctx), p, b)
+	return c.finishPhasePublish(context.WithoutCancel(ctx), p)
 }

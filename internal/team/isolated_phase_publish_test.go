@@ -109,7 +109,7 @@ func reopenPhase(t *testing.T, c *Coordinator, run string) *Coordinator {
 		t.Fatal(err)
 	}
 	next.taskTracker.TodoList().AddReserved(ReduceToTodoList(events))
-	next.initTaskJournal()
+
 	return next
 }
 
@@ -128,7 +128,7 @@ func TestIsolatedPhasePublishRecovery(t *testing.T) {
 		t.Run(at, func(t *testing.T) {
 			ctx := t.Context()
 			c, s, r := acceptedPhaseFixture(t)
-			c.initTaskJournal()
+
 			interruptPhase(t, c, s, r, at)
 			original, err := c.eventStore.ReadEvents()
 			if err != nil || validateDerivedForkWorldSafety(original) == nil {
@@ -177,7 +177,24 @@ func TestIsolatedPhasePublishRecovery(t *testing.T) {
 						t.Fatalf("%s = %d, %v", kind, len(got), err)
 					}
 				}
+				rows, err := readTaskJournalRecords(ctx, c.eventStore.store.DB())
+				if err != nil {
+					t.Fatal(err)
+				}
+				results := map[string]int{}
+				for _, row := range rows {
+					var rec journalRecord
+					if err := json.Unmarshal(row, &rec); err != nil {
+						t.Fatal(err)
+					}
+					if rec.Op == "result" && rec.TypedResult != nil {
+						results[rec.TaskID]++
+					}
+				}
 				for _, w := range r.Contributions {
+					if results[w.TaskID] != 1 {
+						t.Fatalf("terminal journal rows: %v", results)
+					}
 					if item := c.todoItemByID(w.TaskID); item.Status != TaskDone || item.ExecutionReceipt.RunID != w.RunID {
 						t.Fatalf("writer not restored: %+v", item)
 					}
@@ -188,7 +205,7 @@ func TestIsolatedPhasePublishRecovery(t *testing.T) {
 }
 
 func TestIsolatedPhasePublishRefusals(t *testing.T) {
-	for _, kind := range []string{"forged", "cancelled", "drift", "external", "reverted", "missing", "branch"} {
+	for _, kind := range []string{"forged", "cancelled", "drift", "external", "reverted", "missing", "branch", "lost marker", "stale marker"} {
 		t.Run(kind, func(t *testing.T) {
 			c, s, r := acceptedPhaseFixture(t)
 			ctx := t.Context()
@@ -222,7 +239,22 @@ func TestIsolatedPhasePublishRefusals(t *testing.T) {
 			if kind == "external" {
 				writeFixtureFile(t, s.subject, "unrelated", "edited")
 			}
-			if kind == "reverted" {
+			if kind == "lost marker" {
+				if err := os.Remove(c.session.WorkspaceVersion.phaseBarrierPath()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if kind == "stale marker" {
+				v := c.session.WorkspaceVersion
+				b, err := v.readPhaseBarrier()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(v.phaseBarrierPath(), []byte(fmt.Sprintf(`{"Intent":%q,"Started":0}`, b.Intent)), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if kind == "reverted" || kind == "stale marker" {
 				writeFixtureFile(t, s.subject, "file", "base")
 			}
 			if kind == "missing" {
@@ -235,6 +267,19 @@ func TestIsolatedPhasePublishRefusals(t *testing.T) {
 			}
 			before, _ := isolatedPhaseBaseline(ctx, s.subject)
 			c = reopenPhase(t, c, "other-run")
+			if kind == "lost marker" {
+				if err := c.admitWorkspaceVersion(ctx); !errors.Is(err, errPhasePending) {
+					t.Fatalf("admitted partial root: %v", err)
+				}
+				if _, err := c.freezeIsolatedPhase(ctx, s.phase, []isolatedPhaseMember{s.members["reader"]}); !errors.Is(err, errPhasePending) {
+					t.Fatalf("read partial root: %v", err)
+				}
+				snapshots, err := c.eventStore.QueryEvents(EventQuery{Types: []string{string(EventWorkspaceSnapshotCommitted)}})
+				if err != nil || len(snapshots) != 0 {
+					t.Fatal("checkpointed interrupted publication")
+				}
+				return
+			}
 			if kind == "branch" {
 				c.eventStore.SetBranchID("other")
 			}
@@ -320,5 +365,48 @@ func TestIsolatedPhasePublishReaderBarrier(t *testing.T) {
 	}
 	if result := c.applyCompletionGate(ctx, input.Result, input.Acceptance); result.GoalSatisfied {
 		t.Fatal("stale receipt accepted")
+	}
+}
+
+func TestIsolatedPhaseRequiredLockDoesNotReplaceBarrier(t *testing.T) {
+	c, s, r := acceptedPhaseFixture(t)
+	v := &c.session.WorkspaceVersion
+	lock, err := versionstore.TryLockProject(v.StateDir, versionstore.LockOwner{WorkspaceID: v.WorkspaceID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Close() }()
+	v.Mode = versionstore.ModeRequired
+	v.HoldsProjectLock = true
+	interruptPhase(t, c, s, r, "phase:intent")
+	original, err := v.readPhaseBarrier()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := (phaseBarrier{Intent: digestText("second")}).persist(*v); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("collision: %v", err)
+	}
+	if b, err := v.readPhaseBarrier(); err != nil || b != original {
+		t.Fatal("overwrote first publisher")
+	}
+	if err := c.reconcileAttemptWorlds(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestIsolatedPhasePreservesConcurrentEdit(t *testing.T) {
+	c, s, r := acceptedPhaseFixture(t)
+	workspaceVersionStageHook = func(stage string) error {
+		if stage == "phase:between" {
+			writeFixtureFile(t, s.subject, "other", "external")
+		}
+		return nil
+	}
+	defer noCrash()
+	if err := c.publishPhaseCandidate(t.Context(), s, r); !errors.Is(err, errContributionEvidence) {
+		t.Fatal(err)
+	}
+	if readFixtureFile(t, s.subject, "other") != "external" || c.todoItemByID("writer").Status != TaskBlocked {
+		t.Fatal("external edit lost or group not blocked")
 	}
 }

@@ -17,7 +17,7 @@ type phasePublishIntent struct {
 	Subject, Workspace, World, Delta, Manifest             string
 	Run, Branch, Baseline, Candidate, Contract, Acceptance string
 	Phase                                                  Phase
-	Revision                                               int
+	Revision, Changes                                      int
 	Writers                                                []contributionEvidence
 	Reviews                                                map[string]string
 	Occurrences                                            map[string]int
@@ -25,6 +25,7 @@ type phasePublishIntent struct {
 
 type phasePublishRecord struct {
 	ID        string
+	Position  int                 `json:",omitempty"`
 	Intent    *phasePublishIntent `json:",omitempty"`
 	Candidate string              `json:",omitempty"`
 }
@@ -35,7 +36,7 @@ func (i *phasePublishIntent) id() string {
 }
 
 func (i *phasePublishIntent) valid() bool {
-	if i.Version != 1 || i.Branch == "" || i.Run == "" || i.Phase == "" || i.Workspace == "" ||
+	if i.Version != 1 || i.Changes < 0 || i.Changes > attemptWorkspaceMaxChanges || i.Branch == "" || i.Run == "" || i.Phase == "" || i.Workspace == "" ||
 		!filepath.IsLocal(i.World) || filepath.Base(i.World) != i.World || i.World == "." || len(i.Writers) == 0 ||
 		len(i.Occurrences) != len(i.Writers)+len(i.Reviews) {
 		return false
@@ -60,12 +61,26 @@ func (i *phasePublishIntent) valid() bool {
 	return true
 }
 
+func (r phasePublishRecord) key(kind string) string {
+	key := kind + ":" + r.ID
+	if r.Position > 0 {
+		key += fmt.Sprintf(":%d", r.Position)
+	}
+	return key
+}
+
 func decodePhasePublish(ev RunEvent) (phasePublishRecord, error) {
 	var r phasePublishRecord
-	if json.Unmarshal(ev.Payload, &r) != nil || ev.Actor != "runtime" || ev.BranchID == "" || ev.RunID == "" || !validCollectionDigest(r.ID) || ev.IdempotencyKey != ev.Type+":"+r.ID {
+	if json.Unmarshal(ev.Payload, &r) != nil || ev.Actor != "runtime" || ev.BranchID == "" || ev.RunID == "" || !validCollectionDigest(r.ID) || ev.IdempotencyKey != r.key(ev.Type) {
 		return r, errContributionEvidence
 	}
-	if ev.Type == string(EventPhasePublished) {
+	if ev.Type == string(EventPhasePathStarted) {
+		if r.Position < 1 || r.Intent != nil || r.Candidate != "" {
+			return r, errContributionEvidence
+		}
+	} else if r.Position != 0 {
+		return r, errContributionEvidence
+	} else if ev.Type == string(EventPhasePublished) {
 		if r.Intent != nil || !validCollectionDigest(r.Candidate) {
 			return r, errContributionEvidence
 		}
@@ -75,19 +90,19 @@ func decodePhasePublish(ev RunEvent) (phasePublishRecord, error) {
 	return r, nil
 }
 
-func (c *Coordinator) recordPhasePublish(ctx context.Context, i *phasePublishIntent, published bool) error {
-	kind := EventPhasePublishIntent
-	r := phasePublishRecord{ID: i.id(), Intent: i}
-	if published {
-		kind = EventPhasePublished
-		r.Intent = nil
+func (c *Coordinator) recordPhasePublish(ctx context.Context, i *phasePublishIntent, kind EventType, position int) error {
+	r := phasePublishRecord{ID: i.id(), Position: position}
+	switch kind {
+	case EventPhasePublishIntent:
+		r.Intent = i
+	case EventPhasePublished:
 		r.Candidate = i.Candidate
 	}
 	body, err := json.Marshal(r)
 	if err != nil {
 		return err
 	}
-	ev, err := c.EventJournal().Append(ctx, RunEvent{Type: string(kind), Actor: "runtime", BranchID: i.Branch, IdempotencyKey: string(kind) + ":" + r.ID, Payload: body})
+	ev, err := c.EventJournal().Append(ctx, RunEvent{Type: string(kind), Actor: "runtime", BranchID: i.Branch, IdempotencyKey: r.key(string(kind)), Payload: body})
 	if err != nil {
 		return err
 	}
@@ -101,6 +116,7 @@ func (c *Coordinator) recordPhasePublish(ctx context.Context, i *phasePublishInt
 type phasePublication struct {
 	*phasePublishIntent
 	published bool
+	started   int
 	completed map[string]bool
 }
 
@@ -114,7 +130,7 @@ func phasePublications(events []RunEvent) (map[string]*phasePublication, error) 
 	groups := map[string]*phasePublication{}
 	for _, ev := range events {
 		switch EventType(ev.Type) {
-		case EventPhasePublishIntent, EventPhasePublished:
+		case EventPhasePublishIntent, EventPhasePathStarted, EventPhasePublished:
 			r, err := decodePhasePublish(ev)
 			if err != nil {
 				return nil, err
@@ -124,9 +140,16 @@ func phasePublications(events []RunEvent) (map[string]*phasePublication, error) 
 				if p != nil {
 					return nil, errContributionEvidence
 				}
-				groups[r.ID] = &phasePublication{r.Intent, false, map[string]bool{}}
+				groups[r.ID] = &phasePublication{phasePublishIntent: r.Intent, completed: map[string]bool{}}
+			} else if p == nil || p.published || p.Branch != ev.BranchID {
+				return nil, errContributionEvidence
+			} else if r.Position > 0 {
+				if r.Position != p.started+1 || r.Position > p.Changes {
+					return nil, errContributionEvidence
+				}
+				p.started = r.Position
 			} else {
-				if p == nil || p.published || p.Branch != ev.BranchID || p.Candidate != r.Candidate {
+				if p.started != p.Changes || p.Candidate != r.Candidate {
 					return nil, errContributionEvidence
 				}
 				p.published = true

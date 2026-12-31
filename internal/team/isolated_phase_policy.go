@@ -75,6 +75,9 @@ func (c *Coordinator) freezeIsolatedPhase(ctx context.Context, phase Phase, grou
 	if err != nil {
 		return nil, err
 	}
+	if err := c.session.WorkspaceVersion.checkPhaseRead(c.eventStore); err != nil {
+		return nil, err
+	}
 	for _, m := range s.members {
 		if b := m.item.WorkItem; b != nil && b.BaselineDigest != "" && b.BaselineDigest != s.baseline {
 			return nil, fmt.Errorf("stale baseline for %q", m.item.ID)

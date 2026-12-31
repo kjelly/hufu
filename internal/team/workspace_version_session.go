@@ -56,7 +56,7 @@ func (o *WorkspaceSessionOps) validate(ctx context.Context) (versionstore.Subjec
 	if o.Tree == nil || o.Store == nil || !o.Version.Active() {
 		return versionstore.SubjectState{}, fmt.Errorf("%w: workspace session operation is not configured", versionstore.ErrVersionedWorkspaceUnresolved)
 	}
-	if err := o.Version.checkPhaseBarrier(); err != nil {
+	if err := o.Version.checkPhaseRead(o.Events); err != nil {
 		return versionstore.SubjectState{}, err
 	}
 	if err := versionstore.CheckSubjectIdentity(o.Version.SubjectRoot, o.Version.SubjectIdentity); err != nil {
@@ -93,6 +93,12 @@ func (o *WorkspaceSessionOps) commitAndPublish(ctx context.Context, snapshot ver
 // without a head gets a baseline, and drift from the head becomes a new
 // snapshot. saved is the snapshot created by this call, if any.
 func (o *WorkspaceSessionOps) saveLiveState(ctx context.Context, branchID string, reason versionstore.SnapshotReason, recoveryToken string) (head versionstore.Snapshot, saved *versionstore.Snapshot, err error) {
+	lock := attemptWorkspaceIntegrationLock(o.Version.SubjectRoot)
+	lock.RLock()
+	defer lock.RUnlock()
+	if err := o.Version.checkPhaseRead(o.Events); err != nil {
+		return versionstore.Snapshot{}, nil, err
+	}
 	current, meta, hasHead, err := o.Store.GetBranchHead(ctx, o.Version.WorkspaceID, branchID)
 	if err != nil {
 		return versionstore.Snapshot{}, nil, err
