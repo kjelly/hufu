@@ -25,6 +25,7 @@ func TestIsolatedPhaseConvergence(t *testing.T) {
 		{"unattributed rejection", 0, StopReasonAcceptanceFailed},
 		{"verifier mutated candidate", 0, StopReasonPolicyViolation},
 		{"dependency drift during checks", 0, StopReasonPolicyViolation},
+		{"missing dependency after rejection", 0, StopReasonPolicyViolation},
 		{"manual recovery", 0, StopReasonExternalBlockage},
 		{"exhausted retries", 0, StopReasonExternalBlockage},
 		{"uncertain publish", 0, StopReasonExternalBlockage},
@@ -41,7 +42,7 @@ func TestIsolatedPhaseConvergence(t *testing.T) {
 			dependency := "original"
 			path := "ready"
 			switch tc.name {
-			case "repair criterion":
+			case "repair criterion", "missing dependency after rejection":
 				path = "incompatible"
 			case "changed dependency":
 				dependency = "changed"
@@ -72,6 +73,9 @@ func TestIsolatedPhaseConvergence(t *testing.T) {
 				observed := dependency
 				if tc.name == "dependency drift during checks" {
 					dependency = "changed"
+				}
+				if tc.name == "missing dependency after rejection" {
+					dependency = ""
 				}
 				return observed
 			}

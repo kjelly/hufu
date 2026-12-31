@@ -90,13 +90,14 @@ func (p *phaseConvergence) advance(ctx context.Context, c *Coordinator, s *isola
 			p.terminal = stop
 			return *stop
 		}
-		if err == nil {
-			// Combined checks can take long enough for upstream evidence to change.
-			for _, id := range ids {
-				if current, _ := currentPhaseInputs(s.members[id].item.WorkItem, digest); !current {
-					return p.block(id, FailureContract, ReplanRequired, errContributionEvidence)
-				}
+		// Combined checks can take long enough for upstream evidence to
+		// change. Neither publication nor repair may use stale checks.
+		for _, id := range ids {
+			if current, _ := currentPhaseInputs(s.members[id].item.WorkItem, digest); !current {
+				return p.block(id, FailureContract, ReplanRequired, errContributionEvidence)
 			}
+		}
+		if err == nil {
 			if stop := phaseInterruption(ctx, c, nil); stop != nil {
 				p.terminal = stop
 				return *stop
