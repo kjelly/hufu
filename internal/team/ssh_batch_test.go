@@ -273,6 +273,9 @@ func TestSSHBatchWorkflow(t *testing.T) {
 			if !success && scenario != "lost" && report.Totals["failed"] != 1 {
 				t.Fatalf("failed position missing: %s", result.Response)
 			}
+			if (scenario == "reject" && !strings.Contains(report.Stop, "rejected")) || (scenario == "cancel" && !strings.Contains(report.Stop, "cancelled")) {
+				t.Fatalf("wrong stop cause: %q", report.Stop)
+			}
 			t.Log(result.Response)
 			var order []string
 			for i, h := range hosts {
@@ -322,6 +325,12 @@ func TestSSHBatchReconcilePending(t *testing.T) {
 	}
 	if err := batchDispatch(t, ctx, c, 2); err != nil {
 		t.Fatal(err)
+	}
+	interrupted := &RunResult{RunInputs: c.RunInputSnapshot(), StopReason: StopReasonCancelled}
+	c.projectSSHBatch(ctx, interrupted)
+	var progress sshBatchReport
+	if json.Unmarshal([]byte(interrupted.Response), &progress) != nil || progress.Stop != "cancelled" || progress.Totals["unknown"] != 1 {
+		t.Fatalf("interrupted dispatch: %s", interrupted.Response)
 	}
 	end()
 	end = nil

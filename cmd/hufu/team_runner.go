@@ -202,7 +202,7 @@ func executeAndReport(ctx context.Context, cancel context.CancelFunc, prompt, or
 	} else {
 		result, runErr = executeSegments(ctx, segments, registry, opts.providerURL, loadedTeams, injector, activeCoord, pathConsent, vars, route)
 	}
-	if progress := currentSSHBatchReport(loadedTeams, priorResults); progress != "" {
+	if progress := currentSSHBatchReport(loadedTeams, priorResults, result); progress != "" {
 		result = progress
 		if runErr != nil && opts.outputFormat != "json" {
 			fmt.Println(result)
@@ -602,16 +602,19 @@ func formatExecutionSummary(summary executionSummary, duration time.Duration, ru
 
 // A failed or cancelled segment can return no text. Prefer its committed
 // batch report, including the untouched suffix, over a coordinator summary.
-func currentSSHBatchReport(teams map[string]*teamContext, prior map[string]*team.RunResult) string {
+func currentSSHBatchReport(teams map[string]*teamContext, prior map[string]*team.RunResult, segments string) string {
 	var reports []string
 	for name, tc := range teams {
 		if tc == nil || !tc.coordinator.HasSSHBatch() {
 			continue
 		}
-		if r := tc.coordinator.LastRunResult(); r != nil && r != prior[name] && r.RunInputs != nil {
+		if r := tc.coordinator.LastRunResult(); r != nil && r != prior[name] && r.RunInputs != nil && !strings.Contains(segments, r.Response) {
 			reports = append(reports, r.Response)
 		}
 	}
 	slices.Sort(reports)
+	if len(reports) > 0 && len(teams) > 1 && segments != "" {
+		return segments + "\n\n" + strings.Join(reports, "\n")
+	}
 	return strings.Join(reports, "\n")
 }

@@ -162,9 +162,17 @@ func (c *Coordinator) projectSSHBatch(ctx context.Context, result *RunResult) {
 		report.Hosts = append(report.Hosts, row)
 		report.Totals[row.Status]++
 	}
-	if report.Totals["success"] != len(entries) {
+	if report.Totals["success"] != len(entries) || !result.GoalSatisfied {
 		if result.GoalSatisfied {
 			downgradeRunForFinalizationError(result, fmt.Errorf("SSH batch incomplete"))
+		}
+		if report.Stop == "" {
+			for _, item := range items {
+				if item.RunInputSnapshotID == result.RunInputs.ID && item.FailureEvent != nil {
+					report.Stop = item.ContractID + " " + RedactedFailureEvent(item.FailureEvent).Summary
+					break
+				}
+			}
 		}
 		if report.Stop == "" {
 			report.Stop = string(result.StopReason)
@@ -203,9 +211,10 @@ func (c *Coordinator) sshBatchRow(ctx context.Context, b sshBatch, i int, items 
 		if row.Status != "unknown" || (item.ContractID == s.Check && item.VerifyResult != nil && item.VerifyResult.ExitCode != 0) {
 			row.Status = "failed"
 		}
-		reason = item.ContractID + " " + string(item.Status)
+		// A successful intermediate stage only shows how far we got.
+		// Leave interruptions between tasks to the run's stop reason.
 		if item.FailureEvent != nil {
-			reason += " " + RedactedFailureEvent(item.FailureEvent).Summary
+			reason = item.ContractID + " " + RedactedFailureEvent(item.FailureEvent).Summary
 		}
 		if item.ContractID == s.Dispatch && (eventsErr != nil || slices.ContainsFunc(events, func(event RunEvent) bool {
 			return event.TaskID == item.ID && event.IdempotencyKey == (sshChangeAttempt{task: taskDefFromTodoItem(item), sshChange: b.change(i)}).intentKey()

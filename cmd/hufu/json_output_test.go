@@ -652,9 +652,13 @@ func TestSSHBatchTerminalProjection(t *testing.T) {
 	const report = `{"hosts":[{"target_id":"b","status":"unknown"}],"totals":{"unknown":1},"stop_reason":"interrupted"}`
 	c.SetLastRunResult(&team.RunResult{Outcome: team.RunOutcomeCancelled, ExitCode: 130, RunInputs: &team.RunInputSnapshot{ID: "snapshot"}, Response: report})
 	loaded := map[string]*teamContext{"serial": {session: session, coordinator: c}}
-	text := currentSSHBatchReport(loaded, nil)
-	if text != report || currentSSHBatchReport(loaded, map[string]*team.RunResult{"serial": c.LastRunResult()}) != "" {
+	text := currentSSHBatchReport(loaded, nil, "")
+	if text != report || currentSSHBatchReport(loaded, map[string]*team.RunResult{"serial": c.LastRunResult()}, "") != "" {
 		t.Fatalf("CLI projection %q", text)
+	}
+	multi := map[string]*teamContext{"serial": loaded["serial"], "other": {}}
+	if got := currentSSHBatchReport(multi, nil, "previous result"); got != "previous result\n\n"+report {
+		t.Fatalf("lost segment: %q", got)
 	}
 	r, w, err := os.Pipe()
 	if err != nil {

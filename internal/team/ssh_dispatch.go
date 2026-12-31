@@ -79,8 +79,19 @@ func confirmSSHChange(ctx context.Context, x sshChangeAttempt, intent sshIntent,
 func askSSHApproval(ctx context.Context, question, label string) error {
 	raw, handled := tools.TryAskUserTUI(ctx, question, "single_choice", []tools.AskUserTUIOption{{Label: "Reject", Value: "reject"}, {Label: label, Value: "approve"}}, false)
 	var answer tools.AskUserResponse
-	if !handled || ctx.Err() != nil || json.Unmarshal([]byte(raw), &answer) != nil || answer.Cancelled || answer.Declined || answer.Free != "" || !slices.Equal(answer.Answers, []string{"approve"}) {
-		return fmt.Errorf("SSH change requires explicit human approval in the TUI before expiry")
+	switch {
+	case ctx.Err() == context.DeadlineExceeded:
+		return fmt.Errorf("SSH explicit human approval expired")
+	case ctx.Err() != nil:
+		return fmt.Errorf("SSH explicit human approval cancelled: %w", ctx.Err())
+	case !handled || json.Unmarshal([]byte(raw), &answer) != nil:
+		return fmt.Errorf("SSH requires explicit human approval in the TUI")
+	case answer.Cancelled:
+		return fmt.Errorf("SSH explicit human approval cancelled")
+	case answer.Declined || slices.Equal(answer.Answers, []string{"reject"}):
+		return fmt.Errorf("SSH explicit human approval rejected")
+	case answer.Free != "" || !slices.Equal(answer.Answers, []string{"approve"}):
+		return fmt.Errorf("invalid SSH approval response")
 	}
 	return nil
 }
