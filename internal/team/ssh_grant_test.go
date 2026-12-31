@@ -62,8 +62,8 @@ func installSSHGrant(t *testing.T, g sshBatchGrant) string {
 
 func unattendedBatch(t *testing.T, c *Coordinator, entries []sshBatchEntry) {
 	t.Helper()
+	// TestMain keeps process-wide unattended mode on for the entire suite.
 	c.SetUnattended(true)
-	t.Cleanup(func() { c.SetUnattended(false) })
 	tools.SetOnAskUserTUI(func(context.Context, string, string, []tools.AskUserTUIOption, bool) (string, bool) {
 		t.Error("prompted in unattended mode")
 		return "", false
@@ -262,7 +262,6 @@ func TestSSHGrantSingleUse(t *testing.T) {
 func TestSSHBatchGrantNoAutomaticInverse(t *testing.T) {
 	c, _, _, _ := batchFixture(t, "")
 	c.SetUnattended(true)
-	defer c.SetUnattended(false)
 	c.SetRollback("true")
 	if err := c.runRollback(t.Context()); err == nil {
 		t.Fatal("unattended grant authorized a rollback command")
