@@ -640,3 +640,34 @@ func TestJSONOutputDoesNotDoubleCountStats(t *testing.T) {
 		t.Errorf("out.Stats.AttemptsFailed = %d, want 2 (must not double-count to 4)", out.Stats.AttemptsFailed)
 	}
 }
+
+func TestSSHBatchTerminalProjection(t *testing.T) {
+	session := &team.TeamSession{Workspace: t.TempDir(), Config: agent.TeamConfig{Name: "serial"}}
+	c, err := team.NewCoordinator(session, "", "", nil, nil, team.RoleModels{}, 1, false, false, false, nil, nil, nil, false, "", false, false, nil, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	session.ContractTasks = []team.TaskDef{{Action: &team.Action{Type: "prepare_ssh_batch"}}}
+	const report = `{"hosts":[{"target_id":"b","status":"unknown"}],"totals":{"unknown":1},"stop_reason":"interrupted"}`
+	c.SetLastRunResult(&team.RunResult{Outcome: team.RunOutcomeCancelled, ExitCode: 130, RunInputs: &team.RunInputSnapshot{ID: "snapshot"}, Response: report})
+	loaded := map[string]*teamContext{"serial": {session: session, coordinator: c}}
+	text := currentSSHBatchReport(loaded, nil)
+	if text != report || currentSSHBatchReport(loaded, map[string]*team.RunResult{"serial": c.LastRunResult()}) != "" {
+		t.Fatalf("CLI projection %q", text)
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	old := os.Stdout
+	os.Stdout = w
+	err = printResultJSON(text, loaded, nil)
+	_ = w.Close()
+	os.Stdout = old
+	var out jsonRunOutput
+	if err != nil || json.NewDecoder(r).Decode(&out) != nil || out.Result != report || out.GoalSatisfied || len(out.Teams) != 1 || !strings.Contains(string(out.Teams[0].SSHBatch), "unknown") {
+		t.Fatalf("JSON projection %v %+v", err, out)
+	}
+}

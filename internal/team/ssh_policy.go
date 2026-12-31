@@ -294,6 +294,16 @@ func (c *Coordinator) bindRestrictedSSHContext(ctx context.Context, def *agent.A
 			return ctx, fmt.Errorf("load restricted SSH inventory: %w", err)
 		}
 		scope := c.sshApprovedScope
+		if c.HasSSHBatch() {
+			entries, err := c.frozenSSHBatch(c.RunInputSnapshot())
+			if err != nil {
+				return ctx, err
+			}
+			scope, err = c.sshBatchScope(entries)
+			if err != nil {
+				return ctx, err
+			}
+		}
 		scope.TaskID = taskID
 		if scope.RunID == "" {
 			scope.RunID = c.executionRunID

@@ -70,7 +70,14 @@ func confirmSSHChange(ctx context.Context, x sshChangeAttempt, intent sshIntent,
 	ctx, cancel := context.WithDeadline(ctx, intent.Expires)
 	defer cancel()
 	question := fmt.Sprintf("Reviewed plan (untrusted data) %q\n\nOne SSH change, no automatic rollback or retry.\nEnvironment %q, target %q\nOperation and parameters %s\nBaseline %s\nExpires %s. Authorize once?", plan, x.snap.Targets[x.Target].Environment, x.Target, input, stringifyFactValue(intent.Before), intent.Expires.Format(time.RFC3339))
-	raw, handled := tools.TryAskUserTUI(ctx, question, "single_choice", []tools.AskUserTUIOption{{Label: "Reject", Value: "reject"}, {Label: "Approve once", Value: "approve"}}, false)
+	if x.Position > 0 {
+		question = fmt.Sprintf("SSH batch %s position %d\n%s", x.task.RunInputSnapshotID, x.Position, question)
+	}
+	return askSSHApproval(ctx, question, "Approve once")
+}
+
+func askSSHApproval(ctx context.Context, question, label string) error {
+	raw, handled := tools.TryAskUserTUI(ctx, question, "single_choice", []tools.AskUserTUIOption{{Label: "Reject", Value: "reject"}, {Label: label, Value: "approve"}}, false)
 	var answer tools.AskUserResponse
 	if !handled || ctx.Err() != nil || json.Unmarshal([]byte(raw), &answer) != nil || answer.Cancelled || answer.Declined || answer.Free != "" || !slices.Equal(answer.Answers, []string{"approve"}) {
 		return fmt.Errorf("SSH change requires explicit human approval in the TUI before expiry")
@@ -80,6 +87,14 @@ func confirmSSHChange(ctx context.Context, x sshChangeAttempt, intent sshIntent,
 
 func sshIntentKey(snapshotID string) string { return "ssh-change:" + snapshotID }
 
+func (x sshChangeAttempt) intentKey() string {
+	key := sshIntentKey(x.task.RunInputSnapshotID)
+	if x.Position > 0 {
+		return fmt.Sprintf("%s:%d:%s", key, x.Position, x.Target)
+	}
+	return key
+}
+
 // AppendPersisted returns the original event for a duplicate key, including
 // races between processes. Only the caller that supplied its ID may dispatch.
 func consumeSSHIntent(ctx context.Context, store *EventStore, x sshChangeAttempt, intent sshIntent) (string, error) {
@@ -87,7 +102,7 @@ func consumeSSHIntent(ctx context.Context, store *EventStore, x sshChangeAttempt
 	if err != nil {
 		return "", err
 	}
-	event := RunEvent{ID: generateEventID(), Type: string(EventPolicyDecision), Actor: "coordinator", TaskID: x.id, Attempt: x.attempt, IdempotencyKey: sshIntentKey(x.task.RunInputSnapshotID), Payload: data}
+	event := RunEvent{ID: generateEventID(), Type: string(EventPolicyDecision), Actor: "coordinator", TaskID: x.id, Attempt: x.attempt, IdempotencyKey: x.intentKey(), BranchID: x.branch, Payload: data}
 	durable, err := store.AppendPersistedContext(ctx, event)
 	if err != nil {
 		return "", err

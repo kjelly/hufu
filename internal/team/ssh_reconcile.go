@@ -12,6 +12,9 @@ import (
 // A committed intent without its dispatch receipt covers both crash windows.
 // A read can tell the operator what exists now, never who caused the change.
 func (c *Coordinator) reconcileSSHIntent(ctx context.Context) error {
+	if c.HasSSHBatch() {
+		return c.resumeSSHBatch(ctx)
+	}
 	if c.session == nil || !slices.ContainsFunc(c.session.ContractTasks, isSSHChangeAction) || c.phaseWorkflow.State() != PhaseExecute {
 		return nil
 	}
@@ -36,22 +39,28 @@ func (c *Coordinator) reconcileSSHIntent(ctx context.Context) error {
 		if item.Status == TaskDone {
 			return nil
 		}
-		state, err := c.readInterruptedSSHChange(ctx, item, event, intent)
-		if err != nil {
-			return fmt.Errorf("SSH change outcome unknown; reconcile manually: %w", err)
-		}
-		if err := c.emitEvent(string(EventPolicyDecision), "coordinator", item.ID, map[string]any{"kind": "ssh_change_reconciliation", "intent_id": event.ID, "before": intent.Before, "observed": state, "outcome": "unknown"}); err != nil {
-			return err
-		}
-		return fmt.Errorf("SSH change outcome unknown; prior instance %q, now %q running=%t healthy=%t; reconcile manually, do not resend", intent.Before.Instance, state.Instance, state.Running, state.Healthy)
+		return c.observeUnknownSSHChange(ctx, item, event, intent)
 	}
 	return nil
 }
 
+func (c *Coordinator) observeUnknownSSHChange(ctx context.Context, item *TodoItem, event RunEvent, intent sshIntent) error {
+	state, err := c.readInterruptedSSHChange(ctx, item, event, intent)
+	if err != nil {
+		return fmt.Errorf("SSH change outcome unknown; reconcile manually: %w", err)
+	}
+	if err := c.emitEvent(string(EventPolicyDecision), "coordinator", item.ID, map[string]any{"kind": "ssh_change_reconciliation", "intent_id": event.ID, "before": intent.Before, "observed": state, "outcome": "unknown"}); err != nil {
+		return err
+	}
+	return fmt.Errorf("SSH change outcome unknown; prior instance %q, now %q running=%t healthy=%t; reconcile manually, do not resend", intent.Before.Instance, state.Instance, state.Running, state.Healthy)
+}
+
 func (c *Coordinator) readInterruptedSSHChange(ctx context.Context, item *TodoItem, event RunEvent, intent sshIntent) (sshInstance, error) {
 	task := taskDefFromTodoItem(item)
-	if err := c.checkSSHReadSelection(task, intent.Change.Target); err != nil {
-		return sshInstance{}, err
+	if !isSSHBatchAction(task) {
+		if err := c.checkSSHReadSelection(task, intent.Change.Target); err != nil {
+			return sshInstance{}, err
+		}
 	}
 	if err := c.validateMaterializedActionIdentity(task); err != nil {
 		return sshInstance{}, err
