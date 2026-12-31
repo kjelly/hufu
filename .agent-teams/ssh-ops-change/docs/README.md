@@ -54,7 +54,7 @@ The attended preview below uses the model and makes a real read-only query.
 
 ```sh
 hufu run --agent-team ssh-ops-change --input target=node-a 'Restart web on node-a'
-hufu run --agent-team ssh-ops-change --input target=node-a --input mode=apply 'Restart web on node-a'
+hufu run --tui --agent-team ssh-ops-change --input target=node-a --input mode=apply 'Restart web on node-a'
 ```
 
 Preview is the default. It runs the status query, planning and review and
