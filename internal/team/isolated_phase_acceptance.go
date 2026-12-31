@@ -69,7 +69,7 @@ func (c *Coordinator) verifyPhaseCandidate(ctx context.Context, s *isolatedPhase
 	spec := cloneAcceptanceSpec(*s.acceptance)
 	r.Checks, err = c.runAcceptanceChecksAt(ctx, &spec, s.revision, w.Root, staged)
 	if err != nil {
-		return nil, err
+		return nil, &phaseRejection{error: withFailureClassOverride(err, FailureVerify), checks: r.Checks}
 	}
 	if !r.Checks.IsPassed() {
 		return nil, errContributionEvidence

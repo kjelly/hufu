@@ -49,7 +49,7 @@ func verifiedContributionFixture(t *testing.T, c *Coordinator, item *TodoItem, d
 	checks := verifiedPhaseResult(t, c, item, delta)
 	c.taskTracker.TodoList().AddReserved([]*TodoItem{item})
 	lease, err := c.workItemOwnershipRegistry().Claim(WorkItemClaimRequest{RunID: c.executionRunID, BranchID: "main", TaskID: item.ID,
-		Binding: item.WorkItem, OwnerAgent: item.Agent, DispatchID: "dispatch", OccurrenceRevision: 1})
+		Binding: item.WorkItem, OwnerAgent: item.Agent, DispatchID: "dispatch", OccurrenceRevision: item.OccurrenceRevision - 1, Attempt: item.Retries + 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +246,7 @@ func verifiedPhaseResult(t *testing.T, c *Coordinator, item *TodoItem, delta *At
 	}
 	vr := &VerificationResult{Command: item.Verify, EvaluatedAt: time.Unix(123, 0).UTC(), Stdout: "verifier output"}
 	item.VerifyResult = vr
-	item.ExecutionReceipt = &ExecutionReceipt{RunID: c.executionRunID, TaskID: item.ID, Attempt: 1, OccurrenceAttempt: 1,
+	item.ExecutionReceipt = &ExecutionReceipt{RunID: c.executionRunID, TaskID: item.ID, Attempt: 1, OccurrenceAttempt: item.Retries + 1,
 		ExecutionWorldID: delta.WorldID, ExitCode: new(0),
 		VerifyResult: cloneVerificationResult(vr), RunInputSnapshotHash: item.RunInputSnapshotHash}
 	item.TypedResult = &TaskResult{TaskID: item.ID, Agent: item.Agent, Attempt: 1, Source: "submitted", Status: TaskResultStatusSuccess}
@@ -256,7 +256,7 @@ func verifiedPhaseResult(t *testing.T, c *Coordinator, item *TodoItem, delta *At
 	r := item.ExecutionReceipt
 	r.ProducerID = item.Agent
 	r.ResultWorkDispatchID = "dispatch"
-	r.ResultWorkOccurrenceRevision = 1
+	r.ResultWorkOccurrenceRevision = item.OccurrenceRevision - 1
 	r.ResultContractID = item.ResultContract.ID
 	r.ResultContractSHA256 = item.ResultContract.SchemaSHA256
 	r.SubmittedResult = cloneTaskResult(item.TypedResult)
