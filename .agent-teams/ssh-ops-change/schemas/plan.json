@@ -1,0 +1,42 @@
+{
+  "type": "object",
+  "properties": {
+    "impact": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160,
+      "pattern": "\\S"
+    },
+    "preconditions": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160,
+      "pattern": "\\S"
+    },
+    "stop_conditions": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160,
+      "pattern": "\\S"
+    },
+    "failure_action": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160,
+      "pattern": "\\S"
+    },
+    "verification_seconds": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 300
+    }
+  },
+  "required": [
+    "impact",
+    "preconditions",
+    "stop_conditions",
+    "failure_action",
+    "verification_seconds"
+  ],
+  "additionalProperties": false
+}

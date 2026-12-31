@@ -5,6 +5,7 @@ package tools
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -393,6 +394,9 @@ type restrictedSSHOutcome struct {
 
 func classifyRestrictedSSHResult(ctx context.Context, res restrictedSSHOutcome) (response fantasy.ToolResponse, err error) {
 	rec := res.rec
+	if change, _ := ctx.Value(sshChangeKey{}).(*SSHChange); change != nil {
+		defer func() { change.outcome = rec.Outcome }()
+	}
 	redactedStdout := utils.RedactSecrets(utils.RedactSubprocessOutput(res.stdout, res.env))
 	redactedStderr := utils.RedactSecrets(utils.RedactSubprocessOutput(res.stderr, res.env))
 
@@ -562,14 +566,8 @@ func executeRestrictedSSH(ctx context.Context, call fantasy.ToolCall, command ss
 	}
 	rec.PolicyVersion = snap.PolicyVersion
 
-	invPath := snap.InventoryPath
-	if invPath == "" {
-		invPath = rt.OperatorPolicy.InventoryPath
-	}
-	if invPath == "" {
-		invPath = rt.TeamPolicy.InventoryPath
-	}
-	currentInv, _, err := loadInventoryForRuntime(rt, invPath)
+	invPath := cmp.Or(snap.InventoryPath, rt.OperatorPolicy.InventoryPath, rt.TeamPolicy.InventoryPath)
+	currentInv, digest, err := loadInventoryForRuntime(rt, invPath)
 	if err != nil {
 		return denyRestrictedSSH(ctx, rt, call, start, rec, sshpolicy.DenialPolicyDrift, fmt.Sprintf("failed to reload SSH inventory: %v", err))
 	}
@@ -599,6 +597,12 @@ func executeRestrictedSSH(ctx context.Context, call fantasy.ToolCall, command ss
 		return denyRestrictedSSH(ctx, rt, call, start, rec, sshpolicy.DenialMutationOutcomeUnk, "previous mutating execution ended with unknown outcome; automatic retry is forbidden until reconciled")
 	}
 
+	change, _ := ctx.Value(sshChangeKey{}).(*SSHChange)
+	approvals, err := change.approvalStore(rt, snap, op, call.Input, digest)
+	if err != nil {
+		return denyRestrictedSSH(ctx, rt, call, start, rec, sshpolicy.DenialPolicyDrift, err.Error())
+	}
+
 	// Reserve the approval atomically before preparing or launching anything. A
 	// model may issue the same approved call twice from concurrent workers; only
 	// the reservation winner may proceed toward the remote process. Failures
@@ -609,14 +613,14 @@ func executeRestrictedSSH(ctx context.Context, call fantasy.ToolCall, command ss
 	var holdReservation bool
 	if op.Mode == sshpolicy.OperationModeMutating {
 		var apCat sshpolicy.DenialCategory
-		reserved, reservationToken, apCat, err = rt.Approvals.Reserve(taskID, target.TargetID, op.OperationID, paramsHash, rt.EffectiveNow(), sshpolicy.RevokedApprovalIDs(currentInv))
+		reserved, reservationToken, apCat, err = approvals.Reserve(taskID, target.TargetID, op.OperationID, paramsHash, rt.EffectiveNow(), sshpolicy.RevokedApprovalIDs(currentInv))
 		if err != nil {
 			return denyRestrictedSSH(ctx, rt, call, start, rec, apCat, err.Error())
 		}
 		holdReservation = true
 		defer func() {
-			if holdReservation {
-				rt.Approvals.Release(reserved.ApprovalID, reservationToken)
+			if holdReservation && change == nil {
+				approvals.Release(reserved.ApprovalID, reservationToken)
 			}
 		}()
 	}
@@ -635,14 +639,7 @@ func executeRestrictedSSH(ctx context.Context, call fantasy.ToolCall, command ss
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
-	timeout := defaultSSHTimeout
-	if op.TimeoutSeconds > 0 {
-		timeout = time.Duration(op.TimeoutSeconds) * time.Second
-		if timeout > maxBashTimeout {
-			timeout = maxBashTimeout
-		}
-	}
-
+	timeout := restrictedSSHTimeout(op)
 	payloadObj := struct {
 		TargetID    string          `json:"target_id"`
 		OperationID string          `json:"operation_id"`
@@ -665,6 +662,9 @@ func executeRestrictedSSH(ctx context.Context, call fantasy.ToolCall, command ss
 	cmd.Env = sanitizedRestrictedSSHEnv(emptyHome)
 	cmd.Stdin = bytes.NewReader(payloadBytes)
 
+	if change.expired(rt, reserved) {
+		return denyRestrictedSSH(ctx, rt, call, start, rec, sshpolicy.DenialApprovalExpired, "SSH approval expired before dispatch")
+	}
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
 		return denyRestrictedSSH(ctx, rt, call, start, rec, sshpolicy.DenialInvalidArguments, "failed to create stdout pipe")
@@ -687,9 +687,16 @@ func executeRestrictedSSH(ctx context.Context, call fantasy.ToolCall, command ss
 	read := boundSSHRead(ctx)
 	var stdout, stderr string
 	var stdoutCut, stderrCut bool
+	bounded := read != nil || change != nil
 	wg.Add(2)
-	go func() { defer wg.Done(); stdout, stdoutCut = captureSSHStream(stdoutPipe, read != nil) }()
-	go func() { defer wg.Done(); stderr, stderrCut = captureSSHStream(stderrPipe, read != nil) }()
+	go func() {
+		defer wg.Done()
+		stdout, stdoutCut = captureSSHStream(stdoutPipe, bounded)
+	}()
+	go func() {
+		defer wg.Done()
+		stderr, stderrCut = captureSSHStream(stderrPipe, bounded)
+	}()
 
 	// waitAndDrain avoids the truncation race documented in bash_exec.go:
 	// cmd.Wait closes the read ends before the copiers necessarily reached EOF.
@@ -715,4 +722,11 @@ func executeRestrictedSSH(ctx context.Context, call fantasy.ToolCall, command ss
 		waitErr:    waitErr,
 		ctxErr:     cmdCtx.Err(),
 	})
+}
+
+func restrictedSSHTimeout(op sshpolicy.OperationSpec) time.Duration {
+	if op.TimeoutSeconds <= 0 {
+		return defaultSSHTimeout
+	}
+	return min(time.Duration(op.TimeoutSeconds)*time.Second, maxBashTimeout)
 }

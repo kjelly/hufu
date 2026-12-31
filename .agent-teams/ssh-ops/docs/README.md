@@ -93,3 +93,7 @@ reads and the failed step. A failed, timed-out or cancelled read ends that run,
 so start a new one after resolving the cause. A run interrupted after its
 reads, before verification, can resume through normal Hufu recovery with the same frozen inputs and
 approvals. Policy or inventory drift requires fresh authorization. A missing requested read prevents a verified report.
+
+For supervised conditional restarts, see the separate
+[change team and remote guard requirements](../../ssh-ops-change/docs/README.md).
+The diagnostics team remains read-only.

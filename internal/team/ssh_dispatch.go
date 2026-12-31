@@ -1,0 +1,166 @@
+package team
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"os"
+	"slices"
+	"time"
+
+	"github.com/kjelly/hufu/internal/sshpolicy"
+	"github.com/kjelly/hufu/internal/tools"
+)
+
+type sshIntent struct {
+	Kind       string      `json:"kind"`
+	Approver   int         `json:"approver_uid"`
+	InputHash  string      `json:"input_hash"`
+	Policy     string      `json:"policy_version"`
+	HostHash   string      `json:"host_hash"`
+	PlanHash   string      `json:"plan_hash"`
+	ReviewHash string      `json:"review_hash"`
+	Change     sshChange   `json:"change"`
+	Before     sshInstance `json:"before"`
+	Expires    time.Time   `json:"expires_at"`
+	Deadline   time.Time   `json:"verification_deadline"`
+}
+
+type sshDispatch struct {
+	IntentID string                     `json:"intent_id"`
+	Before   sshInstance                `json:"before"`
+	Deadline time.Time                  `json:"deadline"`
+	Outcome  sshpolicy.ExecutionOutcome `json:"outcome"`
+}
+
+func (c *Coordinator) reviewedSSHIntent(ctx context.Context, x sshChangeAttempt) (sshIntent, string, time.Duration, error) {
+	before, source, err := c.sshBaseline(ctx, x)
+	if err != nil {
+		return sshIntent{}, "", 0, err
+	}
+	plan, err := c.sshDecisionSource(ctx, x, x.Plan, source.ID)
+	if err != nil {
+		return sshIntent{}, "", 0, err
+	}
+	review, err := c.sshDecisionSource(ctx, x, x.Review, plan.ID)
+	if err != nil {
+		return sshIntent{}, "", 0, err
+	}
+	var p struct {
+		Seconds int `json:"verification_seconds"`
+	}
+	var r struct {
+		Decision string `json:"decision"`
+	}
+	proposal := plan.TypedResult.StructuredPayload
+	decision := review.TypedResult.StructuredPayload
+	if json.Unmarshal(proposal.Value, &p) != nil || p.Seconds < 1 || p.Seconds > 300 || json.Unmarshal(decision.Value, &r) != nil || r.Decision != "allow" || plan.Agent == review.Agent || review.Agent == x.task.Agent {
+		return sshIntent{}, "", 0, fmt.Errorf("SSH change lacks independent affirmative review or verification deadline")
+	}
+	host, err := hashCanonicalAssertionValue(x.snap.Targets[x.Target])
+	if err != nil {
+		return sshIntent{}, "", 0, err
+	}
+	intent := sshIntent{Kind: "ssh_change_intent", Approver: os.Geteuid(), InputHash: x.task.RunInputSnapshotHash, Policy: x.snap.PolicyVersion, HostHash: host, PlanHash: proposal.SHA256, ReviewHash: decision.SHA256, Change: x.sshChange, Before: before}
+	return intent, string(proposal.Value), time.Duration(p.Seconds) * time.Second, nil
+}
+
+func confirmSSHChange(ctx context.Context, x sshChangeAttempt, intent sshIntent, input []byte, plan string) error {
+	ctx, cancel := context.WithDeadline(ctx, intent.Expires)
+	defer cancel()
+	question := fmt.Sprintf("One SSH change, no automatic rollback or retry.\nEnvironment %q\nOperation and parameters %s\nBaseline %s\nReviewed plan (untrusted data) %q\nExpires %s. Authorize once?", x.snap.Targets[x.Target].Environment, input, stringifyFactValue(intent.Before), plan, intent.Expires.Format(time.RFC3339))
+	raw, handled := tools.TryAskUserTUI(ctx, question, "single_choice", []tools.AskUserTUIOption{{Label: "Reject", Value: "reject"}, {Label: "Approve once", Value: "approve"}}, false)
+	var answer tools.AskUserResponse
+	if !handled || ctx.Err() != nil || json.Unmarshal([]byte(raw), &answer) != nil || answer.Cancelled || answer.Declined || answer.Free != "" || !slices.Equal(answer.Answers, []string{"approve"}) {
+		return fmt.Errorf("SSH change requires explicit human approval in the TUI before expiry")
+	}
+	return nil
+}
+
+func sshIntentKey(snapshotID string) string { return "ssh-change:" + snapshotID }
+
+// AppendPersisted returns the original event for a duplicate key, including
+// races between processes. Only the caller that supplied its ID may dispatch.
+func consumeSSHIntent(ctx context.Context, store *EventStore, x sshChangeAttempt, intent sshIntent) (string, error) {
+	data, err := json.Marshal(intent)
+	if err != nil {
+		return "", err
+	}
+	event := RunEvent{ID: generateEventID(), Type: string(EventPolicyDecision), Actor: "coordinator", TaskID: x.id, Attempt: x.attempt, IdempotencyKey: sshIntentKey(x.task.RunInputSnapshotID), Payload: data}
+	durable, err := store.AppendPersistedContext(ctx, event)
+	if err != nil {
+		return "", err
+	}
+	if durable.ID != event.ID {
+		return "", fmt.Errorf("SSH change already consumed; reconcile manually, never resend")
+	}
+	return durable.ID, nil
+}
+
+func (c *Coordinator) dispatchSSHChange(ctx context.Context, x sshChangeAttempt) (ActionResult, error) {
+	intent, plan, window, err := c.reviewedSSHIntent(ctx, x)
+	if err != nil {
+		return ActionResult{}, err
+	}
+	if x.Preview {
+		return ActionResult{}, fmt.Errorf("SSH preview only; no authorization issued. Reviewed plan %q", plan)
+	}
+	if !x.snap.AllowMutations || !x.snap.TargetOperations[x.Target][x.Operation] || x.snap.Operations[x.Operation].Mode != sshpolicy.OperationModeMutating {
+		return ActionResult{}, fmt.Errorf("SSH mutation is not authorized")
+	}
+	params := maps.Clone(x.Params)
+	params["expected_instance_id"] = intent.Before.Instance
+	params["expected_healthy"] = intent.Before.Healthy
+	_, hash, err := sshpolicy.ValidateOperationParams(x.snap.Operations[x.Operation], params)
+	if err != nil {
+		return ActionResult{}, err
+	}
+	args := x.input(x.Operation, params)
+	input, err := json.Marshal(args)
+	if err != nil {
+		return ActionResult{}, err
+	}
+	intent.Expires = time.Now().UTC().Add(2 * time.Minute)
+	if err := confirmSSHChange(ctx, x, intent, input, plan); err != nil {
+		return ActionResult{}, err
+	}
+	current, err := c.probeSSHChange(ctx, x)
+	if err != nil {
+		return ActionResult{}, err
+	}
+	if current["state"] != intent.Before {
+		return ActionResult{}, fmt.Errorf("SSH baseline changed; replan")
+	}
+	if err := c.validateMaterializedActionIdentity(x.task); err != nil {
+		return ActionResult{}, err
+	}
+	renewed, _, _, err := c.reviewedSSHIntent(ctx, x)
+	renewed.Expires = intent.Expires
+	if err != nil || !equalJSONValues(renewed, intent) || !c.restrictedSSH.EffectiveNow().Before(intent.Expires) {
+		return ActionResult{}, fmt.Errorf("SSH approval expired or plan changed; replan")
+	}
+	intent.Deadline = time.Now().UTC().Add(window)
+	intentID, err := consumeSSHIntent(ctx, c.EventStore(), x, intent)
+	if err != nil {
+		return ActionResult{}, err
+	}
+	grant := sshpolicy.MutationApproval{ApprovalID: intentID, TaskID: x.id, OperationID: x.Operation, TargetID: x.Target, ParamsHash: hash, ExpiresAt: intent.Expires}
+	ctx, change, err := tools.BindSSHChange(ctx, string(input), intent.Policy, grant)
+	if err != nil {
+		return ActionResult{}, err
+	}
+	ctx, cancel := context.WithDeadline(ctx, intent.Deadline)
+	defer cancel()
+	result, runErr := (&coordinatorDeclaredToolRunner{c: c}).RunStructuredStep(ctx, StructuredStepRequest{TaskID: x.id, Attempt: x.attempt, Step: ExecutionStep{ID: "dispatch", Tool: "ssh", Effect: ExecutionEffectMutate}, ResolvedInput: args})
+	outcome := change.Outcome()
+	if outcome == "" {
+		return ActionResult{}, fmt.Errorf("SSH intent consumed but dispatch denied or not started; reconcile manually")
+	}
+	if (result.ExitCode != 0 || runErr != nil) && outcome == sshpolicy.OutcomeExecutedSuccess {
+		outcome = sshpolicy.OutcomeUnknown
+	}
+	// This receipt records dispatch only. Even a lost reply requires the
+	// independent read, which must never turn uncertainty into success.
+	return decodeActionResult(map[string]any{"outputs": map[string]any{"dispatch": sshDispatch{IntentID: intentID, Before: intent.Before, Deadline: intent.Deadline, Outcome: outcome}}})
+}
