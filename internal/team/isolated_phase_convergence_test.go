@@ -23,6 +23,8 @@ func TestIsolatedPhaseConvergence(t *testing.T) {
 		{"persistent conflict", 2, StopReasonBudgetExceeded},
 		{"resolved conflict", 1, ""},
 		{"unattributed rejection", 0, StopReasonAcceptanceFailed},
+		{"verifier mutated candidate", 0, StopReasonPolicyViolation},
+		{"dependency drift during checks", 0, StopReasonPolicyViolation},
 		{"manual recovery", 0, StopReasonExternalBlockage},
 		{"exhausted retries", 0, StopReasonExternalBlockage},
 		{"uncertain publish", 0, StopReasonExternalBlockage},
@@ -47,6 +49,8 @@ func TestIsolatedPhaseConvergence(t *testing.T) {
 				dependency = ""
 			case "persistent conflict", "resolved conflict":
 				path = "other"
+			case "verifier mutated candidate":
+				spec.Commands = []string{"rm ready && exit 1"}
 			case "unattributed rejection":
 				spec.Commands = []string{"false"}
 			case "manual recovery":
@@ -65,7 +69,11 @@ func TestIsolatedPhaseConvergence(t *testing.T) {
 				if task != "source" || work != "" {
 					t.Fatalf("unexpected source %q %q", task, work)
 				}
-				return dependency
+				observed := dependency
+				if tc.name == "dependency drift during checks" {
+					dependency = "changed"
+				}
+				return observed
 			}
 			var p phaseConvergence
 			var retained *stagedContribution
@@ -320,5 +328,59 @@ func TestIsolatedPhaseMilestones(t *testing.T) {
 	d := p.planRetry(c, s, []string{writer.ID}, errPhaseIncomplete)
 	if d.stopped == nil || d.stopped.StopReason != StopReasonBudgetExceeded {
 		t.Fatalf("integration ceiling bypassed %+v", d)
+	}
+}
+
+func TestIsolatedPhaseReviewBarrier(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		retry bool
+	}{
+		{"before review", true},
+		{"workflow fail fast", false},
+		{"signature spent", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			c, group, _, _ := phaseWriterFixture(t, "true")
+			if err := c.SetAcceptance("true"); err != nil {
+				t.Fatal(err)
+			}
+			session := workflowTestSession(t)
+			session.Config.Policies.FailFast = tc.name == "workflow fail fast"
+			session.Config.Retry.Repair.MaxAttemptsPerFailureSignature = 1
+			w, err := newRuntimeWorkflow(session)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.phaseWorkflow = w
+			writer, reader := group[0].item, group[1].item
+			reader.Status = TaskPending
+			writer.MaxRetries = 2
+			writer.PlanTaskID = writer.ID
+			c.taskTracker.TodoList().AddReserved([]*TodoItem{reader})
+			s, err := c.freezeIsolatedPhase(ctx, PhaseExecute, group)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stagePublishWriter(t, c, s, writer, "file", "first")
+			stagePublishWriter(t, c, s, group[2].item, "file", "second")
+			_, attempt, err := c.preparePhaseDispatch(ctx, s, reader.ID, 1)
+			if attempt != nil || ClassifyTaskFailureStructured(FailureClassificationInput{Err: err}) != FailureWorkspaceConflict {
+				t.Fatalf("expected pre-review conflict: %v", err)
+			}
+			if tc.name == "signature spent" && !w.permitRepairRetry(taskDefFromTodoItem(writer), errors.New(string(FailureWorkspaceConflict))) {
+				t.Fatal("first retry refused")
+			}
+			var p phaseConvergence
+			d := p.advance(ctx, c, s, err, nil, nil)
+			if tc.retry {
+				if !slices.Equal(d.retry, []string{writer.ID}) || d.disposition != RetryWorker {
+					t.Fatalf("expected writer alone %+v", d)
+				}
+			} else if d.stopped == nil || d.disposition != ReplanRequired || len(d.retry) != 0 {
+				t.Fatalf("workflow gate bypassed %+v", d)
+			}
+		})
 	}
 }

@@ -78,8 +78,11 @@ func (p *phaseConvergence) advance(ctx context.Context, c *Coordinator, s *isola
 			return *p.terminal
 		}
 	}
+	// A dependent reader can encounter a conflict before a review starts.
+	// Rebuild the merge below to establish the current conflicting writer.
+	mergeFailure, _ := errors.AsType[*phaseRejection](waveErr)
 	if len(p.targets) == 0 {
-		if waveErr != nil {
+		if waveErr != nil && (mergeFailure == nil || mergeFailure.writer == "") {
 			return p.block("", ClassifyTaskFailureStructured(FailureClassificationInput{Err: waveErr}), ReconcileOnly, waveErr)
 		}
 		r, err := c.verifyPhaseCandidate(ctx, s)
@@ -206,6 +209,10 @@ func (p *phaseConvergence) inspect(ctx context.Context, c *Coordinator, frozen *
 		p.block(id, FailureContract, ReconcileOnly, errContributionEvidence)
 		return false
 	}
+	// A reviewer waiting at the merge barrier has spent no attempt.
+	if item.Status == TaskPending && p.previous.dependsOnWriter(frozen) {
+		return true
+	}
 	if item.Status == TaskError {
 		class := effectiveFailureClassForTodo(item)
 		if class == FailureCancelled {
@@ -289,11 +296,12 @@ func (p *phaseConvergence) planRetry(c *Coordinator, s *isolatedPhaseSnapshot, i
 	if d, _ := decideNoProgress(NoProgressCounters{Turns: p.unchanged}, NoProgressLimits{MaxTurns: 1}, true); d == NoProgressStop || p.rounds > maxCriterionRetryBudget(tasks) {
 		return p.stop(RunEvaluationInput{BudgetExceeded: true, Reason: "phase integration limit"}, ReplanRequired, cause)
 	}
+	failed := slices.Sorted(maps.Keys(p.targets))
 	// Every dependent review observes the entire merged candidate.
 	for id := range p.targets {
 		if s.members[id].item.SideEffect == SideEffectWorkspaceWrite {
 			for other, m := range s.members {
-				if s.dependsOnWriter(m.item) {
+				if s.dependsOnWriter(m.item) && c.todoItemByID(other).Status != TaskPending {
 					if _, failed := p.targets[other]; !failed {
 						p.targets[other] = FailureVerify
 					}
@@ -318,6 +326,18 @@ func (p *phaseConvergence) planRetry(c *Coordinator, s *isolatedPhaseSnapshot, i
 		})
 		if disposition != RetryWorker {
 			return p.block(id, class, disposition, cause)
+		}
+	}
+	// Only the original failures spend signature budget. Invalidated
+	// reviews are downstream effects. Keep diagnostics out of the key.
+	for _, id := range failed {
+		task := taskDefFromTodoItem(s.members[id].item)
+		if task.ID == "" {
+			task.ID = id
+		}
+		class := p.targets[id]
+		if !c.phaseWorkflow.permitRepairRetry(task, errors.New(string(class))) {
+			return p.block(id, class, ReplanRequired, cause)
 		}
 	}
 	return phaseDecision{retry: slices.Sorted(maps.Keys(p.targets)), disposition: RetryWorker, cause: cause}
