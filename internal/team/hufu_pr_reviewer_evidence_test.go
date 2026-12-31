@@ -282,6 +282,14 @@ func TestHufuPRReviewerAmbiguousMatchRepair(t *testing.T) {
 	if len(w.requests) != 1 || after.Status != TaskBlocked || after.ResultCandidate == nil || after.ResultCandidate.Prepared || after.ExecutionReceipt.RepairProvenance.Success {
 		t.Fatalf("invalid move accepted or wrong turn count: %s, %d calls", after.Status, len(w.requests))
 	}
+	for i := range 2 {
+		if pointer := fmt.Sprintf("/structured_payload/findings/%d/context/0", i); !strings.Contains(after.ExecutionReceipt.RepairProvenance.Error, pointer) {
+			t.Errorf("rejection omitted %s: %s", pointer, after.ExecutionReceipt.RepairProvenance.Error)
+		}
+	}
+	if !strings.Contains(after.ExecutionReceipt.RepairProvenance.Error, "one_of_overlap") {
+		t.Errorf("moves were blocked for another reason: %s", after.ExecutionReceipt.RepairProvenance.Error)
+	}
 	w.restart(t)
 	replayed := w.c.todoItemByID(target)
 	// A rejected worker edit may leave its own unprepared revision. The

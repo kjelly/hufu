@@ -73,9 +73,10 @@ report the gap without opening files from the local checkout.
   anchor and put its signature in `findings[].context[].match` on the
   finding it supports. Use `requests[].match` for a separate discovery read.
   For a hypothetical state, trace the producer before claiming any effect.
-  Use an array for up to two context locations per finding. Give each its
-  own repository-relative `path`, `side` (`new` or `old`) and exactly one
-  locator. For a verified line use
+  Request up to two context locations per finding for specific callers,
+  guards, contracts, or tests. Always use an array, even for one location.
+  Give each its own repository-relative `path`, `side` (`new` or `old`) and
+  exactly one locator. For a verified line use
   `"context":[{"path":"internal/example.go","side":"new","line":42}]`.
   For a unique signature without a known line use
   `"context":[{"path":"internal/example.go","side":"old","match":"func checkInput("}]`.
