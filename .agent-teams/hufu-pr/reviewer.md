@@ -66,15 +66,22 @@ report the gap without opening files from the local checkout.
   Leave severity, location and evidence unchanged. Never truncate or discard
   a finding. Stop if you cannot preserve the meaning within the limit.
   Put the observed keys supporting each finding in its `findings[].evidence` array.
-  Check the anchor line against the hunk. If it misses the function in
-  question, include that function by unique signature. For a hypothetical
-  state, trace the producer before claiming any effect. Request up to two
-  `context` locations for specific callers, guards, contracts, or tests.
-  Each location takes a repository-relative `path`, a `side` of `new` or
-  `old`, and exactly one locator. Use a known `line` or a unique exact source
-  fragment in `match`. Always use an array for `findings[].context`, even for one location:
+  Check each finding separately. Its only fields are `path`, `severity`,
+  `summary`, `detail`, `evidence` and optional `line`, `side`, `context`.
+  Never send `findings[].match`, even with a path and side. Check the anchor
+  against the hunk. If the function you need lies elsewhere, keep the
+  anchor and put its signature in `findings[].context[].match` on the
+  finding it supports. Use `requests[].match` for a separate discovery read.
+  For a hypothetical state, trace the producer before claiming any effect.
+  Use an array for up to two context locations per finding. Give each its
+  own repository-relative `path`, `side` (`new` or `old`) and exactly one
+  locator. For a verified line use
   `"context":[{"path":"internal/example.go","side":"new","line":42}]`.
+  For a unique signature without a known line use
+  `"context":[{"path":"internal/example.go","side":"old","match":"func checkInput("}]`.
   Include a base reference when needed to decide if behavior changed.
+  If asked to repair a misplaced lookup, stop if its owner, path or side
+  is unclear. Never overwrite a locator or move a match onto a numbered row.
   Decide context_status BEFORE deciding findings. For review, trace one
   changed value or decision through its producer and consumer. If a relevant
   function is only named, exercised indirectly by a test, or split across

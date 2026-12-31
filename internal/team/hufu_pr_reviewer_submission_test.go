@@ -588,6 +588,8 @@ func assertPRReviewerPrompt(t *testing.T, messages jsontext.Value, info fantasy.
 		"Pass `structured_payload` as a JSON object.",
 		jsonStringContent("Inside `structured_payload.report` (and other string fields), escape literal double quotes as `\\\"` (for example, `case \\\"$*\\\" in`) rather than quoting `structured_payload` as a string."),
 		jsonStringContent(`"context":[{"path":"internal/example.go","side":"new","line":42}]`),
+		"Never send `findings[].match`",
+		jsonStringContent(`"context":[{"path":"internal/example.go","side":"old","match":"func checkInput("}]`),
 		jsonStringContent("Keep each limitation to\none concise sentence."),
 		jsonStringContent("state their count and effect instead of listing\npaths."),
 	} {
@@ -621,15 +623,32 @@ func assertPRReviewerPrompt(t *testing.T, messages jsontext.Value, info fantasy.
 		}
 	}
 	structuredParam, _ := info.Parameters["structured_payload"].(map[string]any)
-	finding := structuredParam["properties"].(map[string]any)["findings"].(map[string]any)["items"].(map[string]any)["properties"].(map[string]any)
-	detail, _ := finding["detail"].(map[string]any)
-	description, _ := detail["description"].(string)
-	assertReviewerDetailGuidance(t, description)
-	contextItems, _ := finding["context"].(map[string]any)["items"].(map[string]any)
-	choices, ok := contextItems["oneOf"].([]any)
-	if !ok || len(choices) != 2 {
-		t.Errorf("wire submit_result descriptor omitted context.items.oneOf: %#v", contextItems)
+	fields := structuredParam["properties"].(map[string]any)
+	findings := fields["findings"].(map[string]any)
+	row := findings["items"].(map[string]any)
+	finding := row["properties"].(map[string]any)
+	description, _ := findings["description"].(string)
+	for _, term := range []string{"Never send findings[].match", "findings[].context[].match", "requests[].match", "line requires side"} {
+		if !strings.Contains(description, term) {
+			t.Errorf("finding schema omitted %q", term)
+		}
 	}
+	if row["additionalProperties"] != false || finding["match"] != nil {
+		t.Error("finding permits a direct match")
+	}
+	for _, locations := range []any{fields["requests"], finding["context"]} {
+		locator := locations.(map[string]any)["items"].(map[string]any)
+		props := locator["properties"].(map[string]any)
+		if choices, _ := locator["oneOf"].([]any); len(choices) != 2 {
+			t.Errorf("wire descriptor omitted locator alternatives: %v", locator)
+		}
+		if locator["additionalProperties"] != false || props["match"] == nil || props["line"] == nil || !sameCanonicalEvidence(locator["required"], []string{"path", "side"}) {
+			t.Errorf("incomplete lookup schema: %v", locator)
+		}
+	}
+	detail, _ := finding["detail"].(map[string]any)
+	description, _ = detail["description"].(string)
+	assertReviewerDetailGuidance(t, description)
 }
 
 func TestHufuPRReviewerContextLocatorExclusivity(t *testing.T) {
