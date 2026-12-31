@@ -76,6 +76,18 @@ func (c *Coordinator) admitWorkspaceVersion(ctx context.Context) error {
 	if !ok {
 		return nil
 	}
+	if err := run.version.checkPhaseBarrier(); err != nil {
+		if run.events == nil {
+			return err
+		}
+		events, readErr := run.events.ReadEvents()
+		if readErr != nil {
+			return readErr
+		}
+		if err := c.reconcilePhasePublish(ctx, events); err != nil {
+			return err
+		}
+	}
 	c.workspaceRecoveryMu.Lock()
 	defer c.workspaceRecoveryMu.Unlock()
 	if err := c.flushWorkspaceProviderRecovery(); err != nil {
@@ -85,7 +97,7 @@ func (c *Coordinator) admitWorkspaceVersion(ctx context.Context) error {
 		return ops.admitRun(ctx, run.branchID)
 	})
 	switch {
-	case err != nil && run.version.Required():
+	case err != nil && (run.version.Required() || errors.Is(err, errPhasePending)):
 		return fmt.Errorf("workspace versioning admission: %w", err)
 	case err != nil:
 		log.Printf("warning: workspace versioning (observe) admission skipped: %v", err)

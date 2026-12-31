@@ -56,6 +56,9 @@ func (o *WorkspaceSessionOps) validate(ctx context.Context) (versionstore.Subjec
 	if o.Tree == nil || o.Store == nil || !o.Version.Active() {
 		return versionstore.SubjectState{}, fmt.Errorf("%w: workspace session operation is not configured", versionstore.ErrVersionedWorkspaceUnresolved)
 	}
+	if err := o.Version.checkPhaseBarrier(); err != nil {
+		return versionstore.SubjectState{}, err
+	}
 	if err := versionstore.CheckSubjectIdentity(o.Version.SubjectRoot, o.Version.SubjectIdentity); err != nil {
 		return versionstore.SubjectState{}, err
 	}

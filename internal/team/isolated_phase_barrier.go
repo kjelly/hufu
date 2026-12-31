@@ -1,0 +1,125 @@
+package team
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"github.com/kjelly/hufu/internal/fsutil"
+	"github.com/kjelly/hufu/internal/workspace/versionstore"
+)
+
+// Project exclusion covers discovery through the end of the copy. A process
+// crash releases the lock, so a durable barrier also fences later readers.
+// Required mode already owns this lock for the lifetime of the invocation.
+func (v WorkspaceVersionContext) phaseLock(subject, control string) (*versionstore.ProjectLock, error) {
+	if !v.Active() || subject != v.SubjectRoot || control != v.ControlRoot || v.Required() && !v.HoldsProjectLock {
+		return nil, versionstore.ErrVersionedWorkspaceUnresolved
+	}
+	if err := versionstore.CheckSubjectIdentity(subject, v.SubjectIdentity); err != nil {
+		return nil, err
+	}
+	if v.Required() {
+		return nil, nil
+	}
+	return versionstore.TryLockProject(v.StateDir, versionstore.LockOwner{WorkspaceID: v.WorkspaceID, Operation: "isolated phase"})
+}
+
+func (v WorkspaceVersionContext) phaseBarrierPath() string {
+	return filepath.Join(versionstore.StorageRoot(v.StateDir), "phase-publish-"+versionstore.SubjectKey(v.SubjectRoot)+".json")
+}
+
+var errPhasePending = fmt.Errorf("%w: isolated phase publish pending", versionstore.ErrWorkspaceRecoveryRequired)
+
+func (v WorkspaceVersionContext) checkPhaseBarrier() error {
+	_, err := os.Lstat(v.phaseBarrierPath())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return errors.Join(errPhasePending, err)
+}
+
+func (c *Coordinator) phaseReadLock(subject, control string) (*versionstore.ProjectLock, error) {
+	v := c.session.WorkspaceVersion
+	lock, err := v.phaseLock(subject, control)
+	if err != nil {
+		return nil, err
+	}
+	if err := v.checkPhaseBarrier(); err != nil {
+		return nil, errors.Join(err, lock.Close())
+	}
+	return lock, nil
+}
+
+// The cursor counts attempted mutations, in apply order. Advance before
+// rename/remove. On restart every attempted path must be final, including
+// the last one. A crash before its syscall and an external revert cannot be
+// distinguished safely. Neither authorizes another write.
+type phaseBarrier struct {
+	Intent  string
+	Started int
+}
+
+func (b phaseBarrier) persist(v WorkspaceVersionContext) error {
+	data, err := json.Marshal(b)
+	if err != nil {
+		return err
+	}
+	return fsutil.AtomicWriteFile(v.phaseBarrierPath(), data, 0600)
+}
+
+func (v WorkspaceVersionContext) readPhaseBarrier() (phaseBarrier, error) {
+	var b phaseBarrier
+	data, err := os.ReadFile(v.phaseBarrierPath())
+	if err != nil {
+		return b, err
+	}
+	if json.Unmarshal(data, &b) != nil || !validCollectionDigest(b.Intent) || b.Started < 0 {
+		return b, errContributionEvidence
+	}
+	return b, nil
+}
+
+func (v WorkspaceVersionContext) releasePhaseBarrier() error {
+	if err := os.Remove(v.phaseBarrierPath()); err != nil {
+		return err
+	}
+	return fsutil.SyncDir(versionstore.StorageRoot(v.StateDir))
+}
+
+func (c *Coordinator) reconcilePhasePublish(ctx context.Context, events []RunEvent) error {
+	groups, err := phasePublications(events)
+	if err != nil {
+		return err
+	}
+	v := c.session.WorkspaceVersion
+	var pending *phasePublication
+	for _, p := range groups {
+		if !p.settled() {
+			if pending != nil {
+				return errPhasePending
+			}
+			pending = p
+		}
+	}
+	if pending == nil && (!v.Active() || v.checkPhaseBarrier() == nil) {
+		return nil
+	}
+	lock, err := v.phaseLock(c.projectDir, c.session.Workspace)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+	b, err := v.readPhaseBarrier()
+	if err != nil {
+		return errors.Join(errPhasePending, err)
+	}
+	p := groups[b.Intent]
+	if p == nil || pending != nil && p != pending || p.Branch != c.activeBranchID() || p.Branch != effectiveBranchID(c.eventStore.BranchID()) || p.Subject != versionstore.SubjectKey(v.SubjectRoot) || p.Workspace != v.WorkspaceID {
+		return errPhasePending
+	}
+	return c.finishPhasePublish(context.WithoutCancel(ctx), p, b)
+}

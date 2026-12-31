@@ -66,6 +66,11 @@ func (c *Coordinator) freezeIsolatedPhase(ctx context.Context, phase Phase, grou
 		}
 		s.members[item.ID] = isolatedPhaseMember{item: cloneTodoItem(item), resolved: cloneResolvedWorkerTools(m.resolved)}
 	}
+	lock, err := c.phaseReadLock(subject, control)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = lock.Close() }()
 	s.baseline, err = isolatedPhaseBaseline(ctx, subject)
 	if err != nil {
 		return nil, err
@@ -166,37 +171,45 @@ func isolatedPhaseBaseline(ctx context.Context, subject string) (string, error) 
 	lock := attemptWorkspaceIntegrationLock(subject)
 	lock.RLock()
 	defer lock.RUnlock()
-	set, err := versionstore.DiscoverManagedPaths(ctx, subject, versionstore.DiscoveryOptions{})
+	m, err := managedPhaseManifest(ctx, subject)
 	if err != nil {
 		return "", err
 	}
+	return m.digest(), nil
+}
+
+func managedPhaseManifest(ctx context.Context, subject string) (attemptManifest, error) {
+	set, err := versionstore.DiscoverManagedPaths(ctx, subject, versionstore.DiscoveryOptions{})
+	if err != nil {
+		return nil, err
+	}
 	if len(set.Nested) > 0 {
-		return "", fmt.Errorf("nested repositories cannot be isolated")
+		return nil, fmt.Errorf("nested repositories cannot be isolated")
 	}
 	root, err := os.OpenRoot(subject)
 	if err != nil {
-		return "", fmt.Errorf("open isolated phase subject: %w", err)
+		return nil, fmt.Errorf("open isolated phase subject: %w", err)
 	}
 	defer func() { _ = root.Close() }()
 	plan, _, _, err := planIsolatedCopy(root, set.Paths)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	manifest := make(attemptManifest, len(plan))
 	for _, p := range plan {
 		if err := ctx.Err(); err != nil {
-			return "", err
+			return nil, err
 		}
 		entry, err := observeAttemptEntry(root, p.rel)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		if entry == nil || entry.Kind != AttemptEntryFile {
-			return "", fmt.Errorf("isolated phase requires stable regular files: %s", p.rel)
+			return nil, fmt.Errorf("isolated phase requires stable regular files: %s", p.rel)
 		}
 		manifest[p.rel] = *entry
 	}
-	return manifest.digest(), nil
+	return manifest, nil
 }
 
 // bindWorld checks a fresh private copy before exposing it, even to readers.

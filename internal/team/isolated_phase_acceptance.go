@@ -38,6 +38,11 @@ func (c *Coordinator) verifyPhaseCandidate(ctx context.Context, s *isolatedPhase
 	if err := c.checkPhaseContract(s); err != nil {
 		return nil, err
 	}
+	lock, err := c.phaseReadLock(s.subject, s.control)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = lock.Close() }()
 	provider := NewIsolatedCopyExecutionWorld()
 	w, err := provider.Prepare(ctx, ExecutionWorldSpec{Root: s.subject, ControlWorkspace: s.control, RunID: s.runID, TaskID: "phase-verifier", Attempt: 1, OccurrenceAttempt: 1})
 	if err != nil {

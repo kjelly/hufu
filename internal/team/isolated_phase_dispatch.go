@@ -30,6 +30,11 @@ func (c *Coordinator) preparePhaseDispatch(ctx context.Context, s *isolatedPhase
 	if dependent && item.SideEffect != SideEffectNone {
 		return nil, nil, fmt.Errorf("phase writers require the common baseline")
 	}
+	lock, err := c.phaseReadLock(s.subject, s.control)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = lock.Close() }()
 	provider := NewIsolatedCopyExecutionWorld()
 	w, err := provider.Prepare(ctx, ExecutionWorldSpec{Root: s.subject, ControlWorkspace: s.control, RunID: s.runID, TaskID: id, Attempt: attempt, OccurrenceAttempt: item.Retries + 1})
 	if err != nil {

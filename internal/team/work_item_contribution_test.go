@@ -250,7 +250,9 @@ func verifiedPhaseResult(t *testing.T, c *Coordinator, item *TodoItem, delta *At
 		ExecutionWorldID: delta.WorldID, ExitCode: new(0),
 		VerifyResult: cloneVerificationResult(vr), RunInputSnapshotHash: item.RunInputSnapshotHash}
 	item.TypedResult = &TaskResult{TaskID: item.ID, Agent: item.Agent, Attempt: 1, Source: "submitted", Status: TaskResultStatusSuccess}
-	item.ResultContract = &ResultContractRef{ID: "result", Normalizer: "normalize", SchemaSHA256: sha256HexBytes([]byte("schema"))}
+	if item.ResultContract == nil {
+		item.ResultContract = &ResultContractRef{ID: "result", Normalizer: "normalize", SchemaSHA256: sha256HexBytes([]byte("schema"))}
+	}
 	r := item.ExecutionReceipt
 	r.ProducerID = item.Agent
 	r.ResultWorkDispatchID = "dispatch"
