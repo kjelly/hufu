@@ -148,6 +148,11 @@ func (c *Coordinator) probeSSHChange(ctx context.Context, x sshChangeAttempt) (m
 		return nil, err
 	}
 	if x.grant != nil {
+		// The observation remains useful to an operator when the subsequent
+		// precondition or verification rejects the action result.
+		if err := c.recordSSHGuardObservation(x, observation, ""); err != nil {
+			return nil, err
+		}
 		observation["params"] = x.Params
 		if x.task.ContractID == x.Baseline || x.task.ContractID == x.Dispatch {
 			if observation["remote_receipt"] != (sshRemoteReceipt{Request: x.Request, Status: "unused"}) {

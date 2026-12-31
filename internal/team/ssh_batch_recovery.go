@@ -180,7 +180,7 @@ func (c *Coordinator) projectSSHBatch(ctx context.Context, result *RunResult) {
 			row, report.Stop = c.sshBatchRow(ctx, b, i, items, events, eventsErr)
 		}
 		if c.unattended && scopeErr == nil && b.Stages[i].Dispatch != "" {
-			addSSHHandOff(&row, b.change(i), result.RunInputs.ID, events, items)
+			addSSHHandOff(&row, b.change(i), result.RunInputs.ID, events)
 		}
 		report.Hosts = append(report.Hosts, row)
 		report.Totals[row.Status]++
@@ -277,7 +277,8 @@ func (c *Coordinator) recoverSSHDispatch(ctx context.Context, x sshChangeAttempt
 	}
 	remote := observation["remote_receipt"].(sshRemoteReceipt)
 	state := observation["state"].(sshInstance)
-	if err := c.emitEvent(string(EventPolicyDecision), "coordinator", item.ID, map[string]any{"kind": "ssh_change_reconciliation", "intent_id": event.ID, "observed": state, "receipt": remote}); err != nil {
+	x.id = item.ID
+	if err := c.recordSSHGuardObservation(x, observation, event.ID); err != nil {
 		return err
 	}
 	if !remote.completed(x.Request, intent.Before, state) || !time.Now().Before(intent.Deadline) {
@@ -298,33 +299,45 @@ func (c *Coordinator) recoverSSHDispatch(ctx context.Context, x sshChangeAttempt
 	return err
 }
 
-func addSSHHandOff(row *sshHostResult, change sshChange, snapshot string, events []RunEvent, items []*TodoItem) {
+type sshGuardObservation struct {
+	Kind   string           `json:"kind"`
+	Key    string           `json:"intent_ref"`
+	Intent string           `json:"intent_id,omitempty"`
+	State  sshInstance      `json:"observed"`
+	Remote sshRemoteReceipt `json:"receipt"`
+	Step   string           `json:"receipt_id,omitempty"`
+}
+
+func (c *Coordinator) recordSSHGuardObservation(x sshChangeAttempt, observation map[string]any, intent string) error {
+	step, _ := observation["receipt_id"].(string)
+	return c.emitEvent(string(EventPolicyDecision), "coordinator", x.id, sshGuardObservation{
+		Kind: "ssh_guard_observation", Key: x.intentKey(), Intent: intent, State: observation["state"].(sshInstance), Remote: observation["remote_receipt"].(sshRemoteReceipt), Step: step,
+	})
+}
+
+// Even a failed objective check can have a newer observation than the
+// accepted baseline. Project evidence in journal order without upgrading status.
+func addSSHHandOff(row *sshHostResult, change sshChange, snapshot string, events []RunEvent) {
 	key := (sshChangeAttempt{sshChange: change, task: TaskDef{RunInputSnapshotID: snapshot}}).intentKey()
 	for _, event := range events {
-		if event.IdempotencyKey != key {
+		if event.Type != string(EventPolicyDecision) || event.Actor != "coordinator" {
 			continue
 		}
-		var intent sshIntent
-		if json.Unmarshal(event.Payload, &intent) == nil && intent.Kind == "ssh_change_intent" {
-			row.Intent, row.Request, row.LastState = event.ID, intent.Change.Request, &intent.Before
-		}
-	}
-	for _, item := range items {
-		if item.RunInputSnapshotID != snapshot || item.Status != TaskDone || item.TypedResult == nil {
-			continue
-		}
-		if item.ContractID == change.Baseline && row.Receipt == "" {
-			data, _ := item.TypedResult.RuntimeOutputs["baseline"].(map[string]any)
-			row.Receipt, _ = data["receipt_id"].(string)
-		}
-		if row.Status == "success" && item.ContractID != "" && item.TypedResult.RuntimeOutputs["verified"] == true {
-			data, _ := item.TypedResult.RuntimeOutputs["outcome"].(map[string]any)
-			if data["intent_id"] == row.Intent && row.Intent != "" {
-				var state sshInstance
-				if json.Unmarshal([]byte(stringifyFactValue(data["after"])), &state) == nil {
-					row.LastState = &state
-				}
+		if event.IdempotencyKey == key {
+			var intent sshIntent
+			if json.Unmarshal(event.Payload, &intent) == nil && intent.Kind == "ssh_change_intent" {
+				row.Intent, row.Request = event.ID, intent.Change.Request
 			}
+			continue
+		}
+		var seen sshGuardObservation
+		if json.Unmarshal(event.Payload, &seen) != nil || seen.Kind != "ssh_guard_observation" || seen.Key != key {
+			continue
+		}
+		row.LastState = &seen.State
+		row.Receipt = seen.Step
+		if row.Receipt == "" {
+			row.Receipt = event.ID
 		}
 	}
 }

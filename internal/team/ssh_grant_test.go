@@ -139,6 +139,13 @@ func TestSSHBatchGrantAdmission(t *testing.T) {
 				want = 1
 				err = batchDispatch(t, ctx, c, 1)
 			}
+			if scenario == "precondition" && err != nil {
+				c.finalizePublicInvocationFailure(err)
+				var report sshBatchReport
+				if json.Unmarshal([]byte(c.LastRunResult().Response), &report) != nil || len(report.Hosts) != 2 || report.Hosts[0].LastState == nil || report.Hosts[0].LastState.Instance != "instance-0" || report.Hosts[0].Receipt == "" || report.Hosts[0].Intent != "" {
+					t.Fatal("missing pre-intent baseline")
+				}
+			}
 			if err == nil || hosts[0].connections.Load() != want || hosts[0].restarts.Load() != 0 || hosts[1].connections.Load() != 0 {
 				t.Fatalf("refusal %v, calls %v %v", err, hosts[0].calls(), hosts[1].calls())
 			}
@@ -147,7 +154,7 @@ func TestSSHBatchGrantAdmission(t *testing.T) {
 }
 
 func TestSSHBatchGrantWorkflow(t *testing.T) {
-	for _, scenario := range []string{"read", "once", "transient", "restart", "missing", "conflict", "lost", "cancel", "revoke-before-send"} {
+	for _, scenario := range []string{"read", "once", "transient", "restart", "unhealthy", "missing", "conflict", "lost", "cancel", "revoke-before-send"} {
 		t.Run(scenario, func(t *testing.T) {
 			c, p, hosts, trace := batchFixture(t, "guard-"+scenario)
 			read := scenario == "read" || scenario == "once" || scenario == "transient"
@@ -208,12 +215,23 @@ func TestSSHBatchGrantWorkflow(t *testing.T) {
 			case "transient":
 				wantCalls, wantChanges = 3, 0
 			}
-			if wantChanges == 1 && (report.Hosts[0].Request == "" || report.Hosts[0].LastState == nil || !success && report.Hosts[0].Status != "unknown" || success && report.Hosts[0].LastState.Instance != "instance-1") {
+			first := report.Hosts[0]
+			if !read && (first.LastState == nil || first.Receipt == "") {
+				t.Fatalf("missing observation %s", c.LastRunResult().Response)
+			}
+			if scenario == "unhealthy" && (first.Status != "failed" || first.LastState.Healthy || first.LastState.Instance != "instance-1") {
+				t.Fatalf("stale failure handoff %s", c.LastRunResult().Response)
+			}
+			if wantChanges == 1 && (first.Request == "" || !success && scenario != "unhealthy" && first.Status != "unknown" || success && first.LastState.Instance != "instance-1") {
 				t.Fatalf("no handoff %s", c.LastRunResult().Response)
+			}
+			var nextCalls int32
+			if success {
+				nextCalls = 1
 			}
 			trace.mu.Lock()
 			defer trace.mu.Unlock()
-			if trace.peak != 1 || int(hosts[0].connections.Load()) != wantCalls || int(hosts[0].restarts.Load()) != wantChanges || (hosts[1].connections.Load() == 1) != success || hosts[1].restarts.Load()+hosts[2].connections.Load()+hosts[3].connections.Load() != 0 {
+			if trace.peak != 1 || int(hosts[0].connections.Load()) != wantCalls || int(hosts[0].restarts.Load()) != wantChanges || hosts[1].connections.Load() != nextCalls || hosts[1].restarts.Load()+hosts[2].connections.Load()+hosts[3].connections.Load() != 0 {
 				t.Fatalf("calls %v %v changes %d", hosts[0].calls(), hosts[1].calls(), hosts[0].restarts.Load())
 			}
 		})

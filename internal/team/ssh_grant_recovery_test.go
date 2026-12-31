@@ -1,6 +1,7 @@
 package team
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,33 +39,45 @@ func TestSSHBatchGrantInterruption(t *testing.T) {
 			if !errors.As(err, &exit) || exit.ExitCode() != 42 {
 				t.Fatalf("crash not reached %v %.1200s", err, out)
 			}
-			source, err := ReadResumeSource(s.Workspace, "", "")
-			if err != nil {
-				t.Fatal(err)
+			restore := func() (*Coordinator, context.Context) {
+				source, err := ReadResumeSource(s.Workspace, "", "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				next := sshDiagnosticCoordinator(t, cloneSession(s, s.Workspace), p)
+				unattendedBatch(t, next, g.Batch)
+				if err := next.AuthorizeSessionRestore(source); err != nil {
+					t.Fatal(err)
+				}
+				next.SetSessionData(source.Session)
+				ctx, end := next.beginInvocationExecutionRun(t.Context())
+				t.Cleanup(end)
+				if err := next.AdmitExecutionPolicy(); err != nil {
+					t.Fatal(err)
+				}
+				if err := next.selectRecoveryRunInputSnapshot(next.RunInputSnapshot()); err != nil {
+					t.Fatal(err)
+				}
+				return next, ctx
 			}
-			next := sshDiagnosticCoordinator(t, s, p)
-			unattendedBatch(t, next, g.Batch)
-			if err := next.AuthorizeSessionRestore(source); err != nil {
-				t.Fatal(err)
-			}
-			next.SetSessionData(source.Session)
-			ctx, end := next.beginInvocationExecutionRun(t.Context())
-			defer end()
-			if err := next.AdmitExecutionPolicy(); err != nil {
-				t.Fatal(err)
-			}
-			if err := next.selectRecoveryRunInputSnapshot(next.RunInputSnapshot()); err != nil {
-				t.Fatal(err)
-			}
+			next, ctx := restore()
 			n := hosts[0].connections.Load()
-			err = next.reconcileSSHIntent(ctx)
-			switch stage {
-			case "intent":
-				if err == nil || hosts[0].restarts.Load() != 0 || hosts[0].connections.Load() != n+1 || hosts[1].connections.Load() != 0 {
+			if stage == "intent" {
+				// Two independent stores restore the very same consumed grant.
+				// A reservation loser can stop before the guard read.
+				second, otherCtx := restore()
+				done := make(chan error, 1)
+				go func() { done <- second.reconcileSSHIntent(otherCtx) }()
+				err = next.reconcileSSHIntent(ctx)
+				otherErr := <-done
+				calls := hosts[0].connections.Load() - n
+				if err == nil || otherErr == nil || calls < 1 || calls > 2 || hosts[0].restarts.Load() != 0 || hosts[1].connections.Load() != 0 {
 					t.Fatalf("unresolved %v %v", err, hosts[0].calls())
 				}
 				return
-			case "read-budget":
+			}
+			err = next.reconcileSSHIntent(ctx)
+			if stage == "read-budget" {
 				if err != nil {
 					t.Fatal(err)
 				}
