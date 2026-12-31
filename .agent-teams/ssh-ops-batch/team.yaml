@@ -1,0 +1,193 @@
+name: ssh-ops-batch
+description: Supervised serial diagnostics and conditional restarts
+goal-mode: outcome
+max-concurrent: 1
+max-retries: 0
+max-rounds: 24
+# Scope, five contracts per restart, completion and report take up to
+# eighteen serial delegations before the final acceptance check.
+reliability:
+  max-tasks-without-progress: 19
+  max-turns-without-progress: 22
+allow-free-text-results: false
+restricted-ssh:
+  enabled: true
+  max_targets: 3
+  allow_mutations: true
+  allowed_operations: [cpu, memory, disk, service_status, recent_logs, restart_service]
+tools:
+  denied: [todo, memory_query, view, write, edit, multiedit, grep, glob, ls, random, math, load_skill, team_info, reconcile_task, approve_plan, modify_plan, reject_plan, stm_write, ltm_update]
+inputs:
+  batch:
+    type: array
+    required: true
+    min-items: 1
+    max-items: 3
+    items:
+      type: object
+      required-properties: [target_id, operation_id, params]
+      additional-properties: false
+      properties:
+        target_id: {type: string, min-length: 1, max-length: 63}
+        operation_id: {type: string, enum: [cpu, memory, disk, service_status, recent_logs, restart_service]}
+        params:
+          type: object
+          additional-properties: false
+          properties:
+            service_id: {type: string, min-length: 1, max-length: 63}
+            log_id: {type: string, min-length: 1, max-length: 63}
+            lines: {type: integer, minimum: 1, maximum: 100}
+workflow:
+  phases: [prepare, execute, verify]
+policies:
+  require_phase_success: true
+  allow_phase_skip: true
+  fail_fast: true
+delegation:
+  bind-task-goal-contracts: true
+  allowed-workers: [scope-resolver, inspector, planner, safety-reviewer, executor, verifier]
+  forbid-context-files: true
+  share-request-with: [planner, safety-reviewer]
+capabilities:
+  required: [prepare-batch]
+action-providers:
+  prepare-batch:
+    runtime: golang
+    source: ./scope
+    mode: trusted-static
+    timeout: 10
+verification:
+  required: true
+acceptance:
+  mode: blocking
+  require-no-unresolved-tasks: true
+  verifications:
+    - type: task_output_assert
+      source-task: scope
+      output: batch
+      assertions:
+        - {pointer: "", op: equals_input, input: batch}
+    - type: task_output_assert
+      source-task: report
+      output: verified
+      assertions:
+        - {pointer: "", op: equals, value: true}
+contracts:
+  - id: scope
+    agent: scope-resolver
+    phase: prepare
+    side_effect: none
+    action: &batch
+      capability: prepare-batch
+      type: prepare_ssh_batch
+      payload: '{"batch":[]}'
+      input-bindings:
+        - {input: batch, target: /batch}
+    verify-spec:
+      type: task_result_assert
+      task-result-assertions:
+        - {pointer: /runtime_outputs/binding, op: exists}
+  - &baseline
+    id: baseline-1
+    optional: true
+    agent: inspector
+    phase: execute
+    side_effect: none
+    action: *batch
+    execution:
+      steps:
+        - {id: inspect, tool: ssh, effect: read, input: {source: batch}}
+    verify-spec:
+      type: task_result_assert
+      task-result-assertions:
+        - {pointer: /runtime_outputs/baseline, op: exists}
+  - &plan
+    id: plan-1
+    optional: true
+    agent: planner
+    phase: execute
+    side_effect: none
+    constraints: 'Assess only this verified baseline. {baseline}'
+    fact_refs: &first
+      - {name: baseline, task_id: baseline-1, runtime_output: baseline}
+    result-contract: {schema: schemas/plan.json, require-structured: true}
+    execution: &submit
+      requires-result: true
+      requires-grounded-result: true
+      requires-evidence: true
+      forbid-artifacts: true
+    verify-spec:
+      type: task_result_assert
+      task-result-assertions:
+        - {pointer: /structured_payload/value/impact, op: non_empty}
+  - &review
+    id: review-1
+    optional: true
+    agent: safety-reviewer
+    phase: execute
+    side_effect: none
+    constraints: 'Review the accepted plan against this baseline. {baseline}'
+    fact_refs: *first
+    result-contract: {schema: schemas/review.json, require-structured: true}
+    execution: *submit
+    verify-spec:
+      type: task_result_assert
+      task-result-assertions:
+        - {pointer: /structured_payload/value/decision, op: equals, value: allow}
+  - &dispatch
+    id: dispatch-1
+    optional: true
+    agent: executor
+    phase: execute
+    side_effect: infra_mutation
+    recovery: manual
+    action: *batch
+    execution:
+      allows-replay: false
+      steps:
+        - {id: recheck, tool: ssh, effect: read, input: {operation_id: service_status}}
+    verify-spec:
+      type: task_result_assert
+      task-result-assertions:
+        - {pointer: /runtime_outputs/dispatch, op: exists}
+  - &check
+    id: check-1
+    optional: true
+    agent: verifier
+    phase: execute
+    side_effect: none
+    action: *batch
+    execution:
+      steps:
+        - {id: status, tool: ssh, effect: read, input: {operation_id: service_status}}
+    verify-spec:
+      type: task_result_assert
+      task-result-assertions:
+        - {pointer: /runtime_outputs/verified, op: equals, value: true}
+  - {<<: *baseline, id: baseline-2}
+  - <<: *plan
+    id: plan-2
+    fact_refs: &refs2
+      - {name: baseline, task_id: baseline-2, runtime_output: baseline}
+  - {<<: *review, id: review-2, fact_refs: *refs2}
+  - {<<: *dispatch, id: dispatch-2}
+  - {<<: *check, id: check-2}
+  - {<<: *baseline, id: baseline-3}
+  - <<: *plan
+    id: plan-3
+    fact_refs: &refs3
+      - {name: baseline, task_id: baseline-3, runtime_output: baseline}
+  - {<<: *review, id: review-3, fact_refs: *refs3}
+  - {<<: *dispatch, id: dispatch-3}
+  - {<<: *check, id: check-3}
+  - &complete
+    id: complete
+    agent: scope-resolver
+    phase: execute
+    side_effect: none
+    action: *batch
+    verify-spec:
+      type: task_result_assert
+      task-result-assertions:
+        - {pointer: /runtime_outputs/verified, op: equals, value: true}
+  - {<<: *complete, id: report, phase: verify}

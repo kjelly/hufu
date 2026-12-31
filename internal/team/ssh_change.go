@@ -16,6 +16,7 @@ import (
 // The trusted provider selects logical operations and source contracts.
 // The runtime owns the replace-if-current protocol and all SSH calls.
 type sshChange struct {
+	Position  int            `json:"position,omitempty"`
 	Target    string         `json:"target_id"`
 	Operation string         `json:"operation_id"`
 	Params    map[string]any `json:"params"`
@@ -49,7 +50,9 @@ func decodeSSHState(output string, truncated bool, observation map[string]any) e
 func isSSHChangeAction(t TaskDef) bool {
 	return t.Action != nil && t.Action.Type == "prepare_ssh_change"
 }
-func isSSHWorkflowAction(t TaskDef) bool { return isSSHReadAction(t) || isSSHChangeAction(t) }
+func isSSHWorkflowAction(t TaskDef) bool {
+	return isSSHReadAction(t) || isSSHChangeAction(t) || isSSHBatchAction(t)
+}
 
 type sshChangeAttempt struct {
 	sshChange
@@ -57,6 +60,7 @@ type sshChangeAttempt struct {
 	id      string
 	attempt int
 	snap    *sshpolicy.PolicySnapshot
+	branch  string
 }
 
 func (c *Coordinator) executeSSHChange(ctx context.Context, task TaskDef, id string, attempt int, prepared ActionResult) (ActionResult, error) {
@@ -196,6 +200,11 @@ func (c *Coordinator) verifySSHChange(ctx context.Context, x sshChangeAttempt) (
 	if err != nil || json.Unmarshal(data, &dispatched) != nil || item.ContractID != x.Dispatch || item.Agent == x.task.Agent || dispatched.Before != before || dispatched.IntentID == "" {
 		return ActionResult{}, fmt.Errorf("missing independent SSH dispatch evidence")
 	}
+	if x.Position > 0 {
+		if err := c.verifySSHBatchIntent(ctx, x, item, dispatched); err != nil {
+			return ActionResult{}, err
+		}
+	}
 	// The probe has its own restricted operation timeout. Even after the
 	// acceptance deadline, collect evidence for manual reconciliation.
 	after, err := c.probeSSHChange(ctx, x)
@@ -207,6 +216,11 @@ func (c *Coordinator) verifySSHChange(ctx context.Context, x sshChangeAttempt) (
 		return ActionResult{}, fmt.Errorf("SSH change unconfirmed (%s), observed instance %q running=%t healthy=%t; reconcile manually, do not resend", dispatched.Outcome, state.Instance, state.Running, state.Healthy)
 	}
 	if state.Instance == before.Instance || !state.Running || !state.Healthy {
+		if x.Position > 0 {
+			// A definitive negative observation fails the contract assertion.
+			// A transport failure leaves no observation and remains unknown.
+			return ActionResult{Outputs: map[string]any{"verified": false, "observation": after["receipt_id"]}}, nil
+		}
 		return ActionResult{}, fmt.Errorf("SSH verification failed: instance %q running=%t healthy=%t; investigate manually", state.Instance, state.Running, state.Healthy)
 	}
 	outcome := x.input(x.Operation, x.Params)

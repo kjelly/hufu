@@ -278,6 +278,7 @@ func (c *Coordinator) prepareTerminalResult(result *RunResult) {
 			result.Metrics.InputBoundAssertionsFailed++
 		}
 	}
+	c.projectSSHBatch(context.Background(), result)
 	c.annotateRunCompletionSemantics(result)
 }
 

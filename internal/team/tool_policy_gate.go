@@ -420,8 +420,10 @@ func (t *policyGatedTool) Run(ctx context.Context, call fantasy.ToolCall) (respo
 			}, sshpolicy.DenialUnknownAgent, reason)
 			return fantasy.NewTextErrorResponse(fmt.Sprintf("[SSH Denied: %s] %s", sshpolicy.DenialUnknownAgent, reason)), nil
 		}
-		var bindErr error
-		ctx, bindErr = t.coordinator.bindRestrictedSSHContext(ctx, agentDef, todoID, attempt)
+		bindErr := t.coordinator.checkSSHBatchAccess(ctx)
+		if bindErr == nil {
+			ctx, bindErr = t.coordinator.bindRestrictedSSHContext(ctx, agentDef, todoID, attempt)
+		}
 		if bindErr != nil {
 			tools.ReportToolExecutionDisposition(ctx, tools.ToolExecutionDisposition{
 				Kind:       "policy_denied",

@@ -57,7 +57,7 @@ while IFS= read -r pkg; do
     other+=("$pkg")
   fi
 done <<< "$packages"
-go test -p 2 -timeout 30m "${other[@]}" ./.agent-teams/hufu-code-review/reviewprep/... ./.agent-teams/hufu-code-review/reviewgate/... ./.agent-teams/hufu-code-review/reports/review-scope ./.agent-teams/hufu-pr/evidence ./.agent-teams/hufu-pr/stability ./.agent-teams/hufu-dev/review-repair ./.agent-teams/hufu-dev/diagnostic-pilot/... ./.agent-teams/web-research/tests ./.agent-teams/taiex-forecast/tests ./.agent-teams/taiex-forecast/cutoff ./.agent-teams/ssh-ops/scope ./.agent-teams/ssh-ops-change/scope "$@"
+go test -p 2 -timeout 30m "${other[@]}" ./.agent-teams/hufu-code-review/reviewprep/... ./.agent-teams/hufu-code-review/reviewgate/... ./.agent-teams/hufu-code-review/reports/review-scope ./.agent-teams/hufu-pr/evidence ./.agent-teams/hufu-pr/stability ./.agent-teams/hufu-dev/review-repair ./.agent-teams/hufu-dev/diagnostic-pilot/... ./.agent-teams/web-research/tests ./.agent-teams/taiex-forecast/tests ./.agent-teams/taiex-forecast/cutoff ./.agent-teams/ssh-ops/scope ./.agent-teams/ssh-ops-change/scope ./.agent-teams/ssh-ops-batch/scope "$@"
 
 # Disjoint top-level filters. The complement includes examples and fuzz seeds.
 multipart='^TestHufuPRReviewsBoundedPartsForEveryModel$'
@@ -70,7 +70,7 @@ go test -p 2 -timeout 30m -run "$multipart" ./internal/team "$@"
 
 [tasks.vet]
 description = "Run Go static analysis"
-run = "go vet -p 2 ./... ./.agent-teams/hufu-code-review/reviewprep/... ./.agent-teams/hufu-code-review/reviewgate/... ./.agent-teams/hufu-code-review/reports/review-scope ./.agent-teams/hufu-pr/evidence ./.agent-teams/hufu-pr/stability ./.agent-teams/hufu-dev/review-repair ./.agent-teams/hufu-dev/diagnostic-pilot/... ./.agent-teams/web-research/tests ./.agent-teams/taiex-forecast/tests ./.agent-teams/taiex-forecast/cutoff ./.agent-teams/ssh-ops/scope ./.agent-teams/ssh-ops-change/scope"
+run = "go vet -p 2 ./... ./.agent-teams/hufu-code-review/reviewprep/... ./.agent-teams/hufu-code-review/reviewgate/... ./.agent-teams/hufu-code-review/reports/review-scope ./.agent-teams/hufu-pr/evidence ./.agent-teams/hufu-pr/stability ./.agent-teams/hufu-dev/review-repair ./.agent-teams/hufu-dev/diagnostic-pilot/... ./.agent-teams/web-research/tests ./.agent-teams/taiex-forecast/tests ./.agent-teams/taiex-forecast/cutoff ./.agent-teams/ssh-ops/scope ./.agent-teams/ssh-ops-change/scope ./.agent-teams/ssh-ops-batch/scope"
 
 [tasks.lint]
 description = "Lint the core and each agent team sequentially"
@@ -109,7 +109,7 @@ run = "{{vars.lint_command}} ./.agent-teams/taiex-forecast/tests ./.agent-teams/
 
 [tasks.lint-ssh-ops]
 description = "Lint the SSH scope resolver"
-run = "{{vars.lint_command}} ./.agent-teams/ssh-ops/scope ./.agent-teams/ssh-ops-change/scope"
+run = "{{vars.lint_command}} ./.agent-teams/ssh-ops/scope ./.agent-teams/ssh-ops-change/scope ./.agent-teams/ssh-ops-batch/scope"
 
 [tasks.test-short]
 description = "Run short tests; heavier tests have a separate required integration gate"
@@ -136,7 +136,7 @@ run = [
   "go test -p 2 -timeout 20m ./internal/team -run '^TestHufuPR[A-H]' -count=1",
   "go test -p 2 -timeout 20m ./internal/team -run '^TestHufuPR[I-Q]' -count=1",
   "go test -p 2 -timeout 20m ./internal/team -skip '^TestHufuPRReviewsBoundedPartsForEveryModel$' -run '^TestHufuPRR' -count=1",
-  "go test -p 2 -timeout 20m ./internal/team -run '^(TestSSHDiagnostic|TestSSHChange|TestRestrictedSSHRead|TestValidateParsedPlan|TestParsedPlanDispatch|TestClarificationFreezesUserAnswer|TestFrozenInputBindsTaskResultAssertion|TestToolModelInput|TestFinalAcceptanceRetry|TestRequiredArtifact|TestRuntimeOwnedFilesRead|TestArtifactEvidenceKeys|TestCodexNativeImage|TestCodexImage|TestCodexProjection|TestRuntimeMedia|TestRuntimeResultInputs|TestMCPActionPublishesImagesAfterOutputsValidation|TestBoundDecisionContractRevalidation|TestTaskContextRequest|TestTodoListVerificationSelectsActiveModelExecution|TestAcceptedResultRepair|TestCancelledResultRepair|TestCancelledPhaseIsAttributedToItsSingleRepair|TestCandidateCondensation|TestCondensableFieldsDeclaration|TestMaskedText|TestRestatableFieldsDeclaration|TestAcceptedReferenceSelection|TestParseAcceptedReferenceSelections|TestAcceptedWorksetPathRepair|TestResultWorksetPaths|TestRecoveryProjectionCache|TestRecoveryObservationProjection|TestResultEnvelope|TestResultClaimsProjection|TestContractRecovery|TestActionProgress|TestRuntimeActionOutputSizeMatchesReceiptReplay|TestRecoveredArtifact|TestResumePreflight|TestRestoreLegacyBoundInvariantVerification|TestTaskOutputAssert|TestResolveFactRefs|TestStructuredFanOut|TestWorksetArtifact|TestContractDataflow|TestHufuCodeReview|TestHufuPR([^A-R]|$)|TestHufuDevReviewRepair|TestRunInputResultCheck|TestRunReportSections|TestResultCollection|TestDependencyResultViewFanoutLeafDelivery|TestDependencyBinding|TestJournalSessionTree|TestDispatchIDsDoNotRepeatAcrossProcesses|TestRunInputSnapshotJSONRoundTrip|TestResultPayloadJSONRoundTrip|TestWorkflowCycleRecoveryAfterDurableBoundary|TestResponsesWorkerCollectionRepairAndReplay|TestResponsesWireUsageSettlesCostLedger|TestModelCallChokepoint|TestModelCallAudit)' -count=1",
+  "go test -p 2 -timeout 20m ./internal/team -run '^(TestSSHDiagnostic|TestSSHChange|TestSSHBatch|TestRestrictedSSHRead|TestValidateParsedPlan|TestParsedPlanDispatch|TestClarificationFreezesUserAnswer|TestFrozenInputBindsTaskResultAssertion|TestToolModelInput|TestFinalAcceptanceRetry|TestRequiredArtifact|TestRuntimeOwnedFilesRead|TestArtifactEvidenceKeys|TestCodexNativeImage|TestCodexImage|TestCodexProjection|TestRuntimeMedia|TestRuntimeResultInputs|TestMCPActionPublishesImagesAfterOutputsValidation|TestBoundDecisionContractRevalidation|TestTaskContextRequest|TestTodoListVerificationSelectsActiveModelExecution|TestAcceptedResultRepair|TestCancelledResultRepair|TestCancelledPhaseIsAttributedToItsSingleRepair|TestCandidateCondensation|TestCondensableFieldsDeclaration|TestMaskedText|TestRestatableFieldsDeclaration|TestAcceptedReferenceSelection|TestParseAcceptedReferenceSelections|TestAcceptedWorksetPathRepair|TestResultWorksetPaths|TestRecoveryProjectionCache|TestRecoveryObservationProjection|TestResultEnvelope|TestResultClaimsProjection|TestContractRecovery|TestActionProgress|TestRuntimeActionOutputSizeMatchesReceiptReplay|TestRecoveredArtifact|TestResumePreflight|TestRestoreLegacyBoundInvariantVerification|TestTaskOutputAssert|TestResolveFactRefs|TestStructuredFanOut|TestWorksetArtifact|TestContractDataflow|TestHufuCodeReview|TestHufuPR([^A-R]|$)|TestHufuDevReviewRepair|TestRunInputResultCheck|TestRunReportSections|TestResultCollection|TestDependencyResultViewFanoutLeafDelivery|TestDependencyBinding|TestJournalSessionTree|TestDispatchIDsDoNotRepeatAcrossProcesses|TestRunInputSnapshotJSONRoundTrip|TestResultPayloadJSONRoundTrip|TestWorkflowCycleRecoveryAfterDurableBoundary|TestResponsesWorkerCollectionRepairAndReplay|TestResponsesWireUsageSettlesCostLedger|TestModelCallChokepoint|TestModelCallAudit)' -count=1",
   "go test -p 2 -timeout 20m ./internal/inspect ./internal/operator -run '^(TestRequestAcceptanceSummary|TestHistoricalResults|TestRecoveryEligibility|TestSelectActions(OffersOnly|AssessesEvery))' -count=1",
   "go test -p 2 -timeout 20m ./internal/auditverify -run '^(TestVerifyRunInputBinding|TestReplayInputBoundAssertions)' -count=1",
   "go test -p 2 -timeout 20m ./cmd/hufu -run '^(TestResumeReferenceSelectionFlags|TestResumeAcceptanceRetry|TestBindResumePreflightVersion|TestValidateResumeRepairTarget|TestResumeContractRecovery|TestResumeRecoveryPreviewThenExecute|TestResumeRecoveryAssessmentNamesRestatableFields|TestHistoricalResultRunBinaryAdmissionAndDelivery|TestResponsesRunBinaryAndProtocolDrift)' -count=1",
@@ -145,7 +145,7 @@ run = [
   "go test -p 2 -timeout 20m ./.agent-teams/hufu-code-review/reports/review-scope -count=1",
   "go test -p 2 -timeout 20m ./.agent-teams/hufu-pr/evidence -count=1",
   "go test -p 2 -timeout 20m ./.agent-teams/hufu-dev/review-repair -count=1",
-  "go test -p 2 -timeout 20m ./.agent-teams/ssh-ops/scope ./.agent-teams/ssh-ops-change/scope -count=1",
+  "go test -p 2 -timeout 20m ./.agent-teams/ssh-ops/scope ./.agent-teams/ssh-ops-change/scope ./.agent-teams/ssh-ops-batch/scope -count=1",
   "go test -p 2 -timeout 20m ./.agent-teams/web-research/tests -count=1",
   "go test -p 2 -timeout 20m ./.agent-teams/taiex-forecast/tests ./.agent-teams/taiex-forecast/cutoff -count=1",
 ]
