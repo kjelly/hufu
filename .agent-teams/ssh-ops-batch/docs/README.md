@@ -78,6 +78,8 @@ hufu resume --tui --workspace ./workspace/ssh-ops-batch --branch main --run RUN_
 
 Check that the proposed continuation starts at the first unfinished host.
 Do not change the order, keys or policy. A different list needs a new batch.
+If the process dies while a restart awaits approval, no restart was sent, but
+resume blocks that dispatch for manual handling and stops the batch.
 An unresolved intent permits only read-only reconciliation. Check the remote
 audit log and service generation manually. A changed generation alone cannot
 prove that this operation succeeded. Never resend a pending restart, roll

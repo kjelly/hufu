@@ -330,7 +330,7 @@ func TestSSHBatchDeclinedStepNotStarted(t *testing.T) {
 	if hosts[0].connections.Load() != 1 || hosts[1].connections.Load()+hosts[2].connections.Load() != 0 {
 		t.Fatalf("unexpected connections: %v %v %v", hosts[0].calls(), hosts[1].calls(), hosts[2].calls())
 	}
-	if len(report.Hosts) != 3 || report.Hosts[1].Status != "not_started" || report.Hosts[1].Attempt != 0 || report.Totals["success"] != 1 || report.Totals["not_started"] != 2 || report.Stop == "" {
+	if len(report.Hosts) != 3 || report.Hosts[1].Status != "not_started" || report.Hosts[1].Attempt != 0 || report.Totals["success"] != 1 || report.Totals["not_started"] != 2 || !strings.Contains(report.Stop, "user declined") {
 		t.Fatalf("progress %+v", report)
 	}
 }
@@ -424,8 +424,14 @@ func TestSSHBatchReconcilePending(t *testing.T) {
 	if hosts[1].connections.Load() != 3 {
 		t.Fatalf("premature reconciliation: %v", hosts[1].calls())
 	}
-	if err := c.reconcileSSHIntent(ctx); err == nil || !strings.Contains(err.Error(), "unknown") {
+	err = c.reconcileSSHIntent(ctx)
+	if err == nil || !strings.Contains(err.Error(), "unknown") {
 		t.Fatalf("lost reply: %v", err)
+	}
+	c.finalizePublicInvocationFailure(err)
+	progress = sshBatchReport{}
+	if json.Unmarshal([]byte(c.LastRunResult().Response), &progress) != nil || progress.Totals["success"] != 1 || progress.Totals["unknown"] != 1 || !strings.Contains(progress.Stop, "prior instance") {
+		t.Fatalf("refused resume lost its cause: %+v", progress)
 	}
 	if approvals != 3 || hosts[0].connections.Load() != 4 || hosts[0].restarts.Load() != 1 || hosts[1].restarts.Load() != 1 || !slices.Equal(hosts[1].calls(), []string{"node-b/service_status", "node-b/service_status", "node-b/restart_service", "node-b/service_status"}) || hosts[2].connections.Load()+hosts[3].connections.Load() != 0 {
 		t.Fatalf("replayed or skipped an uncertain change: %v %v approvals %d", hosts[0].calls(), hosts[1].calls(), approvals)

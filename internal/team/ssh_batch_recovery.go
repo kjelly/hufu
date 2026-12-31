@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/kjelly/hufu/internal/sshpolicy"
 	"github.com/kjelly/hufu/internal/tools"
@@ -173,6 +174,11 @@ func (c *Coordinator) projectSSHBatch(ctx context.Context, result *RunResult) {
 					break
 				}
 			}
+		}
+		// A refused resume or a stop between tasks has no task failure. Keep the
+		// abort cause before the report replaces the response that carries it.
+		if report.Stop == "" && result.Reason != "" && strings.HasPrefix(result.Response, result.Reason+": ") {
+			report.Stop = boundedRunWarning(result.Response)
 		}
 		if report.Stop == "" {
 			report.Stop = string(result.StopReason)
