@@ -2,11 +2,14 @@ package team
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
 
+	"github.com/kjelly/hufu/internal/lineage"
 	"github.com/kjelly/hufu/internal/toolpolicy"
 	"github.com/kjelly/hufu/internal/tools"
 )
@@ -14,7 +17,7 @@ import (
 const (
 	operationLogOnly = "log_only"
 	operationEnforce = "enforce"
-	operationVersion = "v1"
+	operationVersion = "v2"
 )
 
 // An omitted field is the canonical off policy, including in historical hashes.
@@ -94,4 +97,16 @@ func (c *Coordinator) withOperationMode(ctx context.Context) context.Context {
 		message, _ := json.Marshal(data)
 		c.report(c.newEvent("operation_policy").withData(data).withMessage(string(message)))
 	})
+}
+
+// Only an attested, committed generation can become an input to later writes.
+func recordCompactionLineage(ctx context.Context, generation CompactionGeneration) error {
+	if !tools.OperationPolicyEnabled(ctx) {
+		return nil
+	}
+	digest, err := hex.DecodeString(generation.SummaryDigest)
+	if err != nil || len(digest) != sha256.Size {
+		return errors.New("operation_lineage_error")
+	}
+	return tools.RecordManagedResult(ctx, lineage.Summary, generation.ID, [sha256.Size]byte(digest), lineage.Confirmed)
 }

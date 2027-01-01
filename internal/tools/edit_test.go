@@ -213,7 +213,7 @@ func TestApplyEditsAndWrite(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			os.WriteFile(filePath, []byte(content), 0644)
-			_, err := applyEditsAndWrite(filePath, "test.txt", tt.replacements)
+			_, err := applyEditsAndWrite(t.Context(), filePath, "test.txt", tt.replacements)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("applyEditsAndWrite() error = %v, wantErr %v", err, tt.wantErr)
 				return

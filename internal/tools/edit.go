@@ -153,7 +153,7 @@ func executeEdit(ctx context.Context, call fantasy.ToolCall, cfg ToolConfig) (fa
 		if scoped != nil {
 			return applyScopedEditsAndWrite(ctx, scoped, filePath, replacements)
 		}
-		return applyEditsAndWrite(absPath, filePath, replacements)
+		return applyEditsAndWrite(ctx, absPath, filePath, replacements)
 	}
 
 	if oldString == "" && newString != "" {
@@ -165,6 +165,9 @@ func executeEdit(ctx context.Context, call fantasy.ToolCall, cfg ToolConfig) (fa
 			}
 			if writeErr := scoped.writeAtomic(ctx, []byte(newString), nil, 0o644); writeErr != nil {
 				return fantasy.NewTextErrorResponse(fmt.Sprintf("failed to write file: %v", writeErr)), nil
+			}
+			if err := recordFileResult(ctx, scoped.absolute, newString, false); err != nil {
+				return fantasy.ToolResponse{}, err
 			}
 			return fantasy.NewTextResponse(fmt.Sprintf("Created %s", filePath)), nil
 		}
@@ -180,6 +183,9 @@ func executeEdit(ctx context.Context, call fantasy.ToolCall, cfg ToolConfig) (fa
 		}
 		if err := os.WriteFile(absPath, []byte(newString), 0o644); err != nil {
 			return fantasy.NewTextErrorResponse(fmt.Sprintf("failed to write file: %v", err)), nil
+		}
+		if err := recordFileResult(ctx, absPath, newString, false); err != nil {
+			return fantasy.ToolResponse{}, err
 		}
 		return fantasy.NewTextResponse(fmt.Sprintf("Created %s", filePath)), nil
 	}
@@ -202,7 +208,7 @@ func executeEdit(ctx context.Context, call fantasy.ToolCall, cfg ToolConfig) (fa
 	if scoped != nil {
 		return applyScopedEditsAndWrite(ctx, scoped, filePath, replacements)
 	}
-	return applyEditsAndWrite(absPath, filePath, replacements)
+	return applyEditsAndWrite(ctx, absPath, filePath, replacements)
 }
 
 func normalizeEditInput(args editArgs) ([]replacement, error) {
@@ -225,7 +231,7 @@ func normalizeEditInput(args editArgs) ([]replacement, error) {
 	return reps, nil
 }
 
-func applyEditsAndWrite(absPath, displayPath string, replacements []replacement) (fantasy.ToolResponse, error) {
+func applyEditsAndWrite(ctx context.Context, absPath, displayPath string, replacements []replacement) (fantasy.ToolResponse, error) {
 	contentBytes, err := os.ReadFile(absPath)
 	if err != nil {
 		return fantasy.NewTextErrorResponse(fmt.Sprintf("failed to read file: %v", err)), nil
@@ -238,6 +244,9 @@ func applyEditsAndWrite(absPath, displayPath string, replacements []replacement)
 
 	if err := os.WriteFile(absPath, []byte(newContent), 0o644); err != nil {
 		return fantasy.NewTextErrorResponse(fmt.Sprintf("failed to write file: %v", err)), nil
+	}
+	if err := recordFileResult(ctx, absPath, newContent, false); err != nil {
+		return fantasy.ToolResponse{}, err
 	}
 
 	return buildEditResult(absPath, displayPath, normalizedContent, newContent, matched), nil
@@ -254,6 +263,9 @@ func applyScopedEditsAndWrite(ctx context.Context, access *scopedFileAccess, dis
 	}
 	if err := access.writeAtomic(ctx, []byte(newContent), identity, identity.Mode()); err != nil {
 		return fantasy.NewTextErrorResponse(fmt.Sprintf("failed to write file: %v", err)), nil
+	}
+	if err := recordFileResult(ctx, access.absolute, newContent, false); err != nil {
+		return fantasy.ToolResponse{}, err
 	}
 	return buildEditResult(access.absolute, displayPath, normalizedContent, newContent, matched), nil
 }

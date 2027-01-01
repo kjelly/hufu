@@ -118,12 +118,12 @@ func executeMultiEdit(ctx context.Context, call fantasy.ToolCall, cfg ToolConfig
 		if scoped != nil {
 			return processScopedMultiEditWithCreation(ctx, scoped, args)
 		}
-		return processMultiEditWithCreation(absPath, args)
+		return processMultiEditWithCreation(ctx, absPath, args)
 	}
 	if scoped != nil {
 		return processScopedMultiEditExistingFile(ctx, scoped, args)
 	}
-	return processMultiEditExistingFile(absPath, args)
+	return processMultiEditExistingFile(ctx, absPath, args)
 }
 
 func processScopedMultiEditWithCreation(ctx context.Context, access *scopedFileAccess, args multiEditArgs) (fantasy.ToolResponse, error) {
@@ -135,6 +135,9 @@ func processScopedMultiEditWithCreation(ctx context.Context, access *scopedFileA
 	content, applied, failed := multiEditCreationContent(args)
 	if err := access.writeAtomic(ctx, []byte(content), nil, 0o644); err != nil {
 		return fantasy.NewTextErrorResponse(fmt.Sprintf("failed to write file: %v", err)), nil
+	}
+	if err := recordFileResult(ctx, access.absolute, content, len(failed) > 0); err != nil {
+		return fantasy.ToolResponse{}, err
 	}
 	return buildMultiEditResult(args.FilePath, "", content, applied, failed), nil
 }
@@ -152,10 +155,13 @@ func processScopedMultiEditExistingFile(ctx context.Context, access *scopedFileA
 	if err := access.writeAtomic(ctx, []byte(content), identity, identity.Mode()); err != nil {
 		return fantasy.NewTextErrorResponse(fmt.Sprintf("failed to write file: %v", err)), nil
 	}
+	if err := recordFileResult(ctx, access.absolute, content, len(failed) > 0); err != nil {
+		return fantasy.ToolResponse{}, err
+	}
 	return buildMultiEditResult(args.FilePath, originalContent, content, applied, failed), nil
 }
 
-func processMultiEditWithCreation(absPath string, args multiEditArgs) (fantasy.ToolResponse, error) {
+func processMultiEditWithCreation(ctx context.Context, absPath string, args multiEditArgs) (fantasy.ToolResponse, error) {
 	if _, err := os.Stat(absPath); err == nil {
 		return fantasy.NewTextErrorResponse(fmt.Sprintf("file %s already exists", args.FilePath)), nil
 	}
@@ -169,11 +175,14 @@ func processMultiEditWithCreation(absPath string, args multiEditArgs) (fantasy.T
 	if err := os.WriteFile(absPath, []byte(content), 0o644); err != nil {
 		return fantasy.NewTextErrorResponse(fmt.Sprintf("failed to write file: %v", err)), nil
 	}
+	if err := recordFileResult(ctx, absPath, content, len(failed) > 0); err != nil {
+		return fantasy.ToolResponse{}, err
+	}
 
 	return buildMultiEditResult(args.FilePath, "", content, appliedCount, failed), nil
 }
 
-func processMultiEditExistingFile(absPath string, args multiEditArgs) (fantasy.ToolResponse, error) {
+func processMultiEditExistingFile(ctx context.Context, absPath string, args multiEditArgs) (fantasy.ToolResponse, error) {
 	contentBytes, err := os.ReadFile(absPath)
 	if err != nil {
 		return fantasy.NewTextErrorResponse(fmt.Sprintf("failed to read file: %v", err)), nil
@@ -188,6 +197,9 @@ func processMultiEditExistingFile(absPath string, args multiEditArgs) (fantasy.T
 
 	if err := os.WriteFile(absPath, []byte(content), 0o644); err != nil {
 		return fantasy.NewTextErrorResponse(fmt.Sprintf("failed to write file: %v", err)), nil
+	}
+	if err := recordFileResult(ctx, absPath, content, len(failed) > 0); err != nil {
+		return fantasy.ToolResponse{}, err
 	}
 
 	return buildMultiEditResult(args.FilePath, originalContent, content, appliedCount, failed), nil

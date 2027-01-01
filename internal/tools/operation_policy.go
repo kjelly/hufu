@@ -114,6 +114,9 @@ func CheckOperation(ctx context.Context, trace toolpolicy.Trace, input string, b
 		return toolpolicy.Rules{p.Rules(approved)}.Evaluate(op)
 	}
 	vote := decision(false)
+	if vote == toolpolicy.Allow && uploadFrom(ctx).needsApproval() {
+		vote = toolpolicy.Ask
+	}
 	useStored := false
 	if vote == toolpolicy.Ask || vote == toolpolicy.Allow && access.Refused {
 		useStored = access.Approved && !access.Refused
@@ -224,6 +227,9 @@ func operationScope(ctx context.Context, tool fantasy.AgentTool, version string,
 		case "scp":
 			scope.Effects.Send = true
 			scope.Effects.Unknown = true
+			if upload := uploadFrom(ctx); upload != nil {
+				upload.describe(ctx, &scope)
+			}
 		case "fetch", "download", "agentic_fetch", "web_fetch", "web_search":
 			scope.Effects.Send = true
 			scope.Destination, _ = args["url"].(string)

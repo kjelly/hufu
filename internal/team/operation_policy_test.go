@@ -114,7 +114,7 @@ func TestOperationPolicyModes(t *testing.T) {
 			}
 			for i, e := range observations {
 				data := e.Data
-				if data["layer"] != []string{"rules", "environment", "rules", "environment"}[i] || data["reason"] != []string{"allow", "operation_denied", "allow", "allow"}[i] || data["count"] != 1 || data["model_calls"] != 0 || data["mode"] != mode || data["version"] != "v1" || data["elapsed_ns"].(int64) < 0 || *data["cost_micros"].(*int64) != 0 {
+				if data["layer"] != []string{"rules", "environment", "rules", "environment"}[i] || data["reason"] != []string{"allow", "operation_denied", "allow", "allow"}[i] || data["count"] != 1 || data["model_calls"] != 0 || data["mode"] != mode || data["version"] != "v2" || data["elapsed_ns"].(int64) < 0 || *data["cost_micros"].(*int64) != 0 {
 					t.Fatalf("observation %d: %+v", i, data)
 				}
 			}

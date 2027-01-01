@@ -100,7 +100,8 @@ type Store interface {
 
 const (
 	maxVersions = 256
-	maxSources  = 16
+	// MaxSources bounds the inputs retained per resource version.
+	MaxSources = 16
 )
 
 var errInvalid = errors.New("invalid resource lineage")
@@ -175,7 +176,7 @@ func (s *workspaceStore) load(ctx context.Context, q runtimestore.Queryer) (hist
 }
 
 func (s *workspaceStore) validDerivation(d derivation) bool {
-	if d.Labels.Trust > Trusted || d.Labels.Sensitivity > Public || len(d.Sources) > maxSources {
+	if d.Labels.Trust > Trusted || d.Labels.Sensitivity > Public || len(d.Sources) > MaxSources {
 		return false
 	}
 	for _, v := range d.Sources {
@@ -279,7 +280,7 @@ func (h history) derive(d *derivation, o observation) {
 		d.Labels = d.Labels.merge(old.Labels)
 		for _, v := range old.Sources {
 			if !slices.Contains(d.Sources, v) {
-				if len(d.Sources) == maxSources {
+				if len(d.Sources) == MaxSources {
 					d.Labels = Labels{}
 					break
 				}
