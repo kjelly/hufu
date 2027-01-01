@@ -47,6 +47,23 @@ func stagePublishWriter(t *testing.T, c *Coordinator, s *isolatedPhaseSnapshot, 
 	}
 }
 
+func completePhaseReview(t *testing.T, c *Coordinator, s *isolatedPhaseSnapshot, reader *TodoItem) {
+	t.Helper()
+	ctx := t.Context()
+	_, a, err := c.preparePhaseDispatch(ctx, s, reader.ID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { liveAttemptWorlds.Delete(a.worldDir()) })
+	reader.Status = TaskDone
+	delta, err := a.world.Delta(ctx, a.prepared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifiedPhaseResult(t, c, reader, delta)
+	c.taskTracker.TodoList().AddReserved([]*TodoItem{reader})
+}
+
 func acceptedPhaseFixture(t *testing.T) (*Coordinator, *isolatedPhaseSnapshot, *phaseAcceptance) {
 	t.Helper()
 	c, g, _, _ := phaseWriterFixture(t, "true")
@@ -63,18 +80,7 @@ func acceptedPhaseFixture(t *testing.T) (*Coordinator, *isolatedPhaseSnapshot, *
 	}
 	stagePublishWriter(t, c, s, g[0].item, "file", "first")
 	stagePublishWriter(t, c, s, g[2].item, "other", "second")
-	_, a, err := c.preparePhaseDispatch(ctx, s, reader.ID, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { liveAttemptWorlds.Delete(a.worldDir()) })
-	reader.Status = TaskDone
-	delta, err := a.world.Delta(ctx, a.prepared)
-	if err != nil {
-		t.Fatal(err)
-	}
-	verifiedPhaseResult(t, c, reader, delta)
-	c.taskTracker.TodoList().AddReserved([]*TodoItem{reader})
+	completePhaseReview(t, c, s, reader)
 	for _, item := range c.taskTracker.TodoList().Items() {
 		if _, err := c.appendTaskTransition(ctx, item, nil); err != nil {
 			t.Fatal(err)

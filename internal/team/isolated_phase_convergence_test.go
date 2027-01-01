@@ -398,3 +398,49 @@ func TestIsolatedPhaseReviewBarrier(t *testing.T) {
 		})
 	}
 }
+
+// The reviewer has already accepted the candidate that combined checks reject.
+func TestIsolatedPhaseCombinedRepair(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		classes      []TaskFailureClass
+		prerequisite bool
+		optional     bool
+	}{
+		{name: "completed review"},
+		{name: "failure edge classes", classes: []TaskFailureClass{FailureSemanticRejection}},
+		{name: "blocked criterion", prerequisite: true},
+		{name: "optional prerequisite", prerequisite: true, optional: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, group, _, _ := phaseWriterFixture(t, "true")
+			writer, reader, second := group[0].item, group[1].item, group[2].item
+			writer.Kind, writer.Advances, writer.MaxRetries = TaskKindOutcome, []string{"missing"}, 1
+			second.Kind, second.Advances = TaskKindOutcome, []string{"present"}
+			reader.Verify, reader.OccurrenceRevision, reader.MaxRetries = "true", 2, 1
+			writer.OnFailureClasses, reader.OnFailureClasses = tc.classes, tc.classes
+			present := AcceptanceCriterion{ID: "present", Required: true, Verify: VerificationSpec{Type: VerifyFileExists, Path: "other"}}
+			if tc.prerequisite {
+				present.DependsOn = []string{"missing"}
+			}
+			if err := c.SetAcceptanceSpec(AcceptanceSpec{Commands: []string{"true"}, Criteria: []AcceptanceCriterion{
+				{ID: "missing", Required: !tc.optional, Verify: VerificationSpec{Type: VerifyFileExists, Path: "missing"}}, present,
+			}}); err != nil {
+				t.Fatal(err)
+			}
+			s, err := c.freezeIsolatedPhase(t.Context(), PhaseExecute, group)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stagePublishWriter(t, c, s, writer, "file", "first")
+			stagePublishWriter(t, c, s, second, "other", "second")
+			completePhaseReview(t, c, s, reader)
+			// The unaffected writer has no retries left to spend.
+			var p phaseConvergence
+			d := p.advance(t.Context(), c, s, nil, nil, nil)
+			if !slices.Equal(d.retry, []string{reader.ID, writer.ID}) || d.disposition != RetryWorker {
+				t.Fatalf("decision %+v, stop %+v", d, d.stopped)
+			}
+		})
+	}
+}

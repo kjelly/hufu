@@ -44,6 +44,10 @@ type phaseConvergence struct {
 
 type phaseDependencyDigest func(taskID, workItemID string) string
 
+// advance decides the next step for one drained wave. waveErr describes the
+// wave, such as run cancellation, an exhausted run budget or a merge conflict.
+// A single worker's failure, including its timeout, belongs on its task. A
+// review that a merge conflict kept from starting must stay TaskPending.
 func (p *phaseConvergence) advance(ctx context.Context, c *Coordinator, s *isolatedPhaseSnapshot, waveErr error, digest phaseDependencyDigest, publish phasePublisher) phaseDecision {
 	if p.terminal != nil {
 		return *p.terminal
@@ -264,20 +268,26 @@ func (p *phaseConvergence) routeRejection(s *isolatedPhaseSnapshot, rejected *ph
 	}
 	// Reaching combined checks proves a complete, conflict-free merge.
 	maps.Copy(p.resolved, p.conflicts)
-	var failed []string
+	needed, dependencies := map[string]bool{}, map[string][]string{}
 	for _, criterion := range s.acceptance.Criteria {
-		if !criterion.Required {
+		needed[criterion.ID], dependencies[criterion.ID] = criterion.Required, criterion.DependsOn
+	}
+	// Results list prerequisites first. Walk back from each required criterion
+	// to the check that failed. A blocked criterion never ran, so it is no
+	// evidence against the writer that advances it.
+	var failed []string
+	for _, result := range slices.Backward(rejected.checks.CriterionResults) {
+		if !needed[result.ID] {
 			continue
 		}
-		for _, result := range rejected.checks.CriterionResults {
-			if result.ID != criterion.ID {
-				continue
-			}
-			if result.State == CriterionPassed {
-				p.passed[result.ID] = true
-			} else {
-				failed = append(failed, result.ID)
-			}
+		for _, id := range dependencies[result.ID] {
+			needed[id] = true
+		}
+		switch result.State {
+		case CriterionPassed:
+			p.passed[result.ID] = true
+		case CriterionFailed:
+			failed = append(failed, result.ID)
 		}
 	}
 	for id, m := range s.members {
@@ -317,9 +327,6 @@ func (p *phaseConvergence) planRetry(c *Coordinator, s *isolatedPhaseSnapshot, i
 			continue
 		}
 		item, task := s.members[id].item, tasks[i]
-		if len(task.OnFailureClasses) > 0 && !failureClassAllowed(class, task.OnFailureClasses) {
-			return p.block(id, class, ReplanRequired, cause)
-		}
 		// A workflow repair allowance cannot replenish a member's retries.
 		limit := min(task.MaxRetries, c.phaseWorkflow.repairRetryLimit(task.MaxRetries))
 		disposition, _ := DecideRecovery(RecoveryDecisionInput{

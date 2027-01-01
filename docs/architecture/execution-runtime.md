@@ -742,12 +742,16 @@ receipts and staged worlds. Dependent reviews see the entire merged
 candidate and must run again after a writer changes.
 
 The first incompatible writer in merge order can retry. Failed required
-criteria route through the existing criterion links. A combined failure
+criteria route through the existing criterion links. A blocked criterion
+routes to the prerequisite that failed, even an optional one, and leaves its
+own writer's evidence intact. `on-failure-classes` restricts only the
+`on_failure` back-edge, so it does not limit these repairs. A combined failure
 with no attributable repair requires replanning. A newly verified writer,
 a conflict cleared by a complete merge or a newly satisfied required
-criterion counts once. Two consecutive rounds without progress stop the
+criterion or prerequisite counts once. Two consecutive rounds without progress stop the
 phase. The DAG remediation ceiling and each task's recovery policy and
-remaining retries also apply.
+remaining retries also apply. Rerunning an invalidated review spends that
+review's own retries, so a review with none left stops the phase.
 
 Cancellation and exhausted budgets stop dispatch. Resume requires fresh
 admission, available quota and revalidated staged evidence. An uncertain
