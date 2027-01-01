@@ -280,11 +280,12 @@ Three mechanical edits are left to the worker as well:
 - A projected status of `success`. Gaps reported with an empty list project a
   clean success, and setting it would erase a doubt the worker stated.
 
-When admission refuses a derived edit, nothing is stored and the original
-rejection stands. A storage fault at that point stops the task instead. A
-later check such as evidence validation can still reject the prepared
-successor. The task then stops with `candidate_requires_review` and that
-reason, and no repair turn starts. If the successor is valid but its commit
+If a derived edit cannot be applied, the original rejection stands. A
+storage fault stops the task. If the complete correction fails canonical
+schema validation, the worker has no alternative edit. The task stops with
+`candidate_requires_review` and the reason, without a repair turn. This
+holds both before storing a batch and after preparing a single edit.
+If the successor is valid but its commit
 fails, an operator can finish it locally without a model, as after a worker's
 edit. Verification and acceptance still apply to the result.
 
@@ -365,7 +366,7 @@ test. See [Confirmation](#confirmation) for the broader workflow checks.
 | --- | --- | --- | --- |
 | `max_length` exceeded only by surrounding whitespace | Exact trim that also meets `minLength`. The runtime applies it when the whole correction is mechanical | `trimmedLengthRepair`, `deriveTrim` | `TestCandidateCondensationKeepsWhitespaceTrimExact`, `TestMechanicalRepairCommitsWithoutAnotherTurn` |
 | `max_length` in a condensable field | Original worker rewords. A separate decision must answer `equivalent` | `condenseCandidateField`, `reviewCondensations` | `TestCandidateCondensationChangesOnlyTheRejectedSummary` |
-| `max_length` in any other field | Stop for review before a model turn | `resultCandidateRepairPrompt` | `TestResultCandidateRepairPromptStopsForUntrimmableLength` |
+| `max_length` in any other field | Stop for review before a model turn | `repairState.offer` | `TestResultCandidateRepairPromptStopsForUntrimmableLength` |
 | `projected_status` | Set the exact status the runtime derives. The runtime applies it when the whole correction is mechanical and the status is not `success` | `applyProjectedStatus`, `deriveProjectedStatus` | `TestHufuPRMissingGapLabelsFieldRepair`, `TestResultEnvelopeLeavesCleanSuccessToItsWorker` |
 | `invalid_type`: an object where an array of objects is required | Wrap the unchanged object in a one-element array. The runtime applies it when the whole correction is mechanical | `candidateArrayWrapper`, `deriveWrapper` | `TestResultCandidateWrapsOnlyUnchangedObject`, `TestMechanicalRepairCommitsWithoutAnotherTurn` |
 | Complete double-encoded JSON at a supported object or descriptive array field | Decode and check type, contents and bound sources. Reject invalid content | `canonicalToolArgumentObjects`, `normalizeSubmitResultInput` | `TestSubmitResultToolDecodesSerializedFindings`, `TestRuntimeResultInputsStringifiedUnescapedQuotes` |
@@ -386,7 +387,7 @@ test. See [Confirmation](#confirmation) for the broader workflow checks.
 | `additional_property` whose value is null | Remove it | `applyRemoveNull` | `TestPinnedCandidateRemoveNullAdditionalProperty` |
 | Sole issue is an undeclared top-level string with no move destination | Offer verbatim append or withdrawal only with an unmasked note and an unmasked top-level restatable target. Require an `equivalent` decision | `reviewableNote` | `TestHufuPRIntegrationUndeclaredNote`, `TestCandidateCondensationUndeclaredTextGuards` |
 | No move destination and the note or all restatable targets are masked | Keep the pinned candidate and stop before a model turn | `reviewableNote`, `resultCandidateRepairPrompt` | `TestCandidateCondensationMaskedNoteStopsForReview` |
-| Any other `additional_property` | Stop for review before a model turn | `resultCandidateRepairPrompt` | `TestPinnedCandidateDiagnosesUnsupportedEdits` |
+| Any other `additional_property` | Stop for review before a model turn | `repairState.offer` | `TestPinnedCandidateDiagnosesUnsupportedEdits` |
 | `one_of_overlap` that no move resolves | Stop for review before a model turn | `candidateOverlapResolvable` | `TestPinnedCandidateDiagnosesUnsupportedEdits` |
 | Masking alone affects one eligible top-level field on the original read-only attempt | Allow one reviewed restatement if the live checks below pass | `canRestateMaskedText` | `TestHufuPRMaskedReportAutomaticRepair` |
 | Masking alone affects nested or multiple eligible fields | Stop. A verified operator grant can permit one reviewed restatement under the conditions below | `maskedTextRepairTarget` | `TestHufuPRMaskedTextRepairKeepsCompletedWork` |
@@ -395,7 +396,7 @@ test. See [Confirmation](#confirmation) for the broader workflow checks.
 | Canonical-only rejection without an editable location, such as a payload `pattern` or a `maxItems` outside the evidence rule above | Stop for review without saving a candidate | `unpinnableResultSubmission` | `TestHufuPRReviewerUsesBoundSubmissionContractWithIndependentEffort` |
 | Submission exceeds the preservation limit | Stop without pinning a partial report | `submitResultTool.Run` | `TestResultCandidateStopsRepairWhenReportExceedsPreservationLimit` |
 | Truncated candidate diagnostics | Keep the candidate and stop for review before a model turn. Edits are also refused | `resultCandidateRepairPrompt`, `runPatch` | Gap |
-| A runtime correction whose stored result a later check rejects | Stop for review with the reason and without a repair turn | `applyMechanicalRepair` | `TestHufuPRReviewerUsesBoundSubmissionContractWithIndependentEffort` |
+| Canonical schema rejection of a complete runtime correction | Stop for review without a repair turn. A rejected batch keeps the original pin | `applyMechanicalRepair` | `TestContractDataflowPinnedMechanicalRejection`, `TestHufuPRReviewerUsesBoundSubmissionContractWithIndependentEffort` |
 | Repair envelope beside `edits` | Ignore `summary` and status `success`. Reject other extra fields or a different status from the result after edits | `decodeCandidatePatch`, `runPatch` | `TestResultCandidateEditsMayCarrySubmissionFields` |
 
 ### Masked submissions

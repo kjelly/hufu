@@ -57,7 +57,12 @@ func (t *submitResultTool) Run(ctx context.Context, call fantasy.ToolCall) (fant
 		}), nil
 	}
 	if t.candidate != nil {
-		return t.runPatch(ctx, call)
+		response, err := t.runPatch(ctx, call)
+		response = tagSubmissionFailure(response, RepairFailureInvalidSchema)
+		if submissionFailureMetadata(response.Metadata) == RepairFailureInvalidSchema {
+			response.StopTurn = true
+		}
+		return response, err
 	}
 	var splitRejection *fantasy.ToolResponse
 	ctx, call, splitRejection = t.prepareSplitPayloadCall(ctx, call)
@@ -175,17 +180,13 @@ func (t *submitResultTool) applyMechanicalRepair(ctx context.Context, call fanta
 	if err != nil || !response.IsError {
 		return response, true, err
 	}
-	reason := submissionFailureMetadata(response.Metadata)
-	current := c.todoItemByID(t.todoID)
-	if current != nil && current.ResultCandidate != nil && current.ResultCandidate.SHA256 == candidate.SHA256 {
-		// A refused edit stored nothing, so the original rejection still
-		// describes the candidate. A storage or source fault is not a refusal.
-		return response, reason != RepairFailureInvalidSchema, nil
+	if response.Metadata == "" {
+		// The edit itself was refused. Keep the original diagnostics.
+		return response, false, nil
 	}
-	// The correction is stored but the corrected result was refused. No
-	// further edit can follow a prepared candidate, so stop with the reason
-	// instead of opening a repair turn that cannot run.
-	if reason == RepairFailureInvalidSchema {
+	// Admission rejected the only possible correction. This is final even
+	// when the complete batch was checked before saving a successor.
+	if submissionFailureMetadata(response.Metadata) == RepairFailureInvalidSchema {
 		response = submissionFailureResponse(RepairFailureContract, candidateReviewMarker+"the runtime corrected the submission, but the corrected result was rejected: "+response.Content)
 	}
 	return response, true, nil
@@ -203,13 +204,9 @@ func unpinnableResultSubmission(response fantasy.ToolResponse, pinnedRepair bool
 
 func isCandidateLengthIssue(issue ResultSubmissionIssue) bool { return issue.Code == "max_length" }
 
-func (t *submitResultTool) runPatch(ctx context.Context, call fantasy.ToolCall) (response fantasy.ToolResponse, runErr error) {
-	defer func() {
-		response = tagSubmissionFailure(response, RepairFailureInvalidSchema)
-		if submissionFailureMetadata(response.Metadata) == RepairFailureInvalidSchema {
-			response.StopTurn = true
-		}
-	}()
+// Leave invalid edits untagged until Run reports them to the worker.
+// Admission failures carry their own classification for both callers.
+func (t *submitResultTool) runPatch(ctx context.Context, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
 	c := t.coordinator
 	if c == nil {
 		return submissionFailureResponse(RepairFailureSource, "candidate_unavailable"), nil

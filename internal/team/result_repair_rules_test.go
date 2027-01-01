@@ -185,7 +185,8 @@ func TestMechanicalRepairCommitsWithoutAnotherTurn(t *testing.T) {
 			candidate := c.todoItemByID(item.ID).ResultCandidate
 			result := c.GetTaskResult(item.ID)
 			if len(tc.issues) > 0 {
-				if !response.IsError || !response.StopTurn || result != nil || candidate == nil || candidate.Prepared || candidate.Version != 1 {
+				if !response.IsError || !response.StopTurn || submissionFailureMetadata(response.Metadata) != RepairFailureInvalidSchema ||
+					result != nil || candidate == nil || candidate.Prepared || candidate.Version != 1 {
 					t.Fatalf("rejection was not preserved for its author: %+v candidate=%+v result=%+v", response, candidate, result)
 				}
 				var codes []string
@@ -219,6 +220,64 @@ func TestMechanicalRepairCommitsWithoutAnotherTurn(t *testing.T) {
 				t.Fatalf("recorded %d candidate versions, want the original and its correction", versions)
 			}
 		})
+	}
+}
+
+// Trimming and wrapping clear both portable diagnostics. Only canonical
+// admission checks the pattern, and the worker has no other legal edits.
+func TestContractDataflowPinnedMechanicalRejection(t *testing.T) {
+	t.Parallel()
+	schema := strings.Replace(repairRulesSchema, `"title":{"type":"string"`, `"title":{"type":"string","pattern":"^T"`, 1)
+	compiled, err := compileResultContractDocument("candidate.json", []byte(schema))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := newTestCoordinator(t)
+	c.session.Agents["worker"].SideEffect = string(SideEffectNone)
+	c.session.ResultContracts = map[string]*CompiledResultContract{compiled.ID: compiled}
+	ref := compiled.ref(true)
+	item := c.taskTracker.TodoList().AddBatch([]TodoSpec{{Agent: "worker", Desc: "audit", SideEffect: SideEffectNone,
+		ResultContract: &ref, Execution: ExecutionContract{RequiresResult: true}}})[0]
+	journal := &uniqueRecordingJournal{}
+	c.SetEventJournal(journal)
+	if err := c.migrateLegacyExecutionTarget(t.Context(), item); err != nil {
+		t.Fatal(err)
+	}
+	item = todoByID(t, c, item.ID)
+	if _, err := c.admitTaskOccurrence(t.Context(), item, item.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	raw := `{"status":"success","summary":"done","structured_payload":{"title":"bad` + strings.Repeat(" ", 20) + `","rows":{"name":"a"}}}`
+	worker := scriptWorker(scriptedTurn{stream: func(ctx context.Context, call fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
+		input := submitResultCall("submit", raw)
+		if err := call.OnToolCall(input); err != nil {
+			return nil, err
+		}
+		response, err := (&submitResultTool{coordinator: c, todoID: item.ID}).Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: raw})
+		if err != nil || !response.IsError || !response.StopTurn || !strings.Contains(response.Content, candidateReviewMarker) {
+			t.Errorf("mechanical rejection = %+v, err = %v", response, err)
+		}
+		result := submitResultOutcome(input.ToolCallID, response.Content)
+		result.ClientMetadata = response.Metadata
+		if err := call.OnToolResult(result); err != nil {
+			return nil, err
+		}
+		return &fantasy.AgentResult{Steps: []fantasy.StepResult{{Response: fantasy.Response{Content: fantasy.ResponseContent{input, result}}}}}, nil
+	}})
+	repair := scriptWorker(failTurn(errors.New("no alternative correction")))
+	c.workerAgentOverride, c.repairAgentOverride = worker, repair
+	_, err = c.executeTask(withTestProtocolRepairInvocationContext(t.Context()), taskDefFromTodoItem(item), item.ID)
+	got := todoByID(t, c, item.ID)
+	if err == nil || got.Status != TaskBlocked || worker.Calls() != 1 || repair.Calls() != 0 || got.ExecutionReceipt == nil {
+		t.Fatalf("worker=%d repair=%d status=%s err=%v", worker.Calls(), repair.Calls(), got.Status, err)
+	}
+	if reason := got.ExecutionReceipt.WorkSubmissionFailure; reason != RepairFailureContract {
+		t.Fatalf("work submission failure = %s, want contract rejection", reason)
+	}
+	replay := ReduceToTodoList(journal.events)[0]
+	pin := replay.ResultCandidate
+	if replay.TypedResult != nil || pin == nil || pin.Prepared || pin.Version != 1 || len(pin.Issues) != 2 {
+		t.Fatalf("rejected batch changed the original: pin=%+v result=%+v", pin, replay.TypedResult)
 	}
 }
 
@@ -578,8 +637,9 @@ func TestContractDataflowPinnedAtomicEdits(t *testing.T) {
 	for _, edits := range []string{title, name + "," + strings.Replace(title, "Title", "bad", 1), title + `,{"operation":"replace","path":"/structured_payload/rows/0/owner","value":"other"}`} {
 		response, err := tool.Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: `{"edits":[` + edits + "]}"})
 		replay := ReduceToTodoList(journal.events)[0]
-		if err != nil || !response.IsError || replay.ResultCandidate.SHA256 != pin.SHA256 || replay.TypedResult != nil {
-			t.Fatalf("partial or unauthorized correction stored: %v %s", err, response.Content)
+		if err != nil || !response.IsError || !response.StopTurn || submissionFailureMetadata(response.Metadata) != RepairFailureInvalidSchema ||
+			replay.ResultCandidate.SHA256 != pin.SHA256 || replay.TypedResult != nil {
+			t.Fatalf("unexpected worker edit rejection: %v %+v", err, response)
 		}
 	}
 	response, err := tool.Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: `{"edits":[` + name + "," + title + "]}"})
