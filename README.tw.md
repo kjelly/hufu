@@ -1118,7 +1118,7 @@ guard:
 - `log_only`：送出 `operation_policy` 狀態事件，記錄檢查層、原因、耗時與成本。工具呼叫與拒絕訊息和 `off` 相同。請用 JSONL 事件輸出讀取，預設 CLI 與 TUI 不會顯示。
 - `enforce`：另外阻擋超出委派範圍的操作，並持久保存拒絕紀錄。每次 guard 審核限一次模型呼叫、30 秒。拒絕訊息不含規則與審核者的文字。
 
-在 `enforce` 下，已送出的呼叫若回傳錯誤或被取消，視為結果未定。同一請求內（包括 resume 後與其他 agent）再以相同參數呼叫同一工具，會以 `operation_reconciliation_required` 拒絕。指令以非零退出碼結束也算在內，因此無法重跑完全相同的失敗測試指令。依賴這種流程的團隊請先使用 `log_only`。
+在 `enforce` 下，已送出的呼叫若回傳錯誤或被取消，視為結果未定。同一請求內（包括 resume 後與其他 agent）再以相同參數呼叫同一工具，會以 `operation_reconciliation_required` 拒絕。指令以非零退出碼結束也算在內，因此無法重跑完全相同的失敗測試指令。第一個呼叫仍在執行時，相同呼叫也會被拒，直到它成功完成。`log_only` 不會預告這類拒絕。依賴重跑的團隊請留在 `off` 或 `log_only`。
 
 模式在 run 開始時凍結，以其他模式 resume 會失敗。要更換模式請建立新的 session。
 

@@ -1682,7 +1682,7 @@ Set `operation-policy` in `team.yaml` (under `spec` in the versioned format) to 
 - `log_only`: emit `operation_policy` status events with layer, reason, elapsed time and cost. Tool calls and denial messages match `off`. Read the events with the JSONL event output; the default CLI and the TUI do not show them.
 - `enforce`: also block operations outside the delegated scope and keep durable refusals. Each guard review gets one model call and 30 seconds. Denials omit rule and reviewer text.
 
-Under `enforce`, a dispatched call that returns an error or is cancelled has an unresolved outcome. The same tool call with the same arguments is then refused with `operation_reconciliation_required` for the rest of that request, including after resume and from other agents. This covers a command that exits non-zero, so rerunning an identical failing test command is refused. Try `log_only` first if a team relies on that.
+Under `enforce`, a dispatched call that returns an error or is cancelled has an unresolved outcome. The same tool call with the same arguments is then refused with `operation_reconciliation_required` for the rest of that request, including after resume and from other agents. This covers a command that exits non-zero, so rerunning an identical failing test command is refused. An identical call is also refused while the first is still running, until it succeeds. `log_only` does not predict these refusals. Keep teams that depend on such reruns on `off` or `log_only`.
 
 The mode is frozen for the run, and resuming with another mode fails. Start a fresh session to change it.
 
