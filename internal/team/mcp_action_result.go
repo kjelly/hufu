@@ -96,9 +96,7 @@ func runtimeActionMCPAuthorizerFromContext(ctx context.Context) mcp.ToolAuthoriz
 // policy; the native tool is never exposed to that agent.
 func (c *Coordinator) withRuntimeActionMCPAuthorization(ctx context.Context, task TaskDef) context.Context {
 	ctx = c.withChromePageVerification(ctx)
-	if tools.OperationPolicyEnabled(ctx) {
-		ctx = context.WithValue(ctx, tools.AgentNameKey, task.Agent)
-	}
+	ctx = tools.WithOperationSubject(ctx, task.Agent)
 	return context.WithValue(ctx, runtimeActionMCPAuthorizerKey{}, mcp.ToolAuthorizer(func(callCtx context.Context, server, tool, _ string) error {
 		canonical := server + ":" + tool
 		decision, err := c.AuthorizeMCPCall(callCtx, MCPAuthorizationRequest{

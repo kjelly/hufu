@@ -263,8 +263,8 @@ func (t *policyGatedTool) Run(ctx context.Context, call fantasy.ToolCall) (respo
 		return fantasy.ToolResponse{}, err
 	}
 	if todoID, _ := ctx.Value(todoIDKey{}).(string); todoID == CoordTodoID {
-		if tools.OperationPolicyEnabled(ctx) {
-			ctx = context.WithValue(ctx, tools.AgentNameKey, t.coordinator.GetOrchestratorDef().Name)
+		if tools.OperationPolicyEnabled(ctx) || tools.OperationMonitored(ctx) {
+			ctx = tools.WithOperationSubject(ctx, t.coordinator.GetOrchestratorDef().Name)
 		}
 		boundary := coordinatorStreamBoundary(ctx)
 		if err := boundary.failure(); err != nil {

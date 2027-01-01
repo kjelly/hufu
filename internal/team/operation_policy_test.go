@@ -6,13 +6,17 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"charm.land/fantasy"
 
 	"github.com/kjelly/hufu/internal/agent"
 	"github.com/kjelly/hufu/internal/cost"
+	"github.com/kjelly/hufu/internal/decisionrt/control"
+	"github.com/kjelly/hufu/internal/toolpolicy"
 	"github.com/kjelly/hufu/internal/tools"
 )
 
@@ -248,5 +252,75 @@ func TestOperationPolicyReviewAccounting(t *testing.T) {
 				t.Fatalf("review accounting: %s", trace[len(trace)-1].Message)
 			}
 		})
+	}
+}
+
+func TestOperationPolicyShadowBusyLedger(t *testing.T) {
+	c := operationCoordinator(t, t.TempDir(), "log_only")
+	var reason string
+	c.SetStatusReporter(func(e StatusEvent) {
+		if e.Type == "operation_policy" && e.Data["layer"] == "environment" {
+			reason = e.Data["reason"].(string)
+		}
+	})
+	ctx, end, err := c.beginWorkflowInvocation(t.Context(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer end()
+	ctx = context.WithValue(ctx, tools.AgentNameKey, "worker")
+	ctx = tools.SetToolsAllowed(ctx, []string{"view"})
+	recorder := &recordingTool{name: "view"}
+	// Hold the ledger throughout the observation. A blocking lookup would
+	// consume the entire call deadline.
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	c.eventStore.lock()
+	defer c.eventStore.release()
+	tools.ObserveToolOperation(ctx, recorder, fantasy.ToolCall{Name: "view", Input: "{}"})
+	if ctx.Err() != nil || reason != "operation_state_busy" {
+		t.Fatalf("shadow reason=%q, deadline=%v", reason, ctx.Err())
+	}
+}
+
+func TestOperationPolicyShadowMCP(t *testing.T) {
+	fake := newMCPActionFake(collectDebugTool("v1"))
+	c, events, _ := newMCPCatalogActionRuntime(t, fake, true)
+	var observations []tools.OperationObservation
+	var scope toolpolicy.Scope
+	policy := operationTestPolicy(func(op toolpolicy.Operation) toolpolicy.Decision { scope = op.Scope(); return toolpolicy.Allow })
+	ctx := tools.WithOperationMonitoring(t.Context(), policy, false, func(o tools.OperationObservation) { observations = append(observations, o) })
+	ctx = c.withOperationLedger(ctx, operationLedger{events, c.executionRunID})
+	task, item := addCatalogActionTodo(c, mcpCatalogActionTask(`{"service":"api"}`))
+	if _, err := c.executeRuntimeAction(ctx, task, item.ID); err != nil {
+		t.Fatal(err)
+	}
+	if fake.calls.Load() != 1 || scope.Subject != task.Agent || !slices.Equal(scope.Capabilities, []string{task.Action.Capability}) || len(observations) != 2 || observations[1].Reason != "allow" {
+		t.Fatalf("calls=%d subject=%q capabilities=%v observations=%+v", fake.calls.Load(), scope.Subject, scope.Capabilities, observations)
+	}
+}
+
+func TestOperationPolicySystemOneReplay(t *testing.T) {
+	server := newControlModelServer(t, 200, controlChoice("o", 1, 0.99))
+	c, generator := newControlTestCoordinator(t, control.GuardReviewer, control.ModeActive, server.URL+"/v1/systemone", "")
+	tool := tools.NewViewTool()
+	tools.SetGuardReviewer([]fantasy.AgentTool{tool}, c.reviewGuardCall)
+	var reviews []tools.OperationObservation
+	policy := operationTestPolicy(func(toolpolicy.Operation) toolpolicy.Decision { return toolpolicy.Allow })
+	ctx := tools.WithOperationMonitoring(t.Context(), policy, false, func(o tools.OperationObservation) {
+		if o.Layer == "semantic" {
+			reviews = append(reviews, o)
+		}
+	})
+	ctx = tools.SetToolsAllowed(ctx, []string{"view"})
+	ctx = context.WithValue(ctx, tools.GuardRulesKey, []string{"review input"})
+	for range 2 {
+		resp, err := tool.Run(ctx, fantasy.ToolCall{Name: "view", Input: `{"file_path":"file"}`})
+		if err != nil || !resp.IsError {
+			t.Fatalf("guard response=%+v err=%v", resp, err)
+		}
+	}
+	if server.calls.Load() != 1 || generator.calls.Load() != 0 || len(reviews) != 2 || reviews[0].ModelCalls != 1 || reviews[0].CostMicros != nil || reviews[1].ModelCalls != 0 || reviews[1].CostMicros == nil || *reviews[1].CostMicros != 0 {
+		t.Fatalf("server=%d sidecar=%d observations=%+v", server.calls.Load(), generator.calls.Load(), reviews)
 	}
 }

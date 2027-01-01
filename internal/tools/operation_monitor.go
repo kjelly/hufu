@@ -36,6 +36,32 @@ func WithOperationMonitoring(ctx context.Context, p OperationPolicy, enforce boo
 	return context.WithValue(ctx, operationMonitorKey{}, &operationMonitor{enforce: enforce, policy: p, report: report})
 }
 
+// Shadow identity is for constructing the observed scope only. In particular,
+// it must not change the AgentNameKey seen by baseline permission checks.
+type observedSubjectKey struct{}
+type observedSubject struct{ original, subject string }
+
+func WithOperationSubject(ctx context.Context, subject string) context.Context {
+	if OperationPolicyEnabled(ctx) {
+		return context.WithValue(ctx, AgentNameKey, subject)
+	}
+	if monitorFrom(ctx) != nil {
+		original, _ := ctx.Value(AgentNameKey).(string)
+		return context.WithValue(ctx, observedSubjectKey{}, observedSubject{original, subject})
+	}
+	return ctx
+}
+
+func OperationSubject(ctx context.Context) string {
+	name, _ := ctx.Value(AgentNameKey).(string)
+	if observed, ok := ctx.Value(observedSubjectKey{}).(observedSubject); ok && !OperationPolicyEnabled(ctx) && name == observed.original {
+		return observed.subject
+	}
+	return name
+}
+
+func OperationMonitored(ctx context.Context) bool { return monitorFrom(ctx) != nil }
+
 func monitorFrom(ctx context.Context) *operationMonitor {
 	m, _ := ctx.Value(operationMonitorKey{}).(*operationMonitor)
 	return m

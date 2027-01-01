@@ -72,7 +72,7 @@ func operationAccess(ctx context.Context, op toolpolicy.Operation) (OperationAcc
 		if access.Refused {
 			code = "operation_refused"
 		}
-	case "operation_denied", "operation_delegation_required", "operation_state_error", "operation_evaluation_exhausted", "operation_reconciliation_required":
+	case "operation_denied", "operation_delegation_required", "operation_state_busy", "operation_state_error", "operation_evaluation_exhausted", "operation_reconciliation_required":
 	default:
 		code = "operation_error"
 	}

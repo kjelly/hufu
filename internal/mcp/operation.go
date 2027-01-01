@@ -33,7 +33,7 @@ func IsManagerTool(tool fantasy.AgentTool) bool {
 func (m *MCPToolManager) dispatchAuthorized(ctx context.Context, t MCPTool, cli *client.Client, digest, input string, runtime bool) (RuntimeToolResult, error) {
 	meta, _ := ctx.Value(operationKey{}).(operationContext)
 	scope := func(version string, _ map[string]any) toolpolicy.Scope {
-		subject, _ := ctx.Value(tools.AgentNameKey).(string)
+		subject := tools.OperationSubject(ctx)
 		caps := tools.GetToolsAllowed(ctx)
 		if runtime {
 			caps = []string{meta.capability}

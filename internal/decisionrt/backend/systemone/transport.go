@@ -10,6 +10,14 @@ import (
 	"net/url"
 )
 
+type requestAdmissionKey struct{}
+
+// WithRequestAdmission lets the caller meter actual requests without exposing
+// the endpoint, credentials or request body.
+func WithRequestAdmission(ctx context.Context, admit func() error) context.Context {
+	return context.WithValue(ctx, requestAdmissionKey{}, admit)
+}
+
 const maximumResponseBytes = 64 << 10
 
 func (b *backend) post(ctx context.Context, body []byte) ([]byte, error) {
@@ -23,6 +31,11 @@ func (b *backend) post(ctx context.Context, body []byte) ([]byte, error) {
 		request.Header.Set("Authorization", "Bearer "+b.apiKey)
 	}
 
+	if admit, ok := ctx.Value(requestAdmissionKey{}).(func() error); ok {
+		if err := admit(); err != nil {
+			return nil, backendFailure(err)
+		}
+	}
 	response, err := b.client.Do(request)
 	if err != nil {
 		return nil, backendFailure(fmt.Errorf("sending systemone request: %w", transportCause(err)))
