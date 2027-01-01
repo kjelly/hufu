@@ -350,7 +350,6 @@ func (s *repairState) offer() (repairOffer, error) {
 		offer.operations = nil // Retain the legacy tool schema.
 		return offer, nil
 	}
-	claimed := make(map[string]string)
 	for _, issue := range s.issues {
 		rule := s.ruleForIssue(issue)
 		if rule != nil && rule.admit != nil {
@@ -363,11 +362,10 @@ func (s *repairState) offer() (repairOffer, error) {
 			return repairOffer{}, s.unsupportedIssue(issue)
 		case rule == nil || rule.operation == "move":
 			target := candidateMoveDestination(s.schema, s.document, issue.Pointer, s.issues)
-			if source := claimed[target]; target == "" || source != "" && source != issue.Pointer {
+			if target == "" {
 				return repairOffer{}, fmt.Errorf("candidate_requires_review: %s has no declared destination with unique ownership and an empty slot", issue.Pointer)
 			}
 			offer.moves[issue.Pointer] = target
-			claimed[target] = issue.Pointer
 			offer.allow("move", "move preserves an existing misplaced value")
 		case s.note != nil:
 			offer.allow("move", rule.permission)
@@ -404,6 +402,11 @@ func (s *repairState) previewStructuralEdits(moves map[string]string) error {
 	}
 	if len(edits) == 0 {
 		return nil
+	}
+	// Sequential application can succeed even when the patch would be
+	// refused as a batch. Use the same check as decodeCandidatePatch.
+	if err := validateCandidateEditSet(edits); err != nil {
+		return fmt.Errorf("candidate_requires_review: %w", err)
 	}
 	preview := *s
 	preview.document = cloneExecutionInputMap(s.document)

@@ -317,8 +317,11 @@ The runtime checks the exact source and target again before changing any
 field. An occupied slot counts even if its value is identical. Array position
 alone cannot establish ownership. A move requires the author's confirmation.
 The narrower observed citation rule still requires authenticated reads.
-Before offering general moves or singleton wrappers, the runtime checks a
-copy with those changes applied. A newly exposed omission or conflicting
+Before offering general moves or singleton wrappers, the runtime checks
+the batch with the same `validateCandidateEditSet` used at admission.
+Applying edits one at a time could hide an overlap between a parent and
+its child. Moves to sibling fields can share a new parent. The runtime
+then checks a copy with the changes applied. A newly exposed omission or conflicting
 alternative in the candidate schema stops preparation. A move also fills
 any missing object parents it creates, so only independent omissions need
 an `add`. See `TestContractDataflowPinnedMoveOwnership`,
@@ -372,7 +375,7 @@ test. See [Confirmation](#confirmation) for the broader workflow checks.
 | Otherwise well-shaped submission with multiple unknown keys or an unknown key with `evidence_from` | Stop without offering a key edit | `allowsObservedKeyCorrection`, `unpinnableResultSubmission` | Gap |
 | Non-null extra property at the payload root named for an observed citation array | Only the original worker can confirm a move to one missing required field of the same name. Require verified reads, no `evidence_from`, no other issues and valid resolved references. Otherwise keep the rejected candidate and stop before the model turn | `candidatePropertyEdit`, `checkCitationMove` | `TestHufuPRReviewerEvidencePlacement`, `TestHufuPRReviewerCancelledEvidenceMove`, `TestArtifactEvidenceKeysMisplacedReferences` |
 | Other non-null `additional_property` with a single vacant destination of the same name | Author may move the value unchanged within the original entry | `candidateMoveTarget`, `moveResultCandidateValue` | `TestPinnedCandidateDiagnosesUnsupportedEdits` |
-| Ambiguous, occupied or competing destinations | Stop before a model turn. Refuse direct moves too | `repairState.offer`, `checkPropertyEdit` | `TestContractDataflowPinnedMoveOwnership`, `TestHufuPRReviewerFindingLocators` |
+| Ambiguous, occupied, competing or overlapping destinations | Stop before a model turn. Refuse direct moves too | `repairState.offer`, `validateCandidateEditSet`, `checkPropertyEdit` | `TestContractDataflowPinnedMoveOwnership`, `TestContractDataflowPinnedMoveBatch`, `TestHufuPRReviewerFindingLocators` |
 | Multiple issues | Apply a complete, authorized set together or keep the original pin. Stop if any issue has no safe correction | `runPatch`, `validateCandidateEdits` | `TestContractDataflowPinnedAtomicEdits`, `TestResultCandidatePartialCorrectionFollowsContractMode` |
 | `additional_property` whose value is null | Remove it | `applyRemoveNull` | `TestPinnedCandidateRemoveNullAdditionalProperty` |
 | Sole issue is an undeclared top-level string with no move destination | Offer verbatim append or withdrawal only with an unmasked note and an unmasked top-level restatable target. Require an `equivalent` decision | `reviewableNote` | `TestHufuPRIntegrationUndeclaredNote`, `TestCandidateCondensationUndeclaredTextGuards` |

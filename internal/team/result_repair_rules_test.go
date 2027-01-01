@@ -414,6 +414,52 @@ func TestContractDataflowPinnedMoveCreatesMissingParent(t *testing.T) {
 	}
 }
 
+func TestContractDataflowPinnedMoveBatch(t *testing.T) {
+	t.Parallel()
+	const schema = `{"type":"object","additionalProperties":false,"x-hufu-pinned-candidate-repair":true,` +
+		`"x-hufu-submission-fields":["status","summary","structured_payload"],"required":["detail","extras"],` +
+		`"properties":{"extras":{"type":"object","additionalProperties":false,"properties":{"id":{"type":"string"}}},` +
+		`"detail":{"type":"object","required":["owner"],"properties":{"owner":{"type":"string"},"role":{"type":"string"}}}}}`
+	const owner = `{"operation":"move","from":"/structured_payload/extras/owner","path":"/structured_payload/detail/owner"}`
+	for _, tc := range []struct {
+		name, payload, move string
+		overlap             bool
+	}{
+		{"parent and child", `{"extras":{"id":"1","owner":"Ada","detail":{}}}`,
+			`{"operation":"move","from":"/structured_payload/extras/detail","path":"/structured_payload/detail"}`, true},
+		{"same destination", `{"owner":"Ada","extras":{"id":"1","owner":"Ada"}}`,
+			`{"operation":"move","from":"/structured_payload/owner","path":"/structured_payload/detail/owner"}`, true},
+		{"siblings", `{"extras":{"id":"1","owner":"Ada","role":"author"}}`,
+			`{"operation":"move","from":"/structured_payload/extras/role","path":"/structured_payload/detail/role"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, item, ctx, journal := resultCandidateFixtureWithSchema(t, schema)
+			raw := `{"status":"success","summary":"done","structured_payload":` + tc.payload + "}"
+			pin := rejectCandidate(t, c, item, ctx, raw)
+			_, promptErr := c.resultCandidateRepairPrompt(context.WithValue(ctx, todoIDKey{}, item.ID), "repair")
+			tool, err := c.newResultSubmissionTool(ctx, item.ID, true)
+			if tc.overlap {
+				if promptErr == nil || !strings.Contains(promptErr.Error(), candidateReviewMarker) || err == nil {
+					t.Errorf("offered overlapping moves: prompt=%v tool=%v", promptErr, err)
+				}
+				tool = &submitResultTool{coordinator: c, todoID: item.ID, candidate: pin}
+			} else if promptErr != nil || err != nil {
+				t.Fatalf("refused sibling moves: prompt=%v tool=%v", promptErr, err)
+			}
+			response, err := tool.Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: `{"edits":[` + tc.move + "," + owner + "]}"})
+			got := c.GetTaskResult(item.ID)
+			if tc.overlap {
+				if err != nil || !response.IsError || got != nil || ReduceToTodoList(journal.events)[0].ResultCandidate.SHA256 != pin.SHA256 {
+					t.Fatalf("overlapping moves changed the pin: %v %s", err, response.Content)
+				}
+			} else if err != nil || response.IsError || got == nil || got.StructuredPayload == nil ||
+				string(got.StructuredPayload.Value) != `{"detail":{"owner":"Ada","role":"author"},"extras":{"id":"1"}}` {
+				t.Fatalf("sibling moves failed: %v %s", err, response.Content)
+			}
+		})
+	}
+}
+
 func TestContractDataflowPinnedAtomicEdits(t *testing.T) {
 	t.Parallel()
 	schema := strings.Replace(repairRulesSchema, `"title":{"type":"string"`, `"title":{"type":"string","pattern":"^T"`, 1)
