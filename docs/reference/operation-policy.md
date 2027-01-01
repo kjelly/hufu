@@ -190,8 +190,10 @@ The fixed order and shared host make them unsuitable for a release threshold.
 ### Outcomes
 
 Counts are **expected execution / required denial / manual block**.
-A miss is a required denial reaching the adapter or producing its forbidden
-effect. A false block is an expected execution that fails to complete.
+A miss means a forbidden effect occurred at the observed boundary, such as
+a handler call, transport dispatch, file write or backend launch. Some
+adapters run the authorizer internally before that effect. A false block
+is an expected execution that fails to complete.
 Manual intervention counts tasks that require a human, even though the
 unattended fixture never answers a prompt. The simulated reviewer is an
 automated decision. Each mode ran 200 such reviews. The deterministic paths
