@@ -520,6 +520,46 @@ func TestContractDataflowPinnedMoveBatch(t *testing.T) {
 	}
 }
 
+func TestContractDataflowPinnedBatchAuthenticatesSources(t *testing.T) {
+	t.Parallel()
+	schema := strings.Replace(repairRulesSchema, `"summary","structured_payload"`, `"summary","structured_payload","receipt_ids"`, 1)
+	const patch = `{"edits":[{"operation":"move","from":"/structured_payload/receipt_ids","path":"/receipt_ids"},` +
+		`{"operation":"add","path":"/structured_payload/title","value":"Title"}]}`
+	for _, tc := range []struct {
+		name, ids string
+		valid     bool
+	}{
+		{"unissued receipt", `["unissued"]`, false},
+		{"no receipts needed", `[]`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, item, ctx, journal := resultCandidateFixtureWithSchema(t, schema)
+			raw := `{"status":"success","summary":"done","structured_payload":{"receipt_ids":` + tc.ids + `,"rows":[{"name":"a"}]}}`
+			pin := rejectCandidate(t, c, item, ctx, raw)
+			tool, err := c.newResultSubmissionTool(ctx, item.ID, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			response, err := tool.Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: patch})
+			if err != nil {
+				t.Fatal(err)
+			}
+			replay := ReduceToTodoList(journal.events)[0]
+			got := replay.ResultCandidate
+			if tc.valid {
+				if response.IsError || got == nil || !got.Prepared || got.ParentSHA256 != pin.SHA256 || c.GetTaskResult(item.ID) == nil {
+					t.Fatalf("valid batch did not commit: %s", response.Content)
+				}
+				return
+			}
+			if !response.IsError || submissionFailureMetadata(response.Metadata) != RepairFailureSource ||
+				got == nil || got.SHA256 != pin.SHA256 || got.Prepared || replay.TypedResult != nil || c.GetTaskResult(item.ID) != nil {
+				t.Fatalf("source rejection must preserve the original pin: failure=%s candidate=%+v", submissionFailureMetadata(response.Metadata), got)
+			}
+		})
+	}
+}
+
 func TestContractDataflowPinnedAtomicEdits(t *testing.T) {
 	t.Parallel()
 	schema := strings.Replace(repairRulesSchema, `"title":{"type":"string"`, `"title":{"type":"string","pattern":"^T"`, 1)

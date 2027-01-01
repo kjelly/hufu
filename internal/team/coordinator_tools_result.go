@@ -537,14 +537,7 @@ func (t *submitResultTool) runFull(ctx context.Context, call fantasy.ToolCall) (
 		if ref != nil && !hasNormalizer {
 			inspectPayload = compiled
 		}
-		workspace := ""
-		if t.coordinator.session != nil {
-			workspace = t.coordinator.session.Workspace
-		}
-		if err := t.coordinator.validateSubmissionSourceEnvelope(ctx, t.todoID, workspace, call.Input, nil, compiled); err != nil {
-			return sourceSubmissionFailure(err), nil
-		}
-		if err := t.coordinator.validateIndependentSubmissionSources(ctx, t.todoID, compiled, submissionSourceOmissions(compiled, call.Input, true)); err != nil {
+		if err := t.validateLocalSubmissionSources(ctx, call.Input, compiled); err != nil {
 			return sourceSubmissionFailure(err), nil
 		}
 		if hasNormalizer {

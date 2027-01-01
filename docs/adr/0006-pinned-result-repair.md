@@ -332,8 +332,11 @@ See `TestContractDataflowPinnedMoveOwnership`,
 `TestHufuPRReviewerFindingLocators`.
 
 Every pinned edit must clear all candidate diagnostics together. Before
-saving multiple edits, the runtime also validates the combined claims with
-their bound sources, including constraints absent from the tool projection.
+saving multiple edits, the runtime authenticates the corrected envelope
+and independent sources just as it does for ordinary submissions. A move
+can introduce a receipt claim that the original envelope did not contain.
+The runtime also validates combined claims against the bound contract,
+including constraints absent from the tool projection.
 Rejection before preparation leaves the original version in place. For a
 single edit, a constraint checked only during final admission can still
 block the prepared successor as described above. Legacy schemas retain
@@ -379,7 +382,7 @@ test. See [Confirmation](#confirmation) for the broader workflow checks.
 | Non-null extra property at the payload root named for an observed citation array | Only the original worker can confirm a move to one missing required field of the same name. Require verified reads, no `evidence_from`, no other issues and valid resolved references. Otherwise keep the rejected candidate and stop before the model turn | `candidatePropertyEdit`, `checkCitationMove` | `TestHufuPRReviewerEvidencePlacement`, `TestHufuPRReviewerCancelledEvidenceMove`, `TestArtifactEvidenceKeysMisplacedReferences` |
 | Other non-null `additional_property` with a single vacant destination of the same name | Author may move the value unchanged within the original entry | `candidateMoveTarget`, `moveResultCandidateValue` | `TestPinnedCandidateDiagnosesUnsupportedEdits` |
 | Ambiguous, occupied, competing or overlapping destinations | Stop before a model turn. Refuse direct moves too | `repairState.offer`, `validateCandidateEditSet`, `checkPropertyEdit` | `TestContractDataflowPinnedMoveOwnership`, `TestContractDataflowPinnedMoveBatch`, `TestHufuPRReviewerFindingLocators` |
-| Multiple issues | Apply a complete, authorized set together or keep the original pin. Stop if any issue has no safe correction | `runPatch`, `validateCandidateEdits` | `TestContractDataflowPinnedAtomicEdits`, `TestResultCandidatePartialCorrectionFollowsContractMode` |
+| Multiple issues | Apply a complete, authorized set together or keep the original pin. Stop if any issue has no safe correction | `runPatch`, `validateLocalSubmissionSources`, `validateCandidateEdits` | `TestContractDataflowPinnedBatchAuthenticatesSources`, `TestContractDataflowPinnedAtomicEdits`, `TestResultCandidatePartialCorrectionFollowsContractMode` |
 | `additional_property` whose value is null | Remove it | `applyRemoveNull` | `TestPinnedCandidateRemoveNullAdditionalProperty` |
 | Sole issue is an undeclared top-level string with no move destination | Offer verbatim append or withdrawal only with an unmasked note and an unmasked top-level restatable target. Require an `equivalent` decision | `reviewableNote` | `TestHufuPRIntegrationUndeclaredNote`, `TestCandidateCondensationUndeclaredTextGuards` |
 | No move destination and the note or all restatable targets are masked | Keep the pinned candidate and stop before a model turn | `reviewableNote`, `resultCandidateRepairPrompt` | `TestCandidateCondensationMaskedNoteStopsForReview` |

@@ -280,6 +280,9 @@ func (t *submitResultTool) runPatch(ctx context.Context, call fantasy.ToolCall) 
 		return fantasy.NewTextErrorResponse("invalid_schema: correction leaves unresolved issues"), nil
 	}
 	if state.pinned && len(patch.Edits) > 1 {
+		if err := t.validateLocalSubmissionSources(ctx, string(data), state.compiled); err != nil {
+			return sourceSubmissionFailure(err), nil
+		}
 		if err := t.validateCandidateEdits(ctx, string(data)); err != nil {
 			return submissionRejectionResponse(err), nil
 		}
