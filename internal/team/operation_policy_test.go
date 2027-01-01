@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -145,10 +146,7 @@ func TestOperationPolicyDrift(t *testing.T) {
 		t.Fatal(err)
 	}
 	next.SetSessionData(source.Session)
-	_, done, err := next.beginWorkflowInvocation(WithSessionResume(t.Context()), false)
-	if done != nil {
-		done()
-	}
+	_, err = next.runRequest(WithSessionResume(t.Context()), "continue")
 	if err == nil || !strings.Contains(err.Error(), "drift") {
 		t.Fatalf("resume: %v", err)
 	}
@@ -167,6 +165,49 @@ func TestOperationPolicyDrift(t *testing.T) {
 	first.session.Agents["worker"].Guard = []string{"changed"}
 	if matches, err := first.executionPolicySnapshotMatchesCurrent(frozen); err != nil || matches {
 		t.Fatalf("guard drift: %v", err)
+	}
+}
+
+// Observation must not change how a refused resume is explained or classified.
+func TestOperationPolicyShadowResumeRefusal(t *testing.T) {
+	refuse := func(mode string) (string, bool) {
+		workspace := t.TempDir()
+		first := operationCoordinator(t, workspace, mode)
+		_, end, err := first.beginWorkflowInvocation(t.Context(), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := first.checkRunAdmission(); err != nil {
+			t.Fatal(err)
+		}
+		run := first.executionRunID
+		createAdmittedTestTask(t, first, TaskDef{Agent: "worker", Goal: "read"})
+		first.finalizePublicInvocationFailure(context.Canceled)
+		end()
+		source, err := ReadResumeSource(workspace, "", run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		next := newExecutionPolicySnapshotCoordinatorWithOptions(t, workspace, 1, 3, executionPolicySnapshotCoordinatorOptions{operationPolicy: mode, codexConfig: defaultExecutionPolicyCodexConfig()})
+		if err := next.AuthorizeSessionRestore(source); err != nil {
+			t.Fatal(err)
+		}
+		next.SetSessionData(source.Session)
+		_, err = next.runRequest(WithSessionResume(t.Context()), "continue")
+		if err == nil {
+			t.Fatal("drifted resume was admitted")
+		}
+		var outcome *RunOutcomeError
+		// The snapshot digests differ because the mode is part of the policy.
+		message := regexp.MustCompile(`[0-9a-f]{64}`).ReplaceAllString(err.Error(), "digest")
+		return message, errors.As(err, &outcome)
+	}
+	baseline, classified := refuse("off")
+	if !strings.Contains(baseline, "resume refused") {
+		t.Fatalf("baseline refusal=%q", baseline)
+	}
+	if got, same := refuse("log_only"); got != baseline || same != classified {
+		t.Fatalf("log_only refusal=%q classified=%t, want %q %t", got, same, baseline, classified)
 	}
 }
 

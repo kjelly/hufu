@@ -87,9 +87,7 @@ func (c *Coordinator) bindOperationAuthorization(ctx context.Context) (context.C
 		if c.operationMode() != operationLogOnly {
 			return ctx, nil
 		}
-		if err := c.checkRunAdmission(); err != nil {
-			return nil, err
-		}
+		// Each entry point checks run admission after this, as it does when off.
 		// Read the same local restrictions, without reserving or recording a decision.
 		if c.eventStore == nil {
 			return ctx, nil
