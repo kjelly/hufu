@@ -101,6 +101,7 @@ func TestContractDataflowPinnedTupleMove(t *testing.T) {
 		name, header, rows string
 		tail               bool
 	}{
+		{"oversized prefix", strings.Repeat("{},", maxDynamicSchemaNodes-1) + "{}", `[{"name":"header"}]`, false},
 		{"open header", `{"type":"object","properties":{"name":{"type":"string"}}}`, `[{"name":"header"}]`, false},
 		{"closed header", `{"type":"object","additionalProperties":false,"properties":{"name":{"type":"string"}}}`, `[{"name":"header"}]`, false},
 		{"declared tail", `{"type":"object","additionalProperties":false,"properties":{"name":{"type":"string"}}}`, `[{"name":"header"},{"name":"row"}]`, true},

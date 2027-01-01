@@ -318,7 +318,9 @@ The runtime checks the exact source and target again before changing any
 field. An occupied slot counts even if its value is identical. Array position
 alone cannot establish ownership. In a tuple, `items` declares fields only
 after the `prefixItems` positions. An opaque prefix entry in the candidate
-view cannot supply a move destination. A move requires the author's confirmation.
+view cannot supply a move destination. If the projected prefix length
+differs from the compiled contract, candidate validation omits the tail
+schema too. A move requires the author's confirmation.
 The narrower observed citation rule still requires authenticated reads.
 The preview combines proposed moves with all edits the mechanical rules
 can derive from the original pin. A wrapper alone could activate a
