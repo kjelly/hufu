@@ -729,6 +729,37 @@ subject against the frozen baseline. The initial policy rejects managed
 symlinks and, in a Git project, nested repositories. These checks provide no
 OS sandbox or continuous monitoring of external edits. Public scheduling remains disabled.
 
+### Internal isolated phase convergence
+
+The scheduler owns worker admission, provider backoff, leases and token
+settlement. After draining a wave it can ask the internal convergence
+policy for a sorted retry set, a terminal decision or a single publication
+handoff. The policy starts no workers. It accepts only frozen occurrences
+and runtime evidence. A changed dependency digest invalidates its consumer.
+A missing required source blocks integration. Repair requires a fresh
+occurrence with the new digest. Unaffected writers keep their original
+receipts and staged worlds. Dependent reviews see the entire merged
+candidate and must run again after a writer changes.
+
+The first incompatible writer in merge order can retry. Failed required
+criteria route through the existing criterion links. A blocked criterion
+routes to the prerequisite that failed, even an optional one, and leaves its
+own writer's evidence intact. `on-failure-classes` restricts only the
+`on_failure` back-edge, so it does not limit these repairs. A combined failure
+with no attributable repair requires replanning. A newly verified writer,
+a conflict cleared by a complete merge or a newly satisfied required
+criterion or prerequisite counts once. Two consecutive rounds without progress stop the
+phase. The DAG remediation ceiling and each task's recovery policy and
+remaining retries also apply. Rerunning an invalidated review spends that
+review's own retries, so a review with none left stops the phase.
+
+Cancellation and exhausted budgets stop dispatch. Resume requires fresh
+admission, available quota and revalidated staged evidence. An uncertain
+publish requires reconciliation of the existing intent before any further
+work. Late completions cannot reopen a terminal decision. Round counters
+are local to one invocation. Public scheduling and run completion remain
+separate from this internal policy.
+
 ### Internal isolated phase publication
 
 The internal publisher requires a managed subject with active workspace

@@ -116,6 +116,11 @@ func TestIsolatedPhaseAcceptance(t *testing.T) {
 				if tc.command == compatible && !strings.Contains(err.Error(), "acceptance verification failed") {
 					t.Fatalf("wrong rejection: %v", err)
 				}
+				if tc.command == compatible {
+					if class := ClassifyTaskFailureStructured(FailureClassificationInput{Err: err}); class != FailureVerify {
+						t.Fatalf("combined rejection classified as %s", class)
+					}
+				}
 				return
 			}
 			if err != nil {
