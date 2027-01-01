@@ -108,7 +108,23 @@ func (c *Coordinator) bindOperationAuthorization(ctx context.Context) (context.C
 		return nil, ErrTaskAuthorization
 	}
 	ledger := operationLedger{store: c.eventStore, family: family}
-	return tools.WithOperationLookup(ctx, ledger.lookup), nil
+	return c.withOperationLedger(ctx, ledger), nil
+}
+
+// Recovery may redispatch a child directly, without ExecuteSubAgent. Its
+// own tool list cannot establish what the parent permitted. Require the
+// live delegation chain before allowing a protected operation in that case.
+func (c *Coordinator) withOperationLedger(ctx context.Context, ledger operationLedger) context.Context {
+	return tools.WithOperationLookup(ctx, func(callCtx context.Context, op toolpolicy.Operation) (tools.OperationAccess, string) {
+		id := op.Trace().TaskID
+		if id == "" {
+			id, _ = callCtx.Value(todoIDKey{}).(string)
+		}
+		if item := c.todoItemByID(id); item != nil && item.Source == TaskSourceSubagent && callCtx.Value(delegationChainKey{}) == nil {
+			return tools.OperationAccess{}, "operation_delegation_required"
+		}
+		return ledger.lookup(callCtx, op)
+	})
 }
 
 type operationLedger struct {

@@ -399,11 +399,22 @@ func TestOperationSubagentScope(t *testing.T) {
 		return nil, errors.New("stopped after inherited denial")
 	}})
 	ctx := tools.WithOperationPolicy(t.Context(), operationTestPolicy(func(toolpolicy.Operation) toolpolicy.Decision { return toolpolicy.Allow }))
-	ctx = tools.WithOperationLookup(ctx, (operationLedger{c.eventStore, c.executionRunID}).lookup)
+	ctx = c.withOperationLedger(ctx, operationLedger{c.eventStore, c.executionRunID})
 	ctx = tools.SetToolsAllowed(ctx, []string{"request_agent"})
 	resp, err := (&requestAgentTool{coordinator: c}).Run(ctx, fantasy.ToolCall{Name: "request_agent", Input: `{"goal":"inspect","agent":"worker"}`})
 	if !checked || recorder.calls != 0 || err != nil || !resp.IsError || !strings.Contains(resp.Content, "stopped after inherited denial") {
 		t.Fatalf("checked=%v calls=%d resp=%+v err=%v", checked, recorder.calls, resp, err)
+	}
+	// A recovery worker has a task ID and its own tools, but no parent context.
+	items := c.taskTracker.TodoList().Items()
+	if len(items) != 1 || items[0].Source != TaskSourceSubagent {
+		t.Fatal("missing delegated occurrence")
+	}
+	retry := tools.SetToolsAllowed(ctx, []string{"view"})
+	retry = context.WithValue(retry, tools.AgentNameKey, items[0].Agent)
+	resp, err = tools.RunWithOperationPolicy(retry, recorder, fantasy.ToolCall{Name: "view", Input: "{}"}, toolpolicy.Trace{TaskID: items[0].ID, AttemptID: "2"}, nil)
+	if err != nil || !resp.IsError || !strings.Contains(resp.Content, "operation_delegation_required") || recorder.calls != 0 {
+		t.Fatalf("child retry: calls=%d resp=%+v err=%v", recorder.calls, resp, err)
 	}
 }
 
