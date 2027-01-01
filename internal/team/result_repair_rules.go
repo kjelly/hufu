@@ -312,6 +312,7 @@ func (s *repairState) mechanicalEdits() ([]resultCandidateEdit, bool) {
 // Resolve every issue against the original document, before applying any
 // edits. Earlier edits cannot make an ambiguous destination appear unique.
 type repairOffer struct {
+	issues      []ResultSubmissionIssue
 	permissions []string
 	operations  []string
 	moves       map[string]string
@@ -326,19 +327,8 @@ func (o *repairOffer) allow(operation, permission string) {
 	}
 }
 
-// A move also creates missing object parents. Adding one separately would
-// overlap the move and fail validateCandidateEditSet.
-func (o repairOffer) moveFills(pointer string) bool {
-	for _, target := range o.moves {
-		if resultPointersOverlap(pointer, target) {
-			return true
-		}
-	}
-	return false
-}
-
 func (s *repairState) offer() (repairOffer, error) {
-	offer := repairOffer{moves: make(map[string]string)}
+	offer := repairOffer{issues: s.issues, moves: make(map[string]string)}
 	if !s.pinned {
 		offer.allow("move", "move preserves an existing misplaced value")
 		for _, issue := range s.issues {
@@ -372,16 +362,13 @@ func (s *repairState) offer() (repairOffer, error) {
 			offer.allow("remove", rule.permission)
 		}
 	}
-	for _, issue := range s.issues {
-		if issue.Code == "missing_property" && offer.moveFills(issue.Pointer) {
-			continue
-		}
+	if err := s.previewStructuralEdits(&offer); err != nil {
+		return repairOffer{}, err
+	}
+	for _, issue := range offer.issues {
 		if rule := s.ruleForIssue(issue); rule != nil {
 			offer.allow(rule.operation, rule.permission)
 		}
-	}
-	if err := s.previewStructuralEdits(offer.moves); err != nil {
-		return repairOffer{}, err
 	}
 	return offer, nil
 }
@@ -389,10 +376,10 @@ func (s *repairState) offer() (repairOffer, error) {
 // A move can violate an exclusive choice at its parent. Wrapping an object
 // can expose missing fields that the author has no authority to fill. Check
 // these fixed transformations together, leaving unrelated author edits open.
-func (s *repairState) previewStructuralEdits(moves map[string]string) error {
+func (s *repairState) previewStructuralEdits(offer *repairOffer) error {
 	var edits []resultCandidateEdit
 	for _, issue := range s.issues {
-		if dest := moves[issue.Pointer]; dest != "" {
+		if dest := offer.moves[issue.Pointer]; dest != "" {
 			edits = append(edits, resultCandidateEdit{Operation: "move", From: issue.Pointer, Path: dest})
 		} else if issue.Code == "invalid_type" {
 			if edit, ok := deriveWrapper(s, issue); ok {
@@ -419,18 +406,29 @@ func (s *repairState) previewStructuralEdits(moves map[string]string) error {
 	if err != nil {
 		return err
 	}
-	remaining, truncated, err := submissionSchemaIssues(string(data), s.schema, true)
+	tool := submitResultTool{coordinator: s.coordinator, todoID: s.item.ID}
+	remaining, truncated, err := tool.candidateIssues(s.ctx, string(data))
 	if err != nil || truncated {
 		return fmt.Errorf("candidate_requires_review: cannot validate the complete structural correction")
 	}
 	for _, issue := range remaining {
-		if issue.Code == "one_of_overlap" || !slices.ContainsFunc(s.issues, func(original ResultSubmissionIssue) bool {
-			return original.Pointer == issue.Pointer && original.Code == issue.Code
-		}) {
+		if issue.Code == "one_of_overlap" || !containsCandidateIssue(s.issues, issue) {
 			return fmt.Errorf("candidate_requires_review: structural correction leaves %s at %s", issue.Code, issue.Pointer)
 		}
 	}
+	// The move may create a parent or satisfy a choice between disjoint
+	// paths. Offer only omissions still diagnosed after the whole batch,
+	// including those from bound inputs. Keep the original pin for moves.
+	offer.issues = slices.DeleteFunc(slices.Clone(s.issues), func(issue ResultSubmissionIssue) bool {
+		return issue.Code == "missing_property" && !containsCandidateIssue(remaining, issue)
+	})
 	return nil
+}
+
+func containsCandidateIssue(issues []ResultSubmissionIssue, issue ResultSubmissionIssue) bool {
+	return slices.ContainsFunc(issues, func(other ResultSubmissionIssue) bool {
+		return other.Pointer == issue.Pointer && other.Code == issue.Code
+	})
 }
 
 func (s *repairState) unsupportedIssue(issue ResultSubmissionIssue) error {

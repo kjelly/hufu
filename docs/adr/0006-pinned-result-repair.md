@@ -321,11 +321,14 @@ Before offering general moves or singleton wrappers, the runtime checks
 the batch with the same `validateCandidateEditSet` used at admission.
 Applying edits one at a time could hide an overlap between a parent and
 its child. Moves to sibling fields can share a new parent. The runtime
-then checks a copy with the changes applied. A newly exposed omission or conflicting
-alternative in the candidate schema stops preparation. A move also fills
-any missing object parents it creates, so only independent omissions need
-an `add`. See `TestContractDataflowPinnedMoveOwnership`,
-`TestContractDataflowPinnedMoveCreatesMissingParent` and
+then diagnoses a copy with the changes applied using the same checks as
+admission. A new omission or conflicting alternative stops preparation.
+A move can create a missing parent or satisfy a choice between sibling
+fields. The prompt and tool offer `add` only for omissions that remain.
+The original diagnostics stay on the pin for move authorization and replay.
+See `TestContractDataflowPinnedMoveOwnership`,
+`TestContractDataflowPinnedMoveCreatesMissingParent`,
+`TestContractDataflowPinnedMoveSatisfiesChoice` and
 `TestHufuPRReviewerFindingLocators`.
 
 Every pinned edit must clear all candidate diagnostics together. Before
@@ -367,7 +370,7 @@ test. See [Confirmation](#confirmation) for the broader workflow checks.
 | Wrong type in an overlapping alternative | Author may move the unchanged value to one vacant same-name field if exactly one alternative remains valid | `candidateOverlapResolvable`, `repairState.offer` | `TestPinnedCandidateDiagnosesUnsupportedEdits` |
 | Any other `invalid_type` or `invalid_enum` | Stop before a repair turn and keep the judgment | `repairState.offer` | `TestHufuPRReviewerUsesBoundSubmissionContractWithIndependentEffort` |
 | `invalid_schema` reported by candidate validation, such as `minLength` | Keep the candidate and refuse replacement | `repairState.offer` | Gap |
-| `missing_property`, including a conditionally required field | Original worker adds the absent value at a declared field | `applyScalar` | `TestPinnedCandidateConditionalFields`, `TestHufuPRVerifierRepairsOnlyMissingDecisionFields` |
+| `missing_property`, including a conditionally required field | Original worker adds a declared field only if the structural correction still leaves it missing | `repairState.offer`, `applyScalar` | `TestContractDataflowPinnedMoveSatisfiesChoice`, `TestPinnedCandidateConditionalFields`, `TestHufuPRVerifierRepairsOnlyMissingDecisionFields` |
 | `missing_item` | Original worker appends one entry with the required tag, together with any projected status | `applyTaggedItem`, `incompleteCandidateEdit` | `TestPinnedCandidateConditionalArrayAppend` |
 | `empty_array` with `array_choice` | Original worker fills the empty array or selects an offered alternative | `repairArrayConflict` | `TestPinnedCandidateEmptyArray` |
 | `max_items` of one on an observed evidence array | Original worker keeps one of the submitted references | `singleEvidenceIssue`, `replaceCandidateEvidence` | `TestArtifactEvidenceKeysPinnedSelection` |

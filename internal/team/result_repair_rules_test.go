@@ -414,6 +414,66 @@ func TestContractDataflowPinnedMoveCreatesMissingParent(t *testing.T) {
 	}
 }
 
+func TestContractDataflowPinnedMoveSatisfiesChoice(t *testing.T) {
+	t.Parallel()
+	// Only the bound contract requires title. Checking just the visible
+	// schema after the move would discard this independent omission too.
+	const schema = `{"type":"object","additionalProperties":false,"x-hufu-pinned-candidate-repair":true,` +
+		`"x-hufu-submission-fields":["status","summary","structured_payload"],"required":["location","bound"],` +
+		`"x-hufu-runtime-inputs":[{"target":"/bound","source_kind":"const"}],` +
+		`"if":{"properties":{"bound":{"const":true}}},"then":{"required":["title"]},` +
+		`"properties":{"bound":{"type":"boolean","const":true},"title":{"type":"string"},` +
+		`"location":{"type":"object","additionalProperties":false,` +
+		`"properties":{"line":{"type":"number"},"match":{"type":"string"}},` +
+		`"oneOf":[{"required":["line"]},{"required":["match"]}]}}}`
+	const move = `{"operation":"move","from":"/structured_payload/match","path":"/structured_payload/location/match"}`
+	const add = `{"operation":"add","path":"/structured_payload/title","value":"Title"}`
+	for _, tc := range []struct {
+		name, payload, edits string
+		operations           []string
+	}{
+		{"choice only", `{"match":"M","location":{},"title":"Title"}`, move, []string{"move"}},
+		{"independent omission", `{"match":"M","location":{}}`, move + "," + add, []string{"move", "add"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, item, ctx, journal := resultCandidateFixtureWithSchema(t, schema)
+			pin := rejectCandidate(t, c, item, ctx, `{"status":"success","summary":"done","structured_payload":`+tc.payload+"}")
+			prompt, err := c.resultCandidateRepairPrompt(context.WithValue(ctx, todoIDKey{}, item.ID), "repair")
+			if err != nil {
+				t.Fatal(err)
+			}
+			tool, err := c.newResultSubmissionTool(ctx, item.ID, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			info := tool.Info()
+			ops := candidateSchemaAt(submissionSchema(info), "/edits/0/operation")["enum"]
+			if !slices.Equal(schemaStringSlice(ops), tc.operations) {
+				t.Errorf("offered %v, want %v", ops, tc.operations)
+			}
+			for _, text := range []string{prompt, info.Description} {
+				if strings.Contains(text, "/structured_payload/location/line") ||
+					strings.Contains(text, "/structured_payload/title") != slices.Contains(tc.operations, "add") {
+					t.Errorf("incorrect omissions in repair guidance: %s", text)
+				}
+			}
+			stale := &submitResultTool{coordinator: c, todoID: item.ID, candidate: pin}
+			invalid := `{"edits":[` + tc.edits + `,{"operation":"add","path":"/structured_payload/location/line","value":5}]}`
+			response, err := stale.Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: invalid})
+			if err != nil || !response.IsError || !strings.Contains(response.Content, "invalid_patch") ||
+				ReduceToTodoList(journal.events)[0].ResultCandidate.SHA256 != pin.SHA256 {
+				t.Fatalf("conflicting add changed the pin: %v %s", err, response.Content)
+			}
+			response, err = tool.Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: `{"edits":[` + tc.edits + "]}"})
+			got := c.GetTaskResult(item.ID)
+			if err != nil || response.IsError || got == nil || got.StructuredPayload == nil ||
+				string(got.StructuredPayload.Value) != `{"bound":true,"location":{"match":"M"},"title":"Title"}` {
+				t.Fatalf("complete correction failed: %v %s", err, response.Content)
+			}
+		})
+	}
+}
+
 func TestContractDataflowPinnedMoveBatch(t *testing.T) {
 	t.Parallel()
 	const schema = `{"type":"object","additionalProperties":false,"x-hufu-pinned-candidate-repair":true,` +

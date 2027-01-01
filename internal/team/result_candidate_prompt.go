@@ -27,7 +27,6 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 	if item.ResultCandidate.Truncated {
 		return "", fmt.Errorf("candidate_requires_review: too many schema errors for bounded local repair")
 	}
-	issues, _ := json.Marshal(item.ResultCandidate.Issues)
 	var excerpt strings.Builder
 	state, err := c.newRepairState(ctx, item, value, item.ResultCandidate.Issues)
 	if err != nil {
@@ -38,14 +37,16 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 		return "", err
 	}
 	if edit != nil {
+		issues, _ := json.Marshal(state.issues)
 		return c.propertyEditPrompt(ctx, item, state.compiled, value, *edit, issues)
 	}
 	offer, err := state.offer()
 	if err != nil {
 		return "", err
 	}
+	issues, _ := json.Marshal(offer.issues)
 	offered := map[string]bool{}
-	for _, issue := range item.ResultCandidate.Issues {
+	for _, issue := range offer.issues {
 		rule := state.ruleForIssue(issue)
 		if target := offer.moves[issue.Pointer]; target != "" {
 			fmt.Fprintf(&excerpt, "\nMove from %q to %q only if the original evidence confirms ownership. Otherwise stop.\n", issue.Pointer, target)

@@ -64,6 +64,11 @@ func (s *repairState) checkPropertyEdit(edits []resultCandidateEdit) error {
 			return err
 		}
 		for _, edit := range edits {
+			if edit.Operation == "add" {
+				if rule, issue := s.ruleForEdit(edit); rule == nil || !containsCandidateIssue(offer.issues, issue) {
+					return fmt.Errorf("add requires an outstanding omission")
+				}
+			}
 			if edit.Operation == "move" && s.note == nil && offer.moves[edit.From] != edit.Path {
 				return fmt.Errorf("move requires a unique destination for the rejected field")
 			}

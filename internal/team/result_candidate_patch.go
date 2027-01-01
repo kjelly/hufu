@@ -31,7 +31,10 @@ func resultPatchToolInfo(candidate *ResultCandidate, offer repairOffer) fantasy.
 	if len(offer.operations) == 0 {
 		offer.operations = []string{"add", "replace", "move", "remove"}
 	}
-	errors, _ := json.Marshal(candidate.Issues)
+	if offer.issues == nil {
+		offer.issues = candidate.Issues
+	}
+	errors, _ := json.Marshal(offer.issues)
 	permitted := cmp.Or(strings.Join(offer.permissions, "; "), "none")
 	return fantasy.ToolInfo{Name: submitResultToolName, Description: "Repair the runtime-pinned rejected candidate. Submit only edits, never regenerate the report. Permitted edits: " + permitted + ". Never overwrite valid fields. Runtime revalidates the complete result and evidence before committing. Issues: " + string(errors), Required: []string{"edits"}, Parameters: map[string]any{
 		"edits": map[string]any{"type": "array", "minItems": 1, "maxItems": 16, "items": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"operation", "path"}, "properties": map[string]any{
