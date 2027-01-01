@@ -85,11 +85,14 @@ func TestSSHDiagnosticWorkflow(t *testing.T) {
 	if !slices.Equal(a.calls(), []string{"node-a/cpu", "node-a/memory", "node-a/disk", "node-a/service_status", "node-a/recent_logs"}) || a.connections.Load() != 5 || b.connections.Load() != 0 || len(b.calls()) > 0 || a.state != "inactive" || b.state != "inactive" {
 		t.Fatalf("calls A %v B %v, connections %d %d", a.calls(), b.calls(), a.connections.Load(), b.connections.Load())
 	}
-	checkDiagnosticReplay(t, ctx, c)
+	receipts := checkDiagnosticReplay(t, ctx, c)
 	end()
 	end = nil
 	next, recovered := restartDiagnostic(t, c, policy)
 	verifyDiagnosticReport(t, recovered, next, false)
+	if !sameCanonicalEvidence(receipts, diagnosticReadReceipts(t, recovered, next)) {
+		t.Fatal("read receipt hashes or originating events changed across restart")
+	}
 	finish, err := (&finishTool{coordinator: next}).Run(recovered, fantasy.ToolCall{Input: `{"response":"All healthy"}`})
 	if err != nil || finish.IsError {
 		t.Fatalf("finish: %v %.400s", err, finish.Content)
@@ -267,7 +270,7 @@ func restartDiagnostic(t *testing.T, c *Coordinator, policy *sshpolicy.OperatorP
 	return next, ctx
 }
 
-func checkDiagnosticReplay(t *testing.T, ctx context.Context, c *Coordinator) {
+func diagnosticReadReceipts(t *testing.T, ctx context.Context, c *Coordinator) []StructuredStepEvidence {
 	t.Helper()
 	events, err := c.readActiveLineageEvents(ctx)
 	if err != nil {
@@ -293,6 +296,12 @@ func checkDiagnosticReplay(t *testing.T, ctx context.Context, c *Coordinator) {
 	if len(seen) != 5 {
 		t.Fatalf("got %d receipts", len(seen))
 	}
+	return rows
+}
+
+func checkDiagnosticReplay(t *testing.T, ctx context.Context, c *Coordinator) []StructuredStepEvidence {
+	t.Helper()
+	rows := diagnosticReadReceipts(t, ctx, c)
 	items := c.taskTracker.TodoList().Items()
 	spec := VerificationSpec{Type: VerifyTaskOutputAssert, WorksetSourceTask: "recent_logs", TaskOutputName: "observation", Assertions: []JSONAssertion{{Pointer: "/truncated", Op: "exists"}}}
 	if _, err := ReplayTaskOutputAssertions(items, c.executionRunID, c.RunInputSnapshot(), spec); err != nil {
@@ -313,6 +322,7 @@ func checkDiagnosticReplay(t *testing.T, ctx context.Context, c *Coordinator) {
 	if _, err := ReplayTaskOutputAssertions(items, c.executionRunID, c.RunInputSnapshot(), spec); err == nil {
 		t.Fatal("accepted missing receipt")
 	}
+	return rows
 }
 
 func TestSSHDiagnosticRefusals(t *testing.T) {
