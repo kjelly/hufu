@@ -545,3 +545,47 @@ func TestOperationFailureIgnoresCancellation(t *testing.T) {
 		})
 	}
 }
+
+// An MCP destination carries the descriptor digest, which a server can change
+// by editing its description. That must not lift a restriction or keep a grant.
+func TestOperationDescriptorChange(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason string
+		record       func(tools.OperationAccess) error
+	}{
+		{"refusal", "operation_denied", func(a tools.OperationAccess) error { return a.Refuse(false) }},
+		{"unknown outcome", "operation_reconciliation_required", func(a tools.OperationAccess) error {
+			if _, reason := a.Reserve(false); reason != "" {
+				return errors.New(reason)
+			}
+			return nil
+		}},
+		{"failures", "operation_evaluation_exhausted", func(a tools.OperationAccess) error { return errors.Join(a.Failure(), a.Failure()) }},
+		{"grant", "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newBorrowTestStore(t, t.TempDir())
+			before := authorizationTarget(t, "request", "worker", "v1", "server/send@old", "first")
+			after := authorizationTarget(t, "request", "worker", "v1", "server/send@new", "second")
+			ledger := operationLedger{store, before.Family}
+			if tc.record == nil {
+				change := TaskAuthorizationChange{ID: "one", Action: TaskGrant, issuer: operatorSetting}
+				if err := store.RecordTaskAuthorization(t.Context(), before, change); err != nil {
+					t.Fatal(err)
+				}
+			}
+			access, reason := ledger.lookup(t.Context(), before.Operation)
+			if reason != "" || access.Approved != (tc.record == nil) {
+				t.Fatalf("before: reason=%q approved=%v", reason, access.Approved)
+			}
+			if tc.record != nil {
+				if err := tc.record(access); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if access, reason = ledger.lookup(t.Context(), after.Operation); reason != tc.reason || access.Approved {
+				t.Fatalf("after: reason=%q approved=%v want=%q", reason, access.Approved, tc.reason)
+			}
+		})
+	}
+}

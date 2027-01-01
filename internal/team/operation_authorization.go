@@ -145,8 +145,9 @@ func (l operationLedger) scopes(op toolpolicy.Operation) (operationScopes, error
 		return operationScopes{}, err
 	}
 	workspace, _, _ := strings.Cut(exact, ":")
-	s := op.Scope()
-	key := authorizationDigest(l.family) + authorizationDigest(s.LogicalTool) + authorizationDigest(s.Destination) + authorizationDigest(op.Arguments())
+	// Leave out Destination. It repeats an argument for built-in tools, and for
+	// MCP it includes a descriptor digest that the server can change at will.
+	key := authorizationDigest(l.family) + authorizationDigest(op.Scope().LogicalTool) + authorizationDigest(op.Arguments())
 	scoped := func(kind string) string { return workspace + ":" + authorizationDigest(kind+key) }
 	return operationScopes{exact, scoped("restriction"), scoped("pending"), scoped("failure")}, nil
 }
