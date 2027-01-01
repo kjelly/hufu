@@ -168,11 +168,10 @@ func SettleGuardModelCall(ctx context.Context, cost *int64) {
 	meter.cost += *cost
 }
 
-func (t *coreTool) reviewGuard(ctx context.Context, input string, rules []string) (bool, error) {
+func (t *coreTool) reviewGuard(ctx context.Context, input string, rules []string) (bool, string, error) {
 	m := monitorFrom(ctx)
 	if m == nil {
-		approved, _, err := t.guardReviewer(ctx, t.info.Name, input, rules)
-		return approved, err
+		return t.guardReviewer(ctx, t.info.Name, input, rules)
 	}
 	start := time.Now()
 	meter := &guardMeter{enforce: m.enforce}
@@ -182,7 +181,7 @@ func (t *coreTool) reviewGuard(ctx context.Context, input string, rules []string
 		ctx, cancel = context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 	}
-	approved, _, err := t.guardReviewer(ctx, t.info.Name, input, rules)
+	approved, explanation, err := t.guardReviewer(ctx, t.info.Name, input, rules)
 	if meter.enforce && ctx.Err() != nil {
 		err = ctx.Err()
 	}
@@ -202,5 +201,5 @@ func (t *coreTool) reviewGuard(ctx context.Context, input string, rules []string
 	}
 	meter.Unlock()
 	m.report(o)
-	return approved, err
+	return approved, explanation, err
 }

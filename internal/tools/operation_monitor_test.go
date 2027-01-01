@@ -5,6 +5,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -72,5 +73,49 @@ func TestOperationPolicyLayers(t *testing.T) {
 				t.Fatalf("response=%+v err=%v layers=%v reviews=%d calls=%d lookups=%d", resp, err, layers, reviews, calls, lookups)
 			}
 		})
+	}
+}
+
+// Only enforcement masks a denial. Off and log_only return the same explanation.
+func TestOperationPolicyGuardMessages(t *testing.T) {
+	const canary = "reviewer-canary"
+	for _, tc := range []struct {
+		name, rule, baseline, enforced string
+		err                            error
+	}{
+		{"denied", "review input", "Guard rule violation: " + canary, "Guard rule violation", nil},
+		{"review error", "review input", "Guard review unavailable (" + canary + "); tool call denied. Retry or use a different approach that does not require review.", "Guard review unavailable", errors.New(canary)},
+		{"rule match", "deny_tool_input_regex: input", "Deterministic guard violation: tool \"probe\" input matched deterministic guard rule", "Deterministic guard violation", nil},
+		{"bad rule", "deny_tool_input_regex: (" + canary, "", "deterministic guard configuration error; tool call denied", nil},
+	} {
+		for _, mode := range []string{"off", "log_only", "enforce"} {
+			t.Run(tc.name+"/"+mode, func(t *testing.T) {
+				policy := OperationPolicy{Version: "v1", Rules: func(bool) toolpolicy.Evaluator {
+					return operationRule(func(toolpolicy.Operation) toolpolicy.Decision { return toolpolicy.Allow })
+				}}
+				ctx := SetToolsAllowed(t.Context(), []string{"probe"})
+				if mode != "off" {
+					ctx = WithOperationMonitoring(ctx, policy, mode == "enforce", func(OperationObservation) {})
+				}
+				ctx = context.WithValue(ctx, GuardRulesKey, []string{tc.rule})
+				tool := &coreTool{info: fantasy.ToolInfo{Name: "probe"}, guardReviewer: func(context.Context, string, string, []string) (bool, string, error) {
+					return false, canary, tc.err
+				}}
+				got := tool.guardError(ctx, `{"value":"input"}`)
+				if mode == "enforce" {
+					if got != tc.enforced {
+						t.Fatalf("enforced denial=%q", got)
+					}
+					return
+				}
+				if tc.baseline == "" {
+					if !strings.HasPrefix(got, tc.enforced+": ") || !strings.Contains(got, canary) {
+						t.Fatalf("configuration error lost its cause: %q", got)
+					}
+				} else if got != tc.baseline {
+					t.Fatalf("baseline denial=%q", got)
+				}
+			})
+		}
 	}
 }

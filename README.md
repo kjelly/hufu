@@ -1674,6 +1674,16 @@ guard:
 
 When a guard is triggered, the output is passed to the `guard-model` sidecar for review. If the review fails, the agent is asked to correct the output.
 
+### Operation Policy
+
+Set `operation-policy` in `team.yaml` (under `spec` in the versioned format) to stage enforcement of the final operation check:
+
+- `off` (default): keep the existing guards and restrictions.
+- `log_only`: emit `operation_policy` status events with layer, reason, elapsed time and cost. Tool calls and denial messages match `off`.
+- `enforce`: also block operations outside the delegated scope and keep durable refusals. Each guard review gets one model call and 30 seconds. Denials omit rule and reviewer text.
+
+The mode is frozen for the run, and resuming with another mode fails. Start a fresh session to change it.
+
 ### Supported Rules
 
 | Rule | Description |

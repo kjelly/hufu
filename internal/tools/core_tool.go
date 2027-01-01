@@ -266,6 +266,15 @@ func evaluateDeterministicGuard(toolName, input string, rules []string) (string,
 	return EvaluateDeterministicGuardRules(toolName, input, rules)
 }
 
+// guardMessage omits rule and reviewer text under enforcement, where a denial
+// may reach durable records. Other modes keep the explanation agents rely on.
+func guardMessage(ctx context.Context, summary, detail string) string {
+	if OperationPolicyEnabled(ctx) {
+		return summary
+	}
+	return summary + detail
+}
+
 func (t *coreTool) guardError(ctx context.Context, input string) string {
 	rules, _ := ctx.Value(GuardRulesKey).([]string)
 	if len(rules) != 0 {
@@ -278,9 +287,9 @@ func (t *coreTool) guardError(ctx context.Context, input string) string {
 				return denial
 			}
 			if ruleErr != nil {
-				return access.guardFailure(false, "deterministic guard configuration error; tool call denied")
+				return access.guardFailure(false, guardMessage(ctx, "deterministic guard configuration error; tool call denied", ": "+ruleErr.Error()))
 			}
-			return access.guardFailure(false, "Deterministic guard violation: tool input denied")
+			return access.guardFailure(false, guardMessage(ctx, "Deterministic guard violation", ": "+reason))
 		}
 	}
 	if monitorFrom(ctx) != nil && !OperationPolicyEnabled(ctx) {
@@ -310,15 +319,18 @@ func (t *coreTool) guardError(ctx context.Context, input string) string {
 		}
 		return ""
 	}
-	approved, reviewErr := t.reviewGuard(ctx, input, rules)
+	approved, reason, reviewErr := t.reviewGuard(ctx, input, rules)
 	if reviewErr != nil {
 		// Fail closed: when the guard reviewer cannot complete (timeout, model
 		// error, etc.) we must not silently allow a call that was supposed to be
 		// reviewed. Deny it so the agent retries or finds an allowed alternative.
-		return access.guardFailure(true, "Guard review unavailable; tool call denied.")
+		if !OperationPolicyEnabled(ctx) {
+			fmt.Fprintf(os.Stderr, "warning: guard review failed, denying tool call: %v\n", reviewErr)
+		}
+		return access.guardFailure(true, guardMessage(ctx, "Guard review unavailable", fmt.Sprintf(" (%v); tool call denied. Retry or use a different approach that does not require review.", reviewErr)))
 	}
 	if !approved {
-		return access.guardFailure(false, "Guard rule violation: tool call denied")
+		return access.guardFailure(false, guardMessage(ctx, "Guard rule violation", ": "+reason))
 	}
 	return ""
 }

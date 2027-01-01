@@ -1110,6 +1110,16 @@ guard:
 
 當 guard 被觸發時，輸出會傳給 `guard-model` sidecar 進行審核。若審核失敗，Agent 會被要求修正輸出。
 
+### 操作政策
+
+在 `team.yaml` 設定 `operation-policy`（版本化格式放在 `spec` 下），可分階段啟用最終操作檢查：
+
+- `off`（預設）：保留既有的 guard 與限制。
+- `log_only`：送出 `operation_policy` 狀態事件，記錄檢查層、原因、耗時與成本。工具呼叫與拒絕訊息和 `off` 相同。
+- `enforce`：另外阻擋超出委派範圍的操作，並持久保存拒絕紀錄。每次 guard 審核限一次模型呼叫、30 秒。拒絕訊息不含規則與審核者的文字。
+
+模式在 run 開始時凍結，以其他模式 resume 會失敗。要更換模式請建立新的 session。
+
 ### 支援的規則
 
 | 規則 | 說明 |

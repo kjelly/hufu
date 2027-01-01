@@ -210,7 +210,7 @@ func TestOperationPolicyReviewAccounting(t *testing.T) {
 					call.Input = `{"file_path":"another-guard-canary"}`
 				}
 				resp, err := tool.Run(context.WithValue(ctx, tools.GuardRulesKey, []string{rule}), call)
-				if err != nil || !resp.IsError || inner.calls != i || strings.Contains(resp.Content, canary) {
+				if err != nil || !resp.IsError || inner.calls != i || mode == "enforce" && strings.Contains(resp.Content, canary) {
 					t.Fatalf("review %d: %+v err=%v calls=%d", i, resp, err, inner.calls)
 				}
 			}
