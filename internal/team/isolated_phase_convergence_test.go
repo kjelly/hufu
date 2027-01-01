@@ -28,6 +28,7 @@ func TestIsolatedPhaseConvergence(t *testing.T) {
 		{"missing dependency after rejection", 0, StopReasonPolicyViolation},
 		{"manual recovery", 0, StopReasonExternalBlockage},
 		{"exhausted retries", 0, StopReasonExternalBlockage},
+		{"exhausted task with workflow retries", 0, StopReasonExternalBlockage},
 		{"uncertain publish", 0, StopReasonExternalBlockage},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -57,6 +58,15 @@ func TestIsolatedPhaseConvergence(t *testing.T) {
 			case "manual recovery":
 				writer.Recovery = RecoveryManual
 				path = "incompatible"
+			case "exhausted task with workflow retries":
+				session := workflowTestSession(t)
+				session.Config.Retry.Repair.MaxAttemptsPerFailureSignature = 1
+				workflow, err := newRuntimeWorkflow(session)
+				if err != nil {
+					t.Fatal(err)
+				}
+				c.phaseWorkflow = workflow
+				fallthrough
 			case "exhausted retries":
 				writer.MaxRetries = 0
 				path = "incompatible"

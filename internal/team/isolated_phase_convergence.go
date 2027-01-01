@@ -320,7 +320,8 @@ func (p *phaseConvergence) planRetry(c *Coordinator, s *isolatedPhaseSnapshot, i
 		if len(task.OnFailureClasses) > 0 && !failureClassAllowed(class, task.OnFailureClasses) {
 			return p.block(id, class, ReplanRequired, cause)
 		}
-		limit := c.phaseWorkflow.repairRetryLimit(task.MaxRetries)
+		// A workflow repair allowance cannot replenish a member's retries.
+		limit := min(task.MaxRetries, c.phaseWorkflow.repairRetryLimit(task.MaxRetries))
 		disposition, _ := DecideRecovery(RecoveryDecisionInput{
 			FailureClass: class, SideEffect: task.SideEffect, RecoveryPolicy: ResolveRecoveryPolicy(task.Recovery, task.SideEffect, c.unattended, c.ExecutionProfile()),
 			Attempt: item.Retries + 1, MaxRetries: limit + 1, Replayable: CanAutomaticallyReplay(task), EvidenceComplete: true,
