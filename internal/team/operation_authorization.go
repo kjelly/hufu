@@ -205,6 +205,10 @@ func (a operationAdmission) access(ctx context.Context) (tools.OperationAccess, 
 		return a.record(context.WithoutCancel(ctx), s.restriction, TaskRefusal, issuer)
 	}
 	access.Failure = func() error {
+		// Cancellation says nothing about the evaluator, so keep its budget.
+		if ctx.Err() != nil {
+			return nil
+		}
 		return a.record(context.WithoutCancel(ctx), s.failures, taskEvaluationError, runtimeSpend)
 	}
 	access.Reserve = func(useStored bool) (tools.OperationFinish, string) { return a.reserve(ctx, useStored) }

@@ -65,7 +65,8 @@ func runProtectedWrite(ctx context.Context, recorder fantasy.AgentTool) (fantasy
 	return tools.RunWithOperationPolicy(ctx, recorder, fantasy.ToolCall{Name: "write", Input: `{"value":1}`}, toolpolicy.Trace{}, nil)
 }
 
-func TestOperationApproval(t *testing.T) {
+func useInteractiveTerminal(t *testing.T) {
+	t.Helper()
 	tools.SetProcessUnattended(false)
 	t.Cleanup(func() { tools.SetProcessUnattended(true) })
 	for _, key := range tools.CIEnvVars {
@@ -78,6 +79,49 @@ func TestOperationApproval(t *testing.T) {
 	prev := os.Stdin
 	os.Stdin = terminal
 	t.Cleanup(func() { os.Stdin = prev; _ = master.Close(); _ = terminal.Close() })
+}
+
+// A cancelled prompt is neither a human refusal nor a failed evaluation, so
+// it must not constrain a later call in the same request.
+func TestOperationApprovalCancelled(t *testing.T) {
+	useInteractiveTerminal(t)
+	for _, tc := range []struct {
+		name   string
+		answer error
+	}{
+		{"no answer", nil},
+		{"prompt error", context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newTestCoordinator(t)
+			vote := toolpolicy.Ask
+			var cancel context.CancelFunc
+			p := operationTestPolicy(func(toolpolicy.Operation) toolpolicy.Decision { return vote })
+			p.Approve = func(context.Context, toolpolicy.Operation) (bool, error) { cancel(); return false, tc.answer }
+			ctx, end, err := c.beginWorkflowInvocation(operationTestContext(t.Context(), p), false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer end()
+			recorder := &recordingTool{name: "write"}
+			for range maxOperationFailures {
+				var call context.Context
+				call, cancel = context.WithCancel(ctx)
+				resp, err := runProtectedWrite(call, recorder)
+				if err != nil || !strings.Contains(resp.Content, "operation_error") || recorder.calls != 0 {
+					t.Fatalf("cancelled: resp=%+v err=%v calls=%d", resp, err, recorder.calls)
+				}
+			}
+			vote = toolpolicy.Allow
+			if resp, err := runProtectedWrite(ctx, recorder); err != nil || resp.IsError || recorder.calls != 1 {
+				t.Fatalf("after cancellation: resp=%+v err=%v calls=%d", resp, err, recorder.calls)
+			}
+		})
+	}
+}
+
+func TestOperationApproval(t *testing.T) {
+	useInteractiveTerminal(t)
 	c := newTestCoordinator(t)
 	allow, hard := false, false
 	prompts := 0
@@ -465,5 +509,39 @@ func TestOperationTargetedRecovery(t *testing.T) {
 	resp, err := runProtectedWrite(ctx, recorder)
 	if err != nil || !strings.Contains(resp.Content, "operation_denied") || recorder.calls != 0 {
 		t.Fatalf("response=%+v err=%v calls=%d", resp, err, recorder.calls)
+	}
+}
+
+func TestOperationFailureIgnoresCancellation(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		cancelled bool
+		reason    string
+	}{
+		{"cancelled call", true, ""},
+		{"failed evaluation", false, "operation_evaluation_exhausted"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target := authorizationTarget(t, "request", "worker", "v1", "dest", "attempt")
+			ledger := operationLedger{newBorrowTestStore(t, t.TempDir()), target.Family}
+			for range maxOperationFailures {
+				ctx, cancel := context.WithCancel(t.Context())
+				access, reason := ledger.lookup(ctx, target.Operation)
+				if reason != "" {
+					t.Fatalf("lookup: %s", reason)
+				}
+				if tc.cancelled {
+					cancel()
+				}
+				err := access.Failure()
+				cancel()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, reason := ledger.lookup(t.Context(), target.Operation); reason != tc.reason {
+				t.Fatalf("reason=%q want=%q", reason, tc.reason)
+			}
+		})
 	}
 }

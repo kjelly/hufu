@@ -122,6 +122,10 @@ func CheckOperation(ctx context.Context, trace toolpolicy.Trace, input string, b
 				return nil, "operation_blocked"
 			}
 			ok, err := p.Approve(ctx, op)
+			// A cancelled prompt carries no human decision to record.
+			if ctx.Err() != nil {
+				return nil, "operation_error"
+			}
 			if err != nil {
 				return nil, access.failure()
 			}
