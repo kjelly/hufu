@@ -42,6 +42,11 @@ func admitInterruptedCatalogTask(t *testing.T, c *Coordinator, id string, status
 }
 
 func TestResumeInterruptedCatalogActions(t *testing.T) {
+	checkInterruptedCatalogActions(t, t.Context())
+}
+
+func checkInterruptedCatalogActions(t *testing.T, ctx context.Context) {
+	t.Helper()
 	tests := []struct {
 		name       string
 		action     string
@@ -58,7 +63,7 @@ func TestResumeInterruptedCatalogActions(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			c, provider := dispatchTestCoordinator(t, "", nil)
 			binding := admitInterruptedCatalogTask(t, c, tt.action, tt.status)
-			if _, err := c.ResumeInterruptedTasks(context.Background()); err != nil && tt.wantRuns > 0 {
+			if _, err := c.ResumeInterruptedTasks(ctx); err != nil && tt.wantRuns > 0 {
 				t.Fatalf("ResumeInterruptedTasks: %v", err)
 			}
 			if provider.executed != tt.wantRuns {

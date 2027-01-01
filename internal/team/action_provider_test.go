@@ -117,6 +117,11 @@ func Run(_ context.Context, _ io.Reader, _ io.Writer) error { return nil }
 }
 
 func TestGolangActionProviderUsesWireContractAndActionEnvironment(t *testing.T) {
+	checkGoActionEnvironment(t, t.Context())
+}
+
+func checkGoActionEnvironment(t *testing.T, root context.Context) {
+	t.Helper()
 	provider := &golangActionProvider{
 		capability: "demo",
 		program:    golangruntime.Program{Source: "/team/action", Digest: "sha256:fixture"},
@@ -131,7 +136,7 @@ func TestGolangActionProviderUsesWireContractAndActionEnvironment(t *testing.T) 
 			return golangruntime.Result{Stdout: []byte(`{"status":"ok"}`)}, nil
 		},
 	}
-	ctx := WithActionEnvironment(t.Context(), ActionEnvironment{Repository: "/repo", RecoveredTaskRuns: map[string]string{"1": "source-run"}})
+	ctx := WithActionEnvironment(root, ActionEnvironment{Repository: "/repo", RecoveredTaskRuns: map[string]string{"1": "source-run"}})
 	result, err := provider.Execute(ctx, Action{Capability: "demo", Type: "apply", Payload: `{}`})
 	if err != nil {
 		t.Fatal(err)
@@ -172,11 +177,16 @@ func TestCommandResolverDeadlineBoundsDescendants(t *testing.T) {
 }
 
 func TestCommandActionProviderInjectsEnvironment(t *testing.T) {
+	checkCommandActionEnvironment(t, t.Context())
+}
+
+func checkCommandActionEnvironment(t *testing.T, root context.Context) {
+	t.Helper()
 	provider := &commandActionProvider{
 		capability: "structured-actions",
 		command:    []string{"/bin/sh", "-c", `cat >/dev/null; printf '{"workspace":"%s","repo":"%s","team":"%s"}' "$HUFU_WORKSPACE" "$HUFU_REPOSITORY" "$HUFU_TEAM"`},
 	}
-	ctx := WithActionEnvironment(context.Background(), ActionEnvironment{
+	ctx := WithActionEnvironment(root, ActionEnvironment{
 		Workspace:  "/test/workspace/my-team",
 		Repository: "/test/repo",
 		TeamName:   "my-team",

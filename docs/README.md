@@ -97,6 +97,7 @@ to re-create an abstraction that already exists in the runtime.
 - [hufu-pr offline regression map](reference/hufu-pr-offline-regression.md) — the
   read-only PR review cases of issue #296, their tests, rerun commands and CI gates.
 - [Tool execution baseline](reference/tool-execution-baseline.md) — offline policy decisions, adapter calls and benchmarks.
+- [Operation policy](reference/operation-policy.md) — mode compatibility, storage upgrade, rollback and offline results.
 - [Test performance baseline](reference/test-performance-baseline.md) — cache-separated
   Go test measurements, profiles and regression-contract inventory for issue #26.
 - [Issue 26 performance acceptance](reference/issue26-performance-acceptance.md) —

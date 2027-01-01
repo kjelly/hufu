@@ -1688,6 +1688,8 @@ Under `enforce`, the built-in `scp` tool uploads only a single regular file whos
 
 The mode is frozen for the run, and resuming with another mode fails. Start a fresh session to change it.
 
+See the [operation policy guide](docs/reference/operation-policy.md) for compatibility, storage upgrades, rollback and offline verification.
+
 ### Supported Rules
 
 | Rule | Description |
