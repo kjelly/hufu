@@ -101,7 +101,27 @@ func (es *EventStore) operationLineage(ctx context.Context) (lineage.Store, erro
 	if es.store == nil {
 		return nil, ErrTaskAuthorization
 	}
-	return lineage.New(es.store)
+	store, err := lineage.New(es.store)
+	if err != nil || tools.OperationPolicyEnabled(ctx) {
+		return store, err
+	}
+	return shadowLineage{store, es.store.DB()}, nil
+}
+
+// runtime.sqlite has one shared connection. Avoid queuing behind a writer
+// and bound the race between checking availability and obtaining a connection.
+type shadowLineage struct {
+	lineage.Store
+	db *sql.DB
+}
+
+func (s shadowLineage) Revalidate(ctx context.Context, v lineage.Version) (lineage.Entry, error) {
+	if s.db.Stats().InUse != 0 {
+		return lineage.Entry{}, nil
+	}
+	probe, cancel := context.WithTimeout(ctx, 25*time.Millisecond)
+	defer cancel()
+	return s.Store.Revalidate(probe, v)
 }
 
 func (c *Coordinator) bindOperationAuthorization(ctx context.Context) (context.Context, error) {

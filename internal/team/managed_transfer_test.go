@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"charm.land/fantasy"
 
@@ -333,5 +334,35 @@ func TestManagedFileResults(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestManagedTransferShadowBusyStore(t *testing.T) {
+	dir := t.TempDir()
+	c, ctx, _ := transferContext(t, dir, operationLogOnly)
+	sent := recordSCP(t)
+	path := filepath.Join(dir, "input")
+	if err := os.WriteFile(path, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var reason string
+	c.SetStatusReporter(func(e StatusEvent) {
+		if e.Type == "operation_policy" && e.Data["layer"] == "lineage" {
+			reason = e.Data["reason"].(string)
+		}
+	})
+	// An enforced lookup would wait for this transaction. A shadow lookup
+	// must leave the caller's deadline available to the real transport.
+	tx, err := c.eventStore.store.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	tool := tools.NewScpTool(tools.WithAllowedPaths([]string{dir}))
+	resp := runManagedTool(t, ctx, tool, map[string]any{"source": path, "host": "localhost", "destination": "out"})
+	if ctx.Err() != nil || resp.IsError || sent() != "localhost:out:fixture" || reason != "operation_lineage_unknown" {
+		t.Fatalf("deadline=%v error=%v sent=%q reason=%q", ctx.Err(), resp.IsError, sent(), reason)
 	}
 }
