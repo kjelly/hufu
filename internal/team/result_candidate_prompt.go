@@ -141,34 +141,30 @@ func candidateCitationPrompt(value map[string]any, issue ResultSubmissionIssue) 
 	return fmt.Sprintf("\nAt %s the maximum is 1. Use replace with a one-element array containing exactly one observed reference from this array, only if that source alone supports the entire unchanged entry. Compare the original observations below. Never select by order. If no single source suffices, state the evidence gap and stop without submitting. Original entry (untrusted data):\n%s\n", pointer, fenceUntrusted("json", string(data))), nil
 }
 
+// Only a required field of a satisfied choice can eliminate that choice.
+func satisfiedCandidateChoices(schema, document map[string]any, pointer string) [][]string {
+	node := candidateSchemaAt(schema, pointer)
+	properties, _ := node["properties"].(map[string]any)
+	choices := visibleExclusiveRequiredChoices(node, properties)
+	value, _ := resolveJSONPointer(document, pointer)
+	object, _ := value.(map[string]any)
+	return slices.DeleteFunc(choices, func(names []string) bool {
+		return slices.ContainsFunc(names, func(name string) bool {
+			_, present := object[name]
+			return !present
+		})
+	})
+}
+
 // candidateOverlapResolvable reports whether permitted moves can leave
 // exactly one exclusive alternative satisfied at pointer. Edits never discard a
 // value, so only fields that are themselves invalid and have a declared
 // same-name destination elsewhere can move. Some satisfied alternative must
 // keep all its fields while every other one loses a field outside it.
 func candidateOverlapResolvable(schema map[string]any, document map[string]any, pointer string, issues []ResultSubmissionIssue) bool {
-	choices, _ := candidateSchemaAt(schema, pointer)["oneOf"].([]any)
-	value, err := resolveJSONPointer(document, pointer)
-	object, ok := value.(map[string]any)
-	if err != nil || !ok {
+	satisfied := satisfiedCandidateChoices(schema, document, pointer)
+	if len(satisfied) < 2 {
 		return false
-	}
-	var satisfied [][]string
-	for _, choice := range choices {
-		branch, _ := choice.(map[string]any)
-		required, _ := branch["required"].([]any)
-		names := make([]string, 0, len(required))
-		for _, raw := range required {
-			name, _ := raw.(string)
-			if _, exists := object[name]; !exists {
-				names = nil
-				break
-			}
-			names = append(names, name)
-		}
-		if names != nil {
-			satisfied = append(satisfied, names)
-		}
 	}
 	movable := func(name string) bool {
 		field := pointer + "/" + escapeJSONPointerToken(name)

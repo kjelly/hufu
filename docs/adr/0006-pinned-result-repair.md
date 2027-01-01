@@ -318,8 +318,11 @@ The runtime checks the exact source and target again before changing any
 field. An occupied slot counts even if its value is identical. Array position
 alone cannot establish ownership. A move requires the author's confirmation.
 The narrower observed citation rule still requires authenticated reads.
-Before offering general moves or singleton wrappers, the runtime checks
-the batch with the same `validateCandidateEditSet` used at admission.
+The preview combines proposed moves with all edits the mechanical rules
+can derive from the original pin. A wrapper alone could activate a
+conditional requirement that disappears once a title is trimmed.
+The runtime checks this batch with the same `validateCandidateEditSet`
+used at admission.
 Applying edits one at a time could hide an overlap between a parent and
 its child. Moves to sibling fields can share a new parent. The runtime
 then diagnoses a copy with the changes applied using the same checks as
@@ -371,10 +374,10 @@ test. See [Confirmation](#confirmation) for the broader workflow checks.
 | `invalid_type`: an object where an array of objects is required | Wrap the unchanged object in a one-element array. The runtime applies it when the whole correction is mechanical | `candidateArrayWrapper`, `deriveWrapper` | `TestResultCandidateWrapsOnlyUnchangedObject`, `TestMechanicalRepairCommitsWithoutAnotherTurn` |
 | Complete double-encoded JSON at a supported object or descriptive array field | Decode and check type, contents and bound sources. Reject invalid content | `canonicalToolArgumentObjects`, `normalizeSubmitResultInput` | `TestSubmitResultToolDecodesSerializedFindings`, `TestRuntimeResultInputsStringifiedUnescapedQuotes` |
 | Malformed or truncated object text | Stop without reconstruction. An unreadable runtime binding fails as `source_invalid` before pinning. A pinned type error stops during preparation | `validateReadablePayloadSources`, `repairState.offer` | `TestHufuPRReviewerStringifiedUnescapedQuotesStopsSafely`, `TestHufuPRIntegratorStopsOnTruncatedObjectText`, `TestPinnedCandidateMalformedObjectText` |
-| Wrong type in an overlapping alternative | Author may move the unchanged value to one vacant same-name field if exactly one alternative remains valid | `candidateOverlapResolvable`, `repairState.offer` | `TestPinnedCandidateDiagnosesUnsupportedEdits` |
+| Wrong type in an overlapping alternative | Only a field required by a satisfied choice may move unchanged to a vacant same-name field. Exactly one choice must remain valid | `satisfiedCandidateChoices`, `candidateOverlapResolvable`, `repairState.offer` | `TestPinnedCandidateDiagnosesUnsupportedEdits`, `TestContractDataflowPinnedOverlapSibling` |
 | Any other `invalid_type` or `invalid_enum` | Stop before a repair turn and keep the judgment | `repairState.offer` | `TestHufuPRReviewerUsesBoundSubmissionContractWithIndependentEffort` |
 | `invalid_schema` reported by candidate validation, such as `minLength` | Keep the candidate and refuse replacement | `repairState.offer` | Gap |
-| `missing_property`, including a conditionally required field | Original worker adds a declared field only if the structural correction still leaves it missing | `repairState.offer`, `applyScalar` | `TestContractDataflowPinnedMoveSatisfiesChoice`, `TestPinnedCandidateConditionalFields`, `TestHufuPRVerifierRepairsOnlyMissingDecisionFields` |
+| `missing_property`, including a conditionally required field | Original worker adds a declared field only if the complete preview still leaves it missing | `repairState.offer`, `applyScalar` | `TestContractDataflowPinnedTrimChangesOmission`, `TestContractDataflowPinnedMoveSatisfiesChoice`, `TestPinnedCandidateConditionalFields`, `TestHufuPRVerifierRepairsOnlyMissingDecisionFields` |
 | `missing_item` | Original worker appends one entry with the required tag, together with any projected status | `applyTaggedItem`, `incompleteCandidateEdit` | `TestPinnedCandidateConditionalArrayAppend` |
 | `empty_array` with `array_choice` | Original worker fills the empty array or selects an offered alternative | `repairArrayConflict` | `TestPinnedCandidateEmptyArray` |
 | `max_items` of one on an observed evidence array | Original worker keeps one of the submitted references | `singleEvidenceIssue`, `replaceCandidateEvidence` | `TestArtifactEvidenceKeysPinnedSelection` |

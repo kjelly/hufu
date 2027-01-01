@@ -288,8 +288,8 @@ func (s *repairState) applyEdit(edit resultCandidateEdit) (*resultCondensation, 
 	return nil, fmt.Errorf("unknown edit operation")
 }
 
-// mechanicalEdits returns the complete correction when every issue has exactly
-// one admissible edit. The runtime can then apply it without a model turn.
+// mechanicalEdits derives every fixed edit for preview. The runtime may
+// submit them without a worker only when they cover every issue.
 func (s *repairState) mechanicalEdits() ([]resultCandidateEdit, bool) {
 	if !s.pinned || len(s.issues) == 0 {
 		return nil, false
@@ -298,15 +298,13 @@ func (s *repairState) mechanicalEdits() ([]resultCandidateEdit, bool) {
 	for _, issue := range s.issues {
 		rule := s.ruleForIssue(issue)
 		if rule == nil || rule.class != repairMechanical || rule.derive == nil {
-			return nil, false
+			continue
 		}
-		edit, ok := rule.derive(s, issue)
-		if !ok {
-			return nil, false
+		if edit, ok := rule.derive(s, issue); ok {
+			edits = append(edits, edit)
 		}
-		edits = append(edits, edit)
 	}
-	return edits, true
+	return edits, len(edits) == len(s.issues)
 }
 
 // Resolve every issue against the original document, before applying any
@@ -362,7 +360,7 @@ func (s *repairState) offer() (repairOffer, error) {
 			offer.allow("remove", rule.permission)
 		}
 	}
-	if err := s.previewStructuralEdits(&offer); err != nil {
+	if err := s.previewFixedEdits(&offer); err != nil {
 		return repairOffer{}, err
 	}
 	for _, issue := range offer.issues {
@@ -373,18 +371,13 @@ func (s *repairState) offer() (repairOffer, error) {
 	return offer, nil
 }
 
-// A move can violate an exclusive choice at its parent. Wrapping an object
-// can expose missing fields that the author has no authority to fill. Check
-// these fixed transformations together, leaving unrelated author edits open.
-func (s *repairState) previewStructuralEdits(offer *repairOffer) error {
-	var edits []resultCandidateEdit
+// Evaluate conditions after all fixed changes. A partial preview can expose
+// a transient omission or hide one that only the complete batch reveals.
+func (s *repairState) previewFixedEdits(offer *repairOffer) error {
+	edits, _ := s.mechanicalEdits()
 	for _, issue := range s.issues {
 		if dest := offer.moves[issue.Pointer]; dest != "" {
 			edits = append(edits, resultCandidateEdit{Operation: "move", From: issue.Pointer, Path: dest})
-		} else if issue.Code == "invalid_type" {
-			if edit, ok := deriveWrapper(s, issue); ok {
-				edits = append(edits, edit)
-			}
 		}
 	}
 	if len(edits) == 0 {
@@ -409,7 +402,7 @@ func (s *repairState) previewStructuralEdits(offer *repairOffer) error {
 	tool := submitResultTool{coordinator: s.coordinator, todoID: s.item.ID}
 	remaining, truncated, err := tool.candidateIssues(s.ctx, string(data))
 	if err != nil || truncated {
-		return fmt.Errorf("candidate_requires_review: cannot validate the complete structural correction")
+		return fmt.Errorf("candidate_requires_review: cannot validate the complete correction")
 	}
 	for _, issue := range remaining {
 		if issue.Code == "one_of_overlap" || !containsCandidateIssue(s.issues, issue) {
@@ -443,9 +436,17 @@ func (s *repairState) unsupportedIssue(issue ResultSubmissionIssue) error {
 // elsewhere. A conflicting alternative can be resolved by an unchanged move.
 func (s *repairState) misplacedAlternative(issue ResultSubmissionIssue) bool {
 	parent, _, _ := strings.CutLast(issue.Pointer, "/")
-	return issue.Code == "invalid_type" && slices.ContainsFunc(s.issues, func(other ResultSubmissionIssue) bool {
-		return other.Code == "one_of_overlap" && other.Pointer == parent
-	})
+	if issue.Code != "invalid_type" || !containsCandidateIssue(s.issues, ResultSubmissionIssue{Code: "one_of_overlap", Pointer: parent}) {
+		return false
+	}
+	for _, choice := range satisfiedCandidateChoices(s.schema, s.document, parent) {
+		for _, name := range choice {
+			if parent+"/"+escapeJSONPointerToken(name) == issue.Pointer {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func atomicRepair(issues []ResultSubmissionIssue) bool {

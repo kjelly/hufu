@@ -727,3 +727,58 @@ func TestContractDataflowPinnedNestedOwnership(t *testing.T) {
 		}
 	}
 }
+
+// A field beside an exclusive choice is not necessarily part of it.
+func TestContractDataflowPinnedOverlapSibling(t *testing.T) {
+	t.Parallel()
+	const schema = `{"type":"object","additionalProperties":false,"x-hufu-pinned-candidate-repair":true,` +
+		`"x-hufu-submission-fields":["status","summary","structured_payload"],"properties":{` +
+		`"location":{"type":"object","additionalProperties":false,"properties":{` +
+		`"line":{"type":"number"},"match":{"type":"string"},"confidence":{"type":"number"}},` +
+		`"oneOf":[{"required":["line"]},{"required":["match"]}]},` +
+		`"backup":{"type":"object","additionalProperties":false,"properties":{"line":{"type":"string"},"confidence":{"type":"string"}}}}}`
+	c, item, ctx, journal := resultCandidateFixtureWithSchema(t, schema)
+	pin := rejectCandidate(t, c, item, ctx, `{"status":"success","summary":"done","structured_payload":{"location":{"line":"L42","match":"keep","confidence":"low"},"backup":{}}}`)
+	if _, err := c.newResultSubmissionTool(ctx, item.ID, true); err == nil || !strings.Contains(err.Error(), candidateReviewMarker) {
+		t.Errorf("offered an unrelated move: %v, issues=%+v", err, pin.Issues)
+	}
+	tool := &submitResultTool{coordinator: c, todoID: item.ID, candidate: pin}
+	const edits = `{"edits":[{"operation":"move","from":"/structured_payload/location/line","path":"/structured_payload/backup/line"},` +
+		`{"operation":"move","from":"/structured_payload/location/confidence","path":"/structured_payload/backup/confidence"}]}`
+	response, err := tool.Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: edits})
+	if err != nil || !response.IsError || ReduceToTodoList(journal.events)[0].ResultCandidate.SHA256 != pin.SHA256 || c.GetTaskResult(item.ID) != nil {
+		t.Fatalf("unrelated move changed the candidate: %v %s", err, response.Content)
+	}
+}
+
+// Evaluate conditional omissions on the complete correction. Wrapping
+// alone can both hide a real omission and introduce a transient one.
+func TestContractDataflowPinnedTrimChangesOmission(t *testing.T) {
+	t.Parallel()
+	padded := "bad" + strings.Repeat(" ", 20)
+	raw := `{"status":"success","summary":"done","structured_payload":{"title":"` + padded + `","rows":{"name":"a"}}}`
+	for _, tc := range []struct {
+		name, title string
+		accepted    bool
+	}{
+		{"new omission", "bad", false},
+		{"transient omission", padded, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			schema := strings.Replace(repairRulesSchema, `"required":["title","rows"],"properties":{`,
+				`"required":["title","rows","bound"],"x-hufu-runtime-inputs":[{"target":"/bound","source_kind":"const"}],`+
+					`"if":{"properties":{"title":{"const":"`+tc.title+`"},"rows":{"type":"array"}}},"then":{"required":["note"]},`+
+					`"properties":{"bound":{"type":"boolean","const":true},`, 1)
+			c, item, ctx, _ := resultCandidateFixtureWithSchema(t, schema)
+			response, err := (&submitResultTool{coordinator: c, todoID: item.ID}).Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: raw})
+			if err != nil || response.IsError == tc.accepted || (c.GetTaskResult(item.ID) != nil) != tc.accepted {
+				t.Fatalf("complete correction: %v %s", err, response.Content)
+			}
+			if !tc.accepted {
+				if _, err := c.newResultSubmissionTool(ctx, item.ID, true); err == nil || !strings.Contains(err.Error(), candidateReviewMarker) {
+					t.Errorf("offered an incomplete correction: %v", err)
+				}
+			}
+		})
+	}
+}
