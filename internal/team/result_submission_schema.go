@@ -86,8 +86,7 @@ func modelFacingSubmitResultInfo(contract taskResultSubmissionContract, compiled
 	}
 	info = projectResultSubmissionFields(info, compiled.submissionFields)
 	schema, _ := info.Parameters["structured_payload"].(map[string]any)
-	advertiseResultEvidenceKeys(schema, compiled.evidenceKeys)
-	advertiseResultWorksetPaths(schema, compiled.worksetPaths)
+	advertiseSubmissionReferences(schema, compiled, false)
 	if contract.ResultContract != nil && contract.ResultContract.Normalizer == "" && schema != nil && len(compiled.fixedCollections) == 0 {
 		describeSubmissionBounds(schema, submissionGuidanceSchema(*contract.ResultContract, compiled, nil))
 	}
@@ -101,13 +100,21 @@ func modelFacingSubmitResultInfo(contract taskResultSubmissionContract, compiled
 	return info
 }
 
+// Only the local view tool issues evidence keys. Both transports can restore
+// paths from an assigned workset before canonical validation.
+func advertiseSubmissionReferences(schema map[string]any, compiled *CompiledResultContract, external bool) {
+	if !external {
+		advertiseResultEvidenceKeys(schema, compiled.evidenceKeys)
+	}
+	advertiseResultWorksetPaths(schema, compiled.worksetPaths)
+}
+
 // All submission views start from the same model-owned constraints. Rewrite
 // references before describing or checking bounds: short issued keys are not
 // subject to canonical artifact ID or restored path limits.
 func submissionGuidanceSchema(ref ResultContractRef, compiled *CompiledResultContract, plans []resultFixedCollectionPlan) map[string]any {
 	schema := fixedCollectionPayloadSchema(ref, compiled, plans, false, true)
-	advertiseResultEvidenceKeys(schema, compiled.evidenceKeys)
-	advertiseResultWorksetPaths(schema, compiled.worksetPaths)
+	advertiseSubmissionReferences(schema, compiled, false)
 	return schema
 }
 
@@ -232,8 +239,7 @@ func localResultCandidateValidationInfo(c *Coordinator, taskID string) fantasy.T
 		return info
 	}
 	schema := resultFixedCollectionPayloadSchema(*ref, compiled, plans, false)
-	advertiseResultEvidenceKeys(schema, compiled.evidenceKeys)
-	advertiseResultWorksetPaths(schema, compiled.worksetPaths)
+	advertiseSubmissionReferences(schema, compiled, false)
 	info.Parameters["structured_payload"] = providerResultIntegerStrings(schema, 0)
 	return info
 }

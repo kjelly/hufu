@@ -614,8 +614,12 @@ func resultContractPromptSection(ref *ResultContractRef, compiled *CompiledResul
 			}
 			runtimeOwned = true
 		}
-		if runtimeOwned || len(compiled.fixedCollections) > 0 || (compiled.toolEvidence != nil && compiled.toolEvidence.RequireModelDelivery) || len(schema) > resultContractPromptSchemaMaxBytes {
-			schema, _ = json.Marshal(submissionGuidanceSchema(*ref, compiled, nil))
+		references := compiled.worksetPaths != nil || (!external && compiled.evidenceKeys != nil)
+		delivery := compiled.toolEvidence != nil && compiled.toolEvidence.RequireModelDelivery
+		if runtimeOwned || references || delivery || len(compiled.fixedCollections) > 0 || len(schema) > resultContractPromptSchemaMaxBytes {
+			guidance := visibleResultPayloadSchema(*ref, compiled, true)
+			advertiseSubmissionReferences(guidance, compiled, external)
+			schema, _ = json.Marshal(guidance)
 		}
 		if len(schema) <= resultContractPromptSchemaMaxBytes {
 			fmt.Fprintf(b, "\n```json\n%s\n```\n", schema)

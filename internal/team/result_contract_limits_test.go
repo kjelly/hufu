@@ -199,3 +199,26 @@ func TestContractDataflowBoundDescriptionsPreserveShapeAtCapacity(t *testing.T) 
 		t.Fatal("guidance displaced the bounded descriptor")
 	}
 }
+
+func TestContractDataflowReferenceGuidanceByTransport(t *testing.T) {
+	const fields = `"reference":{"type":"string","minLength":71,"pattern":"^sha256-[0-9a-f]{64}$"}`
+	const contract = `{"type":"object","additionalProperties":false,
+ "x-hufu-evidence-keys":{"pointers":["/reference"]},`
+	const plain = contract + `"required":["reference"],"properties":{` + fields + `}}`
+	const bound = contract + `"x-hufu-runtime-inputs":[{"target":"/receipt","source_kind":"const"}],
+ "required":["reference","receipt"],"properties":{"receipt":{"type":"string","const":"hidden-value"},` + fields + `}}`
+	for _, document := range []string{plain, bound} {
+		compiled, err := CompileResultContractDocument("references.json", []byte(document))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ref := compiled.ref(true)
+		for _, external := range []bool{false, true} {
+			prompt := resultContractPromptSection(&ref, compiled, external)
+			if strings.Contains(prompt, "hidden-value") || !strings.Contains(prompt, "^sha256-") ||
+				strings.Contains(prompt, evidenceKeyPattern) == external || strings.Contains(prompt, `"minLength":71`) != external {
+				t.Errorf("wrong evidence constraints for external=%t: %s", external, prompt)
+			}
+		}
+	}
+}
