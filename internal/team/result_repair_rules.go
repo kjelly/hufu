@@ -373,7 +373,52 @@ func (s *repairState) offer() (repairOffer, error) {
 			offer.allow(rule.operation, rule.permission)
 		}
 	}
+	if err := s.previewStructuralEdits(offer.moves); err != nil {
+		return repairOffer{}, err
+	}
 	return offer, nil
+}
+
+// A move can violate an exclusive choice at its parent. Wrapping an object
+// can expose missing fields that the author has no authority to fill. Check
+// these fixed transformations together, leaving unrelated author edits open.
+func (s *repairState) previewStructuralEdits(moves map[string]string) error {
+	var edits []resultCandidateEdit
+	for _, issue := range s.issues {
+		if dest := moves[issue.Pointer]; dest != "" {
+			edits = append(edits, resultCandidateEdit{Operation: "move", From: issue.Pointer, Path: dest})
+		} else if issue.Code == "invalid_type" {
+			if edit, ok := deriveWrapper(s, issue); ok {
+				edits = append(edits, edit)
+			}
+		}
+	}
+	if len(edits) == 0 {
+		return nil
+	}
+	preview := *s
+	preview.document = cloneExecutionInputMap(s.document)
+	for _, edit := range edits {
+		if _, err := preview.applyEdit(edit); err != nil {
+			return fmt.Errorf("candidate_requires_review: cannot preserve the value at %s", edit.Path)
+		}
+	}
+	data, err := json.Marshal(preview.document)
+	if err != nil {
+		return err
+	}
+	remaining, truncated, err := submissionSchemaIssues(string(data), s.schema, true)
+	if err != nil || truncated {
+		return fmt.Errorf("candidate_requires_review: cannot validate the complete structural correction")
+	}
+	for _, issue := range remaining {
+		if issue.Code == "one_of_overlap" || !slices.ContainsFunc(s.issues, func(original ResultSubmissionIssue) bool {
+			return original.Pointer == issue.Pointer && original.Code == issue.Code
+		}) {
+			return fmt.Errorf("candidate_requires_review: structural correction leaves %s at %s", issue.Code, issue.Pointer)
+		}
+	}
+	return nil
 }
 
 func (s *repairState) unsupportedIssue(issue ResultSubmissionIssue) error {

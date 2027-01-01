@@ -353,6 +353,7 @@ func TestContractDataflowPinnedMoveOwnership(t *testing.T) {
 		{"reordered", `{"rows":[{"name":"b"},{"name":"a"}],"owner":"Ada","title":"t"}`},
 		{"same value already present", `{"title":"t","owner":"Ada","rows":[{"name":"a","owner":"Ada"}]}`},
 		{"different value already present", `{"title":"t","owner":"Ada","rows":[{"name":"a","owner":"Bea"}]}`},
+		{"wrapper exposes an omission", `{"title":"t","rows":{"owner":"Ada"}}`},
 		{"incompatible type", `{"title":"t","owner":3,"rows":[{"name":"a"}]}`},
 		{"mixed with omission", `{"owner":"Ada","rows":[{"name":"a"},{"name":"b"}]}`},
 	} {

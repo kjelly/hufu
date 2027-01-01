@@ -264,8 +264,8 @@ commits in the original submission call. The rejected original remains the
 parent in the candidate chain.
 
 This applies only to pinned contracts. One issue of another class leaves the
-whole correction to the worker. So does a correction that reveals a further
-issue, such as a required field missing inside a wrapped object. The runtime
+whole correction to the worker if all issues admit edits. A structural
+correction that reveals another issue now stops before a turn (see below). The runtime
 therefore never stores a partial edit. It also declines when storage masked
 any text of the submission, because masked text needs its author to restate it.
 A task whose current receipt is already finished is also left to the worker,
@@ -317,6 +317,10 @@ The runtime checks the exact source and target again before changing any
 field. An occupied slot counts even if its value is identical. Array position
 alone cannot establish ownership. A move requires the author's confirmation.
 The narrower observed citation rule still requires authenticated reads.
+Before offering general moves or singleton wrappers, the runtime checks a
+copy with those changes applied. A newly exposed omission or conflicting
+alternative stops preparation. See `TestContractDataflowPinnedMoveOwnership`
+and `TestHufuPRReviewerFindingLocators`.
 
 Every pinned edit must clear all candidate diagnostics together. Before
 saving multiple edits, the runtime also validates the combined claims with

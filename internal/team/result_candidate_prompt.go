@@ -195,13 +195,6 @@ func candidateOverlapResolvable(schema map[string]any, document map[string]any, 
 // A source inside an array must stay with its original entry.
 func candidateMoveDestination(schema, document map[string]any, pointer string, issues []ResultSubmissionIssue) string {
 	target, _ := candidateMoveTarget(schema, document, pointer, issues)
-	if target == "" {
-		return ""
-	}
-	source, err := resolveJSONPointer(document, pointer)
-	if err != nil || validateSchemaValue(source, candidateSchemaAt(schema, target), target) != nil {
-		return ""
-	}
 	return target
 }
 

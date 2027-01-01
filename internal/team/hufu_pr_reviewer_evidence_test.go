@@ -183,16 +183,20 @@ func TestHufuPRReviewerCancelledEvidenceMove(t *testing.T) {
 // A match on a finding has no unique owner. The reviewer must provide
 // context with its own path and side before the result can be handed off.
 func TestHufuPRReviewerFindingLocators(t *testing.T) {
-	for _, misplaced := range []bool{true, false} {
-		t.Run(fmt.Sprintf("misplaced=%t", misplaced), func(t *testing.T) {
+	for _, misplaced := range []int{2, 1, 0} {
+		t.Run(fmt.Sprintf("misplaced=%d", misplaced), func(t *testing.T) {
 			findings := []map[string]any{
 				{"path": "source.go", "line": 1, "side": "new", "severity": "warning", "summary": "New invocation", "detail": "The added call has no guard."},
 				{"path": "source.go", "line": 1, "side": "old", "severity": "info", "summary": "Old implementation", "detail": "The former call was removed."},
 			}
 			for i, match := range []string{"subprocess()", "old"} {
-				if misplaced {
+				if i < misplaced {
 					findings[i]["match"] = match
-				} else {
+					if misplaced == 1 {
+						// The one same-name slot already has an exclusive line locator.
+						findings[i]["context"] = []any{map[string]any{"path": "source.go", "side": "new", "line": 1}}
+					}
+				} else if misplaced == 0 {
 					findings[i]["context"] = []any{map[string]any{"path": "source.go", "side": findings[i]["side"], "match": match}}
 				}
 			}
@@ -216,7 +220,7 @@ func TestHufuPRReviewerFindingLocators(t *testing.T) {
 			if s.submissions != 1 || s.repairs != 0 || s.parts.Load() != 1 || githubCalls(t, s.logPath) != calls {
 				t.Fatal("expected one read, one submission and no repair call")
 			}
-			if !misplaced {
+			if misplaced == 0 {
 				if err != nil || item.Status != TaskDone {
 					t.Fatalf("valid context blocked: %v", err)
 				}
@@ -233,8 +237,8 @@ func TestHufuPRReviewerFindingLocators(t *testing.T) {
 			if result := item.TypedResult; result != nil && (taskResultStatusIsSuccessful(result.Status) || result.StructuredPayload != nil) {
 				t.Fatal("rejected locators produced an accepted payload")
 			}
-			if err == nil || item.Status != TaskBlocked || candidate == nil || candidate.Prepared || len(candidate.Issues) != 2 {
-				t.Fatalf("expected both rejected locators: status=%s, err=%v, candidate=%+v", item.Status, err, candidate)
+			if err == nil || item.Status != TaskBlocked || candidate == nil || candidate.Prepared || len(candidate.Issues) != misplaced {
+				t.Fatalf("expected rejected locators: status=%s, err=%v, candidate=%+v", item.Status, err, candidate)
 			}
 			for i, issue := range candidate.Issues {
 				if issue.Code != "additional_property" || issue.Pointer != fmt.Sprintf("/structured_payload/findings/%d/match", i) {
