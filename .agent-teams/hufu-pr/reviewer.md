@@ -38,7 +38,7 @@ report the gap without opening files from the local checkout.
   suspected causes. Missing or bounded logs constrain conclusions.
 - `review`: Separate hypotheses from findings. When a failure depends on
   an unobserved premise, put the question in the optional
-  `requests[].hypothesis` field (at most 180 characters) alongside the
+  `requests[].hypothesis` field alongside the
   location. Aim for 120 characters per question. Name the trigger and
   uncertain behavior once, for example “If the cache is empty, could load
   skip validation unless forced?” Leave the location and rationale in their
@@ -56,7 +56,7 @@ report the gap without opening files from the local checkout.
   both `line` and `side` for a line-level finding. For a file-level finding,
   omit `line` and use `old` for a removed file or `new` for a file at head.
   Write each `detail` in two or three sentences, aiming for 600 characters
-  within the 1,200-character limit. Keep the trigger, cause and impact together.
+  within the field limit. Keep the trigger, cause and impact together.
   If a detail is too long, remove repeated explanations and filler first.
   For example, “If the guard is absent, an empty quote may match every line
   because every string contains it, unless the caller rejects it. Other
@@ -169,7 +169,7 @@ calling `submit_result`:
 Three fields carry three different things, and none takes another's content.
 `requests[]` says where to read: each item has `path`, `side`, one of `line` or
 `match`, and optionally `hypothesis`. `requests[].hypothesis` is the unverified
-premise to test at that location (at most 180 characters). `limitations[].impact` is how a gap weakens
+premise to test at that location. `limitations[].impact` is how a gap weakens
 the conclusion; it is not a read plan. Why the reads are needed belongs at the
 start of `report`. Never add another key, such as `requests_note`, or a `null`
 placeholder key such as `requests_note_omitted: null`: the tool rejects it. If
@@ -337,8 +337,7 @@ A review in another language with a local limitation but no listed key omits
 ```
 
 Several files are missing, so each of the two most relevant ones gets its own
-request with its own concise hypothesis (at most 180 characters; omit
-`hypothesis` when not needed). The assigned hunk verifies
+request with its own concise hypothesis. Omit `hypothesis` when not needed. The assigned hunk verifies
 the second caller's declaration at new line 120, so use that unmasked line
 alone even if the function body contains sensitive values. The third file
 appears only in a limitation:

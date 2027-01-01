@@ -2,6 +2,7 @@ package team
 
 import (
 	"encoding/json/v2"
+	"fmt"
 	"net/url"
 	"strings"
 )
@@ -242,35 +243,86 @@ func appendPortableDescription(target map[string]any, note string) {
 	}
 }
 
-func copyVisibleExclusiveChoices(target, source map[string]any) {
-	var copyAt func(tNode, sNode map[string]any, depth int)
-	copyAt = func(tNode, sNode map[string]any, depth int) {
-		if tNode == nil || sNode == nil || depth > maxDynamicSchemaDepth {
-			return
-		}
-		if properties, ok := tNode["properties"].(map[string]any); ok {
-			if choices := visibleExclusiveRequiredChoices(sNode, properties); len(choices) > 0 {
-				tNode["oneOf"] = exclusiveRequiredOneOf(choices)
-			}
-			sourceProps, _ := sNode["properties"].(map[string]any)
-			for name, rawChild := range properties {
-				tChild, _ := rawChild.(map[string]any)
-				sChild, _ := sourceProps[name].(map[string]any)
-				copyAt(tChild, sChild, depth+1)
-			}
-		}
-		if tItems, ok := tNode["items"].(map[string]any); ok {
-			if sItems, ok := sNode["items"].(map[string]any); ok {
-				copyAt(tItems, sItems, depth+1)
-			}
-		}
-		if tAddl, ok := tNode["additionalProperties"].(map[string]any); ok {
-			if sAddl, ok := sNode["additionalProperties"].(map[string]any); ok {
-				copyAt(tAddl, sAddl, depth+1)
-			}
-		}
+// visitSubmissionFields pairs only nodes that survived projection. In particular,
+// never transfer an array constraint to its keyed decision object or a string
+// constraint to the integer/string union accepted by the provider.
+func visitSubmissionFields(target, source map[string]any, path string, visit func(map[string]any, map[string]any, string)) {
+	if target == nil || source == nil || target["type"] != source["type"] {
+		return
 	}
-	copyAt(target, source, 1)
+	visit(target, source, path)
+	properties, _ := target["properties"].(map[string]any)
+	sources, _ := source["properties"].(map[string]any)
+	if choices := visibleExclusiveRequiredChoices(source, properties); len(choices) > 0 {
+		target["oneOf"] = exclusiveRequiredOneOf(choices)
+	}
+	for name, raw := range properties {
+		child, _ := raw.(map[string]any)
+		other, _ := sources[name].(map[string]any)
+		visitSubmissionFields(child, other, path+"/"+escapeJSONPointerToken(name), visit)
+	}
+	items, _ := target["items"].(map[string]any)
+	sourceItems, _ := source["items"].(map[string]any)
+	visitSubmissionFields(items, sourceItems, path+"/*", visit)
+}
+
+// The portable descriptor cannot carry JSON Schema length and item keywords.
+// Add their values as descriptions only when the whole addition fits. Never
+// evict required fields or issued keys to make room for prose.
+func describeSubmissionBounds(target, guidance map[string]any) {
+	type note struct {
+		field map[string]any
+		text  string
+	}
+	var notes []note
+	extra := 0
+	visitSubmissionFields(target, guidance, "", func(field, source map[string]any, _ string) {
+		text := submissionBoundDescription(source)
+		if text != "" {
+			notes = append(notes, note{field, text})
+			extra += len(text) + len(`,"description":""`)
+		}
+	})
+	if len(notes) == 0 {
+		return
+	}
+	data, err := json.Marshal(target)
+	if err != nil || len(data)+extra > maxDynamicDescriptorBytes {
+		return
+	}
+	for _, n := range notes {
+		appendPortableDescription(n.field, n.text)
+	}
+}
+
+func submissionBoundDescription(field map[string]any) string {
+	var minimum, maximum, unit string
+	switch field["type"] {
+	case "string":
+		minimum, maximum, unit = "minLength", "maxLength", "character"
+	case "array":
+		minimum, maximum, unit = "minItems", "maxItems", "item"
+	default:
+		return ""
+	}
+	var bounds []string
+	add := func(label string, n any) {
+		suffix := unit
+		if fmt.Sprint(n) != "1" {
+			suffix += "s"
+		}
+		bounds = append(bounds, fmt.Sprintf("%s %v %s", label, n, suffix))
+	}
+	if n := field[minimum]; n != nil && fmt.Sprint(n) != "0" {
+		add("at least", n)
+	}
+	if n := field[maximum]; n != nil {
+		add("at most", n)
+	}
+	if len(bounds) == 0 {
+		return ""
+	}
+	return "Use " + strings.Join(bounds, ", ") + "."
 }
 
 func appendVisibleLogicalGuidance(schema, result map[string]any, depth int, nodes *int) {
@@ -353,15 +405,10 @@ func resultGuidanceConstraintVisible(value any, shape map[string]any, depth int,
 				if !ok || typeName == "" || typeName == "object" {
 					return false
 				}
-				if typeName == "array" {
-					// Primitive arrays retain their membership in the model
-					// projection. Object rows may instead be runtime-owned or
-					// replaced by keyed decisions; their bounds are not portable.
-					items, _ := visible["items"].(map[string]any)
-					itemType, _ := items["type"].(string)
-					if itemType != "string" && itemType != "number" && itemType != "integer" && itemType != "boolean" && itemType != "null" {
-						return false
-					}
+				// Fixed collections are already keyed objects here. Counts on
+				// remaining arrays do not depend on the shape of each row.
+				if typeName == "array" && !visibleArrayCondition(child, visible) {
+					return false
 				}
 				if !resultGuidanceConstraintVisible(child, visible, depth+1, nodes) {
 					return false
@@ -396,6 +443,24 @@ func resultGuidanceConstraintVisible(value any, shape map[string]any, depth int,
 		}
 	}
 	return true
+}
+
+func visibleArrayCondition(child any, visible map[string]any) bool {
+	items, _ := visible["items"].(map[string]any)
+	switch items["type"] {
+	case "string", "number", "integer", "boolean", "null":
+		return true
+	case "object":
+		branch, ok := child.(map[string]any)
+		for key := range branch {
+			if key != "minItems" && key != "maxItems" {
+				return false
+			}
+		}
+		return ok
+	default:
+		return false
+	}
 }
 
 func resultGuidanceRequiredVisible(required any, properties map[string]any) bool {

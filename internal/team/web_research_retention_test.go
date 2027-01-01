@@ -121,6 +121,9 @@ func TestContractDataflowPreservesResearchBeyondPresentationLimits(t *testing.T)
 				citations[row.Key] = choice
 			}
 			value = map[string]any{"synthesis_complete": true, "answer": []any{map[string]any{"text": "Available evidence cannot resolve the question."}}, "sections": []any{}, "unresolved": "Missing evidence", "citations": citations}
+			if !external {
+				checkSynthesisLimits(t, c, synthesis, plans[0], value)
+			}
 			last := citations[plans[0].rows[32].Key].(map[string]any)
 			last["finding_index"] = 999
 			raw, _ = json.Marshal(value)
@@ -228,5 +231,57 @@ func TestContractDataflowBindsEveryResearchSourceDiagnostic(t *testing.T) {
 		if evidenceString(source, "/model_delivery/status") != "full" {
 			t.Fatalf("source %d lost its independent model delivery receipt", i)
 		}
+	}
+}
+
+func checkSynthesisLimits(t *testing.T, c *Coordinator, item *TodoItem, plan resultFixedCollectionPlan, value map[string]any) {
+	t.Helper()
+	tool := &submitResultTool{coordinator: c, todoID: item.ID}
+	schema := submissionSchema(tool.Info())
+	rows := candidateSchemaAt(schema, "/structured_payload/answer")
+	field := candidateSchemaAt(schema, "/structured_payload/answer/0/text")
+	keys := candidateSchemaAt(schema, "/structured_payload/citations")
+	if !strings.Contains(fmt.Sprint(rows["description"]), "at most 3 items") || !strings.Contains(fmt.Sprint(field["description"]), "at most 1800 characters") || keys["type"] != "object" || len(keys["required"].([]any)) != len(plan.rows) || candidateSchemaAt(schema, "/structured_payload/input_review") != nil {
+		t.Fatalf("incorrect model fields: %v %v", rows, field)
+	}
+	for _, row := range plan.rows {
+		node := candidateSchemaAt(keys, "/"+row.Key)
+		if node == nil || candidateSchemaAt(node, "/finding_index") != nil || candidateSchemaAt(node, "/answer_0") == nil {
+			t.Fatal("missing or unprotected issued row")
+		}
+	}
+	original := value["answer"]
+	defer func() { value["answer"] = original }()
+	for _, tc := range []struct {
+		count, length int
+		valid         bool
+	}{{3, 1800, true}, {4, 1800, false}, {3, 1801, false}} {
+		paragraphs := make([]any, tc.count)
+		for i := range paragraphs {
+			paragraphs[i] = map[string]any{"text": strings.Repeat("界", tc.length)}
+		}
+		value["answer"] = paragraphs
+		last := value["citations"].(map[string]any)[plan.rows[32].Key].(map[string]any)
+		last["answer_1"], last["answer_2"] = "cite", "cite"
+		raw, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		last["answer_1"], last["answer_2"] = "omit", "omit"
+		claims := `{"status":"success","summary":"checked","structured_payload":` + string(raw) + "}"
+		// No pinned repair declaration. Ordinary candidates check issued keys,
+		// while the collector and canonical validation also check counts and text.
+		issues, truncated, err := tool.candidateIssues(t.Context(), claims)
+		if err != nil || truncated || len(issues) != 0 {
+			t.Fatalf("unexpected pinned diagnostic: %v %v", issues, err)
+		}
+		guidance, err := collectionGuidanceInfo(c, item.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (resultCollectionFormatFeedback([]byte(claims), guidance) == nil) != tc.valid {
+			t.Fatalf("collector disagrees with bounds: %+v", tc)
+		}
+		checkSubmissionAdapters(t, c, item, string(raw), tc.valid)
 	}
 }

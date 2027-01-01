@@ -61,14 +61,14 @@ func TestResultGuidanceOmitsCompositeConditionalConstraints(t *testing.T) {
 	}
 }
 
-func TestResultGuidancePreservesPrimitiveArrayConditions(t *testing.T) {
+func TestResultGuidancePreservesVisibleArrayCounts(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, item string
 		retained   bool
 	}{
 		{"string", `{"type":"string"}`, true},
-		{"object", `{"type":"object","properties":{"receipt":{"type":"string"}}}`, false},
+		{"object", `{"type":"object","properties":{"receipt":{"type":"string"}}}`, true},
 		{"unknown", `{}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

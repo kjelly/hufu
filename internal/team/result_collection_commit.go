@@ -38,9 +38,7 @@ func collectionGuidanceInfo(c *Coordinator, taskID string) (fantasy.ToolInfo, er
 	if ref.Normalizer != "" {
 		return info, nil
 	}
-	schema := fixedCollectionPayloadSchema(*ref, compiled, plans, false, true)
-	advertiseResultEvidenceKeys(schema, compiled.evidenceKeys)
-	advertiseResultWorksetPaths(schema, compiled.worksetPaths)
+	schema := submissionGuidanceSchema(*ref, compiled, plans)
 	info.Parameters["structured_payload"] = providerResultIntegerStrings(schema, 0)
 	return info, nil
 }
