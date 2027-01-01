@@ -153,6 +153,9 @@ func copyCandidateConstraints(target, source map[string]any, evidence []string, 
 	if target == nil || source == nil {
 		return
 	}
+	if prefix := source["prefixItems"]; prefix != nil {
+		target["prefixItems"] = prefix
+	}
 	if target["type"] == "array" && slices.Contains(evidence, path+"/*") {
 		minimum, _ := schemaInt(source["minItems"])
 		maximum, _ := schemaInt(source["maxItems"])

@@ -114,6 +114,7 @@ func projectResultSchema(root map[string]any, guidance bool) map[string]any {
 			}
 		}
 		if guidance {
+			appendTupleOffset(schema, result, &nodes)
 			appendVisibleLogicalGuidance(schema, result, depth, &nodes)
 			appendVisiblePropertyDependencies(schema, result)
 		} else {
@@ -132,6 +133,26 @@ func projectResultSchema(root map[string]any, guidance bool) map[string]any {
 		return nil
 	}
 	return projected
+}
+
+// A tuple's items schema begins after its positional prefix. Preserve the
+// offset in local guidance without copying unprojected constraints or values.
+// If the offset will not fit, omit the tail instead of applying it to all rows.
+func appendTupleOffset(schema, result map[string]any, nodes *int) {
+	prefix, _ := schema["prefixItems"].([]any)
+	if len(prefix) == 0 || result["items"] == nil {
+		return
+	}
+	if *nodes+len(prefix) > maxDynamicSchemaNodes {
+		delete(result, "items")
+		return
+	}
+	*nodes += len(prefix)
+	slots := make([]any, len(prefix))
+	for i := range slots {
+		slots[i] = true
+	}
+	result["prefixItems"] = slots
 }
 
 func projectAdditionalResultProperties(schema map[string]any, guidance bool, project func(map[string]any) map[string]any) any {
@@ -260,6 +281,11 @@ func visitSubmissionFields(target, source map[string]any, path string, visit fun
 		child, _ := raw.(map[string]any)
 		other, _ := sources[name].(map[string]any)
 		visitSubmissionFields(child, other, path+"/"+escapeJSONPointerToken(name), visit)
+	}
+	// Portable tools cannot express prefixItems. Never describe a tail
+	// constraint as applying to every element of a homogeneous array.
+	if source["prefixItems"] != nil && target["prefixItems"] == nil {
+		return
 	}
 	items, _ := target["items"].(map[string]any)
 	sourceItems, _ := source["items"].(map[string]any)
@@ -478,8 +504,7 @@ func resultGuidanceRequiredVisible(required any, properties map[string]any) bool
 }
 
 func projectedResultSchemaKeyword(schema map[string]any, keyword string, guidance, mappingValue bool) bool {
-	// Do not restore tuple tails as homogeneous mapping-value constraints:
-	// guidance omits prefixItems. Leave declared fields on the existing path.
+	// Mapping-value diagnostics only restore homogeneous string bounds.
 	if mappingValue && keyword == "items" && schema["prefixItems"] != nil {
 		return false
 	}

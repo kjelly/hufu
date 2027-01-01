@@ -61,6 +61,27 @@ func TestResultGuidanceOmitsCompositeConditionalConstraints(t *testing.T) {
 	}
 }
 
+func TestResultGuidanceBoundsTupleOffset(t *testing.T) {
+	t.Parallel()
+	for _, size := range []int{2, maxDynamicSchemaNodes} {
+		prefix := make([]any, size)
+		for i := range prefix {
+			prefix[i] = map[string]any{"const": "private"}
+		}
+		guidance := projectResultGuidanceSchema(map[string]any{
+			"type": "array", "prefixItems": prefix, "items": map[string]any{"type": "string", "maxLength": 3},
+		})
+		if size == 2 {
+			slots, _ := guidance["prefixItems"].([]any)
+			if len(slots) != 2 || slots[0] != true || slots[1] != true || guidance["items"] == nil {
+				t.Fatalf("expected two unconstrained slots before the tail: %v", guidance)
+			}
+		} else if guidance == nil || guidance["prefixItems"] != nil || guidance["items"] != nil {
+			t.Fatal("oversized prefix must omit the tail together with its offset")
+		}
+	}
+}
+
 func TestResultGuidancePreservesVisibleArrayCounts(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
