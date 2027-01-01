@@ -475,8 +475,8 @@ func TestReviewerRequestHypothesisLengthContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"premise to test at that location (at most 180 characters)",
-		"concise hypothesis (at most 180 characters; omit\n`hypothesis` when not needed)",
+		"premise to test at that location.",
+		"concise hypothesis. Omit `hypothesis` when not needed.",
 	} {
 		if !strings.Contains(string(prompt), want) {
 			t.Errorf("reviewer prompt lacks %q", want)

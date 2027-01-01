@@ -306,7 +306,7 @@ func TestHufuPRReviewerRequestHypothesisLengthBoundary(t *testing.T) {
 				mu.Unlock()
 
 				if turn == 1 {
-					if !strings.Contains(string(rawReq.Messages), "Aim for 120 characters") || !strings.Contains(string(rawReq.Messages), "at most 180 characters") || !strings.Contains(string(rawReq.Messages), "unverified") {
+					if !strings.Contains(string(rawReq.Messages), "Aim for 120 characters") || !strings.Contains(string(rawReq.Messages), "unverified") {
 						t.Error("initial reviewer prompt lacks hypothesis guidance")
 					}
 					var found bool
@@ -373,8 +373,8 @@ func TestHufuPRReviewerRequestHypothesisLengthBoundary(t *testing.T) {
 			if fmt.Sprint(gHyp["maxLength"]) != "180" {
 				t.Fatalf("guidance hypothesis maxLength = %v, want 180", gHyp["maxLength"])
 			}
-			if gDesc, _ := gHyp["description"].(string); !strings.Contains(gDesc, "at most 180 characters") {
-				t.Fatalf("guidance hypothesis description = %q, want limit mention", gDesc)
+			if gDesc, _ := gHyp["description"].(string); !strings.Contains(gDesc, "aim for 120") || strings.Contains(gDesc, "180") {
+				t.Fatalf("authored guidance should contain only drafting advice, got %q", gDesc)
 			}
 
 			ctx, _ := startPRReviewTestRun(t, c)
