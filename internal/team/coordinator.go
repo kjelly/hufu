@@ -2145,7 +2145,8 @@ func (c *Coordinator) SetStatusReporter(fn StatusReporter) {
 		// The watchdog's own stall notification must not reset the idle
 		// clock it is reporting on, or a persistent stall would only ever
 		// produce a single dump.
-		if event.Type != runStallEventType {
+		// Policy observations must not extend an otherwise idle run.
+		if event.Type != runStallEventType && event.Type != "operation_policy" {
 			c.touchActivity()
 		}
 		fn(event)

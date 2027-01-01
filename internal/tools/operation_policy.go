@@ -194,7 +194,7 @@ func hasFoldedParameter(args, parameters map[string]any) bool {
 }
 
 func operationScope(ctx context.Context, tool fantasy.AgentTool, version string, args map[string]any) toolpolicy.Scope {
-	subject, _ := ctx.Value(AgentNameKey).(string)
+	subject := OperationSubject(ctx)
 	scope := toolpolicy.Scope{Subject: subject, LogicalTool: tool.Info().Name, PolicyVersion: version, Capabilities: GetToolsAllowed(ctx)}
 	if IsBuiltInTool(tool) {
 		workspace := DescribeToolWorkspaceScope(tool)

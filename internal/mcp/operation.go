@@ -31,12 +31,9 @@ func IsManagerTool(tool fantasy.AgentTool) bool {
 }
 
 func (m *MCPToolManager) dispatchAuthorized(ctx context.Context, t MCPTool, cli *client.Client, digest, input string, runtime bool) (RuntimeToolResult, error) {
-	if !tools.OperationPolicyEnabled(ctx) {
-		return callMCPToolResult(ctx, t, cli, input)
-	}
 	meta, _ := ctx.Value(operationKey{}).(operationContext)
-	finish, reason := tools.CheckOperation(ctx, meta.trace, input, nil, func(version string, _ map[string]any) toolpolicy.Scope {
-		subject, _ := ctx.Value(tools.AgentNameKey).(string)
+	scope := func(version string, _ map[string]any) toolpolicy.Scope {
+		subject := tools.OperationSubject(ctx)
 		caps := tools.GetToolsAllowed(ctx)
 		if runtime {
 			caps = []string{meta.capability}
@@ -47,7 +44,12 @@ func (m *MCPToolManager) dispatchAuthorized(ctx context.Context, t MCPTool, cli 
 			Capabilities: caps,
 			Effects:      toolpolicy.Effects{Send: true, Execute: true, Unknown: true},
 		}
-	})
+	}
+	if !tools.OperationPolicyEnabled(ctx) {
+		tools.ObserveOperation(ctx, input, nil, scope)
+		return callMCPToolResult(ctx, t, cli, input)
+	}
+	finish, reason := tools.CheckOperation(ctx, meta.trace, input, nil, scope)
 	if reason != "" {
 		tools.ReportToolExecutionDisposition(ctx, tools.ToolExecutionDisposition{Kind: "policy_denied", ReasonCode: reason, ToolName: t.Name, ToolCallID: meta.trace.CallID})
 		return RuntimeToolResult{}, &toolAuthorizationError{cause: errors.New(reason)}

@@ -84,7 +84,19 @@ func (c *Coordinator) operationRunResume(ctx context.Context) bool {
 
 func (c *Coordinator) bindOperationAuthorization(ctx context.Context) (context.Context, error) {
 	if !tools.OperationPolicyEnabled(ctx) {
-		return ctx, nil
+		if c.operationMode() != operationLogOnly {
+			return ctx, nil
+		}
+		// Each entry point checks run admission after this, as it does when off.
+		// Read the same local restrictions, without reserving or recording a decision.
+		if c.eventStore == nil {
+			return ctx, nil
+		}
+		family := c.executionRunID
+		if resume, _ := ctx.Value(sessionResumeKey{}).(bool); resume {
+			family = c.restoreOperationFamily
+		}
+		return c.withOperationLedger(ctx, operationLedger{c.eventStore, family}), nil
 	}
 	if c.eventStore == nil {
 		return nil, ErrTaskAuthorization
@@ -123,6 +135,9 @@ func (c *Coordinator) withOperationLedger(ctx context.Context, ledger operationL
 		if item := c.todoItemByID(id); item != nil && item.Source == TaskSourceSubagent && callCtx.Value(delegationChainKey{}) == nil {
 			return tools.OperationAccess{}, "operation_delegation_required"
 		}
+		if !tools.OperationPolicyEnabled(callCtx) {
+			return ledger.observe(callCtx, op)
+		}
 		return ledger.lookup(callCtx, op)
 	})
 }
@@ -152,15 +167,43 @@ func (l operationLedger) scopes(op toolpolicy.Operation) (operationScopes, error
 	return operationScopes{exact, scoped("restriction"), scoped("pending"), scoped("failure")}, nil
 }
 
+// Observation must never queue behind an authorization transaction or
+// consume an approval. Only the last validated in-process view is available.
+// Enforced dispatch always verifies the current durable history below.
+func (l operationLedger) observe(ctx context.Context, op toolpolicy.Operation) (tools.OperationAccess, string) {
+	select {
+	case <-l.store.mu:
+		defer l.store.release()
+	default:
+		return tools.OperationAccess{}, "operation_state_busy"
+	}
+	if !l.store.stateValid || l.store.closed {
+		return tools.OperationAccess{}, "operation_state_error"
+	}
+	scopes, err := l.scopes(op)
+	if err != nil {
+		return tools.OperationAccess{}, "operation_state_error"
+	}
+	history, err := replayTaskAuthorizations(l.store.cachedEvents)
+	if err != nil {
+		return tools.OperationAccess{}, "operation_state_error"
+	}
+	a := operationAdmission{l.store, scopes, history}
+	access, reason := a.access(ctx)
+	return tools.OperationAccess{Refused: access.Refused, Approved: access.Approved}, reason
+}
+
 func (l operationLedger) lookup(ctx context.Context, op toolpolicy.Operation) (tools.OperationAccess, string) {
 	scopes, err := l.scopes(op)
 	if err != nil {
 		return tools.OperationAccess{}, "operation_state_error"
 	}
 	var history authorizationHistory
-	err = l.store.withTaskAuthorizationHistory(ctx, func(tx *sql.Tx, h authorizationHistory) error {
+	readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	err = l.store.withTaskAuthorizationHistory(readCtx, func(tx *sql.Tx, h authorizationHistory) error {
 		history = h
-		return h.verify(ctx, tx)
+		return h.verify(readCtx, tx)
 	})
 	if err != nil {
 		return tools.OperationAccess{}, "operation_state_error"

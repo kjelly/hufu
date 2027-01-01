@@ -165,6 +165,7 @@ type teamManifestSpecFields struct {
 	Backends             map[string]config.BackendConfig   `yaml:"backends,omitempty"`
 	ModelList            []config.ModelEntry               `yaml:"model-list,omitempty"`
 	SidecarModel         string                            `yaml:"sidecar-model,omitempty"`
+	OperationPolicy      string                            `yaml:"operation-policy,omitempty"`
 	GuardModel           string                            `yaml:"guard-model,omitempty"`
 	JudgeModel           string                            `yaml:"judge-model,omitempty"`
 	PlanReviewerModel    string                            `yaml:"plan-reviewer-model,omitempty"`
