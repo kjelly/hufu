@@ -40,7 +40,9 @@ func (t *coreTool) bindUpload(ctx context.Context, input string) context.Context
 	}
 	var args scpArgs
 	err := parseArgs(input, &args)
-	if err == nil && args.Direction == "download" && !strings.Contains(args.Destination, ":") && !strings.HasPrefix(args.Destination, "-") {
+	// SCP reads a colon before the first slash as a remote operand.
+	first, _, _ := strings.Cut(args.Destination, "/")
+	if err == nil && args.Direction == "download" && !strings.Contains(first, ":") && !strings.HasPrefix(first, "-") {
 		return ctx
 	}
 	u := &managedUpload{started: time.Now()}

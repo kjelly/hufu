@@ -293,6 +293,31 @@ func TestManagedTransferApproval(t *testing.T) {
 	check("out", "localhost:out:original", true)
 }
 
+func TestManagedTransferDownloadDestination(t *testing.T) {
+	for _, tc := range []struct {
+		destination string
+		launched    bool
+	}{
+		{"./12:30.log", true},
+		{"/tmp/12:30.log", true},
+		{"plain", true},
+		{"other:out", false},
+		{"scp://other/out", false},
+		{"-oProxyCommand=x", false},
+	} {
+		t.Run(tc.destination, func(t *testing.T) {
+			dir := t.TempDir()
+			_, ctx, _ := transferContext(t, dir, operationEnforce)
+			sent := recordSCP(t)
+			tool := tools.NewScpTool(tools.WithAllowedPaths([]string{dir}))
+			resp := runManagedTool(t, ctx, tool, map[string]any{"source": "in", "host": "localhost", "destination": tc.destination, "direction": "download"})
+			if launched := strings.HasPrefix(sent(), tc.destination+":"); launched != tc.launched || !tc.launched && !strings.Contains(resp.Content, "operation_lineage_unknown") {
+				t.Fatalf("launched=%v response=%q", launched, resp.Content)
+			}
+		})
+	}
+}
+
 func TestManagedFileResults(t *testing.T) {
 	for _, mode := range []string{"off", "log_only", "enforce"} {
 		t.Run(mode, func(t *testing.T) {
