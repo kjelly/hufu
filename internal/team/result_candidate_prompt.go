@@ -204,10 +204,9 @@ func candidateMoveTarget(schema, document map[string]any, pointer string, issues
 	var walk func(node map[string]any, value any, present bool, path string) bool
 	walk = func(node map[string]any, value any, present bool, path string) bool {
 		if node["type"] == "array" {
-			items, _ := node["items"].(map[string]any)
 			elements, _ := value.([]any)
 			for index, element := range elements {
-				if items != nil && walk(items, element, true, path+"/"+strconv.Itoa(index)) {
+				if child := arrayElementSchema(node, index); child != nil && walk(child, element, true, path+"/"+strconv.Itoa(index)) {
 					return true
 				}
 			}

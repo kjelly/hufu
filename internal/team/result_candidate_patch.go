@@ -588,7 +588,7 @@ func candidateSchemaAtPath(schema map[string]any, pointer string, allowAdditiona
 			if err != nil || index < 0 || strconv.Itoa(index) != token {
 				return nil
 			}
-			node, _ = node["items"].(map[string]any)
+			node = arrayElementSchema(node, index)
 		} else {
 			properties, _ := node["properties"].(map[string]any)
 			if property, declared := properties[token]; declared {

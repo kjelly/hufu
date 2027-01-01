@@ -316,7 +316,9 @@ For pinned repair, `repairState.offer` evaluates the original document once
 per preparation or admission. The tool lists only the resulting operations.
 The runtime checks the exact source and target again before changing any
 field. An occupied slot counts even if its value is identical. Array position
-alone cannot establish ownership. A move requires the author's confirmation.
+alone cannot establish ownership. In a tuple, `items` declares fields only
+after the `prefixItems` positions. An opaque prefix entry in the candidate
+view cannot supply a move destination. A move requires the author's confirmation.
 The narrower observed citation rule still requires authenticated reads.
 The preview combines proposed moves with all edits the mechanical rules
 can derive from the original pin. A wrapper alone could activate a
@@ -386,6 +388,7 @@ test. See [Confirmation](#confirmation) for the broader workflow checks.
 | Non-null extra property at the payload root named for an observed citation array | Only the original worker can confirm a move to one missing required field of the same name. Require verified reads, no `evidence_from`, no other issues and valid resolved references. Otherwise keep the rejected candidate and stop before the model turn | `candidatePropertyEdit`, `checkCitationMove` | `TestHufuPRReviewerEvidencePlacement`, `TestHufuPRReviewerCancelledEvidenceMove`, `TestArtifactEvidenceKeysMisplacedReferences` |
 | Other non-null `additional_property` with a single vacant destination of the same name | Author may move the value unchanged within the original entry | `candidateMoveTarget`, `moveResultCandidateValue` | `TestPinnedCandidateDiagnosesUnsupportedEdits` |
 | Ambiguous, occupied, competing or overlapping destinations | Stop before a model turn. Refuse direct moves too | `repairState.offer`, `validateCandidateEditSet`, `checkPropertyEdit` | `TestContractDataflowPinnedMoveOwnership`, `TestContractDataflowPinnedMoveBatch`, `TestHufuPRReviewerFindingLocators` |
+| A tuple field declared only by `items` | Refuse a move into the prefix. A unique declared tail destination remains eligible | `arrayElementSchema`, `candidateMoveTarget`, `candidateSchemaAtPath` | `TestContractDataflowPinnedTupleMove` |
 | Multiple issues | Apply a complete, authorized set together or keep the original pin. Stop if any issue has no safe correction | `runPatch`, `validateLocalSubmissionSources`, `validateCandidateEdits` | `TestContractDataflowPinnedBatchAuthenticatesSources`, `TestContractDataflowPinnedAtomicEdits`, `TestResultCandidatePartialCorrectionFollowsContractMode` |
 | `additional_property` whose value is null | Remove it | `applyRemoveNull` | `TestPinnedCandidateRemoveNullAdditionalProperty` |
 | Sole issue is an undeclared top-level string with no move destination | Offer verbatim append or withdrawal only with an unmasked note and an unmasked top-level restatable target. Require an `equivalent` decision | `reviewableNote` | `TestHufuPRIntegrationUndeclaredNote`, `TestCandidateCondensationUndeclaredTextGuards` |

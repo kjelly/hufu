@@ -93,6 +93,53 @@ func TestPinnedCandidateMappingTupleDoesNotBlockClaimRepair(t *testing.T) {
 	}
 }
 
+// The items schema starts after the positional prefix. Even an open
+// header that would accept an extra field does not declare its ownership.
+func TestContractDataflowPinnedTupleMove(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, header, rows string
+		tail               bool
+	}{
+		{"open header", `{"type":"object","properties":{"name":{"type":"string"}}}`, `[{"name":"header"}]`, false},
+		{"closed header", `{"type":"object","additionalProperties":false,"properties":{"name":{"type":"string"}}}`, `[{"name":"header"}]`, false},
+		{"declared tail", `{"type":"object","additionalProperties":false,"properties":{"name":{"type":"string"}}}`, `[{"name":"header"},{"name":"row"}]`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			schema := strings.Replace(repairRulesSchema, `"items":`, `"prefixItems":[`+tc.header+`],"items":`, 1)
+			c, item, ctx, journal := resultCandidateFixtureWithSchema(t, schema)
+			raw := `{"status":"success","summary":"done","structured_payload":{"title":"t","owner":"Ada","rows":` + tc.rows + `}}`
+			pin := rejectCandidate(t, c, item, ctx, raw)
+			view := submissionSchema((&submitResultTool{coordinator: c, todoID: item.ID}).candidateValidationInfo())
+			if candidateSchemaAt(view, "/structured_payload/rows/0/owner") != nil {
+				t.Error("tail schema leaked into the header")
+			}
+			tool, err := c.newResultSubmissionTool(ctx, item.ID, true)
+			if !tc.tail && (err == nil || !strings.Contains(err.Error(), candidateReviewMarker)) {
+				t.Errorf("offered a move into the header: %v", err)
+			}
+			const patch = `{"edits":[{"operation":"move","from":"/structured_payload/owner","path":"/structured_payload/rows/0/owner"}]}`
+			direct := &submitResultTool{coordinator: c, todoID: item.ID, candidate: pin}
+			response, runErr := direct.Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: patch})
+			if runErr != nil || !response.IsError || c.GetTaskResult(item.ID) != nil || ReduceToTodoList(journal.events)[0].ResultCandidate.SHA256 != pin.SHA256 {
+				t.Fatalf("header edit advanced the pin: %v %s", runErr, response.Content)
+			}
+			if !tc.tail {
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			response, err = tool.Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: strings.Replace(patch, "/0/", "/1/", 1)})
+			got := c.GetTaskResult(item.ID)
+			if err != nil || response.IsError || got == nil || got.StructuredPayload == nil ||
+				!strings.Contains(string(got.StructuredPayload.Value), `[{"name":"header"},{"name":"row","owner":"Ada"}]`) {
+				t.Fatalf("declared tail move: %v %s", err, response.Content)
+			}
+		})
+	}
+}
+
 func TestPinnedCandidateDeclaredTupleTailRepair(t *testing.T) {
 	t.Parallel()
 	const tuple = `"tags":{"type":"array","prefixItems":[{"type":"string"}],"items":{"type":"string","maxLength":3}},`
