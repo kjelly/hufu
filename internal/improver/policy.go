@@ -28,6 +28,8 @@ const (
 // Every top-level field is classified explicitly. Nested fields inherit fixed
 // semantics; the recursive schema fixture additionally catches nested changes.
 var policyFields = map[string]policyFieldClass{
+	"OperationPolicy":           fixedPolicy,
+	"OperationPolicyHash":       fixedPolicy,
 	"ResultRepairFallbackModel": fixedPolicy,
 	"Media":                     fixedPolicy,
 	"Version":                   fixedPolicy, "Launch": fixedPolicy, "TeamMaxConcurrent": fixedPolicy, "DefaultLLMBackend": fixedPolicy,

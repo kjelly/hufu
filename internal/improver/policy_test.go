@@ -316,6 +316,38 @@ func TestPolicyControlPointOverrideIsFixedDuringComparison(t *testing.T) {
 	}
 }
 
+func TestOperationPolicyIsFixedDuringComparison(t *testing.T) {
+	project := t.TempDir()
+	roots, err := RegisterRoots(map[string]string{"subject_root": project})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := make(map[string]bool)
+	for _, tc := range []struct{ mode, hash string }{
+		{"", ""},
+		{"log_only", strings.Repeat("a", 64)},
+		{"enforce", strings.Repeat("a", 64)},
+		{"enforce", strings.Repeat("b", 64)},
+	} {
+		policy := testPolicy(t, project, "model")
+		policy.OperationPolicy, policy.OperationPolicyHash = tc.mode, tc.hash
+		policy.ConfigurationHash = ""
+		raw, err := json.Marshal(policy, json.FormatNilSliceAsNull(true), json.FormatNilMapAsNull(true))
+		if err != nil {
+			t.Fatal(err)
+		}
+		policy.ConfigurationHash = paired.BytesDigest(raw)
+		projection, err := ProjectPolicy(policy, roots)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if seen[projection.ComparisonDigest] {
+			t.Fatalf("comparison erased operation policy change for mode %q, hash %q", tc.mode, tc.hash)
+		}
+		seen[projection.ComparisonDigest] = true
+	}
+}
+
 func TestPolicyFixesResultRepairFallback(t *testing.T) {
 	project := t.TempDir()
 	roots, err := RegisterRoots(map[string]string{"subject_root": project})
