@@ -19,6 +19,7 @@ import (
 )
 
 type coreTool struct {
+	uploadConfig           *ToolConfig
 	info                   fantasy.ToolInfo
 	handler                func(ctx context.Context, call fantasy.ToolCall) (fantasy.ToolResponse, error)
 	pOpts                  fantasy.ProviderOptions
@@ -214,6 +215,7 @@ func (t *coreTool) run(ctx context.Context, call fantasy.ToolCall, bound *worker
 	}
 
 	if OperationPolicyEnabled(ctx) {
+		ctx = t.bindUpload(ctx, call.Input)
 		if bound == nil {
 			bound = &workerOperation{trace: toolpolicy.Trace{CallID: call.ID}, name: t.info.Name, input: call.Input}
 		}
@@ -293,6 +295,7 @@ func (t *coreTool) guardError(ctx context.Context, input string) string {
 		}
 	}
 	if monitorFrom(ctx) != nil && !OperationPolicyEnabled(ctx) {
+		ctx = t.bindUpload(ctx, input)
 		ObserveOperation(ctx, input, t.info.Parameters, func(version string, args map[string]any) toolpolicy.Scope {
 			return operationScope(ctx, t, version, args)
 		})

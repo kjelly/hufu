@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json/v2"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"charm.land/fantasy"
+	"github.com/kjelly/hufu/internal/lineage"
 )
 
 // maxViewSize bounds a single artifact/file read while allowing the review
@@ -375,11 +377,19 @@ func executeViewItem(ctx context.Context, args viewItemArgs, workDir string, cfg
 		limit = defaultViewLimit
 	}
 
-	content, totalLines, hasMore, err := readTextFile(f, offset, limit)
+	var input io.Reader = f
+	digest := sha256.New()
+	if trackResourceInputs(ctx) {
+		input = io.TeeReader(f, digest)
+	}
+	content, totalLines, hasMore, err := readTextFile(input, offset, limit)
 	if err != nil {
 		return fantasy.NewTextErrorResponse(fmt.Sprintf("failed to read file: %v", err)), nil
 	}
 
+	if trackResourceInputs(ctx) {
+		observeResource(ctx, lineage.File, canonicalPathForAuthorization(f.Name()), [sha256.Size]byte(digest.Sum(nil)))
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "<%s>\n", args.FilePath)
 	b.WriteString(content)
@@ -434,6 +444,9 @@ func executeViewArtifact(ctx context.Context, args viewItemArgs, cfg ToolConfig)
 	coverage := ArtifactReadCoverage{
 		ArtifactID: args.ArtifactRef, SHA256: artifactContentSHA256(data), ByteSize: int64(len(data)),
 		Ranges: artifactLineByteRanges(data, offset, limit),
+	}
+	if trackResourceInputs(ctx) {
+		observeResource(ctx, lineage.Artifact, args.ArtifactRef, sha256.Sum256(data))
 	}
 	return artifactViewResponse(b.String(), args.ArtifactRef, coverage), nil
 }

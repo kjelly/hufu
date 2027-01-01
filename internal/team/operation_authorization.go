@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kjelly/hufu/internal/lineage"
 	"github.com/kjelly/hufu/internal/toolpolicy"
 	"github.com/kjelly/hufu/internal/tools"
 )
@@ -82,7 +83,57 @@ func (c *Coordinator) operationRunResume(ctx context.Context) bool {
 	return ctx.Value(operationRecoveryKey{}) != nil || resume && c.sessionResume.Load()
 }
 
+// Borrow the same workspace database as the ledger. Observation never waits
+// for a writer. Missing lineage makes an observed upload unknown.
+func (es *EventStore) operationLineage(ctx context.Context) (lineage.Store, error) {
+	if tools.OperationPolicyEnabled(ctx) {
+		if err := es.acquire(ctx); err != nil {
+			return nil, err
+		}
+	} else {
+		select {
+		case <-es.mu:
+		default:
+			return nil, ErrTaskAuthorization
+		}
+	}
+	defer es.release()
+	if es.store == nil {
+		return nil, ErrTaskAuthorization
+	}
+	store, err := lineage.New(es.store)
+	if err != nil || tools.OperationPolicyEnabled(ctx) {
+		return store, err
+	}
+	return shadowLineage{store, es.store.DB()}, nil
+}
+
+// runtime.sqlite has one shared connection. Avoid queuing behind a writer
+// and bound the race between checking availability and obtaining a connection.
+type shadowLineage struct {
+	lineage.Store
+	db *sql.DB
+}
+
+func (s shadowLineage) Revalidate(ctx context.Context, v lineage.Version) (lineage.Entry, error) {
+	if s.db.Stats().InUse != 0 {
+		return lineage.Entry{}, nil
+	}
+	probe, cancel := context.WithTimeout(ctx, 25*time.Millisecond)
+	defer cancel()
+	return s.Store.Revalidate(probe, v)
+}
+
 func (c *Coordinator) bindOperationAuthorization(ctx context.Context) (context.Context, error) {
+	if tools.OperationMonitored(ctx) && c.eventStore != nil {
+		store, err := c.eventStore.operationLineage(ctx)
+		if err != nil && tools.OperationPolicyEnabled(ctx) {
+			return nil, ErrTaskAuthorization
+		}
+		if err == nil {
+			ctx = tools.WithResourceLineage(ctx, store)
+		}
+	}
 	if !tools.OperationPolicyEnabled(ctx) {
 		if c.operationMode() != operationLogOnly {
 			return ctx, nil

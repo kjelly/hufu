@@ -58,7 +58,7 @@ func operationAccess(ctx context.Context, op toolpolicy.Operation) (OperationAcc
 	}
 	lookup, ok := ctx.Value(operationLookupKey{}).(OperationLookup)
 	if !ok {
-		return OperationAccess{}, ""
+		return OperationAccess{}, checkUpload(ctx, op, OperationAccess{})
 	}
 	if m == nil {
 		return lookup(ctx, op)
@@ -77,6 +77,9 @@ func operationAccess(ctx context.Context, op toolpolicy.Operation) (OperationAcc
 		code = "operation_error"
 	}
 	m.record("environment", code, start)
+	if reason == "" {
+		reason = checkUpload(ctx, op, access)
+	}
 	return access, reason
 }
 

@@ -177,12 +177,12 @@ func TestBoundedHistory(t *testing.T) {
 	check(t, s, versions[1], Verified, public)
 	check(t, s, versions[maxVersions], Verified, public)
 	target := version(t, s, Summary, "summary", "derived")
-	record(t, s, target, public, versions[2:maxSources+2]...)
-	check(t, s, target, Verified, public, versions[2:maxSources+2]...)
-	if err := s.Record(t.Context(), Result{Target: target, Outcome: Confirmed, Labels: public, Sources: versions[2 : maxSources+3]}); !errors.Is(err, errInvalid) {
+	record(t, s, target, public, versions[2:MaxSources+2]...)
+	check(t, s, target, Verified, public, versions[2:MaxSources+2]...)
+	if err := s.Record(t.Context(), Result{Target: target, Outcome: Confirmed, Labels: public, Sources: versions[2 : MaxSources+3]}); !errors.Is(err, errInvalid) {
 		t.Fatalf("oversize: %v", err)
 	}
-	check(t, s, target, Verified, public, versions[2:maxSources+2]...)
+	check(t, s, target, Verified, public, versions[2:MaxSources+2]...)
 }
 
 func TestWorkspaceIsolation(t *testing.T) {
