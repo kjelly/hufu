@@ -445,9 +445,16 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 			continue
 		}
 		if rejectRepair && !needsRepair {
+			if rejectSeverity || repairMode == "type" || repairMode == "context-side" {
+				proof := item.ExecutionReceipt.RepairProvenance
+				if proof == nil || proof.FailureReason != repairFailurePreparation || settlements[item.ID] != 3 {
+					t.Fatalf("unsupported replacement reached a repair turn: %+v, calls=%d", proof, settlements[item.ID])
+				}
+			} else if settlements[item.ID] < 4 || settlements[item.ID] > 5 {
+				t.Fatalf("expected a bounded repair attempt, calls=%d", settlements[item.ID])
+			}
 			if item.Status != TaskBlocked || item.TypedResult != nil && taskResultStatusIsSuccessful(item.TypedResult.Status) ||
-				item.ResultCandidate == nil || item.ResultCandidate.Version != 1 ||
-				observations[item.ID] != 2 || settlements[item.ID] < 4 || settlements[item.ID] > 5 {
+				item.ResultCandidate == nil || item.ResultCandidate.Version != 1 || observations[item.ID] != 2 {
 				t.Fatalf("rejected repair replaced the candidate or reopened work: status=%s candidate=%v reads=%d calls=%d", item.Status, item.ResultCandidate != nil, observations[item.ID], settlements[item.ID])
 			}
 			if rejectSeverity {

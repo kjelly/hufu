@@ -124,6 +124,7 @@ func TestContractDataflowPreservesResearchBeyondPresentationLimits(t *testing.T)
 			if !external {
 				checkSynthesisLimits(t, c, synthesis, plans[0], value)
 			}
+			checkResearchCitationSet(t, c, synthesis, plans[0], value, external)
 			last := citations[plans[0].rows[32].Key].(map[string]any)
 			last["finding_index"] = 999
 			raw, _ = json.Marshal(value)
@@ -283,5 +284,50 @@ func checkSynthesisLimits(t *testing.T, c *Coordinator, item *TodoItem, plan res
 			t.Fatalf("collector disagrees with bounds: %+v", tc)
 		}
 		checkSubmissionAdapters(t, c, item, string(raw), tc.valid)
+	}
+}
+
+// Build the wire object explicitly. A Go map would erase duplicate keys
+// before either adapter could see them.
+func checkResearchCitationSet(t *testing.T, c *Coordinator, item *TodoItem, plan resultFixedCollectionPlan, value map[string]any, external bool) {
+	t.Helper()
+	citations := value["citations"].(map[string]any)
+	full, err := json.Marshal(value, json.Deterministic(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := adoptedCollectionPayload(t, c, item, full, external)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var entries []string
+	for i := len(plan.rows) - 1; i >= 0; i-- {
+		key := plan.rows[i].Key
+		choice, err := json.Marshal(citations[key])
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries = append(entries, fmt.Sprintf("%q:%s", key, choice))
+	}
+	encoded, err := json.Marshal(citations, json.Deterministic(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reversed := strings.Join(entries, ",")
+	for _, tc := range []struct{ name, body string }{
+		{"missing", strings.Join(entries[1:], ",")},
+		{"duplicate", reversed + "," + entries[0]},
+		{"unknown", strings.Replace(reversed, plan.rows[len(plan.rows)-1].Key, "unknown", 1)},
+		{"reordered", reversed},
+	} {
+		raw := bytes.Replace(full, encoded, []byte("{"+tc.body+"}"), 1)
+		got, err := adoptedCollectionPayload(t, c, item, raw, external)
+		if tc.name == "reordered" {
+			if err != nil || !sameCanonicalEvidence(got.Value, original.Value) {
+				t.Fatalf("reordering changed the bound citations: %v", err)
+			}
+		} else if err == nil || got != nil {
+			t.Fatalf("%s citation accepted", tc.name)
+		}
 	}
 }

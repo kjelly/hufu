@@ -18,8 +18,6 @@ import (
 
 type resultPatchBaseKey struct{}
 
-// runtimeRepairKey marks edits the runtime derived itself.
-type runtimeRepairKey struct{}
 type originalSubmitResultSizeKey struct{}
 
 type resultCandidateEdit struct {
@@ -29,12 +27,15 @@ type resultCandidateEdit struct {
 	Value     jsontext.Value `json:"value,omitempty"`
 }
 
-func resultPatchToolInfo(candidate *ResultCandidate, permissions []string) fantasy.ToolInfo {
+func resultPatchToolInfo(candidate *ResultCandidate, offer repairOffer) fantasy.ToolInfo {
+	if len(offer.operations) == 0 {
+		offer.operations = []string{"add", "replace", "move", "remove"}
+	}
 	errors, _ := json.Marshal(candidate.Issues)
-	permitted := cmp.Or(strings.Join(permissions, "; "), "none")
+	permitted := cmp.Or(strings.Join(offer.permissions, "; "), "none")
 	return fantasy.ToolInfo{Name: submitResultToolName, Description: "Repair the runtime-pinned rejected candidate. Submit only edits, never regenerate the report. Permitted edits: " + permitted + ". Never overwrite valid fields. Runtime revalidates the complete result and evidence before committing. Issues: " + string(errors), Required: []string{"edits"}, Parameters: map[string]any{
 		"edits": map[string]any{"type": "array", "minItems": 1, "maxItems": 16, "items": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"operation", "path"}, "properties": map[string]any{
-			"operation": map[string]any{"type": "string", "enum": []string{"add", "replace", "move", "remove"}},
+			"operation": map[string]any{"type": "string", "enum": offer.operations},
 			"path":      map[string]any{"type": "string", "description": "Destination or target JSON Pointer in the COMPLETE submit_result arguments."},
 			"from":      map[string]any{"type": "string", "description": "For move only: existing misplaced value's JSON Pointer."},
 			"value":     map[string]any{"description": "For add/replace only: corrected value. Omit for move and remove."},
@@ -167,7 +168,7 @@ func (t *submitResultTool) applyMechanicalRepair(ctx context.Context, call fanta
 	repair := *t
 	repair.candidate = candidate
 	call.Input = string(input)
-	response, err := repair.runPatch(context.WithValue(ctx, runtimeRepairKey{}, true), call)
+	response, err := repair.runPatch(ctx, call)
 	if err != nil || !response.IsError {
 		return response, true, err
 	}
@@ -270,9 +271,15 @@ func (t *submitResultTool) runPatch(ctx context.Context, call fantasy.ToolCall) 
 	if err := incompleteCandidateEdit(t.candidate.Issues, issues, truncated, len(condensed) > 0); err != nil {
 		return fantasy.NewTextErrorResponse(err.Error()), nil
 	}
-	// The runtime corrects a candidate completely or leaves it to its worker.
-	if _, derived := ctx.Value(runtimeRepairKey{}).(bool); derived && (len(issues) > 0 || truncated) {
-		return fantasy.NewTextErrorResponse("invalid_schema: the derived correction leaves issues for the worker"), nil
+	// A pinned correction gets one turn. Never replace the original with
+	// an incomplete edit, even when the edit exposed a new issue.
+	if state.pinned && (len(issues) > 0 || truncated) {
+		return fantasy.NewTextErrorResponse("invalid_schema: correction leaves unresolved issues"), nil
+	}
+	if state.pinned && len(patch.Edits) > 1 {
+		if err := t.validateCandidateEdits(ctx, string(data)); err != nil {
+			return submissionRejectionResponse(err), nil
+		}
 	}
 	if rejection, err := c.reviewCondensations(ctx, item, t.candidate.Attempt, condensed); err != nil {
 		return fantasy.ToolResponse{}, err
@@ -298,6 +305,25 @@ func (t *submitResultTool) runPatch(ctx context.Context, call fantasy.ToolCall) 
 	ctx = context.WithValue(ctx, originalSubmitResultInputKey{}, wire)
 	// Use the same stored arguments as replay and the ordinary admission path.
 	return t.runFull(context.WithValue(ctx, resultPatchBaseKey{}, prepared.SHA256), call)
+}
+
+// Candidate diagnostics use a projection. Before storing a batch, check
+// constraints that are enforced only after binding the complete claims.
+func (t *submitResultTool) validateCandidateEdits(ctx context.Context, data string) error {
+	resolved, err := t.coordinator.resolveSubmissionEvidenceKeys(ctx, t.todoID, data, nil)
+	if err != nil {
+		return t.coordinator.localEvidenceRejection(ctx, t.todoID, data, err)
+	}
+	contract := t.submissionContract()
+	input, err := decodeSubmitResultInput([]byte(resolved), contract)
+	if err != nil {
+		return rejectLocalResult(RepairFailureInvalidSchema, err)
+	}
+	admission := localResultAdmission{coordinator: t.coordinator, todoID: t.todoID}
+	_, err = admission.validateClaims(ctx, input, contract, func() RepairFailureReason {
+		return t.payloadRejectionReason(resolved)
+	}, false)
+	return err
 }
 
 func incompleteCandidateEdit(original, issues []ResultSubmissionIssue, truncated, reworded bool) error {

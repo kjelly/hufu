@@ -526,6 +526,8 @@ func checkDiagnosticBindings(ctx context.Context, c *Coordinator, id string, mis
 		reason RepairFailureReason
 	}{
 		{valid, ""},
+		{`{"health":"unknown-value","assessment":"Web service inactive"}`, RepairFailureInvalidSchema},
+		{`{"health":"unhealthy","assessment":false,"cpu":` + string(exact) + "}", RepairFailureInvalidSchema},
 		{strings.Replace(valid, "Web service inactive", strings.Repeat("界", 2001), 1), RepairFailureInvalidSchema},
 		{`{"cpu":` + string(exact) + "," + valid[1:], RepairFailureInvalidSchema},
 		{valid, RepairFailureSource},

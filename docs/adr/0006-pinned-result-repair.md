@@ -302,6 +302,35 @@ an unpinned contract and the interrupted pin, on a schema that belongs to no
 team. The PR review lifecycle tests show the same corrections completing in
 the submitting call.
 
+### Amendment: one complete correction per pinned candidate (2027-01-01)
+
+A reviewer can put two locators on the wrong objects. A research synthesizer
+can omit an issued citation or supply it twice. Both contracts must keep the
+association between a claim and its source. Only the reviewer opts into pinned
+repair. The synthesis contract keeps its existing fixed collection validation
+and ordinary resubmission. Article answers and receipt-bound SSH reports also
+retain their existing contracts.
+
+For pinned repair, `repairState.offer` evaluates the original document once
+per preparation or admission. The tool lists only the resulting operations.
+The runtime checks the exact source and target again before changing any
+field. An occupied slot counts even if its value is identical. Array position
+alone cannot establish ownership. A move requires the author's confirmation.
+The narrower observed citation rule still requires authenticated reads.
+
+Every pinned edit must clear all candidate diagnostics together. Before
+saving multiple edits, the runtime also validates the combined claims with
+their bound sources, including constraints absent from the tool projection.
+Commit still authenticates the prepared candidate. A rejected patch leaves
+the original version in place. Legacy schemas retain partial versioning.
+
+A missing call has no rejected document. For a rejected call, keep the
+first rejection and distinguish a preparation stop (which can consume a
+repair attempt) from a provider call and from final acceptance. In the
+[stability sample](https://github.com/kjelly/hufu/pull/463) nine reviewer
+payloads failed to parse for binding. That evidence does not identify each
+syntax error. A later success cannot replace a first run in #331.
+
 ## Rejection dispositions
 
 For a pinned contract, first identify the rejection that actually stopped
@@ -321,9 +350,11 @@ test. See [Confirmation](#confirmation) for the broader workflow checks.
 | `max_length` in any other field | Stop for review before a model turn | `resultCandidateRepairPrompt` | `TestResultCandidateRepairPromptStopsForUntrimmableLength` |
 | `projected_status` | Set the exact status the runtime derives. The runtime applies it when the whole correction is mechanical and the status is not `success` | `applyProjectedStatus`, `deriveProjectedStatus` | `TestHufuPRMissingGapLabelsFieldRepair`, `TestResultEnvelopeLeavesCleanSuccessToItsWorker` |
 | `invalid_type`: an object where an array of objects is required | Wrap the unchanged object in a one-element array. The runtime applies it when the whole correction is mechanical | `candidateArrayWrapper`, `deriveWrapper` | `TestResultCandidateWrapsOnlyUnchangedObject`, `TestMechanicalRepairCommitsWithoutAnotherTurn` |
-| `invalid_type`: malformed JSON text where an object is required | Stop for review before a model turn | `guideWrapper` | `TestPinnedCandidateMalformedObjectText` |
-| Any other `invalid_type` or `invalid_enum` | Keep the candidate and refuse replacement | `applyEdit` | `TestHufuPRReviewerUsesBoundSubmissionContractWithIndependentEffort` |
-| `invalid_schema` reported by candidate validation, such as `minLength` | Keep the candidate and refuse replacement | `applyEdit` | Gap |
+| Complete double-encoded JSON at a supported object or descriptive array field | Decode and check type, contents and bound sources. Reject invalid content | `canonicalToolArgumentObjects`, `normalizeSubmitResultInput` | `TestSubmitResultToolDecodesSerializedFindings`, `TestRuntimeResultInputsStringifiedUnescapedQuotes` |
+| Malformed or truncated object text | Stop without reconstruction. An unreadable runtime binding fails as `source_invalid` before pinning. A pinned type error stops during preparation | `validateReadablePayloadSources`, `repairState.offer` | `TestHufuPRReviewerStringifiedUnescapedQuotesStopsSafely`, `TestHufuPRIntegratorStopsOnTruncatedObjectText`, `TestPinnedCandidateMalformedObjectText` |
+| Wrong type in an overlapping alternative | Author may move the unchanged value to one vacant same-name field if exactly one alternative remains valid | `candidateOverlapResolvable`, `repairState.offer` | `TestPinnedCandidateDiagnosesUnsupportedEdits` |
+| Any other `invalid_type` or `invalid_enum` | Stop before a repair turn and keep the judgment | `repairState.offer` | `TestHufuPRReviewerUsesBoundSubmissionContractWithIndependentEffort` |
+| `invalid_schema` reported by candidate validation, such as `minLength` | Keep the candidate and refuse replacement | `repairState.offer` | Gap |
 | `missing_property`, including a conditionally required field | Original worker adds the absent value at a declared field | `applyScalar` | `TestPinnedCandidateConditionalFields`, `TestHufuPRVerifierRepairsOnlyMissingDecisionFields` |
 | `missing_item` | Original worker appends one entry with the required tag, together with any projected status | `applyTaggedItem`, `incompleteCandidateEdit` | `TestPinnedCandidateConditionalArrayAppend` |
 | `empty_array` with `array_choice` | Original worker fills the empty array or selects an offered alternative | `repairArrayConflict` | `TestPinnedCandidateEmptyArray` |
@@ -331,7 +362,9 @@ test. See [Confirmation](#confirmation) for the broader workflow checks.
 | One unknown evidence key, no structural issue, verified runtime-owned reads and no `evidence_from` | Original worker replaces only that slot with a key issued for its own reads | `unknownEvidenceIssue`, `correctUnknownEvidence` | `TestArtifactEvidenceKeysRepairUnknownSelection` |
 | Otherwise well-shaped submission with multiple unknown keys or an unknown key with `evidence_from` | Stop without offering a key edit | `allowsObservedKeyCorrection`, `unpinnableResultSubmission` | Gap |
 | Non-null extra property at the payload root named for an observed citation array | Only the original worker can confirm a move to one missing required field of the same name. Require verified reads, no `evidence_from`, no other issues and valid resolved references. Otherwise keep the rejected candidate and stop before the model turn | `candidatePropertyEdit`, `checkCitationMove` | `TestHufuPRReviewerEvidencePlacement`, `TestHufuPRReviewerCancelledEvidenceMove`, `TestArtifactEvidenceKeysMisplacedReferences` |
-| Other non-null `additional_property` with a declared destination of the same name | Move the value unchanged | `moveResultCandidateValue` | `TestPinnedCandidateDiagnosesUnsupportedEdits` |
+| Other non-null `additional_property` with a single vacant destination of the same name | Author may move the value unchanged within the original entry | `candidateMoveTarget`, `moveResultCandidateValue` | `TestPinnedCandidateDiagnosesUnsupportedEdits` |
+| Ambiguous, occupied or competing destinations | Stop before a model turn. Refuse direct moves too | `repairState.offer`, `checkPropertyEdit` | `TestContractDataflowPinnedMoveOwnership`, `TestHufuPRReviewerFindingLocators` |
+| Multiple issues | Apply a complete, authorized set together or keep the original pin. Stop if any issue has no safe correction | `runPatch`, `validateCandidateEdits` | `TestContractDataflowPinnedAtomicEdits`, `TestResultCandidatePartialCorrectionFollowsContractMode` |
 | `additional_property` whose value is null | Remove it | `applyRemoveNull` | `TestPinnedCandidateRemoveNullAdditionalProperty` |
 | Sole issue is an undeclared top-level string with no move destination | Offer verbatim append or withdrawal only with an unmasked note and an unmasked top-level restatable target. Require an `equivalent` decision | `reviewableNote` | `TestHufuPRIntegrationUndeclaredNote`, `TestCandidateCondensationUndeclaredTextGuards` |
 | No move destination and the note or all restatable targets are masked | Keep the pinned candidate and stop before a model turn | `reviewableNote`, `resultCandidateRepairPrompt` | `TestCandidateCondensationMaskedNoteStopsForReview` |

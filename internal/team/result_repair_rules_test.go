@@ -3,6 +3,7 @@ package team
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -54,7 +55,7 @@ func TestRepairRuleSelectionFollowsContractMode(t *testing.T) {
 		{code: "array_choice", pinned: true, want: "array selector", class: repairSelect},
 		{code: unknownEvidenceIssue, pinned: true, want: "observed key", class: repairSelect},
 		{code: "projected_status", pinned: true, want: "projected status", class: repairMechanical},
-		{code: "invalid_type", pinned: true, want: "singleton wrapper", class: repairMechanical},
+		{code: "invalid_type", pinned: true},
 		{code: "invalid_type", want: "scalar type", class: repairUnpinned},
 		{code: "invalid_enum", want: "scalar enum", class: repairUnpinned},
 		{code: maskedTextIssue, pinned: true, want: "masked text", class: repairReword},
@@ -98,7 +99,7 @@ func TestRepairToolOffersOnlyEditsTheCandidateAdmits(t *testing.T) {
 			refused: `{"edits":[{"operation":"remove","path":"/structured_payload/owner"}]}`, move: true},
 		// A null that is the only issue gets the bound property edit instead.
 		{name: "undeclared null beside an omission", payload: `{"rows":[{"name":"a"}],"owner":null}`,
-			want: []string{"remove withdraws only", "add fills a missing property"}, exclude: []string{"cannot be removed", "replace "}, move: true},
+			want: []string{"remove withdraws only", "add fills a missing property"}, exclude: []string{"cannot be removed", "replace "}},
 		{name: "padding", payload: `{"title":"  kept` + strings.Repeat(" ", 20) + `","rows":[{"name":"a"}]}`,
 			want: []string{"surrounding whitespace"}, exclude: []string{"shorter wording", "remove ", "add "}},
 		{name: "object for a list", payload: `{"title":"t","rows":{"name":"a"}}`,
@@ -139,7 +140,7 @@ func TestRepairToolOffersOnlyEditsTheCandidateAdmits(t *testing.T) {
 			}
 			response, err := tool.Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: tc.refused})
 			current := c.todoItemByID(item.ID).ResultCandidate
-			if err != nil || !response.IsError || !strings.Contains(response.Content, "moves unchanged") ||
+			if err != nil || !response.IsError || submissionFailureMetadata(response.Metadata) != RepairFailureInvalidSchema ||
 				current.SHA256 != candidate.SHA256 || c.GetTaskResult(item.ID) != nil {
 				t.Fatalf("removal of a value was not refused with the admitted edit: %+v (%v)", response, err)
 			}
@@ -337,5 +338,148 @@ func TestMechanicalRepairInterruptedBeforeReceipt(t *testing.T) {
 				t.Fatalf("status=%s err=%v worker=%d repair=%d", current.Status, err, worker.Calls(), repair.Calls())
 			}
 		})
+	}
+}
+
+// A caller can retain an old tool, so check both the provider-facing offer
+// and admission from the same durable candidate.
+func TestContractDataflowPinnedMoveOwnership(t *testing.T) {
+	t.Parallel()
+	const move = `{"edits":[{"operation":"move","from":"/structured_payload/owner","path":"/structured_payload/rows/0/owner"}]}`
+	for _, tc := range []struct {
+		name, payload string
+	}{
+		{"two destinations", `{"title":"t","owner":"Ada","rows":[{"name":"a"},{"name":"b"}]}`},
+		{"reordered", `{"rows":[{"name":"b"},{"name":"a"}],"owner":"Ada","title":"t"}`},
+		{"same value already present", `{"title":"t","owner":"Ada","rows":[{"name":"a","owner":"Ada"}]}`},
+		{"different value already present", `{"title":"t","owner":"Ada","rows":[{"name":"a","owner":"Bea"}]}`},
+		{"incompatible type", `{"title":"t","owner":3,"rows":[{"name":"a"}]}`},
+		{"mixed with omission", `{"owner":"Ada","rows":[{"name":"a"},{"name":"b"}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, item, ctx, journal := resultCandidateFixtureWithSchema(t, repairRulesSchema)
+			pin := rejectCandidate(t, c, item, ctx, `{"status":"success","summary":"done","structured_payload":`+tc.payload+"}")
+			ctx = context.WithValue(ctx, todoIDKey{}, item.ID)
+			if _, err := c.resultCandidateRepairPrompt(ctx, "repair"); err == nil || !strings.Contains(err.Error(), candidateReviewMarker) {
+				t.Errorf("offered ambiguous correction: %v", err)
+			}
+			if _, err := c.newResultSubmissionTool(ctx, item.ID, true); err == nil {
+				t.Error("advertised an unusable tool")
+			}
+			tool := &submitResultTool{coordinator: c, todoID: item.ID, candidate: pin}
+			response, err := tool.Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: move})
+			replay := ReduceToTodoList(journal.events)[0]
+			if err != nil || !response.IsError || replay.ResultCandidate.SHA256 != pin.SHA256 || replay.TypedResult != nil {
+				t.Fatalf("ambiguous move changed the pin: %v %s", err, response.Content)
+			}
+		})
+	}
+}
+
+func TestContractDataflowPinnedAtomicEdits(t *testing.T) {
+	t.Parallel()
+	schema := strings.Replace(repairRulesSchema, `"title":{"type":"string"`, `"title":{"type":"string","pattern":"^T"`, 1)
+	c, item, ctx, journal := resultCandidateFixtureWithSchema(t, schema)
+	pin := rejectCandidate(t, c, item, ctx, `{"status":"success","summary":"done","structured_payload":{"rows":[{"owner":"Ada"}]}}`)
+	tool, err := c.newResultSubmissionTool(ctx, item.ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops := candidateSchemaAt(submissionSchema(tool.Info()), "/edits/0/operation")["enum"]
+	if !slices.Equal(schemaStringSlice(ops), []string{"add"}) {
+		t.Errorf("offered operations %v, want only add", ops)
+	}
+	const title = `{"operation":"add","path":"/structured_payload/title","value":"Title"}`
+	const name = `{"operation":"add","path":"/structured_payload/rows/0/name","value":"kept"}`
+	for _, edits := range []string{title, name + "," + strings.Replace(title, "Title", "bad", 1), title + `,{"operation":"replace","path":"/structured_payload/rows/0/owner","value":"other"}`} {
+		response, err := tool.Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: `{"edits":[` + edits + "]}"})
+		replay := ReduceToTodoList(journal.events)[0]
+		if err != nil || !response.IsError || replay.ResultCandidate.SHA256 != pin.SHA256 || replay.TypedResult != nil {
+			t.Fatalf("partial or unauthorized correction stored: %v %s", err, response.Content)
+		}
+	}
+	response, err := tool.Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: `{"edits":[` + name + "," + title + "]}"})
+	replay := ReduceToTodoList(journal.events)[0]
+	if err != nil || response.IsError || !replay.ResultCandidate.Prepared || replay.ResultCandidate.ParentSHA256 != pin.SHA256 {
+		t.Fatalf("complete correction failed: %v %s", err, response.Content)
+	}
+	if err := c.CommitTaskTransition(ctx, item.ID, TaskInProgress, TaskDone, "checked", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	result := ReduceToTodoList(journal.events)[0].TypedResult
+	if result == nil || result.StructuredPayload == nil || string(result.StructuredPayload.Value) != `{"rows":[{"name":"kept","owner":"Ada"}],"title":"Title"}` {
+		t.Fatalf("lost a judgment on replay: %+v", result)
+	}
+}
+
+func TestResultCandidatePartialCorrectionFollowsContractMode(t *testing.T) {
+	t.Parallel()
+	t.Run("pinned", func(t *testing.T) { testResultCandidatePartialCorrection(t, true) })
+	t.Run("legacy", func(t *testing.T) { testResultCandidatePartialCorrection(t, false) })
+}
+
+func testResultCandidatePartialCorrection(t *testing.T, pinned bool) {
+	t.Helper()
+	schema := candidateTestSchema
+	if !pinned {
+		schema = strings.Replace(schema, `"x-hufu-pinned-candidate-repair":true,`, "", 1)
+	}
+	c, item, ctx, _ := resultCandidateFixtureWithSchema(t, schema)
+	raw := strings.Replace(candidateMisplaced, `"unverified"`, `"unknown"`, 1)
+	candidate := rejectCandidate(t, c, item, ctx, raw)
+	response, err := (&submitResultTool{coordinator: c, todoID: item.ID, candidate: candidate}).Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: candidateMove})
+	if err != nil || !response.IsError || c.GetTaskResult(item.ID) != nil {
+		t.Fatalf("bad partial patch: %+v %v", response, err)
+	}
+	next := c.todoItemByID(item.ID).ResultCandidate
+	if pinned {
+		if next.SHA256 != candidate.SHA256 || next.Prepared {
+			t.Fatal("incomplete move replaced the original candidate")
+		}
+		return
+	}
+	if next.Version != 2 || next.ParentSHA256 != candidate.SHA256 {
+		t.Fatal("candidate version chain missing")
+	}
+	patch := `{"edits":[{"operation":"replace","path":"/structured_payload/findings/0/verdict","value":"unverified"}]}`
+	response, err = (&submitResultTool{coordinator: c, todoID: item.ID, candidate: cloneResultCandidate(next)}).Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: patch})
+	if err != nil || response.IsError {
+		t.Fatalf("second patch (pinned=%t): %s %v", pinned, response.Content, err)
+	}
+}
+
+func TestResultCandidateRepairOptInMustBeBoolean(t *testing.T) {
+	t.Parallel()
+	raw := strings.Replace(candidateTestSchema, `"x-hufu-pinned-candidate-repair":true`, `"x-hufu-pinned-candidate-repair":"true"`, 1)
+	if _, err := compileResultContractDocument("candidate.json", []byte(raw)); err == nil {
+		t.Fatal("accepted a non-boolean pinned repair declaration")
+	}
+}
+
+func TestContractDataflowPinnedNestedOwnership(t *testing.T) {
+	t.Parallel()
+	schema := strings.Replace(repairRulesSchema, `"owner":{"type":"string"}`, `"detail":{"type":"object","additionalProperties":false,"properties":{"credit":{"type":"string"}}}`, 1)
+	for _, tc := range []struct {
+		rows  string
+		valid bool
+	}{
+		{`[{"name":"one","credit":"A"},{"name":"two","credit":"B","detail":{}}]`, false},
+		{`[{"name":"two","credit":"B","detail":{}},{"name":"one","credit":"A"}]`, false},
+		{`[{"name":"one","credit":"A"},{"name":"two","detail":{}}]`, false},
+		{`[{"name":"one","detail":{"credit":"A"}},{"name":"two","detail":{"credit":"B"}}]`, true},
+	} {
+		c, item, ctx, _ := resultCandidateFixtureWithSchema(t, schema)
+		raw := `{"status":"success","summary":"done","structured_payload":{"title":"t","rows":` + tc.rows + "}}"
+		if tc.valid {
+			response, err := (&submitResultTool{coordinator: c, todoID: item.ID}).Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: raw})
+			if err != nil || response.IsError || c.GetTaskResult(item.ID) == nil {
+				t.Fatalf("valid nested credit rejected: %s %v", response.Content, err)
+			}
+			continue
+		}
+		pin := rejectCandidate(t, c, item, ctx, raw)
+		if _, err := c.newResultSubmissionTool(ctx, item.ID, true); err == nil || !strings.Contains(err.Error(), candidateReviewMarker) {
+			t.Fatalf("offered cross-entry attribution: %v %+v", err, pin.Issues)
+		}
 	}
 }

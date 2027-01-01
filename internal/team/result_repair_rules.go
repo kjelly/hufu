@@ -56,8 +56,8 @@ type repairRule struct {
 	claims func(*repairState, ResultSubmissionIssue, resultCandidateEdit) bool
 	// permission is this rule's clause in the edit tool description.
 	permission string
-	// admit runs before any preview. Text replaces the preview.
-	admit func(*repairState, ResultSubmissionIssue) (string, error)
+	// admit checks whether the rule is usable on this document.
+	admit func(*repairState, ResultSubmissionIssue) error
 	// guide runs with the rejected value. done suppresses the generic preview.
 	guide func(s *repairState, issue ResultSubmissionIssue, node map[string]any, value any) (text string, done bool, err error)
 	// frame is added once to the instructions when guide offered an edit.
@@ -76,7 +76,7 @@ var repairRules []repairRule
 
 func init() {
 	repairRules = []repairRule{
-		{name: "observed key", class: repairSelect, code: unknownEvidenceIssue,
+		{name: "observed key", class: repairSelect, code: unknownEvidenceIssue, operation: "replace",
 			permission: "replace corrects an explicitly rejected unknown key using an observed key",
 			claims:     func(s *repairState, _ ResultSubmissionIssue, _ resultCandidateEdit) bool { return len(s.issues) == 1 },
 			guide:      guideCitation, apply: applyObservedKey},
@@ -84,24 +84,21 @@ func init() {
 			permission: "only for explicitly offered undeclared text, move appends verbatim or remove proposes withdrawal of formatting noise, subject to independent review",
 			handles:    func(s *repairState, _ ResultSubmissionIssue) bool { return s.note != nil },
 			claims:     func(*repairState, ResultSubmissionIssue, resultCandidateEdit) bool { return true },
-			admit:      func(s *repairState, _ ResultSubmissionIssue) (string, error) { return s.note.prompt(), nil },
 			apply: func(s *repairState, _ ResultSubmissionIssue, edit resultCandidateEdit) (*resultCondensation, error) {
 				return s.note.apply(s.document, edit)
 			}},
-		{name: "undeclared null", class: repairMechanical, code: "additional_property",
+		{name: "undeclared null", class: repairMechanical, code: "additional_property", operation: "remove",
 			permission: "remove withdraws only an undeclared additional_property whose value is null",
 			handles: func(s *repairState, issue ResultSubmissionIssue) bool {
 				return candidateRemovableNullProperty(s.schema, s.document, issue.Pointer)
 			},
 			claims: claimsRemoval,
 			// The key itself can carry a statement, so only its author withdraws it.
-			admit: admitUndeclared, apply: applyRemoveNull},
+			apply: applyRemoveNull},
 		// A value under an undeclared key is a statement. No edit may drop it,
 		// so the worker is told before it spends its correction on a removal.
-		{name: "undeclared value", class: repairMechanical, code: "additional_property",
+		{name: "undeclared value", class: repairMechanical, code: "additional_property", operation: "move",
 			permission: "an undeclared additional_property that has a value cannot be removed; move it unchanged to a declared field of the same name",
-			claims:     claimsRemoval,
-			admit:      admitUndeclared, apply: applyRemoveNull,
 			guide: func(_ *repairState, issue ResultSubmissionIssue, _ map[string]any, _ any) (string, bool, error) {
 				_, name, _ := strings.CutLast(issue.Pointer, "/")
 				return fmt.Sprintf("\n%s is not declared and has a value. remove is refused for it. The only admitted edit moves it unchanged, with from %q, to a declared field named %q that its content belongs to. If no destination clearly fits, do not guess.\n", issue.Pointer, issue.Pointer, name), false, nil
@@ -124,11 +121,17 @@ func init() {
 			apply: applyCondensation},
 		{name: "whitespace trim", class: repairMechanical, code: "max_length", operation: "replace",
 			permission: "replace removes surrounding whitespace to satisfy a length limit",
-			guide:      guideTrim, derive: deriveTrim,
+			admit: func(s *repairState, issue ResultSubmissionIssue) error {
+				if _, ok := deriveTrim(s, issue); !ok {
+					return fmt.Errorf("candidate_requires_review: %s cannot satisfy its length limits by trimming surrounding whitespace; the original claim cannot be shortened without review", issue.Pointer)
+				}
+				return nil
+			},
+			guide: guideTrim, derive: deriveTrim,
 			apply: func(s *repairState, issue ResultSubmissionIssue, edit resultCandidateEdit) (*resultCondensation, error) {
 				return nil, trimResultCandidateString(s.document, edit, issue, candidateSchemaAtPath(s.schema, edit.Path, true))
 			}},
-		{name: "masked text", class: repairReword, code: maskedTextIssue,
+		{name: "masked text", class: repairReword, code: maskedTextIssue, operation: "replace",
 			permission: "replace restates explicitly offered masked text",
 			frame:      " Only a field explicitly offered for restating below may receive new wording.",
 			claims: func(_ *repairState, issue ResultSubmissionIssue, edit resultCandidateEdit) bool {
@@ -144,7 +147,7 @@ func init() {
 			apply: func(s *repairState, _ ResultSubmissionIssue, edit resultCandidateEdit) (*resultCondensation, error) {
 				return restateMaskedField(s.document, edit)
 			}},
-		{name: "single citation", class: repairSelect, code: "max_items",
+		{name: "single citation", class: repairSelect, code: "max_items", operation: "replace",
 			permission: "replace selects one original reference for an explicitly offered citation correction",
 			handles:    func(s *repairState, issue ResultSubmissionIssue) bool { return singleEvidenceIssue(s.compiled, issue) },
 			claims: func(_ *repairState, issue ResultSubmissionIssue, edit resultCandidateEdit) bool {
@@ -154,7 +157,7 @@ func init() {
 			apply: func(s *repairState, _ ResultSubmissionIssue, edit resultCandidateEdit) (*resultCondensation, error) {
 				return nil, replaceCandidateEvidence(s.document, edit)
 			}},
-		{name: "tagged item", class: repairFill, code: "missing_item", atomic: true,
+		{name: "tagged item", class: repairFill, code: "missing_item", operation: "add", atomic: true,
 			permission: "add appends one missing_item at the offered array path followed by /-",
 			claims: func(s *repairState, issue ResultSubmissionIssue, edit resultCandidateEdit) bool {
 				return s.pinned && edit.Operation == "add" && edit.From == "" && edit.Path == issue.Pointer+"/-" && len(issue.Expected) == 2
@@ -175,7 +178,11 @@ func init() {
 				return fmt.Sprintf("\nResolve the conflict with ONE replace edit. Fill %s with entries supported by the original evidence OR replace the array_choice with an offered alternative justified by that evidence. Never invent entries. Preserve other fields.\n", issue.Pointer), false, nil
 			},
 			apply: applyArrayConflict},
-		{name: "singleton wrapper", class: repairMechanical, code: "invalid_type", operation: "replace", handles: pinnedOnly,
+		{name: "singleton wrapper", class: repairMechanical, code: "invalid_type", operation: "replace",
+			handles: func(s *repairState, issue ResultSubmissionIssue) bool {
+				_, _, wrapped := s.wrapper(issue)
+				return s.pinned && wrapped != nil
+			},
 			permission: "replace wraps an object unchanged in a singleton array when explicitly offered",
 			guide:      guideWrapper, apply: applyWrapper, derive: deriveWrapper},
 		{name: "projected status", class: repairMechanical, code: "projected_status", operation: "replace",
@@ -193,11 +200,11 @@ func init() {
 			apply:      applyScalar},
 		// Resolved by moving a field that belongs to another alternative.
 		{name: "exclusive alternatives", class: repairMechanical, code: "one_of_overlap", handles: pinnedOnly,
-			admit: func(s *repairState, issue ResultSubmissionIssue) (string, error) {
+			admit: func(s *repairState, issue ResultSubmissionIssue) error {
 				if !candidateOverlapResolvable(s.schema, s.document, issue.Pointer, s.issues) {
-					return "", fmt.Errorf("candidate_requires_review: %s satisfies multiple exclusive alternatives; edits cannot discard a submitted value", issue.Pointer)
+					return fmt.Errorf("candidate_requires_review: %s satisfies multiple exclusive alternatives; edits cannot discard a submitted value", issue.Pointer)
 				}
-				return "", nil
+				return nil
 			}},
 	}
 }
@@ -302,39 +309,88 @@ func (s *repairState) mechanicalEdits() ([]resultCandidateEdit, bool) {
 	return edits, true
 }
 
-// permissions lists the clause of the rule that handles each issue of this
-// candidate. A clause for an edit the candidate cannot use invites a call the
-// runtime must refuse, and a refused call spends the worker's correction.
-func (s *repairState) permissions() []string {
-	var clauses []string
-	if s.offersMove() {
-		clauses = append(clauses, "move preserves an existing misplaced value")
-	}
-	for _, issue := range s.issues {
-		if rule := s.ruleForIssue(issue); rule != nil && rule.permission != "" && !slices.Contains(clauses, rule.permission) {
-			clauses = append(clauses, rule.permission)
-		}
-	}
-	return clauses
+// Resolve every issue against the original document, before applying any
+// edits. Earlier edits cannot make an ambiguous destination appear unique.
+type repairOffer struct {
+	permissions []string
+	operations  []string
+	moves       map[string]string
 }
 
-// offersMove reports whether some rejected value, or an object that holds it,
-// has a declared destination. Schemas that did not opt in always list move.
-func (s *repairState) offersMove() bool {
-	if !s.pinned {
-		return true
+func (o *repairOffer) allow(operation, permission string) {
+	if operation != "" && !slices.Contains(o.operations, operation) {
+		o.operations = append(o.operations, operation)
 	}
-	for _, issue := range s.issues {
-		if issue.Code == "one_of_overlap" {
-			return true
-		}
-		for source := issue.Pointer; source != ""; source, _, _ = strings.CutLast(source, "/") {
-			if candidateMoveSourceAllowed(source, s.issues) && candidateHasMoveDestination(s.schema, s.document, source, s.issues) {
-				return true
+	if permission != "" && !slices.Contains(o.permissions, permission) {
+		o.permissions = append(o.permissions, permission)
+	}
+}
+
+func (s *repairState) offer() (repairOffer, error) {
+	offer := repairOffer{moves: make(map[string]string)}
+	if !s.pinned {
+		offer.allow("move", "move preserves an existing misplaced value")
+		for _, issue := range s.issues {
+			rule := s.ruleForIssue(issue)
+			if rule != nil {
+				offer.allow(rule.operation, rule.permission)
 			}
 		}
+		offer.operations = nil // Retain the legacy tool schema.
+		return offer, nil
 	}
-	return false
+	claimed := make(map[string]string)
+	for _, issue := range s.issues {
+		rule := s.ruleForIssue(issue)
+		if rule != nil && rule.admit != nil {
+			if err := rule.admit(s, issue); err != nil {
+				return repairOffer{}, err
+			}
+		}
+		switch {
+		case rule == nil && !s.misplacedAlternative(issue):
+			return repairOffer{}, s.unsupportedIssue(issue)
+		case rule == nil || rule.operation == "move":
+			target := candidateMoveDestination(s.schema, s.document, issue.Pointer, s.issues)
+			if source := claimed[target]; target == "" || source != "" && source != issue.Pointer {
+				return repairOffer{}, fmt.Errorf("candidate_requires_review: %s has no declared destination with unique ownership and an empty slot", issue.Pointer)
+			}
+			offer.moves[issue.Pointer] = target
+			claimed[target] = issue.Pointer
+			offer.allow("move", "move preserves an existing misplaced value")
+		case s.note != nil:
+			offer.allow("move", rule.permission)
+			offer.allow("remove", rule.permission)
+		}
+	}
+	// A move already fills its destination. Advertising add there would
+	// require two overlapping edits, which admission refuses.
+	for _, issue := range s.issues {
+		if issue.Code == "missing_property" && claimed[issue.Pointer] != "" {
+			continue
+		}
+		if rule := s.ruleForIssue(issue); rule != nil {
+			offer.allow(rule.operation, rule.permission)
+		}
+	}
+	return offer, nil
+}
+
+func (s *repairState) unsupportedIssue(issue ResultSubmissionIssue) error {
+	value, _ := resolveJSONPointer(s.document, issue.Pointer)
+	if text, ok := value.(string); ok && issue.Code == "invalid_type" && candidateSchemaAt(s.schema, issue.Pointer)["type"] == "object" && !jsontext.Value(text).IsValid() {
+		return fmt.Errorf("candidate_requires_review: %s is malformed JSON text; edits cannot reconstruct the original object", issue.Pointer)
+	}
+	return fmt.Errorf("candidate_requires_review: %s has no lossless correction for %s", issue.Pointer, issue.Code)
+}
+
+// A type mismatch alone cannot establish that a declared value belongs
+// elsewhere. A conflicting alternative can be resolved by an unchanged move.
+func (s *repairState) misplacedAlternative(issue ResultSubmissionIssue) bool {
+	parent, _, _ := strings.CutLast(issue.Pointer, "/")
+	return issue.Code == "invalid_type" && slices.ContainsFunc(s.issues, func(other ResultSubmissionIssue) bool {
+		return other.Code == "one_of_overlap" && other.Pointer == parent
+	})
 }
 
 func atomicRepair(issues []ResultSubmissionIssue) bool {
@@ -359,14 +415,6 @@ func (s *repairState) condensable(issue ResultSubmissionIssue) (string, int, boo
 	}
 	limit, ok := condensationLimit(s.compiled, text, issue, candidateSchemaAtPath(s.schema, issue.Pointer, true))
 	return text, limit, ok
-}
-
-func admitUndeclared(s *repairState, issue ResultSubmissionIssue) (string, error) {
-	if s.pinned && !candidateHasMoveDestination(s.schema, s.document, issue.Pointer, s.issues) &&
-		!candidateRemovableNullProperty(s.schema, s.document, issue.Pointer) {
-		return "", fmt.Errorf("candidate_requires_review: %s has no declared destination with the same name; edits cannot rename or discard it", issue.Pointer)
-	}
-	return "", nil
 }
 
 func applyRemoveNull(s *repairState, _ ResultSubmissionIssue, edit resultCandidateEdit) (*resultCondensation, error) {
@@ -454,9 +502,6 @@ func applyArrayConflict(s *repairState, issue ResultSubmissionIssue, edit result
 // Text that is not valid JSON where an object is required cannot be rebuilt
 // by edits. An object where an array is required only needs its container.
 func guideWrapper(_ *repairState, issue ResultSubmissionIssue, node map[string]any, value any) (string, bool, error) {
-	if text, ok := value.(string); ok && node["type"] == "object" && !jsontext.Value(text).IsValid() {
-		return "", false, fmt.Errorf("candidate_requires_review: %s is malformed JSON text; edits cannot reconstruct the original object", issue.Pointer)
-	}
 	wrapped := candidateArrayWrapper(issue, node, value)
 	if wrapped == nil {
 		return "", false, nil

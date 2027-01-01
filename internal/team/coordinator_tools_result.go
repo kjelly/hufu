@@ -158,8 +158,7 @@ type submitResultTool struct {
 	candidate   *ResultCandidate
 	// propertyEdit is the only edit offered when one is set.
 	propertyEdit *resultCandidateEdit
-	// permissions are the edit clauses the pinned candidate's issues admit.
-	permissions []string
+	offer        repairOffer
 }
 
 func (*submitResultTool) DescribeWorkspaceScope() tools.ToolWorkspaceScopeDescriptor {
@@ -176,7 +175,7 @@ func (t *submitResultTool) Info() fantasy.ToolInfo {
 		if t.propertyEdit != nil {
 			return propertyEditInfo(t.candidate, *t.propertyEdit)
 		}
-		return resultPatchToolInfo(t.candidate, t.permissions)
+		return resultPatchToolInfo(t.candidate, t.offer)
 	}
 	return t.fullInfo()
 }

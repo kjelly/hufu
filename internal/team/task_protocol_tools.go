@@ -49,6 +49,14 @@ func (c *Coordinator) newResultSubmissionTool(ctx context.Context, taskID string
 	if err != nil {
 		return nil, err
 	}
-	submit.permissions = state.permissions()
+	if submit.candidate.Truncated {
+		return nil, fmt.Errorf("candidate_requires_review: diagnostic limit exceeded")
+	}
+	if submit.propertyEdit == nil {
+		submit.offer, err = state.offer()
+		if err != nil {
+			return nil, err
+		}
+	}
 	return submit, nil
 }
