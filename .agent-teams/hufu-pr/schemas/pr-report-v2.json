@@ -158,7 +158,7 @@
         "required": ["path", "side"],
         "oneOf": [{"required": ["line"]}, {"required": ["match"]}],
         "properties": {
-          "hypothesis": {"type": "string", "pattern": "\\S", "minLength": 1, "maxLength": 180, "description": "Optional unverified premise to test here. Ask one question (aim for 120, at most 180 characters). When shortening, remove repetition but keep every condition, negation, exception and uncertainty. Keep it out of findings."},
+          "hypothesis": {"type": "string", "pattern": "\\S", "minLength": 1, "maxLength": 180, "description": "Optional unverified premise to test here. Ask one question (aim for 120 characters within the field limit). When shortening, remove repetition but keep every condition, negation, exception and uncertainty. Keep it out of findings."},
           "path": {"type": "string", "minLength": 1, "maxLength": 1024},
           "side": {"type": "string", "enum": ["new", "old"]},
           "line": {"description": "Preferred. Verify the exact line on this path and side in the assigned hunk. Never guess. Omit match.", "type": "number", "multipleOf": 1, "minimum": 1, "maximum": 2147483647},
@@ -181,7 +181,7 @@
           "side": {"type": "string", "enum": ["new", "old"]},
           "severity": {"type": "string", "enum": ["error", "warning", "info"]},
           "summary": {"type": "string", "minLength": 1, "maxLength": 200},
-          "detail": {"type": "string", "minLength": 1, "maxLength": 1200, "description": "State the trigger, cause and impact once (aim for 600, at most 1200 characters). To shorten, remove repetition and filler. Keep every condition, including negations, exceptions, uncertainty and limitations. Compare each claim with the original before replacing only this detail."},
+          "detail": {"type": "string", "minLength": 1, "maxLength": 1200, "description": "State the trigger, cause and impact once (aim for 600 characters within the field limit). To shorten, remove repetition and filler. Keep every condition, including negations, exceptions, uncertainty and limitations. Compare each claim with the original before replacing only this detail."},
           "context": {
             "type": "array",
             "maxItems": 2,

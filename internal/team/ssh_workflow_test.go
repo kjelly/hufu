@@ -174,6 +174,7 @@ func TestSSHDiagnosticOverride(t *testing.T) {
 func verifyDiagnosticReport(t *testing.T, ctx context.Context, c *Coordinator, override bool) {
 	rejected := false
 	t.Helper()
+	missing := newTestCoordinator(t)
 	var evidence []string
 	for _, item := range c.taskTracker.TodoList().Items() {
 		if item.Agent == "inspector" {
@@ -187,9 +188,27 @@ func verifyDiagnosticReport(t *testing.T, ctx context.Context, c *Coordinator, o
 		}
 		id, _ := ctx.Value(todoIDKey{}).(string)
 		tool := c.gatePolicyTools([]fantasy.AgentTool{&submitResultTool{coordinator: c, todoID: id}})[0]
+		shape := tool.Info().Parameters["structured_payload"].(map[string]any)
+		props, _ := shape["properties"].(map[string]any)
+		if len(props) != 2 || props["health"] == nil || !strings.Contains(fmt.Sprint(props["assessment"]), "at most 2000 characters") {
+			return nil, fmt.Errorf("unexpected verifier fields: %v", props)
+		}
+		if !override {
+			if err := checkDiagnosticBindings(ctx, c, id, missing); err != nil {
+				return nil, err
+			}
+		}
 		report := `{"status":"success","summary":"Web service inactive","structured_payload":{"health":"unhealthy","assessment":"Web service inactive"}}`
 		if override {
-			forged := strings.Replace(report, `"health":`, `"cpu":{"receipt_id":"invented"},"health":`, 1)
+			cpu, err := c.resolveRuntimeOutputValue(ctx, FactRef{Name: "check", TaskID: "cpu"}, "observation")
+			if err != nil {
+				return nil, err
+			}
+			exact, err := json.Marshal(cpu)
+			if err != nil {
+				return nil, err
+			}
+			forged := strings.Replace(report, `"health":`, `"cpu":`+string(exact)+`,"health":`, 1)
 			rejection, err := tool.Run(ctx, fantasy.ToolCall{ID: "override", Name: "submit_result", Input: forged})
 			if err != nil || !rejection.IsError || !strings.Contains(rejection.Content, "cpu") {
 				return nil, fmt.Errorf("invalid override response %v %.300s", err, rejection.Content)
@@ -487,4 +506,40 @@ func TestRestrictedSSHReadPlan(t *testing.T) {
 			t.Fatalf("plan %s: %v", tc.raw, err)
 		}
 	}
+}
+
+// Exercise both adapters after restart with the same verified CPU read.
+// Keep the accepted receipts intact when simulating an unavailable source.
+func checkDiagnosticBindings(ctx context.Context, c *Coordinator, id string, missing *Coordinator) error {
+	report := c.todoItemByID(id)
+	cpu, err := c.resolveRuntimeOutputValue(ctx, FactRef{Name: "check", TaskID: "cpu"}, "observation")
+	if err != nil {
+		return err
+	}
+	exact, err := json.Marshal(cpu)
+	if err != nil {
+		return err
+	}
+	const valid = `{"health":"unhealthy","assessment":"Web service inactive"}`
+	for _, tc := range []struct {
+		raw    string
+		reason RepairFailureReason
+	}{
+		{valid, ""},
+		{strings.Replace(valid, "Web service inactive", strings.Repeat("界", 2001), 1), RepairFailureInvalidSchema},
+		{`{"cpu":` + string(exact) + "," + valid[1:], RepairFailureInvalidSchema},
+		{valid, RepairFailureSource},
+	} {
+		owner, item := c, report
+		if tc.reason == RepairFailureSource {
+			// Supply an empty source inventory to both adapters.
+			owner = missing
+			owner.session.ResultContracts = c.session.ResultContracts
+			item = owner.taskTracker.TodoList().AddBatch([]TodoSpec{{Agent: item.Agent, ResultContract: item.ResultContract}})[0]
+		}
+		if err := compareSubmissionAdapters(ctx, owner, item, tc.raw, tc.reason); err != nil {
+			return err
+		}
+	}
+	return nil
 }

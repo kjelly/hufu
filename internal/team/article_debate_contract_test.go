@@ -3,6 +3,7 @@ package team
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"path/filepath"
 	"strings"
@@ -112,5 +113,45 @@ func checkArticleInputs(t *testing.T, inputs []TaskResult, want map[string]strin
 			t.Fatalf("unexpected task or lost judgment or citation from %s", input.TaskID)
 		}
 		delete(remaining, input.TaskID)
+	}
+}
+
+func TestContractDataflowArticleAnswerLimits(t *testing.T) {
+	compiled, err := compileResultContractSchema(filepath.Join(bundledTeamsDir(t), "article-debate"), "schemas/answer-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := newTestCoordinator(t)
+	c.session.ResultContracts = map[string]*CompiledResultContract{compiled.ID: compiled}
+	item := c.taskTracker.TodoList().AddBatch([]TodoSpec{{Agent: "reviser", ResultContract: new(compiled.ref(true))}})[0]
+	tool := &submitResultTool{coordinator: c, todoID: item.ID}
+	schema := submissionSchema(tool.Info())
+	answer := candidateSchemaAt(schema, "/structured_payload/answer")
+	citations := candidateSchemaAt(schema, "/structured_payload/citations")
+	if compiled.pinnedCandidateRepair || !strings.Contains(fmt.Sprint(answer["description"]), "at most 6000 characters") || !strings.Contains(fmt.Sprint(citations["description"]), "at most 12 items") || fmt.Sprint(candidateSchemaAt(schema, "/structured_payload/answerability")["enum"]) != "[supported partial insufficient]" {
+		t.Fatalf("answer submission shape: %v %v", answer, citations)
+	}
+	guidance, err := collectionGuidanceInfo(c, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		status        string
+		length, count int
+		valid         bool
+	}{
+		{"supported", 6000, 12, true}, {"supported", 6001, 12, false}, {"supported", 6000, 13, false}, {"supported", 1, 0, false}, {"partial", 1, 0, true}, {"invented", 1, 1, false},
+	} {
+		entries := make([]string, tc.count)
+		for i := range entries {
+			entries[i] = `{"quote":"postponed","location":"p1","supports":"delay"}`
+		}
+		raw := fmt.Sprintf(`{"answerability":%q,"answer":%q,"citations":[%s],"dissent":"none","missing_information":"date"}`, tc.status, strings.Repeat("界", tc.length), strings.Join(entries, ","))
+		checkSubmissionAdapters(t, c, item, raw, tc.valid)
+		claims := `{"status":"success","summary":"checked","structured_payload":` + raw + "}"
+		issues, truncated, err := resultSubmissionIssues(claims, guidance)
+		if err != nil || truncated || (len(issues) == 0) != tc.valid {
+			t.Fatalf("%+v: feedback %v err=%v", tc, issues, err)
+		}
 	}
 }

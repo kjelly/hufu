@@ -98,9 +98,22 @@ func TestPinnedCandidateDeclaredTupleTailRepair(t *testing.T) {
 	const tuple = `"tags":{"type":"array","prefixItems":[{"type":"string"}],"items":{"type":"string","maxLength":3}},`
 	schema := strings.Replace(candidateTestSchema, `"limitations":`, tuple+`"limitations":`, 1)
 	c, item, ctx, _ := resultCandidateFixtureWithSchema(t, schema)
+	tool := &submitResultTool{coordinator: c, todoID: item.ID}
+	tags := candidateSchemaAt(submissionSchema(tool.Info()), "/structured_payload/tags")
+	if tags["prefixItems"] != nil || strings.Contains(fmt.Sprint(tags["items"]), "at most 3 characters") {
+		t.Errorf("portable tool applied a tail constraint to the whole tuple: %v", tags)
+	}
 	const pointer = "/structured_payload/tags/1"
 	const raw = `{"status":"success","summary":"audit","structured_payload":{"summary":"review",` +
-		`"tags":["id","tag "],"findings":[{"claim":"keep this finding","verdict":"supported"}]}}`
+		`"tags":["Display label","tag "],"findings":[{"claim":"keep this finding","verdict":"supported"}]}}`
+	guidance, err := collectionGuidanceInfo(c, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issues, truncated, err := resultSubmissionIssues(raw, guidance)
+	if err != nil || truncated || len(issues) != 1 || issues[0].Pointer != pointer || issues[0].Code != "invalid_schema" {
+		t.Fatalf("expected only a tail length issue from collector: %v %v", issues, err)
+	}
 	candidate := pinRejectedCandidate(t, c, item, ctx, raw)
 	if len(candidate.Issues) != 1 || candidate.Issues[0].Code != "max_length" || candidate.Issues[0].Pointer != pointer {
 		t.Fatalf("expected only the tuple tail length issue; got %+v", candidate.Issues)
@@ -116,7 +129,7 @@ func TestPinnedCandidateDeclaredTupleTailRepair(t *testing.T) {
 	}
 	result := c.GetTaskResult(item.ID)
 	if result == nil || result.StructuredPayload == nil ||
-		!strings.Contains(string(result.StructuredPayload.Value), `["id","tag"]`) {
+		!strings.Contains(string(result.StructuredPayload.Value), `["Display label","tag"]`) {
 		t.Fatal("repair did not admit the tuple with its tail trimmed")
 	}
 }

@@ -494,6 +494,15 @@ func visibleResultPayloadSchema(ref ResultContractRef, compiled *CompiledResultC
 				if err := omitRuntimeResultInputs(schema, compiled.runtimeInputs); err != nil {
 					return map[string]any{"type": "object", "additionalProperties": false}
 				}
+				// A fixed array is never authored as an array. The manifest
+				// supplies its key set and decision schema separately.
+				for _, collection := range compiled.fixedCollections {
+					if node, err := fixedCollectionSchemaAt(schema, collection.ItemsPointer); err == nil {
+						clear(node)
+						node["type"] = "object"
+						node["description"] = "Use exactly the keys and decision fields in the Runtime Fixed Collections manifest."
+					}
+				}
 				delete(schema, "$schema")
 				if guidance {
 					if projected := projectResultGuidanceSchema(schema); projected != nil {
@@ -567,7 +576,7 @@ func resultContractPromptSection(ref *ResultContractRef, compiled *CompiledResul
 		b.WriteString("At x-hufu-workset-paths pointers, use runtime path keys followed by :positive_original_source_line when supplied. Runtime restores exact frozen paths before canonical validation. Full paths must exactly match this workset; never paraphrase a path. Preserve the source line and all semantic findings. Path selection does not attest that the line supports the finding.\n")
 	}
 	if compiled != nil && len(compiled.fixedCollections) > 0 {
-		b.WriteString("This schema describes the canonical STORED result. For fields declared in Runtime Fixed Collections, submit keyed decision objects according to that manifest instead of arrays. The runtime supplies the final array and its fixed fields before validating this schema.\n")
+		b.WriteString("For Runtime Fixed Collections, submit keyed decision objects according to the manifest. The runtime assembles and validates the final arrays with their fixed fields.\n")
 	}
 	if hasResultDecisions(compiled) && !external {
 		b.WriteString("If required bound decisions cannot settle, submit status=blocked with a summary and OMIT structured_payload. Do not fabricate a decision or keep resubmitting an incomplete decision collection. A blocked envelope is not a successful audit; successful results still require the full result contract.\n")
@@ -605,8 +614,12 @@ func resultContractPromptSection(ref *ResultContractRef, compiled *CompiledResul
 			}
 			runtimeOwned = true
 		}
-		if runtimeOwned {
-			schema, _ = json.Marshal(visibleResultPayloadSchema(*ref, compiled, true))
+		references := compiled.worksetPaths != nil || (!external && compiled.evidenceKeys != nil)
+		delivery := compiled.toolEvidence != nil && compiled.toolEvidence.RequireModelDelivery
+		if runtimeOwned || references || delivery || len(compiled.fixedCollections) > 0 || len(schema) > resultContractPromptSchemaMaxBytes {
+			guidance := visibleResultPayloadSchema(*ref, compiled, true)
+			advertiseSubmissionReferences(guidance, compiled, external)
+			schema, _ = json.Marshal(guidance)
 		}
 		if len(schema) <= resultContractPromptSchemaMaxBytes {
 			fmt.Fprintf(b, "\n```json\n%s\n```\n", schema)
