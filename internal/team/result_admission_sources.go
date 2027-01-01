@@ -12,6 +12,21 @@ import (
 	"github.com/kjelly/hufu/internal/tools"
 )
 
+// An edit can introduce source claims that were absent from the rejected
+// envelope. Authenticate the corrected arguments before saving a batch,
+// using the same checks and ordering as ordinary local submission.
+func (t *submitResultTool) validateLocalSubmissionSources(ctx context.Context, raw string, compiled *CompiledResultContract) error {
+	c := t.coordinator
+	workspace := ""
+	if c.session != nil {
+		workspace = c.session.Workspace
+	}
+	if err := c.validateSubmissionSourceEnvelope(ctx, t.todoID, workspace, raw, nil, compiled); err != nil {
+		return err
+	}
+	return c.validateIndependentSubmissionSources(ctx, t.todoID, compiled, submissionSourceOmissions(compiled, raw, true))
+}
+
 // Inspect each source-bearing envelope field before decoding ordinary claims.
 // A malformed field is left to the submission decoder so it cannot hide a
 // well-formed but unauthorised source claim in a different field.

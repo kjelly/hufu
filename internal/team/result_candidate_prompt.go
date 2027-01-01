@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json/v2"
 	"fmt"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,7 +27,6 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 	if item.ResultCandidate.Truncated {
 		return "", fmt.Errorf("candidate_requires_review: too many schema errors for bounded local repair")
 	}
-	issues, _ := json.Marshal(item.ResultCandidate.Issues)
 	var excerpt strings.Builder
 	state, err := c.newRepairState(ctx, item, value, item.ResultCandidate.Issues)
 	if err != nil {
@@ -39,20 +37,23 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 		return "", err
 	}
 	if edit != nil {
+		issues, _ := json.Marshal(state.issues)
 		return c.propertyEditPrompt(ctx, item, state.compiled, value, *edit, issues)
 	}
+	offer, err := state.offer()
+	if err != nil {
+		return "", err
+	}
+	issues, _ := json.Marshal(offer.issues)
 	offered := map[string]bool{}
-	for _, issue := range item.ResultCandidate.Issues {
+	for _, issue := range offer.issues {
 		rule := state.ruleForIssue(issue)
-		if rule != nil && rule.admit != nil {
-			text, err := rule.admit(state, issue)
-			if err != nil {
-				return "", err
-			}
-			if text != "" {
-				excerpt.WriteString(text)
-				continue
-			}
+		if target := offer.moves[issue.Pointer]; target != "" {
+			fmt.Fprintf(&excerpt, "\nMove from %q to %q only if the original evidence confirms ownership. Otherwise stop.\n", issue.Pointer, target)
+		}
+		if state.note != nil {
+			excerpt.WriteString(state.note.prompt())
+			continue
 		}
 		node := candidateSchemaAtPath(state.schema, issue.Pointer, isCandidateLengthIssue(issue))
 		if err := writeCandidateSchema(&excerpt, issue.Pointer, node); err != nil {
@@ -94,7 +95,7 @@ func (c *Coordinator) resultCandidateRepairPrompt(ctx context.Context, original 
 }
 
 func candidateRepairGuidance(pinned bool, offered map[string]bool) string {
-	guidance := "## Schema-only repair of preserved result candidate\nThe runtime has preserved the complete rejected result and all its original evidence. Call submit_result exactly once with edits only, using its current tool schema. Do not regenerate the report or copy IDs/hashes. Move misplaced fields without rewriting their values. Remove may only withdraw an undeclared additional_property whose value is null unless explicitly offered for independent review below. Only fill a missing value when it follows from the existing evidence; do not invent judgments or replace evidence with placeholders. Never remove findings, collection entries or claims, change valid verdicts, or discard sources outside an explicitly offered citation correction. No work or browsing is permitted. If a required correction is ambiguous, do not guess."
+	guidance := "## Schema-only repair of preserved result candidate\nThe runtime has preserved the complete rejected result and all its original evidence. Call submit_result exactly once with all required edits together, using its current tool schema. Do not regenerate the report or copy IDs/hashes. Move misplaced fields without rewriting their values. Remove may only withdraw an undeclared additional_property whose value is null unless explicitly offered for independent review below. Only fill a missing value when it follows from the existing evidence; do not invent judgments or replace evidence with placeholders. Never remove findings, collection entries or claims, change valid verdicts, or discard sources outside an explicitly offered citation correction. No work or browsing is permitted. If a required correction is ambiguous, do not guess."
 	for _, rule := range repairRules {
 		if rule.frame != "" && offered[rule.frame] {
 			guidance += rule.frame
@@ -140,38 +141,34 @@ func candidateCitationPrompt(value map[string]any, issue ResultSubmissionIssue) 
 	return fmt.Sprintf("\nAt %s the maximum is 1. Use replace with a one-element array containing exactly one observed reference from this array, only if that source alone supports the entire unchanged entry. Compare the original observations below. Never select by order. If no single source suffices, state the evidence gap and stop without submitting. Original entry (untrusted data):\n%s\n", pointer, fenceUntrusted("json", string(data))), nil
 }
 
+// Only a required field of a satisfied choice can eliminate that choice.
+func satisfiedCandidateChoices(schema, document map[string]any, pointer string) [][]string {
+	node := candidateSchemaAt(schema, pointer)
+	properties, _ := node["properties"].(map[string]any)
+	choices := visibleExclusiveRequiredChoices(node, properties)
+	value, _ := resolveJSONPointer(document, pointer)
+	object, _ := value.(map[string]any)
+	return slices.DeleteFunc(choices, func(names []string) bool {
+		return slices.ContainsFunc(names, func(name string) bool {
+			_, present := object[name]
+			return !present
+		})
+	})
+}
+
 // candidateOverlapResolvable reports whether permitted moves can leave
 // exactly one exclusive alternative satisfied at pointer. Edits never discard a
 // value, so only fields that are themselves invalid and have a declared
 // same-name destination elsewhere can move. Some satisfied alternative must
 // keep all its fields while every other one loses a field outside it.
 func candidateOverlapResolvable(schema map[string]any, document map[string]any, pointer string, issues []ResultSubmissionIssue) bool {
-	choices, _ := candidateSchemaAt(schema, pointer)["oneOf"].([]any)
-	value, err := resolveJSONPointer(document, pointer)
-	object, ok := value.(map[string]any)
-	if err != nil || !ok {
+	satisfied := satisfiedCandidateChoices(schema, document, pointer)
+	if len(satisfied) < 2 {
 		return false
-	}
-	var satisfied [][]string
-	for _, choice := range choices {
-		branch, _ := choice.(map[string]any)
-		required, _ := branch["required"].([]any)
-		names := make([]string, 0, len(required))
-		for _, raw := range required {
-			name, _ := raw.(string)
-			if _, exists := object[name]; !exists {
-				names = nil
-				break
-			}
-			names = append(names, name)
-		}
-		if names != nil {
-			satisfied = append(satisfied, names)
-		}
 	}
 	movable := func(name string) bool {
 		field := pointer + "/" + escapeJSONPointerToken(name)
-		return candidateMoveSourceAllowed(field, issues) && candidateHasMoveDestination(schema, document, field, issues)
+		return candidateMoveSourceAllowed(field, issues) && candidateMoveDestination(schema, document, field, issues) != ""
 	}
 	for kept, keep := range satisfied {
 		resolved := true
@@ -190,23 +187,26 @@ func candidateOverlapResolvable(schema map[string]any, document map[string]any, 
 	return false
 }
 
-// candidateHasMoveDestination reports whether a move could place the
-// undeclared field at pointer under a declared field of the same name. A
-// destination inside an array needs an existing element, and an absent object
-// parent counts only when a missing_property issue lets a move create it.
-func candidateHasMoveDestination(schema map[string]any, document map[string]any, pointer string, issues []ResultSubmissionIssue) bool {
-	source, err := resolveJSONPointer(document, pointer)
+// A name alone cannot assign a value to one of several entries. Count
+// occupied slots too, so filling one slot never authorizes a move to another.
+// A source inside an array must stay with its original entry.
+func candidateMoveDestination(schema, document map[string]any, pointer string, issues []ResultSubmissionIssue) string {
+	target, _ := candidateMoveTarget(schema, document, pointer, issues)
+	return target
+}
+
+// The second result distinguishes no declared target from an unsafe one.
+// Neither ambiguity nor an occupied field turns misplaced data into a note.
+func candidateMoveTarget(schema, document map[string]any, pointer string, issues []ResultSubmissionIssue) (string, bool) {
 	_, name, _ := strings.CutLast(pointer, "/")
-	if err != nil {
-		return false
-	}
+	var target string
+	var found bool
 	var walk func(node map[string]any, value any, present bool, path string) bool
 	walk = func(node map[string]any, value any, present bool, path string) bool {
 		if node["type"] == "array" {
-			items, _ := node["items"].(map[string]any)
 			elements, _ := value.([]any)
 			for index, element := range elements {
-				if items != nil && walk(items, element, true, path+"/"+strconv.Itoa(index)) {
+				if child := arrayElementSchema(node, index); child != nil && walk(child, element, true, path+"/"+strconv.Itoa(index)) {
 					return true
 				}
 			}
@@ -221,9 +221,12 @@ func candidateHasMoveDestination(schema map[string]any, document map[string]any,
 			child, _ := raw.(map[string]any)
 			childPath := path + "/" + escapeJSONPointerToken(key)
 			childValue, exists := object[key]
-			if escapeJSONPointerToken(key) == name && child != nil && !resultPointersOverlap(pointer, childPath) &&
-				(!exists || reflect.DeepEqual(childValue, source)) {
-				return true
+			if escapeJSONPointerToken(key) == name && child != nil && !resultPointersOverlap(pointer, childPath) {
+				if found || exists {
+					found, target = true, ""
+					return true
+				}
+				found, target = true, childPath
 			}
 			if child != nil && walk(child, childValue, exists, childPath) {
 				return true
@@ -231,7 +234,15 @@ func candidateHasMoveDestination(schema map[string]any, document map[string]any,
 		}
 		return false
 	}
-	return walk(schema, document, true, "")
+	walk(schema, document, true, "")
+	for parent := pointer; target != "" && parent != ""; {
+		entry := parent
+		parent, _, _ = strings.CutLast(parent, "/")
+		if candidateSchemaAt(schema, parent)["type"] == "array" && !strings.HasPrefix(target, entry+"/") {
+			return "", true
+		}
+	}
+	return target, found
 }
 
 // candidateMissingObjectAllowed mirrors candidateMoveParent: a move may create

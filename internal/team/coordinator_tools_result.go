@@ -158,8 +158,7 @@ type submitResultTool struct {
 	candidate   *ResultCandidate
 	// propertyEdit is the only edit offered when one is set.
 	propertyEdit *resultCandidateEdit
-	// permissions are the edit clauses the pinned candidate's issues admit.
-	permissions []string
+	offer        repairOffer
 }
 
 func (*submitResultTool) DescribeWorkspaceScope() tools.ToolWorkspaceScopeDescriptor {
@@ -176,7 +175,7 @@ func (t *submitResultTool) Info() fantasy.ToolInfo {
 		if t.propertyEdit != nil {
 			return propertyEditInfo(t.candidate, *t.propertyEdit)
 		}
-		return resultPatchToolInfo(t.candidate, t.permissions)
+		return resultPatchToolInfo(t.candidate, t.offer)
 	}
 	return t.fullInfo()
 }
@@ -538,14 +537,7 @@ func (t *submitResultTool) runFull(ctx context.Context, call fantasy.ToolCall) (
 		if ref != nil && !hasNormalizer {
 			inspectPayload = compiled
 		}
-		workspace := ""
-		if t.coordinator.session != nil {
-			workspace = t.coordinator.session.Workspace
-		}
-		if err := t.coordinator.validateSubmissionSourceEnvelope(ctx, t.todoID, workspace, call.Input, nil, compiled); err != nil {
-			return sourceSubmissionFailure(err), nil
-		}
-		if err := t.coordinator.validateIndependentSubmissionSources(ctx, t.todoID, compiled, submissionSourceOmissions(compiled, call.Input, true)); err != nil {
+		if err := t.validateLocalSubmissionSources(ctx, call.Input, compiled); err != nil {
 			return sourceSubmissionFailure(err), nil
 		}
 		if hasNormalizer {

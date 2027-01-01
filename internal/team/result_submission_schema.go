@@ -142,6 +142,15 @@ func (t *submitResultTool) candidateValidationInfo() fantasy.ToolInfo {
 	}
 	visitSubmissionFields(payload, guidance, "", func(target, source map[string]any, path string) {
 		copyCandidateConstraints(target, source, evidence, path)
+		// Portable tools omit tuple offsets. If bounded guidance couldn't
+		// restore one, the tail cannot safely describe any candidate index.
+		if target["type"] == "array" {
+			array := resultReferenceSchemaAt(compiled.schema, fixedCollectionPointerTokens(path), 0)
+			prefix, _ := target["prefixItems"].([]any)
+			if array != nil && len(array.PrefixItems) != len(prefix) {
+				delete(target, "items")
+			}
+		}
 	})
 	return info
 }

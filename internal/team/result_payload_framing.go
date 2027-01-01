@@ -324,15 +324,7 @@ func (t *submitResultTool) prepareSplitPayloadCall(ctx context.Context, call fan
 	// independent sources below before returning the framing diagnostic.
 	framingErr := payloadFramingError(compiled, call.Input)
 	if joinErr != nil || joined != "" || framingErr != nil {
-		workspace := ""
-		if t.coordinator.session != nil {
-			workspace = t.coordinator.session.Workspace
-		}
-		if err := t.coordinator.validateSubmissionSourceEnvelope(ctx, t.todoID, workspace, call.Input, nil, compiled); err != nil {
-			resp := sourceSubmissionFailure(err)
-			return ctx, call, &resp
-		}
-		if err := t.coordinator.validateIndependentSubmissionSources(ctx, t.todoID, compiled, submissionSourceOmissions(compiled, call.Input, true)); err != nil {
+		if err := t.validateLocalSubmissionSources(ctx, call.Input, compiled); err != nil {
 			resp := sourceSubmissionFailure(err)
 			return ctx, call, &resp
 		}

@@ -26,7 +26,7 @@ func TestContractDataflowArticleDebate(t *testing.T) {
 	c.SetEventJournal(journal)
 	const reading = `{"answerability":"supported","leading_answer":"The vote was deferred.","evidence_quote":"vote postponed","evidence_location":"paragraph 2","alternative_reading":"The text gives no replacement date for the vote.","uncertainties":"date unknown"}`
 	const audit = `{"answerability":"supported","debate_complete":true,"verdict":"Both readings agree on postponement.","supported_claims":[{"claim":"The vote was deferred.","quote":"vote postponed","location":"paragraph 2"}],"critique":"No new date given.","open_questions":"When?"}`
-	const answer = `{"answerability":"supported","answer":"The vote was deferred.","citations":[{"quote":"vote postponed","location":"paragraph 2","supports":"postponement"}],"dissent":"none","missing_information":"new date"}`
+	const answer = `{"answerability":"supported","answer":"The vote was deferred.","citations":[{"quote":"vote postponed","location":"paragraph 2","supports":"postponement"}],"dissent":"The vote may be cancelled.","missing_information":"new date"}`
 	var ids []string
 	want := map[string]string{}
 	for _, stage := range []struct {
@@ -79,21 +79,28 @@ func submitArticle(t *testing.T, c *Coordinator, item *TodoItem, payload string)
 		}
 		return response
 	}
-	bad := strings.Replace(payload, `"supported"`, `"invented"`, 1)
-	response := submit(bad)
-	if !response.IsError || submissionFailureMetadata(response.Metadata) != RepairFailureInvalidSchema ||
-		c.GetTaskResult(item.ID) != nil || response.StopTurn {
-		t.Fatalf("%s: expected ordinary schema refusal with full resubmission available: %+v", item.Agent, response)
+	rejections := []string{strings.Replace(payload, `"supported"`, `"invented"`, 1)}
+	if item.Agent == "reviser" {
+		rejections = append(rejections,
+			strings.NewReplacer(`"citations":[`, `"citations":`, `}],`, `},`).Replace(payload),
+			strings.Replace(payload, `"location":"paragraph 2",`, "", 1))
 	}
-	_, err := adoptedCollectionPayload(t, c, item, []byte(bad), true, TaskResultStatusSuccess)
-	if _, ok := errors.AsType[*resultPayloadSchemaError](err); !ok {
-		t.Fatalf("%s: expected external schema refusal: %v", item.Agent, err)
+	for _, bad := range rejections {
+		response := submit(bad)
+		if !response.IsError || submissionFailureMetadata(response.Metadata) != RepairFailureInvalidSchema ||
+			c.GetTaskResult(item.ID) != nil || response.StopTurn {
+			t.Fatalf("%s: expected ordinary schema refusal with full resubmission available: %+v", item.Agent, response)
+		}
+		_, err := adoptedCollectionPayload(t, c, item, []byte(bad), true, TaskResultStatusSuccess)
+		if _, ok := errors.AsType[*resultPayloadSchemaError](err); !ok {
+			t.Fatalf("%s: expected external schema refusal: %v", item.Agent, err)
+		}
 	}
 	external, err := adoptedCollectionPayload(t, c, item, []byte(payload), true, TaskResultStatusSuccess)
 	if err != nil {
 		t.Fatal(err)
 	}
-	response = submit(payload)
+	response := submit(payload)
 	got := c.GetTaskResult(item.ID)
 	if response.IsError || got == nil || got.Status != TaskResultStatusSuccess || !sameCanonicalEvidence(got.StructuredPayload, external) {
 		t.Fatalf("%s: submission adapters disagree: %s", item.Agent, response.Content)
