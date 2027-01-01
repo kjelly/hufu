@@ -3,6 +3,7 @@ package team
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -21,11 +22,14 @@ var (
 type TaskAuthorizationAction string
 
 const (
-	TaskGrant       TaskAuthorizationAction = "grant"
-	TaskRefusal     TaskAuthorizationAction = "refuse"
-	TaskApproval    TaskAuthorizationAction = "approve_once"
-	TaskRevocation  TaskAuthorizationAction = "revoke"
-	TaskConsumption TaskAuthorizationAction = "consume"
+	TaskGrant           TaskAuthorizationAction = "grant"
+	TaskRefusal         TaskAuthorizationAction = "refuse"
+	TaskApproval        TaskAuthorizationAction = "approve_once"
+	TaskRevocation      TaskAuthorizationAction = "revoke"
+	TaskConsumption     TaskAuthorizationAction = "consume"
+	taskPending         TaskAuthorizationAction = "dispatch"
+	taskSettled         TaskAuthorizationAction = "settle"
+	taskEvaluationError TaskAuthorizationAction = "evaluation_error"
 )
 
 // TaskAuthorizationTarget comes from the trusted adapter. Family is stable
@@ -116,6 +120,10 @@ func (es *EventStore) RecordTaskAuthorization(ctx context.Context, target TaskAu
 		return ErrTaskAuthorization
 	}
 	a := taskAuthorization{Version: 1, Scope: scope, Decision: authorizationDigest(change.ID), Action: change.Action, Source: change.issuer.source(), Expires: change.Expires.UTC()}
+	return es.appendTaskAuthorization(ctx, a, nil)
+}
+
+func (es *EventStore) appendTaskAuthorization(ctx context.Context, a taskAuthorization, check func(context.Context, *sql.Tx) error) error {
 	a.Reason = a.reasonCode()
 	if a.Reason == "" {
 		return ErrTaskAuthorization
@@ -127,11 +135,25 @@ func (es *EventStore) RecordTaskAuthorization(ctx context.Context, target TaskAu
 	// No generic idempotency key: replay of a spend must fail, never
 	// return the previous successful append to a second caller.
 	event := RunEvent{Type: string(EventTaskAuthorization), Actor: "runtime", Payload: payload}
-	_, err = es.appendEventsWithProjection(ctx, []RunEvent{event}, nil, nil)
+	_, err = es.appendEventsWithProjection(ctx, []RunEvent{event}, nil, check)
 	return err
 }
 
 func (a taskAuthorization) reasonCode() string {
+	if a.Source == "runtime" && a.Expires.IsZero() {
+		switch a.Action {
+		case TaskRefusal:
+			return "policy_denied"
+		case taskPending:
+			return "outcome_pending"
+		case taskSettled:
+			return "outcome_known"
+		case taskEvaluationError:
+			return "evaluation_failed"
+		case TaskConsumption:
+			return "single_use"
+		}
+	}
 	if a.Action == TaskRefusal && !a.Expires.IsZero() {
 		return ""
 	}
@@ -146,10 +168,6 @@ func (a taskAuthorization) reasonCode() string {
 	case TaskRevocation:
 		if a.Source == "operator" && a.Expires.IsZero() {
 			return "withdrawn"
-		}
-	case TaskConsumption:
-		if a.Source == "runtime" && a.Expires.IsZero() {
-			return "single_use"
 		}
 	}
 	return ""
@@ -178,16 +196,17 @@ type authorizationHead struct {
 }
 
 func (a taskAuthorization) active(at time.Time) bool {
-	return a.Action != "" && a.Action != TaskConsumption && a.Action != TaskRevocation && (a.Expires.IsZero() || at.Before(a.Expires))
+	return a.Action != "" && a.Action != TaskConsumption && a.Action != TaskRevocation && a.Action != taskSettled && a.Action != taskEvaluationError && (a.Expires.IsZero() || at.Before(a.Expires))
 }
 
 type authorizationHistory struct {
-	heads  map[string]authorizationHead
-	issued map[string]bool
+	heads    map[string]authorizationHead
+	issued   map[string]bool
+	failures map[string]int
 }
 
 func newAuthorizationHistory() authorizationHistory {
-	return authorizationHistory{heads: make(map[string]authorizationHead), issued: make(map[string]bool)}
+	return authorizationHistory{heads: make(map[string]authorizationHead), issued: make(map[string]bool), failures: make(map[string]int)}
 }
 
 func replayTaskAuthorizations(events []RunEvent) (authorizationHistory, error) {
@@ -210,7 +229,19 @@ func (h authorizationHistory) apply(event RunEvent) (authorizationHead, error) {
 	at, _ := time.Parse(time.RFC3339Nano, event.Timestamp)
 	prior := h.heads[a.Scope]
 	switch a.Action {
+	case taskSettled:
+		if prior.Action != taskPending || prior.Decision != a.Decision {
+			return authorizationHead{}, ErrTaskAuthorization
+		}
+	case taskEvaluationError:
+		if prior.active(at) || h.failures[a.Scope] >= maxOperationFailures {
+			return authorizationHead{}, ErrTaskAuthorization
+		}
+		h.failures[a.Scope]++
 	case TaskRevocation, TaskConsumption:
+		if prior.Source == "runtime" {
+			return authorizationHead{}, ErrTaskAuthorization
+		}
 		if prior.Decision != a.Decision || !prior.active(at) || (a.Action == TaskConsumption && prior.Action != TaskApproval) {
 			return authorizationHead{}, ErrTaskAuthorization
 		}
@@ -219,11 +250,22 @@ func (h authorizationHistory) apply(event RunEvent) (authorizationHead, error) {
 		// or issuing a second grant requires explicit revocation first.
 		workspace, _, _ := strings.Cut(a.Scope, ":")
 		key := workspace + ":" + a.Decision
-		if h.issued[key] || !a.active(at) || (prior.active(at) && (prior.Action == TaskRefusal || a.Action != TaskRefusal)) {
+		if h.issued[key] || !a.active(at) || !canIssueAuthorization(prior.taskAuthorization, a, at) {
 			return authorizationHead{}, ErrTaskAuthorization
 		}
 		h.issued[key] = true
 	}
 	h.heads[a.Scope] = authorizationHead{a, event.ID, event.Hash}
 	return h.heads[a.Scope], nil
+}
+
+func canIssueAuthorization(prior, next taskAuthorization, at time.Time) bool {
+	if !prior.active(at) {
+		return true
+	}
+	if next.Action != TaskRefusal || prior.Action == taskPending {
+		return false
+	}
+	// A hard policy refusal can only tighten a previous human refusal.
+	return prior.Action != TaskRefusal || (prior.Source == "approval" && next.Source == "runtime")
 }

@@ -272,7 +272,7 @@ func (c *Coordinator) ExecuteSubAgent(ctx context.Context, name string, task str
 	if c.IsWrapUp() {
 		return "", fmt.Errorf("wrap-up in progress: cannot create sub-agent")
 	}
-	ctx = withoutCoordinatorRequestPreflight(ctx)
+	ctx = tools.WithInheritedOperationScope(withoutCoordinatorRequestPreflight(ctx))
 
 	todoID, ok := ctx.Value(todoIDKey{}).(string)
 	if !ok || strings.TrimSpace(todoID) == "" {

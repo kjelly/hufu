@@ -271,3 +271,41 @@ func TestOperationScopeCommandEffects(t *testing.T) {
 		}
 	}
 }
+
+func TestCoreGuardOperationDecision(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		reviewErr       error
+		refused, failed int
+	}{
+		{"refused", nil, 1, 0}, {"unavailable", context.DeadlineExceeded, 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var refused, failed, calls int
+			tool := &coreTool{info: fantasy.ToolInfo{Name: "probe"}, guardReviewer: func(context.Context, string, string, []string) (bool, string, error) {
+				return false, "denied", tc.reviewErr
+			}, handler: func(context.Context, fantasy.ToolCall) (fantasy.ToolResponse, error) {
+				calls++
+				return fantasy.ToolResponse{}, nil
+			}}
+			ctx := SetToolsAllowed(t.Context(), []string{"probe"})
+			ctx = context.WithValue(ctx, GuardRulesKey, []string{"review"})
+			ctx = WithOperationPolicy(ctx, OperationPolicy{Version: "v1", Rules: func(bool) toolpolicy.Evaluator {
+				return operationRule(func(toolpolicy.Operation) toolpolicy.Decision { return toolpolicy.Allow })
+			}})
+			ctx = WithOperationLookup(ctx, func(context.Context, toolpolicy.Operation) (OperationAccess, string) {
+				return OperationAccess{Refuse: func(human bool) error {
+					if human {
+						t.Fatal("guard is not human approval")
+					}
+					refused++
+					return nil
+				}, Failure: func() error { failed++; return nil }}, ""
+			})
+			resp, err := tool.Run(ctx, fantasy.ToolCall{Name: "probe", Input: "{}"})
+			if err != nil || !resp.IsError || calls != 0 || refused != tc.refused || failed != tc.failed {
+				t.Fatalf("resp=%+v err=%v calls=%d refused=%d failed=%d", resp, err, calls, refused, failed)
+			}
+		})
+	}
+}

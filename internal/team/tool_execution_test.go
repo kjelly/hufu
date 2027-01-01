@@ -250,11 +250,19 @@ func TestMCPFinalOperation(t *testing.T) {
 					return toolpolicy.Deny
 				})
 			}})
+			ledger := operationLedger{store: newBorrowTestStore(t, t.TempDir()), family: "request"}
+			ctx = tools.WithOperationLookup(ctx, ledger.lookup)
 			if !invoke(ctx, `{"service":"api"}`) || fake.calls.Load() != 1 || checks != 1 {
 				t.Fatalf("allow: calls=%d checks=%d", fake.calls.Load(), checks)
 			}
 			if invoke(ctx, `{"service":"other"}`) || fake.calls.Load() != 1 || checks != 2 {
 				t.Fatalf("changed payload: calls=%d checks=%d", fake.calls.Load(), checks)
+			}
+			if invoke(ctx, `{ "service": "other" }`) || fake.calls.Load() != 1 || checks != 2 {
+				t.Fatalf("refused retry: calls=%d checks=%d", fake.calls.Load(), checks)
+			}
+			if !invoke(ctx, `{"service":"api"}`) || fake.calls.Load() != 2 || checks != 3 {
+				t.Fatalf("settled operation: calls=%d checks=%d", fake.calls.Load(), checks)
 			}
 		})
 	}

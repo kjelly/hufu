@@ -24,6 +24,19 @@ type OperationPolicy struct {
 type operationPolicyKey struct{}
 
 func WithOperationPolicy(ctx context.Context, p OperationPolicy) context.Context {
+	// Nested policy can add restrictions, but cannot replace the original
+	// evaluator or substitute another source of human approval.
+	if parent, ok := ctx.Value(operationPolicyKey{}).(OperationPolicy); ok {
+		child := p.Rules
+		p.Approve = parent.Approve
+		if parent.Rules == nil || child == nil || p.Version != parent.Version {
+			p.Rules = nil
+		} else {
+			p.Rules = func(approved bool) toolpolicy.Evaluator {
+				return toolpolicy.Rules{parent.Rules(approved), child(approved)}
+			}
+		}
+	}
 	return context.WithValue(ctx, operationPolicyKey{}, p)
 }
 
@@ -35,6 +48,7 @@ type workerOperation struct {
 	trace       toolpolicy.Trace
 	name, input string
 	record      func()
+	finish      OperationFinish
 }
 
 // RunWithOperationPolicy binds the input already admitted by the worker gate.
@@ -47,14 +61,15 @@ func RunWithOperationPolicy(ctx context.Context, tool fantasy.AgentTool, call fa
 	if denial, denied := bound.authorize(ctx, tool, call); denied {
 		return denial, nil
 	}
-	return tool.Run(ctx, call)
+	response, err := tool.Run(ctx, call)
+	return bound.complete(ctx, response, err)
 }
 
-func (bound workerOperation) authorize(ctx context.Context, tool fantasy.AgentTool, call fantasy.ToolCall) (fantasy.ToolResponse, bool) {
+func (bound *workerOperation) authorize(ctx context.Context, tool fantasy.AgentTool, call fantasy.ToolCall) (fantasy.ToolResponse, bool) {
 	reason := "operation_changed"
 	// Never replay the outer gate: it has already reserved the sequence slot.
 	if bound.input == call.Input && bound.name == tool.Info().Name {
-		reason = checkOperation(ctx, tool, call, bound.trace)
+		bound.finish, reason = checkOperation(ctx, tool, call, bound.trace)
 	}
 	if reason != "" {
 		ReportToolExecutionDisposition(ctx, ToolExecutionDisposition{Kind: "policy_denied", ReasonCode: reason, ToolName: bound.name, ToolCallID: call.ID})
@@ -66,7 +81,7 @@ func (bound workerOperation) authorize(ctx context.Context, tool fantasy.AgentTo
 	return fantasy.ToolResponse{}, false
 }
 
-func checkOperation(ctx context.Context, tool fantasy.AgentTool, call fantasy.ToolCall, trace toolpolicy.Trace) string {
+func checkOperation(ctx context.Context, tool fantasy.AgentTool, call fantasy.ToolCall, trace toolpolicy.Trace) (OperationFinish, string) {
 	var parameters map[string]any
 	if IsBuiltInTool(tool) {
 		parameters = tool.Info().Parameters
@@ -78,11 +93,71 @@ func checkOperation(ctx context.Context, tool fantasy.AgentTool, call fantasy.To
 
 // CheckOperation evaluates a final input and rechecks its trusted scope after
 // approval. Only built-ins need the case-insensitive parameter guard.
-func CheckOperation(ctx context.Context, trace toolpolicy.Trace, input string, builtinParameters map[string]any, scope func(string, map[string]any) toolpolicy.Scope) string {
+func CheckOperation(ctx context.Context, trace toolpolicy.Trace, input string, builtinParameters map[string]any, scope func(string, map[string]any) toolpolicy.Scope) (OperationFinish, string) {
 	p, _ := ctx.Value(operationPolicyKey{}).(OperationPolicy)
 	if p.Rules == nil || ctx.Err() != nil {
-		return "operation_error"
+		return nil, "operation_error"
 	}
+	snapshot, reason := operationSnapshot(trace, input, builtinParameters, p.Version, scope)
+	if reason != "" {
+		return nil, reason
+	}
+	op, err := snapshot()
+	if err != nil {
+		return nil, "operation_error"
+	}
+	access, reason := operationAccess(ctx, op)
+	if reason != "" {
+		return nil, reason
+	}
+	decision := func(approved bool) toolpolicy.Decision {
+		return toolpolicy.Rules{p.Rules(approved)}.Evaluate(op)
+	}
+	vote := decision(false)
+	useStored := false
+	if vote == toolpolicy.Ask || vote == toolpolicy.Allow && access.Refused {
+		useStored = access.Approved && !access.Refused
+		if !useStored {
+			if p.Approve == nil || IsUnattended(ctx) || processUnattended.Load() || !IsInteractiveEnvironment() || ctx.Err() != nil {
+				return nil, "operation_blocked"
+			}
+			ok, err := p.Approve(ctx, op)
+			// A cancelled prompt carries no human decision to record.
+			if ctx.Err() != nil {
+				return nil, "operation_error"
+			}
+			if err != nil {
+				return nil, access.failure()
+			}
+			if !ok {
+				return nil, access.deny(true)
+			}
+		}
+		vote = decision(true)
+	}
+	switch vote {
+	case toolpolicy.Deny:
+		return nil, access.deny(false)
+	case toolpolicy.Ask:
+		return nil, "operation_blocked"
+	case toolpolicy.Allow:
+		current, err := snapshot()
+		if err != nil || current.Fingerprint() != op.Fingerprint() {
+			return nil, "operation_changed"
+		}
+		if ctx.Err() != nil {
+			return nil, "operation_error"
+		}
+		if access.Reserve != nil {
+			return access.Reserve(useStored)
+		}
+		return nil, ""
+	default:
+		return nil, access.failure()
+	}
+}
+
+func operationSnapshot(trace toolpolicy.Trace, input string, builtinParameters map[string]any, version string, scope func(string, map[string]any) toolpolicy.Scope) (func() (toolpolicy.Operation, error), string) {
 	if input == "" {
 		input = "{}"
 	}
@@ -91,53 +166,14 @@ func CheckOperation(ctx context.Context, trace toolpolicy.Trace, input string, b
 	decoder := json.NewDecoder(strings.NewReader(input))
 	decoder.UseNumber()
 	if !jsontext.Value(input).IsValid() || decoder.Decode(&args) != nil || args == nil {
-		return "operation_invalid_input"
+		return nil, "operation_invalid_input"
 	}
 	if builtinParameters != nil && hasFoldedParameter(args, builtinParameters) {
-		return "operation_invalid_input"
+		return nil, "operation_invalid_input"
 	}
-	snapshot := func() (toolpolicy.Operation, error) {
-		return toolpolicy.New(trace, scope(p.Version, args), args, toolpolicy.Effects{})
-	}
-	op, err := snapshot()
-	if err != nil {
-		return "operation_error"
-	}
-	evaluate := func(approved bool) toolpolicy.Decision {
-		return toolpolicy.Rules{p.Rules(approved)}.Evaluate(op)
-	}
-	decision := evaluate(false)
-	if decision == toolpolicy.Ask {
-		if p.Approve == nil || IsUnattended(ctx) || processUnattended.Load() || !IsInteractiveEnvironment() || ctx.Err() != nil {
-			return "operation_blocked"
-		}
-		ok, err := p.Approve(ctx, op)
-		if err != nil || ctx.Err() != nil {
-			return "operation_error"
-		}
-		if !ok {
-			return "operation_denied"
-		}
-		decision = evaluate(true)
-	}
-	if ctx.Err() != nil {
-		return "operation_error"
-	}
-	switch decision {
-	case toolpolicy.Allow:
-		// Approval applies only to the exact operation that was evaluated.
-		current, err := snapshot()
-		if err != nil || current.Fingerprint() != op.Fingerprint() {
-			return "operation_changed"
-		}
-		return ""
-	case toolpolicy.Ask:
-		return "operation_blocked"
-	case toolpolicy.Deny:
-		return "operation_denied"
-	default:
-		return "operation_error"
-	}
+	return func() (toolpolicy.Operation, error) {
+		return toolpolicy.New(trace, scope(version, args), args, toolpolicy.Effects{})
+	}, ""
 }
 
 // hasFoldedParameter finds keys that differ from a parameter only in case.

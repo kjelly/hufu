@@ -574,6 +574,8 @@ type Coordinator struct {
 	freshSession atomic.Bool
 	// sessionResume restores only an explicitly selected canonical session.
 	sessionResume atomic.Bool
+	// Original run of the selected canonical request, checked again after admission.
+	restoreOperationFamily string
 	// freshSessionMemory prevents a --new invocation from injecting a prior
 	// session's archive into its new coordinator or worker prompts. Unlike
 	// freshSession, it remains set for this coordinator's whole lifetime.

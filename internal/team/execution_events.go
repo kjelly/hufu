@@ -358,7 +358,7 @@ func (c *Coordinator) beginInvocationExecutionRunWithLease(parent context.Contex
 	}
 	runStartedDurable := c.eventStore != nil
 	if err := c.emitEvent("run_started", "coordinator", "", LifecycleEventPayload{
-		SessionResume: c.sessionResume.Load(),
+		SessionResume: c.operationRunResume(invocationCtx),
 		Team:          teamName, TeamRevision: teamRevision, HufuBuild: new(buildinfo.Current()),
 		ReportSectionPins: c.pinRunReportSections(),
 	}); err == nil && runStartedDurable {
@@ -485,6 +485,10 @@ func (c *Coordinator) beginAdmittedPublicInvocation(parent context.Context, admi
 			return nil, nil, err
 		}
 	}
+	if err := c.checkOperationRestore(parent); err != nil {
+		lease.release()
+		return nil, nil, err
+	}
 	binding, err := claimInvocationBinding(parent)
 	if err != nil {
 		lease.release()
@@ -494,6 +498,15 @@ func (c *Coordinator) beginAdmittedPublicInvocation(parent context.Context, admi
 		c.SetInvocationID(NewInvocationID())
 	}
 	ctx, end := c.beginInvocationExecutionRunWithLease(parent, lease)
+	ctx, err = c.bindOperationAuthorization(ctx)
+	if err != nil {
+		if binding != nil {
+			binding.state.Store(3)
+		}
+		c.finalizePublicInvocationFailure(err)
+		end()
+		return nil, nil, err
+	}
 	if binding != nil {
 		if err := c.commitInvocationBinding(ctx, binding); err != nil {
 			binding.state.Store(3)
