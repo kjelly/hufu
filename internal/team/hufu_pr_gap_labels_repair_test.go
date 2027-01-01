@@ -242,21 +242,6 @@ func TestHufuPRMissingGapLabelsFieldRepair(t *testing.T) {
 			if repairedItem == nil {
 				t.Fatal("missing repaired analyze-pr task")
 			}
-			if statusOnlyRepair {
-				if analyzeErr == nil || repairedItem.Status != TaskBlocked || repairedItem.ResultCandidate == nil || repairedItem.ResultCandidate.Prepared {
-					t.Fatalf("status-only repair unexpectedly settled: err=%v status=%s candidate=%+v", analyzeErr, repairedItem.Status, repairedItem.ResultCandidate)
-				}
-				if len(repairedItem.ResultCandidate.Issues) != 1 ||
-					repairedItem.ResultCandidate.Issues[0].Code != "missing_property" ||
-					repairedItem.ResultCandidate.Issues[0].Pointer != "/structured_payload/gap_labels" {
-					t.Fatalf("remaining issues after status-only edit = %+v", repairedItem.ResultCandidate.Issues)
-				}
-				return
-			}
-			if analyzeErr != nil {
-				t.Fatalf("analyze-pr failed after field-specific repair: %v", analyzeErr)
-			}
-
 			events, err := c.EventJournal().ReadEvents(ctx)
 			if err != nil {
 				t.Fatal(err)
@@ -278,6 +263,25 @@ func TestHufuPRMissingGapLabelsFieldRepair(t *testing.T) {
 			turnsMu.Unlock()
 			if observations != 2 || settlements != 4 || deepseekReads != 2 {
 				t.Fatalf("unexpected work/repair counts: observations=%d settlements=%d readCalls=%d", observations, settlements, deepseekReads)
+			}
+			if statusOnlyRepair {
+				pin := repairedItem.ResultCandidate
+				if analyzeErr == nil || repairedItem.Status != TaskBlocked || pin == nil || pin.Prepared || pin.Version != 1 {
+					t.Fatalf("status-only repair advanced the candidate: err=%v status=%s candidate=%+v", analyzeErr, repairedItem.Status, pin)
+				}
+				if len(pin.Issues) != 2 || pin.Issues[0].Code != "missing_property" ||
+					pin.Issues[0].Pointer != "/structured_payload/gap_labels" ||
+					pin.Issues[1].Code != "projected_status" || pin.Issues[1].Pointer != "/status" {
+					t.Fatalf("lost original diagnostics after status-only edit: %+v", pin.Issues)
+				}
+				document, err := c.loadResultCandidate(ctx, repairedItem, pin)
+				if err != nil || document["status"] != TaskResultStatusSuccess {
+					t.Fatalf("status-only edit changed the rejected submission: %v", err)
+				}
+				return
+			}
+			if analyzeErr != nil {
+				t.Fatalf("analyze-pr failed after field-specific repair: %v", analyzeErr)
 			}
 			if repairedItem.Status != TaskDone || repairedItem.TypedResult == nil ||
 				repairedItem.TypedResult.Status != TaskResultStatusCompletedWithGaps ||
