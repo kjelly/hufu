@@ -24,11 +24,24 @@ type OperationLookup func(context.Context, toolpolicy.Operation) (OperationAcces
 type operationLookupKey struct{}
 
 func WithOperationLookup(ctx context.Context, lookup OperationLookup) context.Context {
-	// A delegated worker may have its own concrete tool list. Keep any
-	// explicit request-level ceiling even when that list is replaced.
+	ctx = context.WithValue(ctx, operationLookupKey{}, lookup)
+	if GetToolsAllowed(ctx) == nil {
+		return ctx
+	}
+	return WithInheritedOperationScope(ctx)
+}
+
+// WithInheritedOperationScope captures the delegator's tool ceiling before
+// the child installs its own allowlist. Nested delegations intersect every
+// ancestor's restrictions without turning a parent tool into a child grant.
+func WithInheritedOperationScope(ctx context.Context) context.Context {
+	lookup, ok := ctx.Value(operationLookupKey{}).(OperationLookup)
+	if !ok {
+		return ctx
+	}
 	ceiling := slices.Clone(GetToolsAllowed(ctx))
 	return context.WithValue(ctx, operationLookupKey{}, OperationLookup(func(callCtx context.Context, op toolpolicy.Operation) (OperationAccess, string) {
-		if ceiling != nil && !slices.Contains(ceiling, op.Scope().LogicalTool) {
+		if !slices.Contains(ceiling, op.Scope().LogicalTool) {
 			return OperationAccess{}, "operation_denied"
 		}
 		return lookup(callCtx, op)
@@ -73,7 +86,9 @@ func (finish OperationFinish) Settle() error {
 }
 
 func (bound workerOperation) complete(ctx context.Context, response fantasy.ToolResponse, err error) (fantasy.ToolResponse, error) {
-	if err == nil && ctx.Err() == nil {
+	// Adapters may return a timeout as an error response with no Go error.
+	// Without a verified no-effect signal, leave that dispatch unresolved.
+	if err == nil && !response.IsError && ctx.Err() == nil {
 		err = bound.finish.Settle()
 	}
 	return response, err

@@ -36,6 +36,42 @@ func operationFamily(lineage []RunEvent) string {
 	return ""
 }
 
+type operationRecoveryKey struct{}
+
+// Reject unverified recovery before publishing a run_started boundary.
+func (c *Coordinator) checkOperationRestore(ctx context.Context) error {
+	if !tools.OperationPolicyEnabled(ctx) {
+		return nil
+	}
+	resume, _ := ctx.Value(sessionResumeKey{}).(bool)
+	if resume && (!c.sessionResume.Load() || c.restoreOperationFamily == "") {
+		return ErrTaskAuthorization
+	}
+	if resume || ctx.Value(operationRecoveryKey{}) != nil {
+		if c.executionPolicy == nil {
+			return ErrTaskAuthorization
+		}
+	} else if c.restoresSessionTasks() && len(c.getInterruptedTasks()) != 0 {
+		return ErrTaskAuthorization
+	}
+	return nil
+}
+
+// A targeted retry selects a durable task, without granting general session
+// restore authority. Only its original request can supply the ledger.
+func operationTaskFamily(lineage []RunEvent, taskID string) string {
+	for i := len(lineage) - 1; i >= 0; i-- {
+		event := lineage[i]
+		if event.Type == string(EventTaskCreated) && event.TaskID == taskID {
+			return operationFamily(lineage[:i])
+		}
+		if event.Type == string(EventDerivedForkCreated) {
+			break
+		}
+	}
+	return ""
+}
+
 // The restore grant belongs to the selected request. A follow-up on the
 // same coordinator starts a new family even if the session was restored.
 func (c *Coordinator) operationRunResume(ctx context.Context) bool {
@@ -43,7 +79,7 @@ func (c *Coordinator) operationRunResume(ctx context.Context) bool {
 		return c.sessionResume.Load()
 	}
 	resume, _ := ctx.Value(sessionResumeKey{}).(bool)
-	return resume && c.sessionResume.Load()
+	return ctx.Value(operationRecoveryKey{}) != nil || resume && c.sessionResume.Load()
 }
 
 func (c *Coordinator) bindOperationAuthorization(ctx context.Context) (context.Context, error) {
@@ -54,9 +90,6 @@ func (c *Coordinator) bindOperationAuthorization(ctx context.Context) (context.C
 		return nil, ErrTaskAuthorization
 	}
 	resume, _ := ctx.Value(sessionResumeKey{}).(bool)
-	if resume && (!c.sessionResume.Load() || c.executionPolicy == nil) {
-		return nil, ErrTaskAuthorization
-	}
 	if err := c.checkRunAdmission(); err != nil {
 		return nil, err
 	}
@@ -65,7 +98,13 @@ func (c *Coordinator) bindOperationAuthorization(ctx context.Context) (context.C
 		return nil, err
 	}
 	family := operationFamily(lineage)
-	if family == "" || (resume && family != c.restoreOperationFamily) || (!resume && family != c.executionRunID) {
+	expected := c.executionRunID
+	if taskID, ok := ctx.Value(operationRecoveryKey{}).(string); ok {
+		expected = operationTaskFamily(lineage, taskID)
+	} else if resume {
+		expected = c.restoreOperationFamily
+	}
+	if family == "" || family != expected {
 		return nil, ErrTaskAuthorization
 	}
 	ledger := operationLedger{store: c.eventStore, family: family}

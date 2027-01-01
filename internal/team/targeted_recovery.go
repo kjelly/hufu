@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	"github.com/kjelly/hufu/internal/tools"
 )
 
 // TargetedRecoveryAction identifies an operator-requested recovery operation.
@@ -58,6 +60,9 @@ func (c *Coordinator) runTargetedRecovery(ctx context.Context, taskID string, ac
 		ctx = context.Background()
 	}
 
+	if tools.OperationPolicyEnabled(ctx) {
+		ctx = context.WithValue(ctx, operationRecoveryKey{}, taskID)
+	}
 	invocationCtx, end, err := c.beginAdmittedPublicInvocation(ctx, func() error {
 		if item := c.todoItemByID(taskID); item != nil {
 			return c.requireLegacyRecoveryOwnership(ctx, item)

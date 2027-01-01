@@ -185,7 +185,7 @@ func (w *uncertainWrite) Run(context.Context, fantasy.ToolCall) (fantasy.ToolRes
 }
 
 func TestOperationRecovery(t *testing.T) {
-	for _, scenario := range []string{"refusal", "unknown", "transient", "exhausted", "corrupt", "drift"} {
+	for _, scenario := range []string{"refusal", "unknown", "error response", "transient", "exhausted", "corrupt", "drift"} {
 		t.Run(scenario, func(t *testing.T) {
 			workspace := t.TempDir()
 			t.Setenv("HOME", t.TempDir())
@@ -207,7 +207,12 @@ func TestOperationRecovery(t *testing.T) {
 			run := first.executionRunID
 			createAdmittedTestTask(t, first, TaskDef{Agent: "worker", Goal: "write"})
 			recorder := &recordingTool{name: "write"}
-			if scenario == "unknown" {
+			if scenario == "error response" {
+				lost := &recordingTool{name: "write", resp: fantasy.NewTextErrorResponse("transport timed out")}
+				if resp, err := runProtectedWrite(ctx, lost); err != nil || !resp.IsError || lost.calls != 1 {
+					t.Fatalf("dispatch calls=%d err=%v", lost.calls, err)
+				}
+			} else if scenario == "unknown" {
 				lost := &uncertainWrite{recordingTool{name: "write"}}
 				if _, err := runProtectedWrite(ctx, lost); !errors.Is(err, context.DeadlineExceeded) || lost.calls != 1 {
 					t.Fatalf("dispatch calls=%d err=%v", lost.calls, err)
@@ -257,7 +262,7 @@ func TestOperationRecovery(t *testing.T) {
 				}
 			}
 			resp, err := runProtectedWrite(ctx, recorder)
-			expected := map[string]string{"refusal": "operation_denied", "unknown": "operation_reconciliation_required", "corrupt": "operation_state_error", "exhausted": "operation_evaluation_exhausted"}[scenario]
+			expected := map[string]string{"refusal": "operation_denied", "unknown": "operation_reconciliation_required", "error response": "operation_reconciliation_required", "corrupt": "operation_state_error", "exhausted": "operation_evaluation_exhausted"}[scenario]
 			want := 0
 			if scenario == "transient" {
 				want = 1
@@ -268,14 +273,11 @@ func TestOperationRecovery(t *testing.T) {
 			next.finalizePublicInvocationFailure(context.Canceled)
 			done()
 			if scenario == "refusal" {
-				fresh, finish, err := next.beginWorkflowInvocation(root, false)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer finish()
-				resp, err := runProtectedWrite(fresh, recorder)
-				if err != nil || resp.IsError || recorder.calls != 1 {
-					t.Fatalf("fresh request: %+v err=%v calls=%d", resp, err, recorder.calls)
+				if _, finish, err := next.beginWorkflowInvocation(root, false); !errors.Is(err, ErrTaskAuthorization) {
+					if finish != nil {
+						finish()
+					}
+					t.Fatalf("implicit retry allowed to start a new family: %v", err)
 				}
 			}
 		})
@@ -357,5 +359,100 @@ func TestOperationRechecksConcurrentDecisions(t *testing.T) {
 				t.Fatal("stale approval admitted")
 			}
 		})
+	}
+}
+
+func TestOperationCoordinatorIdentity(t *testing.T) {
+	c := newTestCoordinator(t)
+	var subject string
+	policy := operationTestPolicy(func(op toolpolicy.Operation) toolpolicy.Decision {
+		subject = op.Scope().Subject
+		return toolpolicy.Allow
+	})
+	ctx, end, err := c.beginWorkflowInvocation(tools.WithOperationPolicy(t.Context(), policy), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer end()
+	ctx = context.WithValue(ctx, todoIDKey{}, CoordTodoID)
+	ctx = context.WithValue(ctx, tools.AgentNameKey, "inherited-worker")
+	ctx = tools.SetToolsAllowed(ctx, []string{"view"})
+	recorder := &recordingTool{name: "view"}
+	resp, err := c.gatePolicyTools([]fantasy.AgentTool{recorder})[0].Run(ctx, fantasy.ToolCall{ID: "view", Name: "view", Input: "{}"})
+	if err != nil || resp.IsError || recorder.calls != 1 || subject != "coordinator" {
+		t.Fatalf("subject=%s calls=%d resp=%+v err=%v", subject, recorder.calls, resp, err)
+	}
+}
+
+func TestOperationSubagentScope(t *testing.T) {
+	c, _, _ := newWorkerProviderSurfaceCoordinator(t, "child-operation-scope", "sub-agent")
+	setTaskInputSnapshot(t, c, false)
+	testTaskCache(c).entries = make(map[string][]cachedTaskEntry)
+	recorder := &recordingTool{name: "view"}
+	var checked bool
+	c.workerAgentOverride = scriptWorker(scriptedTurn{stream: func(ctx context.Context, _ fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
+		checked = true
+		resp, err := tools.RunWithOperationPolicy(ctx, recorder, fantasy.ToolCall{Name: "view", Input: "{}"}, toolpolicy.Trace{}, nil)
+		if err != nil || !resp.IsError || !strings.Contains(resp.Content, "operation_denied") {
+			return nil, errors.New("missing inherited denial")
+		}
+		return nil, errors.New("stopped after inherited denial")
+	}})
+	ctx := tools.WithOperationPolicy(t.Context(), operationTestPolicy(func(toolpolicy.Operation) toolpolicy.Decision { return toolpolicy.Allow }))
+	ctx = tools.WithOperationLookup(ctx, (operationLedger{c.eventStore, c.executionRunID}).lookup)
+	ctx = tools.SetToolsAllowed(ctx, []string{"request_agent"})
+	resp, err := (&requestAgentTool{coordinator: c}).Run(ctx, fantasy.ToolCall{Name: "request_agent", Input: `{"goal":"inspect","agent":"worker"}`})
+	if !checked || recorder.calls != 0 || err != nil || !resp.IsError || !strings.Contains(resp.Content, "stopped after inherited denial") {
+		t.Fatalf("checked=%v calls=%d resp=%+v err=%v", checked, recorder.calls, resp, err)
+	}
+}
+
+func TestOperationTargetedRecovery(t *testing.T) {
+	workspace := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("CODEX_HOME", t.TempDir())
+	c := newExecutionPolicySnapshotCoordinator(t, workspace, 2, 3)
+	vote := toolpolicy.Deny
+	root := operationTestContext(t.Context(), operationTestPolicy(func(toolpolicy.Operation) toolpolicy.Decision { return vote }))
+	if _, end, err := c.beginWorkflowInvocation(WithSessionResume(root), false); !errors.Is(err, ErrTaskAuthorization) || end != nil || len(c.ExecutionRunIDs()) != 0 {
+		t.Fatalf("unverified restore started a run: %v", err)
+	}
+	ctx, end, err := c.beginWorkflowInvocation(root, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	family := c.executionRunID
+	_, item := createAdmittedTestTask(t, c, TaskDef{Agent: "worker", Goal: "write", Recovery: RecoveryRetry})
+	recorder := &recordingTool{name: "write"}
+	if resp, err := runProtectedWrite(ctx, recorder); err != nil || !strings.Contains(resp.Content, "operation_denied") {
+		t.Fatalf("response=%+v err=%v", resp, err)
+	}
+	c.finalizePublicInvocationFailure(context.Canceled)
+	end()
+	vote = toolpolicy.Allow
+	// Pending tasks are not eligible for targeted retry. The refusal must
+	// still occur within the original family and leave ordinary resume intact.
+	if _, err := c.RetryTask(root, item.ID); err == nil || !strings.Contains(err.Error(), "targeted retry accepts") {
+		t.Fatalf("unexpected targeted retry: %v", err)
+	}
+	source, err := ReadResumeSource(workspace, "", family)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if operationFamily(source.lineage) != family {
+		t.Fatal("targeted retry started a new family")
+	}
+	if err := c.AuthorizeSessionRestore(source); err != nil {
+		t.Fatal(err)
+	}
+	c.SetSessionData(source.Session)
+	ctx, done, err := c.beginWorkflowInvocation(WithSessionResume(root), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer done()
+	resp, err := runProtectedWrite(ctx, recorder)
+	if err != nil || !strings.Contains(resp.Content, "operation_denied") || recorder.calls != 0 {
+		t.Fatalf("response=%+v err=%v calls=%d", resp, err, recorder.calls)
 	}
 }

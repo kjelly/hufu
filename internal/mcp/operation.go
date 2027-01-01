@@ -71,7 +71,7 @@ func (m *MCPToolManager) dispatchAuthorized(ctx context.Context, t MCPTool, cli 
 		meta.record()
 	}
 	result, err := callMCPToolResult(ctx, t, cli, input)
-	if err == nil && ctx.Err() == nil {
+	if err == nil && !result.IsError && ctx.Err() == nil {
 		err = finish.Settle()
 	}
 	return result, err

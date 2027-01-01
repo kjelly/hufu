@@ -485,6 +485,10 @@ func (c *Coordinator) beginAdmittedPublicInvocation(parent context.Context, admi
 			return nil, nil, err
 		}
 	}
+	if err := c.checkOperationRestore(parent); err != nil {
+		lease.release()
+		return nil, nil, err
+	}
 	binding, err := claimInvocationBinding(parent)
 	if err != nil {
 		lease.release()
