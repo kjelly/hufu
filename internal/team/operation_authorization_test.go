@@ -95,9 +95,9 @@ func TestOperationApprovalCancelled(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newTestCoordinator(t)
 			vote := toolpolicy.Ask
-			var cancel context.CancelFunc
+			cancelPrompt := func() {}
 			p := operationTestPolicy(func(toolpolicy.Operation) toolpolicy.Decision { return vote })
-			p.Approve = func(context.Context, toolpolicy.Operation) (bool, error) { cancel(); return false, tc.answer }
+			p.Approve = func(context.Context, toolpolicy.Operation) (bool, error) { cancelPrompt(); return false, tc.answer }
 			ctx, end, err := c.beginWorkflowInvocation(operationTestContext(t.Context(), p), false)
 			if err != nil {
 				t.Fatal(err)
@@ -105,9 +105,10 @@ func TestOperationApprovalCancelled(t *testing.T) {
 			defer end()
 			recorder := &recordingTool{name: "write"}
 			for range maxOperationFailures {
-				var call context.Context
-				call, cancel = context.WithCancel(ctx)
+				call, cancel := context.WithCancel(ctx)
+				cancelPrompt = cancel
 				resp, err := runProtectedWrite(call, recorder)
+				cancel()
 				if err != nil || !strings.Contains(resp.Content, "operation_error") || recorder.calls != 0 {
 					t.Fatalf("cancelled: resp=%+v err=%v calls=%d", resp, err, recorder.calls)
 				}
