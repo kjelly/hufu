@@ -341,6 +341,7 @@ type TeamConfig struct {
 	ModelList         []config.ModelEntry
 	SidecarModel      string
 	GuardModel        string
+	OperationPolicy   string `yaml:"operation-policy,omitempty" json:"operation_policy,omitempty"`
 	JudgeModel        string
 	PlanReviewerModel string
 	MaxConcurrent     int

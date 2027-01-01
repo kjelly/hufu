@@ -84,7 +84,21 @@ func (c *Coordinator) operationRunResume(ctx context.Context) bool {
 
 func (c *Coordinator) bindOperationAuthorization(ctx context.Context) (context.Context, error) {
 	if !tools.OperationPolicyEnabled(ctx) {
-		return ctx, nil
+		if c.operationMode() != operationLogOnly {
+			return ctx, nil
+		}
+		if err := c.checkRunAdmission(); err != nil {
+			return nil, err
+		}
+		// Read the same local restrictions, without reserving or recording a decision.
+		if c.eventStore == nil {
+			return ctx, nil
+		}
+		family := c.executionRunID
+		if resume, _ := ctx.Value(sessionResumeKey{}).(bool); resume {
+			family = c.restoreOperationFamily
+		}
+		return c.withOperationLedger(ctx, operationLedger{c.eventStore, family}), nil
 	}
 	if c.eventStore == nil {
 		return nil, ErrTaskAuthorization
@@ -158,9 +172,11 @@ func (l operationLedger) lookup(ctx context.Context, op toolpolicy.Operation) (t
 		return tools.OperationAccess{}, "operation_state_error"
 	}
 	var history authorizationHistory
-	err = l.store.withTaskAuthorizationHistory(ctx, func(tx *sql.Tx, h authorizationHistory) error {
+	readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	err = l.store.withTaskAuthorizationHistory(readCtx, func(tx *sql.Tx, h authorizationHistory) error {
 		history = h
-		return h.verify(ctx, tx)
+		return h.verify(readCtx, tx)
 	})
 	if err != nil {
 		return tools.OperationAccess{}, "operation_state_error"

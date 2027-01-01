@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"time"
 
 	"charm.land/fantasy"
 	"github.com/kjelly/hufu/internal/toolpolicy"
@@ -49,10 +50,34 @@ func WithInheritedOperationScope(ctx context.Context) context.Context {
 }
 
 func operationAccess(ctx context.Context, op toolpolicy.Operation) (OperationAccess, string) {
-	if lookup, ok := ctx.Value(operationLookupKey{}).(OperationLookup); ok {
+	m := monitorFrom(ctx)
+	if m != nil {
+		if reason := m.checkRules(op); reason != "" && (m.enforce || !OperationPolicyEnabled(ctx)) {
+			return OperationAccess{}, reason
+		}
+	}
+	lookup, ok := ctx.Value(operationLookupKey{}).(OperationLookup)
+	if !ok {
+		return OperationAccess{}, ""
+	}
+	if m == nil {
 		return lookup(ctx, op)
 	}
-	return OperationAccess{}, ""
+	start := time.Now()
+	access, reason := lookup(ctx, op)
+	code := reason
+	switch reason {
+	case "":
+		code = "allow"
+		if access.Refused {
+			code = "operation_refused"
+		}
+	case "operation_denied", "operation_delegation_required", "operation_state_error", "operation_evaluation_exhausted", "operation_reconciliation_required":
+	default:
+		code = "operation_error"
+	}
+	m.record("environment", code, start)
+	return access, reason
 }
 
 func (a OperationAccess) deny(human bool) string {
@@ -97,7 +122,7 @@ func (bound workerOperation) complete(ctx context.Context, response fantasy.Tool
 // Check before invoking a potentially expensive guard reviewer. The final
 // policy check still reads fresh state after the guard returns.
 func (t *coreTool) guardOperationAccess(ctx context.Context, input string) (OperationAccess, string) {
-	if ctx.Value(operationLookupKey{}) == nil {
+	if !OperationPolicyEnabled(ctx) || ctx.Value(operationLookupKey{}) == nil {
 		return OperationAccess{}, ""
 	}
 	p, _ := ctx.Value(operationPolicyKey{}).(OperationPolicy)

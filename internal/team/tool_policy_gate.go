@@ -622,6 +622,9 @@ func (t *policyGatedTool) Run(ctx context.Context, call fantasy.ToolCall) (respo
 			sequence.markFailedAt(reservedSlot, t.Info().Name, response.Content)
 		}
 	} else {
+		if !dynamicGateway && !mcp.IsManagerTool(t.inner) {
+			tools.ObserveToolOperation(ctx, t.inner, call)
+		}
 		recordExecutedToolCall(ctx, t.Info().Name, call.Input)
 		response, err = t.inner.Run(ctx, call)
 	}

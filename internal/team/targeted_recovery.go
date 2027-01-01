@@ -60,7 +60,7 @@ func (c *Coordinator) runTargetedRecovery(ctx context.Context, taskID string, ac
 		ctx = context.Background()
 	}
 
-	if tools.OperationPolicyEnabled(ctx) {
+	if tools.OperationPolicyEnabled(ctx) || c.operationMode() == operationEnforce {
 		ctx = context.WithValue(ctx, operationRecoveryKey{}, taskID)
 	}
 	invocationCtx, end, err := c.beginAdmittedPublicInvocation(ctx, func() error {

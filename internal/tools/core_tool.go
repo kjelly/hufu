@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"charm.land/fantasy"
 
@@ -267,39 +268,57 @@ func evaluateDeterministicGuard(toolName, input string, rules []string) (string,
 
 func (t *coreTool) guardError(ctx context.Context, input string) string {
 	rules, _ := ctx.Value(GuardRulesKey).([]string)
+	if len(rules) != 0 {
+		start := time.Now()
+		reason, ruleErr := evaluateDeterministicGuard(t.info.Name, input, rules)
+		if ruleErr != nil || reason != "" {
+			monitorFrom(ctx).record("rules", "guard_denied", start)
+			access, denial := t.guardOperationAccess(ctx, input)
+			if denial != "" {
+				return denial
+			}
+			if ruleErr != nil {
+				return access.guardFailure(false, "deterministic guard configuration error; tool call denied")
+			}
+			return access.guardFailure(false, "Deterministic guard violation: tool input denied")
+		}
+	}
+	if monitorFrom(ctx) != nil && !OperationPolicyEnabled(ctx) {
+		ObserveOperation(ctx, input, t.info.Parameters, func(version string, args map[string]any) toolpolicy.Scope {
+			return operationScope(ctx, t, version, args)
+		})
+	}
 	if len(rules) == 0 {
 		return ""
 	}
-	access, reason := t.guardOperationAccess(ctx, input)
-	if reason != "" {
-		return reason
-	}
-	if reason, ruleErr := evaluateDeterministicGuard(t.info.Name, input, rules); ruleErr != nil {
-		return access.guardFailure(false, "deterministic guard configuration error; tool call denied: "+ruleErr.Error())
-	} else if reason != "" {
-		return access.guardFailure(false, "Deterministic guard violation: "+reason)
+	access, denial := t.guardOperationAccess(ctx, input)
+	if denial != "" {
+		return denial
 	}
 
 	if t.guardReviewer == nil {
-		if OperationPolicyEnabled(ctx) {
+		if OperationPolicyEnabled(ctx) || monitorFrom(ctx) != nil {
 			for _, rule := range rules {
 				if rule = strings.TrimSpace(rule); rule != "" && !strings.HasPrefix(rule, deterministicGuardRulePrefix) {
-					return access.guardFailure(true, "Guard review unavailable: required reviewer is missing")
+					monitorFrom(ctx).record("semantic", "review_missing", time.Now())
+					if OperationPolicyEnabled(ctx) {
+						return access.guardFailure(true, "Guard review unavailable: required reviewer is missing")
+					}
+					break
 				}
 			}
 		}
 		return ""
 	}
-	approved, reason, reviewErr := t.guardReviewer(ctx, t.info.Name, input, rules)
+	approved, reviewErr := t.reviewGuard(ctx, input, rules)
 	if reviewErr != nil {
 		// Fail closed: when the guard reviewer cannot complete (timeout, model
 		// error, etc.) we must not silently allow a call that was supposed to be
 		// reviewed. Deny it so the agent retries or finds an allowed alternative.
-		fmt.Fprintf(os.Stderr, "warning: guard review failed, denying tool call: %v\n", reviewErr)
-		return access.guardFailure(true, fmt.Sprintf("Guard review unavailable (%v); tool call denied. Retry or use a different approach that does not require review.", reviewErr))
+		return access.guardFailure(true, "Guard review unavailable; tool call denied.")
 	}
 	if !approved {
-		return access.guardFailure(false, fmt.Sprintf("Guard rule violation: %s", reason))
+		return access.guardFailure(false, "Guard rule violation: tool call denied")
 	}
 	return ""
 }

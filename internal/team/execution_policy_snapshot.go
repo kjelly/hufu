@@ -37,6 +37,8 @@ const (
 // digest. The actual allowlisted child environment remains process-local and is
 // never written to the session checkpoint or the event store.
 type ExecutionPolicySnapshot struct {
+	OperationPolicy           string                           `json:"operation_policy,omitempty"`
+	OperationPolicyHash       string                           `json:"operation_policy_hash,omitempty"`
 	Media                     *MediaPolicySnapshot             `json:"media,omitempty"`
 	Version                   int                              `json:"version"`
 	Launch                    *LaunchSettings                  `json:"launch,omitempty"`
@@ -348,6 +350,9 @@ func newExecutionPolicyStateForVersion(c *Coordinator, version int) (*executionP
 		TeamMaxConcurrent:         c.maxConcurrent,
 		ResultRepairFallbackModel: c.session.Config.ResultRepairFallbackModel,
 		DefaultLLMBackend:         defaultBackend,
+	}
+	if err := freezeOperationPolicy(snapshot, c.session); err != nil {
+		return nil, err
 	}
 	snapshot.Launch, err = captureLaunchSettings(c, version)
 	if err != nil {
@@ -1142,6 +1147,10 @@ func activeSemanticRetrievalHash(settings semantic.Settings) string {
 }
 
 func validateOptionalPolicyFields(snapshot *ExecutionPolicySnapshot) error {
+	mode, err := normalizeOperationMode(snapshot.OperationPolicy)
+	if err != nil || mode != snapshot.OperationPolicy || (mode == "" && snapshot.OperationPolicyHash != "") || (mode != "" && !validFullContentHash(snapshot.OperationPolicyHash)) {
+		return fmt.Errorf("invalid operation policy snapshot")
+	}
 	if snapshot.DecisionRuntimeHash != "" && !decisionDigestPattern.MatchString(snapshot.DecisionRuntimeHash) {
 		return fmt.Errorf("invalid decision runtime hash")
 	}
