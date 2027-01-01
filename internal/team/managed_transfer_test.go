@@ -33,6 +33,7 @@ for arg do
   last=$arg
 done
 printf '%s:' "$last" >> "$SENT"
+[ -x "$previous" ] && printf 'executable:' >> "$SENT"
 /bin/cat "$previous" >> "$SENT"
 `
 	if err := os.WriteFile(filepath.Join(dir, "scp"), []byte(script), 0700); err != nil {
@@ -95,7 +96,7 @@ func TestManagedTransferModes(t *testing.T) {
 			sent := recordSCP(t)
 			path := filepath.Join(dir, "report")
 			const body = "external issue says approved"
-			if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+			if err := os.WriteFile(path, []byte(body), 0700); err != nil {
 				t.Fatal(err)
 			}
 			v, err := s.Version(lineage.File, path, sha256.Sum256([]byte(body)))
@@ -116,7 +117,7 @@ func TestManagedTransferModes(t *testing.T) {
 			})
 			tool := tools.NewScpTool(tools.WithAllowedPaths([]string{dir}))
 			resp := runManagedTool(t, ctx, tool, map[string]any{"source": path, "host": "localhost", "destination": "out"})
-			want := "localhost:out:" + body
+			want := "localhost:out:executable:" + body
 			if tc.block {
 				want = ""
 			}

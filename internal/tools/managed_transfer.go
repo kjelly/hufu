@@ -22,6 +22,7 @@ type managedUpload struct {
 	source, destination string
 	filename            string
 	started             time.Time
+	mode                os.FileMode
 	version             lineage.Version
 	labels              lineage.Labels
 }
@@ -90,6 +91,7 @@ func (u *managedUpload) inspect(ctx context.Context, dst io.Writer) (lineage.Ver
 	if err != nil || !os.SameFile(info, opened) {
 		return lineage.Version{}, lineage.Labels{}
 	}
+	u.mode = opened.Mode().Perm()
 	h := sha256.New()
 	n, err := io.Copy(io.MultiWriter(h, dst), io.LimitReader(f, info.Size()+1))
 	if err != nil || n != info.Size() {
@@ -159,7 +161,9 @@ func (u *managedUpload) snapshot(ctx context.Context) (string, func(), error) {
 		return "", nil, errors.New("operation_lineage_error")
 	}
 	v, labels := u.inspect(ctx, f)
-	if f.Close() != nil || v == (lineage.Version{}) || v != u.version || labels != u.labels || ctx.Err() != nil {
+	// SCP sends the operand's permissions. The directory keeps the copy private.
+	err = f.Chmod(u.mode)
+	if f.Close() != nil || err != nil || v == (lineage.Version{}) || v != u.version || labels != u.labels || ctx.Err() != nil {
 		cleanup()
 		return "", nil, errors.New("operation_changed")
 	}
