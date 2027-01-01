@@ -319,14 +319,19 @@ alone cannot establish ownership. A move requires the author's confirmation.
 The narrower observed citation rule still requires authenticated reads.
 Before offering general moves or singleton wrappers, the runtime checks a
 copy with those changes applied. A newly exposed omission or conflicting
-alternative stops preparation. See `TestContractDataflowPinnedMoveOwnership`
-and `TestHufuPRReviewerFindingLocators`.
+alternative in the candidate schema stops preparation. A move also fills
+any missing object parents it creates, so only independent omissions need
+an `add`. See `TestContractDataflowPinnedMoveOwnership`,
+`TestContractDataflowPinnedMoveCreatesMissingParent` and
+`TestHufuPRReviewerFindingLocators`.
 
 Every pinned edit must clear all candidate diagnostics together. Before
 saving multiple edits, the runtime also validates the combined claims with
 their bound sources, including constraints absent from the tool projection.
-Commit still authenticates the prepared candidate. A rejected patch leaves
-the original version in place. Legacy schemas retain partial versioning.
+Rejection before preparation leaves the original version in place. For a
+single edit, a constraint checked only during final admission can still
+block the prepared successor as described above. Legacy schemas retain
+partial versioning.
 
 A missing call has no rejected document. For a rejected call, keep the
 first rejection and distinguish a preparation stop (which can consume a

@@ -377,6 +377,43 @@ func TestContractDataflowPinnedMoveOwnership(t *testing.T) {
 	}
 }
 
+func TestContractDataflowPinnedMoveCreatesMissingParent(t *testing.T) {
+	t.Parallel()
+	const schema = `{"type":"object","additionalProperties":false,"x-hufu-pinned-candidate-repair":true,` +
+		`"x-hufu-submission-fields":["status","summary","structured_payload"],"required":["detail","title"],` +
+		`"properties":{"title":{"type":"string"},"detail":{"type":"object","required":["owner"],` +
+		`"properties":{"owner":{"type":"string"}}}}}`
+	const move = `{"operation":"move","from":"/structured_payload/owner","path":"/structured_payload/detail/owner"}`
+	const add = `{"operation":"add","path":"/structured_payload/title","value":"Title"}`
+	for _, tc := range []struct {
+		name, payload, edits string
+		operations           []string
+	}{
+		{"parent only", `{"owner":"Ada","title":"Title"}`, move, []string{"move"}},
+		{"independent omission", `{"owner":"Ada"}`, move + "," + add, []string{"move", "add"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, item, ctx, _ := resultCandidateFixtureWithSchema(t, schema)
+			rejectCandidate(t, c, item, ctx, `{"status":"success","summary":"done","structured_payload":`+tc.payload+"}")
+			tool, err := c.newResultSubmissionTool(ctx, item.ID, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			info := tool.Info()
+			ops := candidateSchemaAt(submissionSchema(info), "/edits/0/operation")["enum"]
+			if !slices.Equal(schemaStringSlice(ops), tc.operations) || strings.Contains(info.Description, "add fills") != slices.Contains(tc.operations, "add") {
+				t.Errorf("offered %v, want %v: %s", ops, tc.operations, info.Description)
+			}
+			response, err := tool.Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: `{"edits":[` + tc.edits + "]}"})
+			got := c.GetTaskResult(item.ID)
+			if err != nil || response.IsError || got == nil || got.StructuredPayload == nil ||
+				string(got.StructuredPayload.Value) != `{"detail":{"owner":"Ada"},"title":"Title"}` {
+				t.Fatalf("move did not preserve the submitted owner: %v %s", err, response.Content)
+			}
+		})
+	}
+}
+
 func TestContractDataflowPinnedAtomicEdits(t *testing.T) {
 	t.Parallel()
 	schema := strings.Replace(repairRulesSchema, `"title":{"type":"string"`, `"title":{"type":"string","pattern":"^T"`, 1)

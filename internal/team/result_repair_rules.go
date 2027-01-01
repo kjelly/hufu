@@ -326,6 +326,17 @@ func (o *repairOffer) allow(operation, permission string) {
 	}
 }
 
+// A move also creates missing object parents. Adding one separately would
+// overlap the move and fail validateCandidateEditSet.
+func (o repairOffer) moveFills(pointer string) bool {
+	for _, target := range o.moves {
+		if resultPointersOverlap(pointer, target) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *repairState) offer() (repairOffer, error) {
 	offer := repairOffer{moves: make(map[string]string)}
 	if !s.pinned {
@@ -363,10 +374,8 @@ func (s *repairState) offer() (repairOffer, error) {
 			offer.allow("remove", rule.permission)
 		}
 	}
-	// A move already fills its destination. Advertising add there would
-	// require two overlapping edits, which admission refuses.
 	for _, issue := range s.issues {
-		if issue.Code == "missing_property" && claimed[issue.Pointer] != "" {
+		if issue.Code == "missing_property" && offer.moveFills(issue.Pointer) {
 			continue
 		}
 		if rule := s.ruleForIssue(issue); rule != nil {
