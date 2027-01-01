@@ -35,7 +35,7 @@ func (m *MCPToolManager) dispatchAuthorized(ctx context.Context, t MCPTool, cli 
 		return callMCPToolResult(ctx, t, cli, input)
 	}
 	meta, _ := ctx.Value(operationKey{}).(operationContext)
-	reason := tools.CheckOperation(ctx, meta.trace, input, nil, func(version string, _ map[string]any) toolpolicy.Scope {
+	finish, reason := tools.CheckOperation(ctx, meta.trace, input, nil, func(version string, _ map[string]any) toolpolicy.Scope {
 		subject, _ := ctx.Value(tools.AgentNameKey).(string)
 		caps := tools.GetToolsAllowed(ctx)
 		if runtime {
@@ -55,14 +55,24 @@ func (m *MCPToolManager) dispatchAuthorized(ctx context.Context, t MCPTool, cli 
 	// Authorization may have waited for a human while the catalog changed.
 	current, connected, err := m.resolveTool(t.Name, runtime)
 	if err != nil || connected != cli {
+		if err := finish.Settle(); err != nil {
+			return RuntimeToolResult{}, err
+		}
 		return RuntimeToolResult{}, &toolDescriptorMismatchError{name: t.Name}
 	}
 	live, err := MCPToolDescriptorSHA256(current)
 	if err != nil || live != digest {
+		if err := finish.Settle(); err != nil {
+			return RuntimeToolResult{}, err
+		}
 		return RuntimeToolResult{}, &toolDescriptorMismatchError{name: t.Name}
 	}
 	if meta.record != nil {
 		meta.record()
 	}
-	return callMCPToolResult(ctx, t, cli, input)
+	result, err := callMCPToolResult(ctx, t, cli, input)
+	if err == nil && ctx.Err() == nil {
+		err = finish.Settle()
+	}
+	return result, err
 }

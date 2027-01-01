@@ -1,0 +1,206 @@
+package team
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"strings"
+	"time"
+
+	"github.com/kjelly/hufu/internal/toolpolicy"
+	"github.com/kjelly/hufu/internal/tools"
+)
+
+// The first evaluation and one subsequent attempt may fail. No tool is
+// retried here. The normal scheduler owns whether there is another attempt.
+const maxOperationFailures = 2
+
+// Use the same request boundary as provider-token recovery. Compaction,
+// model choice, task IDs and attempt IDs have no authority over this key.
+func operationFamily(lineage []RunEvent) string {
+	for i := len(lineage) - 1; i >= 0; i-- {
+		event := lineage[i]
+		switch EventType(event.Type) {
+		case EventDerivedForkCreated:
+			return ""
+		case EventRunStarted:
+			var start LifecycleEventPayload
+			if json.Unmarshal(event.Payload, &start) != nil {
+				return ""
+			}
+			if !start.SessionResume {
+				return event.RunID
+			}
+		}
+	}
+	return ""
+}
+
+// The restore grant belongs to the selected request. A follow-up on the
+// same coordinator starts a new family even if the session was restored.
+func (c *Coordinator) operationRunResume(ctx context.Context) bool {
+	if !tools.OperationPolicyEnabled(ctx) {
+		return c.sessionResume.Load()
+	}
+	resume, _ := ctx.Value(sessionResumeKey{}).(bool)
+	return resume && c.sessionResume.Load()
+}
+
+func (c *Coordinator) bindOperationAuthorization(ctx context.Context) (context.Context, error) {
+	if !tools.OperationPolicyEnabled(ctx) {
+		return ctx, nil
+	}
+	if c.eventStore == nil {
+		return nil, ErrTaskAuthorization
+	}
+	resume, _ := ctx.Value(sessionResumeKey{}).(bool)
+	if resume && (!c.sessionResume.Load() || c.executionPolicy == nil) {
+		return nil, ErrTaskAuthorization
+	}
+	if err := c.checkRunAdmission(); err != nil {
+		return nil, err
+	}
+	lineage, err := c.readActiveLineageEvents(ctx)
+	if err != nil {
+		return nil, err
+	}
+	family := operationFamily(lineage)
+	if family == "" || (resume && family != c.restoreOperationFamily) || (!resume && family != c.executionRunID) {
+		return nil, ErrTaskAuthorization
+	}
+	ledger := operationLedger{store: c.eventStore, family: family}
+	return tools.WithOperationLookup(ctx, ledger.lookup), nil
+}
+
+type operationLedger struct {
+	store  *EventStore
+	family string
+}
+
+// Positive authority always uses the complete C1 fingerprint. Only negative
+// constraints and unresolved dispatches span delegates. Never use these
+// broader keys to look up grants.
+type operationScopes struct {
+	exact, restriction, pending, failures string
+}
+
+func (l operationLedger) scopes(op toolpolicy.Operation) (operationScopes, error) {
+	exact, err := l.store.authorizationScope(TaskAuthorizationTarget{Family: l.family, Operation: op})
+	if err != nil {
+		return operationScopes{}, err
+	}
+	workspace, _, _ := strings.Cut(exact, ":")
+	s := op.Scope()
+	key := authorizationDigest(l.family) + authorizationDigest(s.LogicalTool) + authorizationDigest(s.Destination) + authorizationDigest(op.Arguments())
+	scoped := func(kind string) string { return workspace + ":" + authorizationDigest(kind+key) }
+	return operationScopes{exact, scoped("restriction"), scoped("pending"), scoped("failure")}, nil
+}
+
+func (l operationLedger) lookup(ctx context.Context, op toolpolicy.Operation) (tools.OperationAccess, string) {
+	scopes, err := l.scopes(op)
+	if err != nil {
+		return tools.OperationAccess{}, "operation_state_error"
+	}
+	var history authorizationHistory
+	err = l.store.withTaskAuthorizationHistory(ctx, func(tx *sql.Tx, h authorizationHistory) error {
+		history = h
+		return h.verify(ctx, tx)
+	})
+	if err != nil {
+		return tools.OperationAccess{}, "operation_state_error"
+	}
+	a := operationAdmission{l.store, scopes, history}
+	return a.access(ctx)
+}
+
+type operationAdmission struct {
+	store   *EventStore
+	scopes  operationScopes
+	history authorizationHistory
+}
+
+func (a operationAdmission) access(ctx context.Context) (tools.OperationAccess, string) {
+	h, s := a.history, a.scopes
+	if h.heads[s.pending].Action == taskPending {
+		return tools.OperationAccess{}, "operation_reconciliation_required"
+	}
+	if h.failures[s.failures] >= maxOperationFailures {
+		return tools.OperationAccess{}, "operation_evaluation_exhausted"
+	}
+	var access tools.OperationAccess
+	for _, scope := range []string{s.exact, s.restriction} {
+		head := h.heads[scope]
+		if head.Action == TaskRefusal {
+			if head.Source != "approval" {
+				return tools.OperationAccess{}, "operation_denied"
+			}
+			access.Refused = true
+		}
+	}
+	exact := h.heads[s.exact]
+	access.Approved = exact.active(time.Now()) && (exact.Action == TaskApproval || exact.Action == TaskGrant)
+	access.Refuse = func(human bool) error {
+		issuer := runtimeSpend
+		if human {
+			if h.heads[s.restriction].Action == TaskRefusal {
+				return nil
+			}
+			issuer = trustedApproval
+		}
+		return a.record(context.WithoutCancel(ctx), s.restriction, TaskRefusal, issuer)
+	}
+	access.Failure = func() error {
+		return a.record(context.WithoutCancel(ctx), s.failures, taskEvaluationError, runtimeSpend)
+	}
+	access.Reserve = func(useStored bool) (tools.OperationFinish, string) { return a.reserve(ctx, useStored) }
+	return access, ""
+}
+
+func (a operationAdmission) record(ctx context.Context, scope string, action TaskAuthorizationAction, issuer authorizationIssuer) error {
+	return a.store.appendTaskAuthorization(ctx, taskAuthorization{Version: 1, Scope: scope, Action: action, Source: issuer.source(), Decision: authorizationDigest(generateEventID())}, nil)
+}
+
+func (a operationAdmission) reserve(ctx context.Context, useStored bool) (tools.OperationFinish, string) {
+	s := a.scopes
+	exact := a.history.heads[s.exact]
+	spend := useStored && exact.Action == TaskApproval
+	if spend {
+		// C1 stores the digest, never the raw approval ID. Compare and spend
+		// that exact decision under the journal's immediate write transaction.
+		change := taskAuthorization{Version: 1, Scope: s.exact, Decision: exact.Decision, Action: TaskConsumption, Source: runtimeSpend.source()}
+		if err := a.store.appendTaskAuthorization(ctx, change, nil); err != nil {
+			return nil, "operation_state_error"
+		}
+	}
+	// Check only the relevant heads under the dispatch write lock. Concurrent
+	// unrelated telemetry must not invalidate a human approval.
+	check := func(_ context.Context, _ *sql.Tx) error {
+		h, err := replayTaskAuthorizations(a.store.cachedEvents)
+		if err != nil {
+			return err
+		}
+		for _, scope := range []string{s.restriction, s.failures, s.pending} {
+			if h.heads[scope].eventID != a.history.heads[scope].eventID {
+				return ErrTaskAuthorization
+			}
+		}
+		current := h.heads[s.exact]
+		if spend {
+			if current.Action != TaskConsumption || current.Decision != exact.Decision {
+				return ErrTaskAuthorization
+			}
+		} else if current.eventID != exact.eventID || useStored && !current.active(time.Now()) {
+			return ErrTaskAuthorization
+		}
+		return nil
+	}
+	pending := taskAuthorization{Version: 1, Scope: s.pending, Decision: authorizationDigest(generateEventID()), Action: taskPending, Source: runtimeSpend.source()}
+	if err := a.store.appendTaskAuthorization(ctx, pending, check); err != nil {
+		return nil, "operation_state_error"
+	}
+	return func() error {
+		settled := pending
+		settled.Action = taskSettled
+		return a.store.appendTaskAuthorization(context.WithoutCancel(ctx), settled, nil)
+	}, ""
+}

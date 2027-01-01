@@ -221,6 +221,9 @@ func (t *coreTool) run(ctx context.Context, call fantasy.ToolCall, bound *worker
 		}
 	}
 	toolResp, err := t.handler(ctx, call)
+	if bound != nil {
+		toolResp, err = bound.complete(ctx, toolResp, err)
+	}
 
 	if t.hooks != nil && t.hooks.HasHooks("after_tool_call") {
 		resultText := toolResp.Content
@@ -267,17 +270,21 @@ func (t *coreTool) guardError(ctx context.Context, input string) string {
 	if len(rules) == 0 {
 		return ""
 	}
+	access, reason := t.guardOperationAccess(ctx, input)
+	if reason != "" {
+		return reason
+	}
 	if reason, ruleErr := evaluateDeterministicGuard(t.info.Name, input, rules); ruleErr != nil {
-		return "deterministic guard configuration error; tool call denied: " + ruleErr.Error()
+		return access.guardFailure(false, "deterministic guard configuration error; tool call denied: "+ruleErr.Error())
 	} else if reason != "" {
-		return "Deterministic guard violation: " + reason
+		return access.guardFailure(false, "Deterministic guard violation: "+reason)
 	}
 
 	if t.guardReviewer == nil {
 		if OperationPolicyEnabled(ctx) {
 			for _, rule := range rules {
 				if rule = strings.TrimSpace(rule); rule != "" && !strings.HasPrefix(rule, deterministicGuardRulePrefix) {
-					return "Guard review unavailable: required reviewer is missing"
+					return access.guardFailure(true, "Guard review unavailable: required reviewer is missing")
 				}
 			}
 		}
@@ -289,10 +296,10 @@ func (t *coreTool) guardError(ctx context.Context, input string) string {
 		// error, etc.) we must not silently allow a call that was supposed to be
 		// reviewed. Deny it so the agent retries or finds an allowed alternative.
 		fmt.Fprintf(os.Stderr, "warning: guard review failed, denying tool call: %v\n", reviewErr)
-		return fmt.Sprintf("Guard review unavailable (%v); tool call denied. Retry or use a different approach that does not require review.", reviewErr)
+		return access.guardFailure(true, fmt.Sprintf("Guard review unavailable (%v); tool call denied. Retry or use a different approach that does not require review.", reviewErr))
 	}
 	if !approved {
-		return fmt.Sprintf("Guard rule violation: %s", reason)
+		return access.guardFailure(false, fmt.Sprintf("Guard rule violation: %s", reason))
 	}
 	return ""
 }

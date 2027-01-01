@@ -39,6 +39,7 @@ func (c *Coordinator) AuthorizeSessionRestore(source *ResumeSource) error {
 			}
 		}
 	}
+	c.restoreOperationFamily = operationFamily(source.lineage)
 	c.sessionResume.Store(true)
 	return nil
 }
