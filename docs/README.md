@@ -96,6 +96,8 @@ to re-create an abstraction that already exists in the runtime.
   membership, moved-case inventory and conservative parallelization for issue #32.
 - [hufu-pr offline regression map](reference/hufu-pr-offline-regression.md) — the
   read-only PR review cases of issue #296, their tests, rerun commands and CI gates.
+- [Read-only PR review stability, 31 December 2026](reference/hufu-pr-stability-2026-12-31.md)
+  — first-run outcomes, repairs and blockers for the 34 fixed PRs in issue #331.
 - [Tool execution baseline](reference/tool-execution-baseline.md) — offline policy decisions, adapter calls and benchmarks.
 - [Operation policy](reference/operation-policy.md) — mode compatibility, storage upgrade, rollback and offline results.
 - [Test performance baseline](reference/test-performance-baseline.md) — cache-separated
