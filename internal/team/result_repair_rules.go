@@ -224,11 +224,21 @@ func (c *Coordinator) newRepairState(ctx context.Context, item *TodoItem, docume
 		return nil, err
 	}
 	schema := submissionSchema((&submitResultTool{coordinator: c, todoID: item.ID}).candidateValidationInfo())
-	return &repairState{
+	state := &repairState{
 		ctx: ctx, coordinator: c, item: item, compiled: compiled, schema: schema, document: document, issues: issues,
 		pinned: compiled != nil && compiled.pinnedCandidateRepair,
 		note:   reviewableNote(compiled, schema, document, issues),
-	}, nil
+	}
+	// Structural validation can fail before masking is checked. Keep the
+	// specific reason for an edit that was already forbidden. Otherwise
+	// stop before a correction elsewhere can admit the masked copy.
+	if slices.ContainsFunc(issues, func(issue ResultSubmissionIssue) bool { return !isMaskedTextIssue(issue) }) && containsRedactionMarker(document) {
+		if _, err := state.offer(); err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("candidate_requires_review: structural correction cannot authenticate masked content")
+	}
+	return state, nil
 }
 
 func (s *repairState) ruleForIssue(issue ResultSubmissionIssue) *repairRule {

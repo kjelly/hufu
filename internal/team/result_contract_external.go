@@ -172,6 +172,11 @@ func validateExternalResultPayload(request AttemptRequest, proposal *WorkerResul
 	compiled := request.resultContractSchema
 	payload, err := validateStructuredResultPayload(compiled, ref, assembled)
 	if err != nil {
+		// Match local admission without granting a local candidate or an
+		// external formatting retry for a persistence masking failure.
+		if _, masked := errors.AsType[*maskedPayloadError](err); masked {
+			return nil, rejectResultSourceRead(err)
+		}
 		if collectionModelSchemaFailure(compiled, sources.plans, err) {
 			return nil, rejectLocalResult(RepairFailureInvalidSchema, err)
 		}

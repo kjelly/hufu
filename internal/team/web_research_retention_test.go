@@ -195,13 +195,19 @@ func TestContractDataflowBindsEveryResearchSourceDiagnostic(t *testing.T) {
 	var records []taskTranscriptRecord
 	for i := range 5 {
 		url := fmt.Sprintf("https://example.com/source/%d", i)
+		if i == 3 {
+			url += "/[REDACTED]"
+		}
 		quote := "exact source words"
+		if i == 2 {
+			quote = "words [REDACTED]"
+		}
 		if i == 4 {
 			quote = "mismatched quotation"
 		}
 		sources = append(sources, map[string]any{"title": "Source", "publisher": "Publisher", "publication_date": "unknown", "url": url, "source_type": "primary", "page_status": "fetched", "quote": quote, "relation": "Required evidence", "independence_group": fmt.Sprint(i)})
 		callID := fmt.Sprintf("snapshot-%d", i)
-		records = append(records, taskTranscriptRecord{Event: "tool_call", Tool: compiled.toolEvidence.Tools[0], ToolCallID: callID, Input: `{}`}, taskTranscriptRecord{Event: "tool_result", Tool: compiled.toolEvidence.Tools[0], ToolCallID: callID, Output: fmt.Sprintf("### Page\n- Page URL: %s\n### Snapshot\n```yaml\n- paragraph: exact source words\n```\n", url)})
+		records = append(records, taskTranscriptRecord{Event: "tool_call", Tool: compiled.toolEvidence.Tools[0], ToolCallID: callID, Input: `{}`}, taskTranscriptRecord{Event: "tool_result", Tool: compiled.toolEvidence.Tools[0], ToolCallID: callID, Output: fmt.Sprintf("### Page\n- Page URL: %s\n### Snapshot\n```yaml\n- paragraph: exact source words [REDACTED]\n```\n", url)})
 	}
 	raw, err := json.Marshal(map[string]any{"lens": "primary_search", "question": "Question", "findings": []any{map[string]any{"claim": "One atomic claim", "assessment": "supported", "reasoning": "Source evidence", "sources": sources, "open_questions": "Unresolved scope"}}, "disconfirmation_effort": "Checked contrary evidence", "limitations": "Evidence limits"})
 	if err != nil {
@@ -223,13 +229,19 @@ func TestContractDataflowBindsEveryResearchSourceDiagnostic(t *testing.T) {
 	}
 	for i, source := range bound {
 		want := "matched"
-		if i == 4 {
+		if i == 2 || i == 4 {
 			want = "mismatch"
+		}
+		if i == 3 {
+			want = "unavailable"
+			if evidenceString(source, "/tool_call_id") != "" || evidenceString(source, "/model_delivery/status") != "not_observed" {
+				t.Fatal("masked target acquired a receipt")
+			}
 		}
 		if source.(map[string]any)["citation_status"] != want {
 			t.Fatalf("source %d lost its original citation status", i)
 		}
-		if evidenceString(source, "/model_delivery/status") != "full" {
+		if i != 3 && evidenceString(source, "/model_delivery/status") != "full" {
 			t.Fatalf("source %d lost its independent model delivery receipt", i)
 		}
 	}

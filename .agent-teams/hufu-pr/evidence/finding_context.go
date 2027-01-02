@@ -387,8 +387,18 @@ func (reader *contextReader) fitFindingContext(source *findingContext, priorExce
 	return data, trimmed, nil
 }
 
+// Check identity before consulting the cache, resolving the comparison
+// base or reading source. A hypothesis is prose and is not a locator.
+func (loc codeLocation) masked() bool {
+	return maskedLocatorValue(loc.Path) || maskedLocatorValue(loc.Match)
+}
+
+func maskedLocatorValue(value string) bool {
+	return strings.Contains(value, "[REDACTED]") || strings.Contains(value, "[REDACTED:")
+}
+
 func (reader *contextReader) reuseShownExcerpt(ctx context.Context, location codeLocation, shown []sourceExcerpt) (sourceExcerpt, bool) {
-	if len(shown) == 0 {
+	if len(shown) == 0 || location.masked() {
 		return sourceExcerpt{}, false
 	}
 	var sha string
@@ -462,6 +472,10 @@ func hasVerifiedCounterEvidence(source findingContext) bool {
 // resolveExcerpt returns done when inherited evidence or a gap settles the request.
 func (reader *contextReader) resolveExcerpt(ctx context.Context, location codeLocation) (sourceExcerpt, bool) {
 	excerpt := sourceExcerpt{Location: location}
+	if location.masked() {
+		excerpt.Gap = "A masked locator cannot identify source at the frozen revision."
+		return excerpt, true
+	}
 	switch location.Side {
 	case "new":
 		excerpt.SHA = reader.scope.HeadSHA

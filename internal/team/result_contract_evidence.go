@@ -453,6 +453,35 @@ func bindResultEvidenceDiagnostics(item map[string]any, spec *resultToolEvidence
 	return false
 }
 
+// A delivered page can still lack a usable quotation. Prefer a fully
+// delivered match, but keep the first textual match for diagnostics.
+// A redaction marker cannot identify a target or supply any part of a quote.
+func matchingEvidenceQuote(spec *resultToolEvidenceSpec, records []taskTranscriptRecord, observations []successfulToolObservation, target, quote string) (verified, matched int) {
+	quote = strings.Join(strings.Fields(quote), " ")
+	if quote == "" || redactionMarker.MatchString(quote) {
+		return -1, -1
+	}
+	matched = -1
+	for i, observation := range observations {
+		if observation.match != target {
+			continue
+		}
+		for _, fragment := range redactionMarker.Split(observation.output, -1) {
+			if !strings.Contains(strings.Join(strings.Fields(fragment), " "), quote) {
+				continue
+			}
+			if !spec.RequireModelDelivery || observedToolModelInput(records, observation.id, observation.output).Status == "full" {
+				return i, i
+			}
+			if matched < 0 {
+				matched = i
+			}
+			break
+		}
+	}
+	return -1, matched
+}
+
 func bindResultToolEvidence(value any, spec *resultToolEvidenceSpec, records []taskTranscriptRecord) (int, error) {
 	if spec == nil {
 		return 0, nil
@@ -466,6 +495,11 @@ func bindResultToolEvidence(value any, spec *resultToolEvidenceSpec, records []t
 		return 0, fmt.Errorf("groups pointer must resolve to an array")
 	}
 	observations := matchingToolObservations(spec, records)
+	// Masking can collapse distinct targets or calls into the same identifier.
+	// Do not attach a call or delivery receipt using that identifier.
+	observations = slices.DeleteFunc(observations, func(o successfulToolObservation) bool {
+		return redactionMarker.MatchString(o.match) || redactionMarker.MatchString(o.id)
+	})
 	statusKey, _ := evidenceMember(spec.StatusPointer)
 	quoteKey, _ := evidenceMember(spec.QuotePointer)
 	callKey, _ := evidenceMember(spec.CallIDPointer)
@@ -495,17 +529,7 @@ func bindResultToolEvidence(value any, spec *resultToolEvidenceSpec, records []t
 			// Never trust a model-supplied call ID, even on an inaccessible item.
 			item[callKey] = ""
 			match, quote := evidenceString(item, spec.ValuePointer), evidenceString(item, spec.QuotePointer)
-			index := slices.IndexFunc(observations, func(o successfulToolObservation) bool {
-				return o.match == match && strings.TrimSpace(quote) != "" && strings.Contains(strings.Join(strings.Fields(o.output), " "), strings.Join(strings.Fields(quote), " ")) && (!spec.RequireModelDelivery || observedToolModelInput(records, o.id, o.output).Status == "full")
-			})
-			// Quote matching and delivery are independent diagnostics. A quote
-			// may match a captured page that the worker never received in full.
-			quoteIndex := index
-			if quoteIndex < 0 {
-				quoteIndex = slices.IndexFunc(observations, func(o successfulToolObservation) bool {
-					return o.match == match && strings.TrimSpace(quote) != "" && strings.Contains(strings.Join(strings.Fields(o.output), " "), strings.Join(strings.Fields(quote), " "))
-				})
-			}
+			index, quoteIndex := matchingEvidenceQuote(spec, records, observations, match, quote)
 			delivered, err := bindModelDelivery(item, spec, records, observations, match, quoteIndex)
 			if err != nil {
 				return 0, err
@@ -563,7 +587,8 @@ func bindResultToolEvidence(value any, spec *resultToolEvidenceSpec, records []t
 			targets := make(map[string]bool)
 			for _, item := range verifiedItems {
 				target := evidenceString(item, spec.ValuePointer)
-				if origin := strings.TrimSpace(evidenceString(item, policy.OriginPointer)); origin != "" && !targets[target] {
+				origin := strings.TrimSpace(evidenceString(item, policy.OriginPointer))
+				if origin != "" && !redactionMarker.MatchString(origin) && !targets[target] {
 					origins[origin] = true
 					targets[target] = true
 				}

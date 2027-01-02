@@ -71,6 +71,20 @@ func compileRewordableFields(root map[string]any, schema *jsonschema.Schema, com
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", extension, err)
 	}
+	references := compiled.resultReferencePointers()
+	for _, pointer := range spec.Pointers {
+		if isRuntimeBoundPointer(compiled, pointer) || slices.ContainsFunc(references, func(other string) bool {
+			return resultPointersOverlap(pointer, other)
+		}) {
+			return nil, fmt.Errorf("%s: %q is a reference or runtime-owned field, not model text", extension, pointer)
+		}
+	}
+	return spec.Pointers, nil
+}
+
+// resultReferencePointers lists evidence selectors in the same wildcard
+// notation used by the rewording declarations.
+func (compiled *CompiledResultContract) resultReferencePointers() []string {
 	var references []string
 	if compiled.evidenceKeys != nil {
 		references = append(references, compiled.evidenceKeys.Pointers...)
@@ -78,17 +92,37 @@ func compileRewordableFields(root map[string]any, schema *jsonschema.Schema, com
 	if compiled.worksetPaths != nil {
 		references = append(references, compiled.worksetPaths.Pointers...)
 	}
-	for _, binding := range compiled.runtimeInputs {
-		references = append(references, binding.Target)
+	if workset := compiled.worksetInputs; workset != nil {
+		references = append(references, workset.ItemsPointer+"/*"+workset.ItemIDPointer)
 	}
-	for _, pointer := range spec.Pointers {
-		if compiled.evidenceInputs.ownsTarget(pointer) || slices.ContainsFunc(references, func(other string) bool {
-			return resultPointersOverlap(pointer, other)
-		}) {
-			return nil, fmt.Errorf("%s: %q is a reference or runtime-owned field, not model text", extension, pointer)
+	// A tool citation identifies an observed source. Its quote, target and
+	// receipt fields cannot be reconstructed from a redacted copy.
+	if evidence := compiled.toolEvidence; evidence != nil {
+		references = append(references, evidence.GroupsPointer+"/*"+evidence.ItemsPointer)
+	}
+	if inputs := compiled.evidenceInputs; inputs != nil {
+		entry := inputs.ItemsPointer + "/*"
+		references = append(references, entry+inputs.TaskIDPointer, entry+inputs.HashPointer)
+		for target := range inputs.ValueBindings {
+			references = append(references, entry+target)
 		}
 	}
-	return spec.Pointers, nil
+	if refs := compiled.evidenceReferences; refs != nil {
+		entry := refs.ItemsPointer + "/*"
+		references = append(references, entry+refs.TaskIDPointer, entry+refs.ReferencesPointer)
+		if refs.When != nil {
+			references = append(references, entry+refs.When.Pointer)
+		}
+		if refs.ExcludeTaskIDPointer != "" {
+			references = append(references, entry+refs.ExcludeTaskIDPointer)
+		}
+		if refs.SourceLink != nil {
+			for _, field := range refs.SourceLink.Fields {
+				references = append(references, entry+field)
+			}
+		}
+	}
+	return references
 }
 
 func (compiled *CompiledResultContract) condensable(pointer string) bool {

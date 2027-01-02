@@ -163,3 +163,32 @@ func TestReviewEvidenceMasksGoShortDeclarationBeforeTheReviewerReadsIt(t *testin
 		})
 	}
 }
+
+func TestMaskedLookupStopsBeforeReadingSource(t *testing.T) {
+	const path = "source.txt"
+	key := contextFileKey{path: path, sha: fixtureHead}
+	reader := contextReader{scope: prScope{HeadSHA: fixtureHead}, files: map[contextFileKey]contextFile{key: {text: "first\nunique target\n[REDACTED]\n"}}}
+	for _, tc := range []struct {
+		match string
+		gap   bool
+	}{{"unique target", false}, {"missing", true}, {"[REDACTED]", true}} {
+		e := reader.excerpt(t.Context(), codeLocation{Path: path, Side: "new", Match: tc.match})
+		if (e.Gap != "") != tc.gap || !tc.gap && !strings.Contains(e.Text, tc.match) {
+			t.Errorf("match %q: gap %q", tc.match, e.Gap)
+		}
+	}
+	for _, loc := range []codeLocation{
+		{Path: path, Side: "old", Match: "part [REDACTED:token]"},
+		{Path: "[REDACTED]/file", Side: "new", Line: "1"},
+	} {
+		prior := sourceExcerpt{Location: loc, SHA: fixtureHead, First: 1, Last: 1, Text: "prior"}
+		reader.inherited = []sourceExcerpt{prior}
+		reader.comparisonChecked, reader.comparisonBaseSHA = true, fixtureHead
+		if _, ok := reader.reuseShownExcerpt(t.Context(), loc, reader.inherited); ok {
+			t.Error("masked locator reused shown evidence")
+		}
+		if e, done := reader.resolveExcerpt(t.Context(), loc); !done || e.Gap == "" || e.Text != "" {
+			t.Error("masked locator reached source resolution")
+		}
+	}
+}
