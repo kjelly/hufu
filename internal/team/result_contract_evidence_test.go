@@ -57,7 +57,7 @@ func evidenceTestRecords() []taskTranscriptRecord {
 func TestResultContractToolEvidence(t *testing.T) {
 	t.Parallel()
 	compiled := evidenceTestContract(t)
-	for _, name := range []string{"success", "absent", "failed", "wrong_target", "wrong_quote", "spliced_quote", "search", "unpaired", "empty", "malformed"} {
+	for _, name := range []string{"success", "absent", "failed", "masked_call_id", "wrong_target", "wrong_quote", "spliced_quote", "search", "unpaired", "empty", "malformed"} {
 		t.Run(name, func(t *testing.T) {
 			records := evidenceTestRecords()
 			switch name {
@@ -65,6 +65,8 @@ func TestResultContractToolEvidence(t *testing.T) {
 				records = nil
 			case "failed":
 				records[1].Error = true
+			case "masked_call_id":
+				records[0].ToolCallID, records[1].ToolCallID = "[REDACTED]", "[REDACTED]"
 			case "wrong_target":
 				records[0].Input = `{"key":"document-b"}`
 			case "wrong_quote":

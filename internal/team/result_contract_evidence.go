@@ -495,10 +495,10 @@ func bindResultToolEvidence(value any, spec *resultToolEvidenceSpec, records []t
 		return 0, fmt.Errorf("groups pointer must resolve to an array")
 	}
 	observations := matchingToolObservations(spec, records)
-	// Masking can collapse distinct targets into the same identifier.
+	// Masking can collapse distinct targets or calls into the same identifier.
 	// Do not attach a call or delivery receipt using that identifier.
 	observations = slices.DeleteFunc(observations, func(o successfulToolObservation) bool {
-		return redactionMarker.MatchString(o.match)
+		return redactionMarker.MatchString(o.match) || redactionMarker.MatchString(o.id)
 	})
 	statusKey, _ := evidenceMember(spec.StatusPointer)
 	quoteKey, _ := evidenceMember(spec.QuotePointer)
@@ -587,7 +587,8 @@ func bindResultToolEvidence(value any, spec *resultToolEvidenceSpec, records []t
 			targets := make(map[string]bool)
 			for _, item := range verifiedItems {
 				target := evidenceString(item, spec.ValuePointer)
-				if origin := strings.TrimSpace(evidenceString(item, policy.OriginPointer)); origin != "" && !targets[target] {
+				origin := strings.TrimSpace(evidenceString(item, policy.OriginPointer))
+				if origin != "" && !redactionMarker.MatchString(origin) && !targets[target] {
 					origins[origin] = true
 					targets[target] = true
 				}

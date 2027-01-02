@@ -51,7 +51,7 @@ func TestResultEvidenceCorroborationCountsOnlyBoundSources(t *testing.T) {
 	t.Parallel()
 	for _, binding := range []string{"legacy", "diagnostics"} {
 		for _, fallback := range []string{"safe", "missing", "unchanged"} {
-			for _, evidence := range []string{"verified", "partial", "absent", "mismatch"} {
+			for _, evidence := range []string{"verified", "partial", "absent", "mismatch", "masked origin"} {
 				t.Run(binding+"/"+fallback+"/"+evidence, func(t *testing.T) {
 					contract := diagnosticsTestContract(t)
 					contract.toolEvidence.Corroboration = &resultEvidenceCorroboration{GroupPointer: "/verdict", GroupValue: "supported", OriginPointer: "/origin", Minimum: 2}
@@ -87,15 +87,17 @@ func TestResultEvidenceCorroborationCountsOnlyBoundSources(t *testing.T) {
 						records = nil
 					case "mismatch":
 						second["quote"] = "words never observed"
+					case "masked origin":
+						second["origin"] = "publisher-[REDACTED:token]"
 					}
 					data, err := json.Marshal(value)
 					if err != nil {
 						t.Fatal(err)
 					}
 					payload, err := validateStructuredResultPayload(contract, contract.ref(true), data, records)
-					if evidence != "verified" && fallback != "safe" {
+					if evidence == "masked origin" || (evidence != "verified" && fallback != "safe") {
 						if err == nil || !strings.Contains(err.Error(), "corroboration") {
-							t.Fatalf("unbound sources were not rejected by corroboration: %v", err)
+							t.Fatalf("expected insufficient verified origins: %v", err)
 						}
 						return
 					}

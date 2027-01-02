@@ -390,12 +390,11 @@ func (reader *contextReader) fitFindingContext(source *findingContext, priorExce
 // Check identity before consulting the cache, resolving the comparison
 // base or reading source. A hypothesis is prose and is not a locator.
 func (loc codeLocation) masked() bool {
-	for _, value := range []string{loc.Path, loc.Match} {
-		if strings.Contains(value, "[REDACTED]") || strings.Contains(value, "[REDACTED:") {
-			return true
-		}
-	}
-	return false
+	return maskedLocatorValue(loc.Path) || maskedLocatorValue(loc.Match)
+}
+
+func maskedLocatorValue(value string) bool {
+	return strings.Contains(value, "[REDACTED]") || strings.Contains(value, "[REDACTED:")
 }
 
 func (reader *contextReader) reuseShownExcerpt(ctx context.Context, location codeLocation, shown []sourceExcerpt) (sourceExcerpt, bool) {
