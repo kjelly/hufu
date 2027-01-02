@@ -150,10 +150,11 @@
     "context_status": {"type": "string", "description": "insufficient requires 1-2 source requests. With requests=[] use unlocatable for a missing_context limitation without a safe locator, or sufficient only when the patch answers the question.", "enum": ["sufficient", "insufficient", "unlocatable"]},
     "requests": {
       "type": "array",
-      "description": "For context_status=insufficient keep 1-2 safe requests. Give path, side and exactly one of line or match. Use the assigned patch row label for that side, e.g. [new 21] means line 21. For sensitive code use only a verified line from the assigned patch. Record unresolved impact in missing_context. If none are safe use unlocatable and []. For sufficient send [].",
+      "description": "For context_status=insufficient keep 1-2 safe requests. Check each independently. Keep one if the other is unsafe and explain the unresolved impact in missing_context. With none use unlocatable and []. For sufficient send [].",
       "maxItems": 2,
       "items": {
         "type": "object",
+        "description": "For secrets, redaction code and their tests use only a verified line or report a missing_context gap. This applies to both requests.",
         "additionalProperties": false,
         "required": ["path", "side"],
         "oneOf": [{"required": ["line"]}, {"required": ["match"]}],
@@ -161,13 +162,13 @@
           "hypothesis": {"type": "string", "pattern": "\\S", "minLength": 1, "maxLength": 180, "description": "Optional unverified premise to test here. Ask one question (aim for 120 characters within the field limit). When shortening, remove repetition but keep every condition, negation, exception and uncertainty. Keep it out of findings."},
           "path": {"type": "string", "minLength": 1, "maxLength": 1024},
           "side": {"type": "string", "enum": ["new", "old"]},
-          "line": {"description": "Preferred. Verify the exact line on this path and side in the assigned hunk. Never guess. Omit match.", "type": "number", "multipleOf": 1, "minimum": 1, "maximum": 2147483647},
-          "match": {"description": "Omit for numbered rows. Only a unique exact non-sensitive source fragment when no line is known. Never quote secrets, redaction patterns, test literals or masked text. Use a verified line for the same location or report the gap.", "type": "string", "minLength": 1, "maxLength": 160}
+          "line": {"description": "Use the unmasked row on this path and side in the assigned part, e.g. [new 21] means line 21. Never guess from the opposite side, an omitted row or another part. Omit match.", "type": "number", "multipleOf": 1, "minimum": 1, "maximum": 2147483647},
+          "match": {"description": "Only for a unique exact non-sensitive source fragment when no line is known. Never use for redaction code, secrets or their tests, even for an apparently unmasked signature. Never quote patterns, literals or masked text.", "type": "string", "minLength": 1, "maxLength": 160}
         }
       }
     },
     "findings": {
-      "description": "Each finding requires its own evidence array of 1 to 4 observed keys. Never send structured_payload.evidence. Anchor the change with path (line requires side). Never send findings[].match. Use findings[].context[].match for supporting source or requests[].match for discovery.",
+      "description": "Each finding requires its own evidence array of 1 to 4 observed keys. Never send structured_payload.evidence. Anchor the change with path (line requires side). Never send findings[].match. Use a verified line for sensitive source or record a gap. Only for non-sensitive code without a known line use findings[].context[].match for support or requests[].match for discovery.",
       "type": "array",
       "maxItems": 30,
       "items": {
@@ -183,7 +184,7 @@
           "summary": {"type": "string", "minLength": 1, "maxLength": 200},
           "detail": {"type": "string", "minLength": 1, "maxLength": 1200, "description": "State the trigger, cause and impact once (aim for 600 characters within the field limit). To shorten, remove repetition and filler. Keep every condition, including negations, exceptions, uncertainty and limitations. Compare each claim with the original before replacing only this detail."},
           "context": {
-            "description": "Supporting locations for this finding. Each requires path, side and exactly one of line or match. Prefer a verified line. Otherwise use a unique, exact, non-sensitive fragment.",
+            "description": "Supporting locations for this finding. Each requires path, side and exactly one of line or match. For sensitive code use only a verified line or report a gap. Otherwise prefer a verified line over a unique exact non-sensitive fragment.",
             "type": "array",
             "maxItems": 2,
             "items": {

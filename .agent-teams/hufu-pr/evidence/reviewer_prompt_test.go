@@ -198,8 +198,11 @@ func TestReviewerPromptSeparatesRequestsHypothesesAndLimitations(t *testing.T) {
 	payload := examples[5]["structured_payload"].(map[string]any)
 	requests := payload["requests"].([]any)
 	paths := map[string]bool{}
-	for _, raw := range requests {
+	for i, raw := range requests {
 		request := raw.(map[string]any)
+		if request["line"] == nil || request["match"] != nil {
+			t.Errorf("sensitive lookup example %d must use the assigned line alone", i)
+		}
 		if request["hypothesis"] == "" || request["hypothesis"] == nil {
 			t.Errorf("request lacks its own hypothesis: %v", request)
 		}

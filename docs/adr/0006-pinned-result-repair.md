@@ -420,6 +420,17 @@ at submission after #430 and #439. Those changes guided the reviewer toward
 safe locators. They left a separate case open when the submitted value
 already contained the marker, so persistence had nothing left to change.
 
+For #461, the rejected second match cannot establish which source line the
+reviewer intended. Substituting a nearby line during repair could change
+the question. The PR team therefore makes the choice before submission.
+For sensitive code each request needs a visible, unmasked position on the
+requested side of its assigned part. Keep any other safe request and record
+the unresolved impact. With no safe request use `unlocatable`.
+`TestHufuPRReviewerSensitiveSecondRequest` checks what reaches integration
+when only the opposite side or a hunk heading names the second function.
+`TestHufuPRMaskedReviewerMatchStops` checks that an unsafe submission still
+stops before repair and preserves the accepted review on replay.
+
 | Data and authority | First submission | Original attempt | Operator preview | Restart and replay |
 | --- | --- | --- | --- | --- |
 | Declared model prose | Reject unstable text. Preserve only a proven masked copy | One top-level field under the checks below | May identify multiple or nested fields for a single grant | Recheck the original identity, sources and budget. Never repeat reads |

@@ -142,10 +142,14 @@ func crossFileIndex(changes []changedFile) string {
 	var rows strings.Builder
 	seen := make(map[codeLocation]bool)
 	for _, file := range changes {
-		if !strings.HasSuffix(file.Path, ".go") || file.Status == "removed" {
+		if !strings.HasSuffix(file.Path, ".go") || file.Status == "removed" || maskedLocatorValue(file.Path) {
 			continue
 		}
 		for _, line := range strings.Split(file.Patch, "\n") {
+			// A prefix can look intact even when masking changed the declaration.
+			if maskedLocatorValue(line) {
+				continue
+			}
 			switch {
 			case strings.HasPrefix(line, "+"), strings.HasPrefix(line, " "):
 				line = line[1:]
