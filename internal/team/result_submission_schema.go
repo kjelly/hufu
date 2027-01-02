@@ -63,6 +63,61 @@ func projectResultSubmissionFields(info fantasy.ToolInfo, fields []string) fanta
 	return info
 }
 
+func localResultSubmissionInfo(coordinator *Coordinator, todoID string) fantasy.ToolInfo {
+	ref, compiled, _ := coordinator.boundResultContract(todoID)
+	info := modelFacingSubmitResultInfo(localResultSubmissionContract(coordinator, todoID), compiled)
+	if compiled == nil || ref.Normalizer != "" {
+		return info
+	}
+	payload, _ := info.Parameters["structured_payload"].(map[string]any)
+	coordinator.advertiseEvidencePlan(todoID, payload, compiled.evidenceKeys.plan())
+	if len(compiled.fixedCollections) > 0 {
+		if plans, err := coordinator.fixedCollectionPlans(todoID); err == nil {
+			describeSubmissionBounds(payload, submissionGuidanceSchema(*ref, compiled, plans))
+		}
+	}
+	return info
+}
+
+func modelFacingSubmitResultInfo(contract taskResultSubmissionContract, compiled *CompiledResultContract) fantasy.ToolInfo {
+	info := submitResultToolInfo(contract)
+	if compiled == nil {
+		return info
+	}
+	info = projectResultSubmissionFields(info, compiled.submissionFields)
+	schema, _ := info.Parameters["structured_payload"].(map[string]any)
+	advertiseSubmissionReferences(schema, compiled, false)
+	if contract.ResultContract != nil && contract.ResultContract.Normalizer == "" && schema != nil && len(compiled.fixedCollections) == 0 {
+		describeSubmissionBounds(schema, submissionGuidanceSchema(*contract.ResultContract, compiled, nil))
+	}
+	info.Parameters["structured_payload"] = providerResultIntegerStrings(schema, 0)
+	if hasResultDecisions(compiled) {
+		// A failed bound decision cannot provide a successful payload.
+		// Successful results still pass the full contract in Run/commit.
+		info.Required = []string{"status", "summary"}
+		info.Description += " For a bound-decision task that cannot settle its required decisions, submit status=blocked and summary, omitting structured_payload and any unavailable success-only fields. Success and completed_with_gaps still require the complete validated payload."
+	}
+	return info
+}
+
+// Only the local view tool issues evidence keys. Both transports can restore
+// paths from an assigned workset before canonical validation.
+func advertiseSubmissionReferences(schema map[string]any, compiled *CompiledResultContract, external bool) {
+	if !external {
+		advertiseResultEvidenceKeys(schema, compiled.evidenceKeys)
+	}
+	advertiseResultWorksetPaths(schema, compiled.worksetPaths)
+}
+
+// All submission views start from the same model-owned constraints. Rewrite
+// references before describing or checking bounds: short issued keys are not
+// subject to canonical artifact ID or restored path limits.
+func submissionGuidanceSchema(ref ResultContractRef, compiled *CompiledResultContract, plans []resultFixedCollectionPlan) map[string]any {
+	schema := fixedCollectionPayloadSchema(ref, compiled, plans, false, true)
+	advertiseSubmissionReferences(schema, compiled, false)
+	return schema
+}
+
 // Candidate validation retains all issued collection keys even when a provider's
 // portable tool schema must omit them because of its schema-size limit.
 func (t *submitResultTool) candidateValidationInfo() fantasy.ToolInfo {
@@ -79,15 +134,24 @@ func (t *submitResultTool) candidateValidationInfo() fantasy.ToolInfo {
 	if err != nil {
 		return info
 	}
-	guidance := fixedCollectionPayloadSchema(*ref, compiled, plans, false, true)
-	advertiseResultEvidenceKeys(guidance, compiled.evidenceKeys)
-	advertiseResultWorksetPaths(guidance, compiled.worksetPaths)
+	guidance := submissionGuidanceSchema(*ref, compiled, plans)
 	payload, _ := info.Parameters["structured_payload"].(map[string]any)
 	var evidence []string
 	if runtimeOwnsFilesRead(compiled) {
 		evidence = compiled.evidenceKeys.Pointers
 	}
-	copyCandidateConstraints(payload, guidance, evidence, "")
+	visitSubmissionFields(payload, guidance, "", func(target, source map[string]any, path string) {
+		copyCandidateConstraints(target, source, evidence, path)
+		// Portable tools omit tuple offsets. If bounded guidance couldn't
+		// restore one, the tail cannot safely describe any candidate index.
+		if target["type"] == "array" {
+			array := resultReferenceSchemaAt(compiled.schema, fixedCollectionPointerTokens(path), 0)
+			prefix, _ := target["prefixItems"].([]any)
+			if array != nil && len(array.PrefixItems) != len(prefix) {
+				delete(target, "items")
+			}
+		}
+	})
 	return info
 }
 
@@ -97,6 +161,9 @@ func (t *submitResultTool) candidateValidationInfo() fantasy.ToolInfo {
 func copyCandidateConstraints(target, source map[string]any, evidence []string, path string) {
 	if target == nil || source == nil {
 		return
+	}
+	if prefix := source["prefixItems"]; prefix != nil {
+		target["prefixItems"] = prefix
 	}
 	if target["type"] == "array" && slices.Contains(evidence, path+"/*") {
 		minimum, _ := schemaInt(source["minItems"])
@@ -114,19 +181,6 @@ func copyCandidateConstraints(target, source map[string]any, evidence []string, 
 			target["additionalProperties"] = bounds
 		}
 	}
-	properties, _ := target["properties"].(map[string]any)
-	sources, _ := source["properties"].(map[string]any)
-	if choices := visibleExclusiveRequiredChoices(source, properties); len(choices) > 0 {
-		target["oneOf"] = exclusiveRequiredOneOf(choices)
-	}
-	for name, raw := range properties {
-		child, _ := raw.(map[string]any)
-		other, _ := sources[name].(map[string]any)
-		copyCandidateConstraints(child, other, evidence, path+"/"+escapeJSONPointerToken(name))
-	}
-	items, _ := target["items"].(map[string]any)
-	sourceItems, _ := source["items"].(map[string]any)
-	copyCandidateConstraints(items, sourceItems, evidence, path+"/*")
 }
 
 // candidateMappingStringBounds restores only the paths to bounded strings in
@@ -197,8 +251,7 @@ func localResultCandidateValidationInfo(c *Coordinator, taskID string) fantasy.T
 		return info
 	}
 	schema := resultFixedCollectionPayloadSchema(*ref, compiled, plans, false)
-	advertiseResultEvidenceKeys(schema, compiled.evidenceKeys)
-	advertiseResultWorksetPaths(schema, compiled.worksetPaths)
+	advertiseSubmissionReferences(schema, compiled, false)
 	info.Parameters["structured_payload"] = providerResultIntegerStrings(schema, 0)
 	return info
 }

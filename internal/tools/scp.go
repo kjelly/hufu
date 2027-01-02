@@ -30,7 +30,9 @@ type scpArgs struct {
 }
 
 func NewScpTool(opts ...ToolOption) fantasy.AgentTool {
+	cfg := ApplyOptions(opts)
 	return &coreTool{
+		uploadConfig:   &cfg,
 		workspaceScope: workspaceReadWriteUnsupportedScope(),
 		info: fantasy.ToolInfo{
 			Name:        "scp",
@@ -163,7 +165,16 @@ func executeSCP(ctx context.Context, call fantasy.ToolCall) (fantasy.ToolRespons
 		return fantasy.NewTextErrorResponse("host is required for scp operation"), nil
 	}
 
-	scpArgList = append(scpArgList, src, dst)
+	operand := src
+	if upload := uploadFrom(ctx); upload != nil {
+		path, cleanup, err := upload.snapshot(ctx)
+		if err != nil {
+			return fantasy.NewTextErrorResponse(err.Error()), nil
+		}
+		defer cleanup()
+		operand = path
+	}
+	scpArgList = append(scpArgList, operand, dst)
 
 	sessionMgr := GetSSHSessionManager(ctx)
 	if sessionMgr != nil {

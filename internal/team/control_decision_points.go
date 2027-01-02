@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/kjelly/hufu/internal/agent"
+	"github.com/kjelly/hufu/internal/decisionrt/backend/systemone"
 	"github.com/kjelly/hufu/internal/sidecar"
 	"github.com/kjelly/hufu/internal/tools"
 )
@@ -19,7 +20,16 @@ var errAgentSelectionAmbiguous = errors.New("structured agent selection was ambi
 // reviewGuardCall is the coordinator's guard reviewer (§59 guard-reviewer).
 // An abstention denies the call.
 func (c *Coordinator) reviewGuardCall(ctx context.Context, toolName, args string, rules []string) (bool, string, error) {
-	return c.reviewGuardCallLegacy(ctx, toolName, args, rules)
+	// System One bypasses the language-model provider wrapper. Its wire
+	// protocol has no price settlement, so a dispatched request has unknown cost.
+	metered := systemone.WithRequestAdmission(ctx, func() error {
+		if err := tools.AdmitGuardModelCall(ctx); err != nil {
+			return err
+		}
+		tools.SettleGuardModelCall(ctx, nil)
+		return nil
+	})
+	return c.reviewGuardCallLegacy(metered, toolName, args, rules)
 }
 
 func (c *Coordinator) reviewGuardCallLegacy(ctx context.Context, toolName, args string, rules []string) (bool, string, error) {

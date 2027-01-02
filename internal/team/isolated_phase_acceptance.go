@@ -38,6 +38,11 @@ func (c *Coordinator) verifyPhaseCandidate(ctx context.Context, s *isolatedPhase
 	if err := c.checkPhaseContract(s); err != nil {
 		return nil, err
 	}
+	lock, err := c.phaseReadLock(s.subject, s.control)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = lock.Close() }()
 	provider := NewIsolatedCopyExecutionWorld()
 	w, err := provider.Prepare(ctx, ExecutionWorldSpec{Root: s.subject, ControlWorkspace: s.control, RunID: s.runID, TaskID: "phase-verifier", Attempt: 1, OccurrenceAttempt: 1})
 	if err != nil {
@@ -64,7 +69,11 @@ func (c *Coordinator) verifyPhaseCandidate(ctx context.Context, s *isolatedPhase
 	spec := cloneAcceptanceSpec(*s.acceptance)
 	r.Checks, err = c.runAcceptanceChecksAt(ctx, &spec, s.revision, w.Root, staged)
 	if err != nil {
-		return nil, err
+		// Failed criteria can authorize a repair only on the original candidate.
+		if checkErr := c.checkPhaseInputs(ctx, s, w, r); checkErr != nil {
+			return nil, checkErr
+		}
+		return nil, &phaseRejection{error: withFailureClassOverride(err, FailureVerify), checks: r.Checks}
 	}
 	if !r.Checks.IsPassed() {
 		return nil, errContributionEvidence
@@ -196,15 +205,21 @@ func (c *Coordinator) reviewDigest(ctx context.Context, s *isolatedPhaseSnapshot
 }
 
 func (c *Coordinator) validatePhaseAcceptance(ctx context.Context, s *isolatedPhaseSnapshot, w *PreparedExecutionWorld, r *phaseAcceptance) error {
-	if err := c.checkPhaseContract(s); err != nil {
-		return err
-	}
-	if r == nil || r.Checks == nil || !r.Checks.IsPassed() || w == nil || w.isolated == nil ||
-		w.isolated.sourceRoot != s.subject || w.isolated.baseline.digest() != s.baseline {
+	if r == nil || r.Checks == nil || !r.Checks.IsPassed() {
 		return errContributionEvidence
 	}
 	actual, err := r.digest()
 	if err != nil || actual != r.seal {
+		return errContributionEvidence
+	}
+	return c.checkPhaseInputs(ctx, s, w, r)
+}
+
+func (c *Coordinator) checkPhaseInputs(ctx context.Context, s *isolatedPhaseSnapshot, w *PreparedExecutionWorld, r *phaseAcceptance) error {
+	if err := c.checkPhaseContract(s); err != nil {
+		return err
+	}
+	if w == nil || w.isolated == nil || w.isolated.sourceRoot != s.subject || w.isolated.baseline.digest() != s.baseline {
 		return errContributionEvidence
 	}
 	baseline, err := isolatedPhaseBaseline(ctx, s.subject)
@@ -220,8 +235,7 @@ func (c *Coordinator) validatePhaseAcceptance(ctx context.Context, s *isolatedPh
 		return err
 	}
 	current.Checks = r.Checks
-	expected, err := current.digest()
-	if err != nil || expected != r.seal {
+	if !sameCanonicalEvidence(current, r) {
 		return errContributionEvidence
 	}
 	return ctx.Err()

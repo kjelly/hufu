@@ -950,6 +950,10 @@ func parseTeamYMLWithAuthoring(teamDir string, vars map[string]string) (agent.Te
 	if yc.PlanReviewerModel != "" {
 		cfg.PlanReviewerModel = yc.PlanReviewerModel
 	}
+	cfg.OperationPolicy, err = normalizeOperationMode(yc.OperationPolicy)
+	if err != nil {
+		return cfg, DecisionAuthoringMetadata{}, err
+	}
 	if yc.GuardModel != "" {
 		cfg.GuardModel = yc.GuardModel
 	}

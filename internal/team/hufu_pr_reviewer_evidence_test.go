@@ -181,33 +181,36 @@ func TestHufuPRReviewerCancelledEvidenceMove(t *testing.T) {
 	}
 }
 
-// A finding anchors the change. Only a request or a context row can
-// locate additional source by text, even when the finding has a path.
-func TestHufuPRReviewerMatchPlacement(t *testing.T) {
-	for _, tc := range []struct {
-		name              string
-		count             int
-		reverse, occupied bool
-	}{
-		{"single without context", 1, false, false},
-		{"two without context", 2, false, false},
-		{"two reversed", 2, true, false},
-		{"occupied lookups", 2, false, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+// A match on a finding has no unique owner. The reviewer must provide
+// context with its own path and side before the result can be handed off.
+func TestHufuPRReviewerFindingLocators(t *testing.T) {
+	for _, misplaced := range []int{2, 1, 0} {
+		t.Run(fmt.Sprintf("misplaced=%d", misplaced), func(t *testing.T) {
 			findings := []map[string]any{
-				{"path": "source.go", "side": "new", "line": 1, "summary": "Unbounded call", "severity": "warning", "detail": "The child can wait forever.", "match": "func run("},
-				{"path": "guard.go", "side": "old", "summary": "Guard removed", "severity": "error", "detail": "Empty input now reaches the caller.", "match": "func guard("},
+				{"path": "source.go", "line": 1, "side": "new", "severity": "warning", "summary": "New invocation", "detail": "The added call has no guard."},
+				{"path": "source.go", "line": 1, "side": "old", "severity": "info", "summary": "Old implementation", "detail": "The former call was removed."},
 			}
-			findings = findings[:tc.count]
-			if tc.reverse {
-				slices.Reverse(findings)
+			for i, match := range []string{"subprocess()", "old"} {
+				if i < misplaced {
+					findings[i]["match"] = match
+					if misplaced == 1 {
+						// The one same-name slot already has an exclusive line locator.
+						findings[i]["context"] = []any{map[string]any{"path": "source.go", "side": "new", "line": 1}}
+					}
+				} else if misplaced == 0 {
+					findings[i]["context"] = []any{map[string]any{"path": "source.go", "side": findings[i]["side"], "match": match}}
+				}
 			}
 			s := startStatusReview(t, "", []map[string]any{}, findings, "")
-			if tc.occupied {
-				findings[0]["context"] = []map[string]any{{"path": "guard.go", "side": "old", "match": "func check("}}
-				s.payload["context_status"] = "insufficient"
-				s.payload["requests"] = []map[string]any{{"path": "source.go", "side": "new", "match": "func call("}}
+			s.beforeSubmit = func(_ *TodoItem, request reviewerTurn) {
+				fields := request.Tools[0].Function.Parameters.Properties["structured_payload"].Properties
+				var row, locator struct{ Properties map[string]json.RawMessage }
+				var context struct{ Items json.RawMessage }
+				if json.Unmarshal(fields["findings"].Items, &row) != nil || row.Properties["match"] != nil ||
+					json.Unmarshal(row.Properties["context"], &context) != nil || json.Unmarshal(context.Items, &locator) != nil ||
+					locator.Properties["match"] == nil || locator.Properties["side"] == nil || locator.Properties["line"] == nil {
+					t.Error("provider schema lost locator placement")
+				}
 			}
 			if err := s.dispatch("fetch-pr"); err != nil {
 				t.Fatal(err)
@@ -215,103 +218,106 @@ func TestHufuPRReviewerMatchPlacement(t *testing.T) {
 			calls := githubCalls(t, s.logPath)
 			err := s.dispatch("analyze-pr")
 			item := s.item("analyze-pr")
-			if err == nil || item.Status != TaskBlocked || s.parts.Load() != 1 || s.submissions != 1 || s.repairs != 0 || githubCalls(t, s.logPath) != calls {
-				t.Fatalf("reads=%d submissions=%d repair calls=%d err=%v", s.parts.Load(), s.submissions, s.repairs, err)
+			if s.submissions != 1 || s.repairs != 0 || s.parts.Load() != 1 || githubCalls(t, s.logPath) != calls {
+				t.Fatal("expected one read, one submission and no repair call")
+			}
+			if misplaced == 0 {
+				if err != nil || item.Status != TaskDone {
+					t.Fatalf("valid context blocked: %v", err)
+				}
+				s.assertPayloadKept(t, item.TypedResult)
+				reader := s.c.taskTracker.TodoList().AddBatch([]TodoSpec{{Agent: "integrator", EvidenceFrom: []string{item.ID}}})[0]
+				inputs := s.c.dependencyResultsForTask(reader.ID)
+				if len(inputs) != 1 || inputs[0].TaskID != item.ID {
+					t.Fatal("accepted review missing from dependency view")
+				}
+				s.assertPayloadKept(t, &inputs[0])
+				return
 			}
 			candidate := item.ResultCandidate
-			if candidate == nil || candidate.Prepared || candidate.Version != 1 || len(candidate.Issues) != tc.count {
-				t.Fatalf("unexpected candidate: %+v", candidate)
+			if result := item.TypedResult; result != nil && (taskResultStatusIsSuccessful(result.Status) || result.StructuredPayload != nil) {
+				t.Fatal("rejected locators produced an accepted payload")
+			}
+			if err == nil || item.Status != TaskBlocked || candidate == nil || candidate.Prepared || len(candidate.Issues) != misplaced {
+				t.Fatalf("expected rejected locators: status=%s, err=%v, candidate=%+v", item.Status, err, candidate)
 			}
 			for i, issue := range candidate.Issues {
 				if issue.Code != "additional_property" || issue.Pointer != fmt.Sprintf("/structured_payload/findings/%d/match", i) {
-					t.Errorf("wrong rejection: %+v", issue)
+					t.Fatalf("unexpected locator issue: %+v", issue)
 				}
 			}
 			proof := item.ExecutionReceipt.RepairProvenance
-			if proof == nil || proof.Success || proof.RepairAttempts != 1 || proof.SubmissionReceiptID != "" || !strings.Contains(proof.Error, "candidate_requires_review") {
-				t.Fatalf("expected one preparation stop: %+v", proof)
+			if proof == nil || proof.FailureReason != repairFailurePreparation || !strings.Contains(proof.Error, "candidate_requires_review") {
+				t.Fatalf("unexpected repair decision: %+v", proof)
+			}
+			// Preserve startStatusReview's single-model policy on restore.
+			s.restart(t, RunInputAssignment{Name: "pr.review-models", RawValue: []byte(`[]`), Source: RunInputSourceCLI})
+			preview, err := s.previewRepair(t, item.ID, s.c.maxConcurrent, nil)
+			if err != nil || preview.Disposition != RecoveryBlocked || preview.AdditionalTurns != 0 {
+				t.Fatalf("unexpected preview: %+v %v", preview, err)
+			}
+			replayed := s.c.todoItemByID(item.ID)
+			doc, err := s.c.loadResultCandidate(s.ctx, replayed, replayed.ResultCandidate)
+			if err != nil || !sameCanonicalEvidence(doc["structured_payload"], s.payload) ||
+				!sameCanonicalEvidence(item.ExecutionReceipt, replayed.ExecutionReceipt) || githubCalls(t, s.logPath) != calls || s.parts.Load() != 1 {
+				t.Fatalf("replay changed judgments or repeated collection: %v", err)
+			}
+		})
+	}
+}
+
+// Neither array order nor a second lookup tells the runtime which source
+// a misplaced match describes.
+func TestHufuPRReviewerMatchPlacement(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(payload map[string]any, findings []map[string]any)
+	}{
+		{"reversed", func(_ map[string]any, findings []map[string]any) { slices.Reverse(findings) }},
+		{"occupied lookups", func(payload map[string]any, findings []map[string]any) {
+			findings[0]["context"] = []map[string]any{{"path": "guard.go", "side": "old", "match": "func check("}}
+			payload["context_status"] = "insufficient"
+			payload["requests"] = []map[string]any{{"path": "source.go", "side": "new", "match": "func call("}}
+		}},
+		{"vacant slot on each finding", func(_ map[string]any, findings []map[string]any) {
+			for _, finding := range findings {
+				finding["context"] = []map[string]any{{"path": "source.go", "side": "new"}}
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			findings := []map[string]any{
+				{"path": "source.go", "side": "new", "line": 1, "summary": "Unbounded call", "severity": "warning", "detail": "The child can wait forever.", "match": "func run("},
+				{"path": "guard.go", "side": "old", "summary": "Guard removed", "severity": "error", "detail": "Empty input now reaches the caller.", "match": "func guard("},
+			}
+			s := startStatusReview(t, "", []map[string]any{}, findings, "")
+			tc.edit(s.payload, findings)
+			if err := s.dispatch("fetch-pr"); err != nil {
+				t.Fatal(err)
+			}
+			err := s.dispatch("analyze-pr")
+			item := s.item("analyze-pr")
+			if err == nil || item.Status != TaskBlocked || s.parts.Load() != 1 || s.submissions != 1 || s.repairs != 0 {
+				t.Fatalf("reads=%d submissions=%d repair calls=%d err=%v", s.parts.Load(), s.submissions, s.repairs, err)
+			}
+			candidate := item.ResultCandidate
+			if candidate == nil || candidate.Prepared || candidate.Version != 1 {
+				t.Fatalf("unexpected candidate: %+v", candidate)
+			}
+			for i := range findings {
+				if !containsCandidateIssue(candidate.Issues, ResultSubmissionIssue{Code: "additional_property", Pointer: fmt.Sprintf("/structured_payload/findings/%d/match", i)}) {
+					t.Errorf("finding %d match was not rejected: %+v", i, candidate.Issues)
+				}
+			}
+			proof := item.ExecutionReceipt.RepairProvenance
+			if proof == nil || proof.FailureReason != repairFailurePreparation || !strings.Contains(proof.Error, "no declared destination with unique ownership") {
+				t.Fatalf("expected a preparation stop: %+v", proof)
 			}
 			doc, err := s.c.loadResultCandidate(s.ctx, item, candidate)
 			if err != nil || !sameCanonicalEvidence(doc["structured_payload"], s.payload) {
 				t.Fatalf("lost or reassigned rejected data: %v", err)
 			}
 		})
-	}
-}
-
-// Existing numbered lookups expose same-name fields but cannot accept a
-// second locator. Keep the original claims through interruption and replay.
-func TestHufuPRReviewerAmbiguousMatchRepair(t *testing.T) {
-	w := startThreePartReview(t)
-	var target string
-	var want map[string]any
-	w.analyze = func(item *TodoItem, payload map[string]any) string {
-		if w.parts.Load() == 6 {
-			target, want = item.ID, payload
-			rows := payload["findings"].([]map[string]any)[:2]
-			payload["findings"] = rows
-			for i, row := range rows {
-				row["line"] = i + 1
-				row["match"] = fmt.Sprintf("func caller%d(", i)
-				row["context"] = []map[string]any{{"path": "source.go", "line": i + 1, "side": "new"}}
-			}
-		}
-		return TaskResultStatusSuccess
-	}
-	if err := w.dispatch("fetch-pr"); err != nil {
-		t.Fatal(err)
-	}
-	calls := githubCalls(t, w.logPath)
-	w.cancelRepair(t, "analyze-pr")
-	parts := w.acceptedParts(t)
-	stopped := w.c.todoItemByID(target)
-	if len(parts) != 5 || stopped == nil || stopped.ResultCandidate == nil || len(stopped.ResultCandidate.Issues) != 2 || stopped.ExecutionReceipt == nil {
-		t.Fatalf("expected five accepted reviews and two rejected matches on %q", target)
-	}
-	w.restart(t)
-	preview, err := w.previewRepair(t, target, w.c.maxConcurrent, nil)
-	if err != nil || preview.TurnsUsed != 1 || preview.AdditionalTurns != 1 {
-		t.Fatalf("lost cancellation budget: %+v %v", preview, err)
-	}
-	w.repairPrompt = "/structured_payload/findings/0/match"
-	w.edits = `{"edits":[{"operation":"move","from":"/structured_payload/findings/0/match","path":"/structured_payload/findings/1/context/0/match"},{"operation":"move","from":"/structured_payload/findings/1/match","path":"/structured_payload/findings/0/context/0/match"}]}`
-	if _, err := w.continueRepair(target); err == nil {
-		t.Fatal("crossed moves into numbered locations passed validation")
-	}
-	after := w.c.todoItemByID(target)
-	if len(w.requests) != 1 || after.Status != TaskBlocked || after.ResultCandidate == nil || after.ResultCandidate.Prepared || after.ExecutionReceipt.RepairProvenance.Success {
-		t.Fatalf("invalid move accepted or wrong turn count: %s, %d calls", after.Status, len(w.requests))
-	}
-	for i := range 2 {
-		if pointer := fmt.Sprintf("/structured_payload/findings/%d/context/0", i); !strings.Contains(after.ExecutionReceipt.RepairProvenance.Error, pointer) {
-			t.Errorf("rejection omitted %s: %s", pointer, after.ExecutionReceipt.RepairProvenance.Error)
-		}
-	}
-	if !strings.Contains(after.ExecutionReceipt.RepairProvenance.Error, "one_of_overlap") {
-		t.Errorf("moves were blocked for another reason: %s", after.ExecutionReceipt.RepairProvenance.Error)
-	}
-	w.restart(t)
-	replayed := w.c.todoItemByID(target)
-	// A rejected worker edit may leave its own unprepared revision. The
-	// original submission remains immutable and neither can feed discovery.
-	original := stopped.ResultCandidate
-	current := replayed.ResultCandidate
-	if current == nil || current.Prepared || (current.SHA256 != original.SHA256 && current.ParentSHA256 != original.SHA256) {
-		t.Fatalf("lost original rejection: %+v", current)
-	}
-	doc := candidateArguments(t, w.c, original)
-	if !sameCanonicalEvidence(doc["structured_payload"], want) {
-		t.Fatalf("original claims, evidence or match ownership changed: got %v, want %v", doc["structured_payload"], want)
-	}
-	if !sameCanonicalEvidence(after.ExecutionReceipt, replayed.ExecutionReceipt) || stopped.ExecutionReceipt.TranscriptRef != replayed.ExecutionReceipt.TranscriptRef {
-		t.Fatal("replay changed the rejection or read evidence")
-	}
-	if err := w.dispatch("prepare-discovery"); err == nil || w.item("prepare-discovery") != nil {
-		t.Fatal("rejected lookups entered discovery")
-	}
-	preview, err = w.previewRepair(t, target, w.c.maxConcurrent, nil)
-	if err != nil || preview.Disposition != RecoveryBlocked || preview.AdditionalTurns != 0 || !maps.Equal(w.acceptedParts(t), parts) || w.parts.Load() != 6 || githubCalls(t, w.logPath) != calls {
-		t.Fatalf("repeated work or reopened repair: %+v %v", preview, err)
 	}
 }
 

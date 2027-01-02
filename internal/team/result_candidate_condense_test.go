@@ -63,6 +63,17 @@ type condensationFixture struct {
 	original *ResultCandidate
 }
 
+func condensationFixtureForSchema(t *testing.T, schema, answer string) *condensationFixture {
+	t.Helper()
+	f := &condensationFixture{artifactKeysFixture: artifactKeysFixtureForSchema(t, schema), reviewer: &condensationReviewer{answer: answer}}
+	f.c.decisionPrimitiveGate = make(chan struct{}, 1)
+	if answer != "" {
+		f.c.sidecarModel, f.c.sidecarInit = "reviewer-model", true
+		f.c.sidecarInst = sidecar.NewSidecarForTest("reviewer-model", f.reviewer)
+	}
+	return f
+}
+
 // newCondensationFixture rejects two rebuttals under the shipped integration
 // contract, so the runtime preserves the submission for repair.
 func newCondensationFixture(t *testing.T, answer string, summaries ...string) *condensationFixture {
@@ -71,13 +82,8 @@ func newCondensationFixture(t *testing.T, answer string, summaries ...string) *c
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &condensationFixture{artifactKeysFixture: artifactKeysFixtureForSchema(t, string(schema)), reviewer: &condensationReviewer{answer: answer}}
+	f := condensationFixtureForSchema(t, string(schema), answer)
 	f.readSource(t)
-	f.c.decisionPrimitiveGate = make(chan struct{}, 1)
-	if answer != "" {
-		f.c.sidecarModel, f.c.sidecarInit = "reviewer-model", true
-		f.c.sidecarInst = sidecar.NewSidecarForTest("reviewer-model", f.reviewer)
-	}
 	var entries []map[string]any
 	for i, summary := range summaries {
 		entries = append(entries, map[string]any{
@@ -366,5 +372,66 @@ func TestCandidateCondensationMaskedNoteStopsForReview(t *testing.T) {
 				t.Fatalf("masked text was accepted: %+v %v", response, err)
 			}
 		})
+	}
+}
+
+// Both schemas express the same two decisions. Only the overlong rationale
+// may change, even when the row moves and its text gains a parent object.
+func TestCandidateCondensationFollowsContractShape(t *testing.T) {
+	for _, shape := range []struct {
+		name, selection, rows, payload, path, judgment string
+	}{
+		{"flat", "/lots/*/reason",
+			`"required":["lots"],"properties":{"lots":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["reason","decision"],"properties":{"reason":{"type":"string","maxLength":400},"decision":{"type":"string"}}}}}`,
+			`{"lots":[{"reason":"LONG","decision":"hold"},{"reason":"stable","decision":"release"}]}`,
+			"/lots/0/reason", "/lots/0/decision"},
+		{"nested", "/samples/*/record/rationale",
+			`"required":["samples"],"properties":{"samples":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["outcome","record"],"properties":{"outcome":{"type":"string"},"record":{"type":"object","additionalProperties":false,"required":["rationale"],"properties":{"rationale":{"type":"string","maxLength":400}}}}}}}`,
+			`{"samples":[{"outcome":"release","record":{"rationale":"stable"}},{"outcome":"hold","record":{"rationale":"LONG"}}]}`,
+			"/samples/1/record/rationale", "/samples/1/outcome"},
+	} {
+		for _, enabled := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/enabled=%t", shape.name, enabled), func(t *testing.T) {
+				extension := ""
+				if enabled {
+					extension = fmt.Sprintf(`"x-hufu-condensable-fields":[%q],`, shape.selection)
+				}
+				schema := `{"type":"object","additionalProperties":false,"x-hufu-pinned-candidate-repair":true,"x-hufu-submission-fields":["status","summary","structured_payload"],` + extension + shape.rows + "}"
+				f := condensationFixtureForSchema(t, schema, reviewerEquivalent)
+				raw := `{"status":"success","summary":"Checked","structured_payload":` + strings.Replace(shape.payload, "LONG", condensationText(415), 1) + "}"
+				f.original = rejectCandidate(t, f.c, f.item, f.ctx, raw)
+				path := "/structured_payload" + shape.path
+				issues := f.original.Issues
+				if len(issues) != 1 || issues[0].Code != "max_length" || issues[0].Pointer != path {
+					t.Fatalf("unexpected rejection: %+v", issues)
+				}
+				prompt, err := f.c.resultCandidateRepairPrompt(f.ctx, "repair")
+				if enabled && (err != nil || !strings.Contains(prompt, path)) || !enabled && (err == nil || !strings.Contains(err.Error(), "candidate_requires_review")) {
+					t.Fatalf("unexpected preparation: %v", err)
+				}
+				edit := replaceEdit(path, condensedSummary)
+				forbidden := edit
+				if enabled {
+					forbidden = replaceEdit("/structured_payload"+shape.judgment, "release")
+				}
+				response, err := f.patch(t, f.ctx, forbidden)
+				if err != nil || !response.IsError || f.c.GetTaskResult(f.item.ID) != nil || len(f.reviewer.prompts) != 0 || f.c.todoItemByID(f.item.ID).ResultCandidate.SHA256 != f.original.SHA256 {
+					t.Fatalf("unauthorized edit: %+v %v", response, err)
+				}
+				if !enabled {
+					return
+				}
+				response, err = f.patch(t, f.ctx, edit)
+				result := f.c.GetTaskResult(f.item.ID)
+				if err != nil || response.IsError || len(f.reviewer.prompts) != 1 || result == nil || result.Status != TaskResultStatusSuccess {
+					t.Fatalf("reviewed edit: %+v %v", response, err)
+				}
+				var want, got any
+				if json.Unmarshal([]byte(strings.Replace(shape.payload, "LONG", condensedSummary, 1)), &want) != nil ||
+					json.Unmarshal(result.StructuredPayload.Value, &got) != nil || !reflect.DeepEqual(want, got) {
+					t.Fatal("changed the judgment, sibling or row order")
+				}
+			})
+		}
 	}
 }

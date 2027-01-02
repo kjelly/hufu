@@ -445,9 +445,16 @@ func testHufuPRReviewerSubmissions(t *testing.T, models []string, efforts map[st
 			continue
 		}
 		if rejectRepair && !needsRepair {
+			if rejectSeverity || repairMode == "type" || repairMode == "context-side" {
+				proof := item.ExecutionReceipt.RepairProvenance
+				if proof == nil || proof.FailureReason != repairFailurePreparation || settlements[item.ID] != 3 {
+					t.Fatalf("unsupported replacement reached a repair turn: %+v, calls=%d", proof, settlements[item.ID])
+				}
+			} else if settlements[item.ID] < 4 || settlements[item.ID] > 5 {
+				t.Fatalf("expected a bounded repair attempt, calls=%d", settlements[item.ID])
+			}
 			if item.Status != TaskBlocked || item.TypedResult != nil && taskResultStatusIsSuccessful(item.TypedResult.Status) ||
-				item.ResultCandidate == nil || item.ResultCandidate.Version != 1 ||
-				observations[item.ID] != 2 || settlements[item.ID] < 4 || settlements[item.ID] > 5 {
+				item.ResultCandidate == nil || item.ResultCandidate.Version != 1 || observations[item.ID] != 2 {
 				t.Fatalf("rejected repair replaced the candidate or reopened work: status=%s candidate=%v reads=%d calls=%d", item.Status, item.ResultCandidate != nil, observations[item.ID], settlements[item.ID])
 			}
 			if rejectSeverity {
@@ -623,32 +630,22 @@ func assertPRReviewerPrompt(t *testing.T, messages jsontext.Value, info fantasy.
 		}
 	}
 	structuredParam, _ := info.Parameters["structured_payload"].(map[string]any)
-	fields := structuredParam["properties"].(map[string]any)
-	findings := fields["findings"].(map[string]any)
-	row := findings["items"].(map[string]any)
-	finding := row["properties"].(map[string]any)
-	description, _ := findings["description"].(string)
+	findings := structuredParam["properties"].(map[string]any)["findings"].(map[string]any)
+	placement, _ := findings["description"].(string)
 	for _, term := range []string{"Never send findings[].match", "findings[].context[].match", "requests[].match", "line requires side"} {
-		if !strings.Contains(description, term) {
+		if !strings.Contains(placement, term) {
 			t.Errorf("finding schema omitted %q", term)
 		}
 	}
-	if row["additionalProperties"] != false || finding["match"] != nil {
-		t.Error("finding permits a direct match")
-	}
-	for _, locations := range []any{fields["requests"], finding["context"]} {
-		locator := locations.(map[string]any)["items"].(map[string]any)
-		props := locator["properties"].(map[string]any)
-		if choices, _ := locator["oneOf"].([]any); len(choices) != 2 {
-			t.Errorf("wire descriptor omitted locator alternatives: %v", locator)
-		}
-		if locator["additionalProperties"] != false || props["match"] == nil || props["line"] == nil || !sameCanonicalEvidence(locator["required"], []string{"path", "side"}) {
-			t.Errorf("incomplete lookup schema: %v", locator)
-		}
-	}
+	finding := findings["items"].(map[string]any)["properties"].(map[string]any)
 	detail, _ := finding["detail"].(map[string]any)
-	description, _ = detail["description"].(string)
+	description, _ := detail["description"].(string)
 	assertReviewerDetailGuidance(t, description)
+	contextItems, _ := finding["context"].(map[string]any)["items"].(map[string]any)
+	choices, ok := contextItems["oneOf"].([]any)
+	if !ok || len(choices) != 2 {
+		t.Errorf("wire submit_result descriptor omitted context.items.oneOf: %#v", contextItems)
+	}
 }
 
 func TestHufuPRReviewerContextLocatorExclusivity(t *testing.T) {

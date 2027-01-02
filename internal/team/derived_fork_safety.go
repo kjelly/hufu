@@ -53,6 +53,15 @@ func validateDerivedForkTaskSafety(item *TodoItem) error {
 // Attempt worlds are global to the control workspace. A branch-local replay
 // cannot hide another branch's unfinished mutation of the shared subject.
 func validateDerivedForkWorldSafety(events []RunEvent) error {
+	groups, err := phasePublications(events)
+	if err != nil {
+		return err
+	}
+	for _, p := range groups {
+		if !p.settled() {
+			return errPhasePending
+		}
+	}
 	worlds := attemptWorldRecordsFromEvents(events)
 	completed := derivedForkCompletedWorlds(events, worlds)
 	for _, world := range worlds {

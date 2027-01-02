@@ -20,7 +20,10 @@ func reviewableNote(compiled *CompiledResultContract, schema, document map[strin
 		return nil
 	}
 	pointer := issues[0].Pointer
-	if parent, _, _ := strings.CutLast(pointer, "/"); parent != "/structured_payload" || candidateSchemaAt(schema, pointer) != nil || candidateHasMoveDestination(schema, document, pointer, issues) {
+	if parent, _, _ := strings.CutLast(pointer, "/"); parent != "/structured_payload" || candidateSchemaAt(schema, pointer) != nil {
+		return nil
+	}
+	if _, declared := candidateMoveTarget(schema, document, pointer, issues); declared {
 		return nil
 	}
 	// Provider projection hides runtime inputs. They are still declared

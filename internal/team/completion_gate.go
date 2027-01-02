@@ -138,6 +138,9 @@ func (c *Coordinator) applyCompletionGate(ctx context.Context, result *RunResult
 		}
 	}
 	riskFindings, terminalLeaks := c.completionGateState()
+	if err := c.requirePhasePublication(ctx, items, ""); err != nil {
+		riskFindings = append(riskFindings, err.Error())
+	}
 	var store ArtifactStore
 	if c.session != nil {
 		store, _ = NewFileArtifactStore(c.session.Workspace, c.session.Workspace)

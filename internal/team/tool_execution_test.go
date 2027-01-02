@@ -18,10 +18,10 @@ import (
 
 // Keep the test and benchmark on identical policy and transport boundaries.
 // Setup is outside the timed loop. No provider or network is needed.
-func runToolExecution(tb testing.TB, name string, iterations int) {
+func runToolExecution(tb testing.TB, root context.Context, name string, iterations int) {
 	tb.Helper()
 	c := gateTestCoordinator()
-	ctx := context.WithValue(tb.Context(), tools.UnattendedKey, true)
+	ctx := context.WithValue(root, tools.UnattendedKey, true)
 	ctx = context.WithValue(ctx, tools.AgentNameKey, "worker")
 	var tool fantasy.AgentTool
 	var call fantasy.ToolCall
@@ -78,13 +78,13 @@ var toolExecutionCases = []string{"read", "write", "mcp", "ungranted"}
 
 func TestToolExecution(t *testing.T) {
 	for _, name := range toolExecutionCases {
-		t.Run(name, func(t *testing.T) { runToolExecution(t, name, 1) })
+		t.Run(name, func(t *testing.T) { runToolExecution(t, t.Context(), name, 1) })
 	}
 }
 
 func BenchmarkToolExecution(b *testing.B) {
 	for _, name := range toolExecutionCases {
-		b.Run(name, func(b *testing.B) { runToolExecution(b, name, b.N) })
+		b.Run(name, func(b *testing.B) { runToolExecution(b, b.Context(), name, b.N) })
 	}
 }
 
@@ -183,6 +183,39 @@ func TestDeclaredToolFinalOperation(t *testing.T) {
 	}
 }
 
+func mcpWorkerInvocation(t *testing.T, c *Coordinator, fake *mcpActionFake, path string) (string, string, func(context.Context, string) bool) {
+	t.Helper()
+	manager := newMCPActionManager(t, fake)
+	descriptor := manager.SnapshotToolDescriptors()[0]
+	name := descriptor.Name
+	digest, err := mcp.MCPToolDescriptorSHA256(descriptor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tool := manager.AsAgentTools()[0]
+	if path == "gateway" {
+		tool = newDynamicToolGateway(c, manager, []DynamicToolTarget{{Name: name, Server: descriptor.ServerName, NativeName: descriptor.OrigName, InputSchema: descriptor.InputSchema, DescriptorSHA256: digest}})
+	}
+	gated := c.gatePolicyTools([]fantasy.AgentTool{tool})[0]
+	return name, digest, func(ctx context.Context, payload string) bool {
+		ctx = context.WithValue(ctx, tools.AgentNameKey, "worker")
+		ctx = context.WithValue(ctx, todoIDKey{}, "task")
+		ctx = context.WithValue(ctx, executionAttemptKey{}, 1)
+		ctx = tools.SetToolsAllowed(ctx, []string{name, dynamicToolGatewayName})
+		if path == "gateway" {
+			payload = `{"action":"call","target":"` + name + `","arguments":` + payload + `}`
+		}
+		resp, err := gated.Run(ctx, fantasy.ToolCall{ID: "call", Name: tool.Info().Name, Input: payload})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.IsError {
+			t.Log(resp.Content)
+		}
+		return !resp.IsError
+	}
+}
+
 func TestMCPFinalOperation(t *testing.T) {
 	for _, path := range []string{"static", "gateway", "runtime"} {
 		t.Run(path, func(t *testing.T) {
@@ -200,36 +233,7 @@ func TestMCPFinalOperation(t *testing.T) {
 					return err == nil
 				}
 			} else {
-				manager := newMCPActionManager(t, fake)
-				descriptor := manager.SnapshotToolDescriptors()[0]
-				name = descriptor.Name
-				var err error
-				digest, err = mcp.MCPToolDescriptorSHA256(descriptor)
-				if err != nil {
-					t.Fatal(err)
-				}
-				tool := manager.AsAgentTools()[0]
-				if path == "gateway" {
-					tool = newDynamicToolGateway(c, manager, []DynamicToolTarget{{Name: name, Server: descriptor.ServerName, NativeName: descriptor.OrigName, InputSchema: descriptor.InputSchema, DescriptorSHA256: digest}})
-				}
-				gated := c.gatePolicyTools([]fantasy.AgentTool{tool})[0]
-				invoke = func(ctx context.Context, payload string) bool {
-					ctx = context.WithValue(ctx, tools.AgentNameKey, "worker")
-					ctx = context.WithValue(ctx, todoIDKey{}, "task")
-					ctx = context.WithValue(ctx, executionAttemptKey{}, 1)
-					ctx = tools.SetToolsAllowed(ctx, []string{name, dynamicToolGatewayName})
-					if path == "gateway" {
-						payload = `{"action":"call","target":"` + name + `","arguments":` + payload + `}`
-					}
-					resp, err := gated.Run(ctx, fantasy.ToolCall{ID: "call", Name: tool.Info().Name, Input: payload})
-					if err != nil {
-						t.Fatal(err)
-					}
-					if resp.IsError {
-						t.Log(resp.Content)
-					}
-					return !resp.IsError
-				}
+				name, digest, invoke = mcpWorkerInvocation(t, c, fake, path)
 			}
 			checks := 0
 			var approved [32]byte
@@ -250,11 +254,19 @@ func TestMCPFinalOperation(t *testing.T) {
 					return toolpolicy.Deny
 				})
 			}})
+			ledger := operationLedger{store: newBorrowTestStore(t, t.TempDir()), family: "request"}
+			ctx = tools.WithOperationLookup(ctx, ledger.lookup)
 			if !invoke(ctx, `{"service":"api"}`) || fake.calls.Load() != 1 || checks != 1 {
 				t.Fatalf("allow: calls=%d checks=%d", fake.calls.Load(), checks)
 			}
 			if invoke(ctx, `{"service":"other"}`) || fake.calls.Load() != 1 || checks != 2 {
 				t.Fatalf("changed payload: calls=%d checks=%d", fake.calls.Load(), checks)
+			}
+			if invoke(ctx, `{ "service": "other" }`) || fake.calls.Load() != 1 || checks != 2 {
+				t.Fatalf("refused retry: calls=%d checks=%d", fake.calls.Load(), checks)
+			}
+			if !invoke(ctx, `{"service":"api"}`) || fake.calls.Load() != 2 || checks != 3 {
+				t.Fatalf("settled operation: calls=%d checks=%d", fake.calls.Load(), checks)
 			}
 		})
 	}

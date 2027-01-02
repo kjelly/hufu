@@ -143,6 +143,9 @@ func (a providerRequestAdmission) CommitProviderInvocation(ctx context.Context, 
 	if a.c == nil {
 		return fmt.Errorf("provider profile commit coordinator is unavailable")
 	}
+	if err := tools.AdmitGuardModelCall(ctx); err != nil {
+		return err
+	}
 	if !request.AdmissionContext.IsBound() {
 		return fmt.Errorf("provider profile commit context is not provider-bound")
 	}
@@ -244,6 +247,7 @@ func (a providerRequestAdmission) SettleProviderInvocation(ctx context.Context, 
 		scope.observe(ctx, a.c, request, result)
 	}
 	if a.c.costManager == nil {
+		tools.SettleGuardModelCall(ctx, nil)
 		return
 	}
 	var usage *cost.TokenUsage
@@ -254,10 +258,14 @@ func (a providerRequestAdmission) SettleProviderInvocation(ctx context.Context, 
 			TotalTokens: result.Usage.TotalTokens,
 		}
 	}
-	_, _ = a.c.costManager.Settle(ctx, a.c.EventJournal(), CostSettlementRequest{
+	settled, err := a.c.costManager.Settle(ctx, a.c.EventJournal(), CostSettlementRequest{
 		RunID: strings.TrimSpace(a.c.executionRunID), ProviderInvocationID: request.InvocationID,
 		Usage: usage, UsageReported: result.UsageReported, Outcome: cost.Outcome(result.Outcome),
 	})
+	if err != nil {
+		settled.FinalMicros = nil
+	}
+	tools.SettleGuardModelCall(ctx, settled.FinalMicros)
 }
 
 func providerRequestOutputReservation(request agent.ProviderRequest) int {

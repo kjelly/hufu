@@ -1374,7 +1374,7 @@ Result-only repair restores the admitted task goal, constraints, and complete ac
 
 Tool arguments whose schema explicitly requires an object may arrive as a JSON-encoded object string. Hufu losslessly unwraps a single object before the existing policy and schema checks. Free text, union types, duplicate keys, trailing values, and non-object values are not coerced. Result schema validation, canonical payload hashing, evidence binding, and acceptance still apply.
 
-Result-only repair also restores the admitted result contract instructions and full schema (within the same full-schema budget as normal execution) in required context, independent of truncated diagnostic evidence. Schema drift fails before the repair model call.
+Full resubmission restores the admitted result instructions and schema guidance within the original prompt budget. Pinned edit requests receive the relevant field schema and diagnostics. Neither depends on the truncated transcript summary. Schema drift fails before the repair model call.
 
 `submit_result.open_questions` prefers strings. For compatibility, an item may
 also be exactly `{"$text":"nonempty text"}`; the runtime trims and immediately
@@ -1519,6 +1519,30 @@ plan-first 的規劃 attempt 不收集結果，不受此檢查。worker 執行�
 沒有凍結輸入的圖片來源只可在原 invocation 綁定；有凍結輸入的來源還須核對
 輸入 snapshot、action payload、來源 occurrence 與完整歷史收據。
 
+
+### 結果合約如何傳到模型
+
+以載入時固定的完整 JSON Schema 宣告硬限制。團隊可補充語意、範例和較短的
+起草目標，修改限制時須確認建議仍在範圍內。以下以直接提交結構化結果為準，
+使用 normalizer 的任務沿用自己的 draft 介面。
+
+| 限制與案例 | 首次請求與完整重送 | 候選診斷與修復 | 綁定與最終驗證 |
+|---|---|---|---|
+| 巢狀欄位、必填、enum，例如 article-debate 的 answerability | 工具保留可攜的型別、properties、required、enum 和布林 additionalProperties，展開可安全解析的本地定義 | 依提交形狀定位缺漏、額外欄位和不合法的值 | 組裝後再驗完整 schema |
+| 字串長度與陣列數量，例如 answer、citations 和 web-research 的 answer[].text | 工具 description 由 minLength、maxLength、minItems、maxItems 產生，提示和 collector 可直接列出數值 | 固定候選保留字串上下限，觀測引用恰限一筆時保留該上限。一般陣列和未啟用固定修復的長度限制由 collector 或完整驗證診斷 | 逐 Unicode 字元和陣列項目驗證。短 evidence key 與路徑先還原，再驗原值 |
+| 動態鍵的 additionalProperties schema | 工具保持開放，提示可顯示映射值的巢狀限制 | 固定候選沿具體鍵定位字串上下限，保留宣告欄位的優先權 | 完整驗證處理鍵名、patternProperties、物件大小及其他限制 |
+| 互斥和條件式必填 | 可見的純 required 選項產生互斥說明，本機 submit_result 另保留此類 oneOf。條件和 dependentRequired 在提示中表達 | hufu-pr 的 line 與 match 同時出現會產生重疊診斷。collector 保留安全可見的條件，包括 supported 時 citations 至少一筆 | 涉及隱藏值、物件內容或無法完整轉譯的條件留給完整驗證 |
+| 固定集合與收據欄位 | web-research 的 citations 只提交清單發出的鍵與判斷。ssh-ops 只提交 health、assessment | 候選檢查完整鍵集合。覆寫 runtime 欄位即使值相同仍拒收，缺少可信來源不能靠修改模型文字修復 | 驗證來源、快照和收據，還原順序並填入原值，再驗完整合約和 envelope |
+
+本機由 `submitResultTool.Info` 經 `localResultSubmissionInfo` 產生工具。
+`resultContractPromptSection` 同時服務本機與外部的 `structured_payload_json`。
+`submissionGuidanceSchema` 供工具說明、`candidateValidationInfo` 和
+`collectionGuidanceInfo` 共用。固定修復只允許既有規則授權的編輯。
+`validateStructuredPayloadClaims` 和 `canonicalExternalStructuredPayload`
+分別組裝來源，兩者皆由 `validateStructuredResultPayload` 驗證。
+工具投影受 16 層、2048 節點及 256 KiB 限制。增加說明超出大小時保留原形狀。
+工作提示的 schema 上限為 32 KiB，超限先嘗試投影，仍超限則略過該區塊。
+循環或無法解析的參照可能只能提供開放形狀。上述限制均不影響完整驗證。
 
 ### 收窄提交介面與候選結果修復
 

@@ -186,7 +186,7 @@ func (p *mcpActionProvider) Execute(ctx context.Context, action Action) (interfa
 		ctx, cancel = context.WithTimeout(ctx, p.timeout)
 		defer cancel()
 	}
-	if tools.OperationPolicyEnabled(ctx) {
+	if tools.OperationPolicyEnabled(ctx) || tools.OperationMonitored(ctx) {
 		trace := toolpolicy.Trace{TaskID: env.TaskID, AttemptID: fmt.Sprint(env.Attempt), CallID: env.ActionInvocationID}
 		ctx = mcp.WithOperation(ctx, trace, p.capability, nil)
 	}

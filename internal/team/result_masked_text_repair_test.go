@@ -275,3 +275,70 @@ func TestRestatableFieldsDeclaration(t *testing.T) {
 		})
 	}
 }
+
+// A structural rejection runs before the canonical masking check. Filling the
+// missing field must not commit a masked sibling from the durable copy.
+func TestMaskedTextBesideMissingField(t *testing.T) {
+	for _, tc := range []struct {
+		name, text string
+		blocked    bool
+	}{
+		{"readable", "observed", false},
+		{"masked", maskedGapText, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const schema = `{"type":"object","x-hufu-pinned-candidate-repair":true,"required":["rows"],"properties":{"rows":{"type":"array","items":{"type":"object","required":["note","decision"],"properties":{"note":{"type":"string"},"decision":{"type":"string"}}}}}}`
+			c, item, ctx, _ := resultCandidateFixtureWithSchema(t, schema)
+			raw := `{"status":"success","summary":"audit","structured_payload":{"rows":[{"note":"first","decision":"keep"},{"note":"` + tc.text + `"}]}}`
+			pin := rejectCandidate(t, c, item, ctx, raw)
+			if len(pin.Issues) != 1 || pin.Issues[0].Code != "missing_property" || len(maskedTextFields(c.todoItemByID(item.ID))) != 0 {
+				t.Fatalf("unexpected candidate issues: %v", pin.Issues)
+			}
+			prompt, promptErr := c.resultCandidateRepairPrompt(context.WithValue(ctx, todoIDKey{}, item.ID), "")
+			tool := &submitResultTool{coordinator: c, todoID: item.ID, candidate: pin}
+			response, err := tool.Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: `{"edits":[{"operation":"add","path":"/structured_payload/rows/1/decision","value":"keep"}]}`})
+			if err != nil || strings.Contains(prompt+response.Content, maskedTextSecret) {
+				t.Fatal("repair failed or exposed original text")
+			}
+			if tc.blocked {
+				if promptErr == nil || !strings.Contains(promptErr.Error(), candidateReviewMarker) || !response.IsError || c.GetTaskResult(item.ID) != nil || c.todoItemByID(item.ID).ResultCandidate.SHA256 != pin.SHA256 {
+					t.Fatalf("masked sibling entered structural repair: prompt error %v, rejected %t", promptErr, response.IsError)
+				}
+			} else if promptErr != nil || response.IsError || c.GetTaskResult(item.ID) == nil {
+				t.Fatalf("readable candidate failed: %v %s", promptErr, response.Content)
+			}
+		})
+	}
+}
+
+func TestRestatableFieldsExcludeToolEvidence(t *testing.T) {
+	for _, field := range []string{"/findings/*/analysis", "/findings/*/sources/*/quote", "/findings/*/sources/*/key", "/findings/*/sources/*/call_id"} {
+		t.Run(field, func(t *testing.T) {
+			schema := strings.Replace(evidenceTestSchema, "{", `{"x-hufu-pinned-candidate-repair":true,"x-hufu-restatable-fields":["`+field+`"],`, 1)
+			_, err := CompileResultContractDocument("proof.json", []byte(schema))
+			if (err == nil) != (field == "/findings/*/analysis") {
+				t.Fatalf("unexpected restatement permission for %s: %v", field, err)
+			}
+		})
+	}
+}
+
+func TestRestatableFieldsExcludeSourceIdentity(t *testing.T) {
+	const schema = `{
+		"type":"object","x-hufu-pinned-candidate-repair":true,
+		"x-hufu-restatable-fields":["/rows/*/FIELD"],
+		"x-hufu-workset-inputs":{"items_pointer":"/rows","item_id_pointer":"/assignment","binding":"assigned"},
+		"x-hufu-evidence-inputs":{"items_pointer":"/rows","task_id_pointer":"/origin","hash_pointer":"/digest","complete_pointer":"/done","value_bindings":{"/topic":"/name"}},
+		"x-hufu-evidence-references":{"items_pointer":"/rows","task_id_pointer":"/owner","references_pointer":"/links","exclude_task_id_pointer":"/excluded","when":{"pointer":"/kind","value":"linked"},"source_link":{"pointer":"/bound","fields":{"id":"/id"}}},
+		"properties":{"done":{"type":"boolean"},"rows":{"type":"array","items":{"type":"object","properties":{
+			"assignment":{"type":"string"},"origin":{"type":"string"},"digest":{"type":"string"},"topic":{"type":"string"},"owner":{"type":"string"},
+			"links":{"type":"array","items":{"type":"string"}},"excluded":{"type":"string"},"kind":{"type":"string"},"id":{"type":"string"},"note":{"type":"string"}
+		}}}}
+	}`
+	for _, field := range []string{"note", "assignment", "origin", "digest", "topic", "owner", "links/*", "excluded", "kind", "id"} {
+		_, err := CompileResultContractDocument("source.json", []byte(strings.Replace(schema, "FIELD", field, 1)))
+		if (err == nil) != (field == "note") || err != nil && !strings.Contains(err.Error(), "reference or runtime-owned") {
+			t.Errorf("restatement of %s: %v", field, err)
+		}
+	}
+}

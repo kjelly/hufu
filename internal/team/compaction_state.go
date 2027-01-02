@@ -1273,7 +1273,7 @@ func (c *Coordinator) commitCompactionCheckpointWithProvenance(ctx context.Conte
 		c.markCompactionRecovery(fmt.Errorf("persist compaction telemetry: %w", err))
 		return record, err
 	}
-	return record, nil
+	return record, recordCompactionLineage(ctx, generation)
 }
 
 // publishCommittedCompaction advances only in-memory canonical state. It is

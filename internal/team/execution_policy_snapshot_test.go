@@ -23,6 +23,7 @@ func newExecutionPolicySnapshotCoordinator(t *testing.T, workspace string, maxCo
 }
 
 type executionPolicySnapshotCoordinatorOptions struct {
+	operationPolicy       string
 	defaultProviderURL    string
 	defaultProviderAPIKey string
 	codexConfig           agent.SubagentProviderConfig
@@ -61,6 +62,7 @@ func newExecutionPolicySnapshotCoordinatorWithOptions(t *testing.T, workspace st
 		Workspace: workspace,
 		Config: agent.TeamConfig{
 			Name:              "execution-policy",
+			OperationPolicy:   options.operationPolicy,
 			DefaultLLMBackend: "ollama",
 			Generation:        agent.GenerationParams{Model: "remote/team-model"},
 			WorkerModel:       "remote/worker-model",

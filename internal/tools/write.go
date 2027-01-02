@@ -109,12 +109,18 @@ func executeWrite(ctx context.Context, call fantasy.ToolCall, cfg ToolConfig) (f
 		if err := os.WriteFile(absPath, []byte(args.Content), 0o644); err != nil {
 			return fantasy.NewTextErrorResponse(fmt.Sprintf("failed to write file: %v", err)), nil
 		}
+		if err := recordFileResult(ctx, absPath, args.Content, false); err != nil {
+			return fantasy.ToolResponse{}, err
+		}
 
 		return fantasy.NewTextResponse(fmt.Sprintf("Wrote %d bytes to %s\n%s", len(args.Content), filePath, diff)), nil
 	}
 
 	if err := os.WriteFile(absPath, []byte(args.Content), 0o644); err != nil {
 		return fantasy.NewTextErrorResponse(fmt.Sprintf("failed to write file: %v", err)), nil
+	}
+	if err := recordFileResult(ctx, absPath, args.Content, false); err != nil {
+		return fantasy.ToolResponse{}, err
 	}
 
 	return fantasy.NewTextResponse(fmt.Sprintf("Wrote %d bytes to %s", len(args.Content), filePath)), nil
@@ -137,6 +143,9 @@ func executeScopedWrite(ctx context.Context, access *scopedFileAccess, displayPa
 	}
 	if err := access.writeAtomic(ctx, []byte(content), info, 0o644); err != nil {
 		return fantasy.NewTextErrorResponse(fmt.Sprintf("failed to write file: %v", err)), nil
+	}
+	if err := recordFileResult(ctx, access.absolute, content, false); err != nil {
+		return fantasy.ToolResponse{}, err
 	}
 	if info == nil || !info.Mode().IsRegular() {
 		return fantasy.NewTextResponse(fmt.Sprintf("Wrote %d bytes to %s", len(content), displayPath)), nil

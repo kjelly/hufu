@@ -113,6 +113,11 @@ func (reader *contextReader) resolveSymbol(ctx context.Context, loc codeLocation
 		var candidates []string
 		for file := range files {
 			if path.Dir(file) == path.Dir(loc.Path) {
+				// Skipping an unreadable candidate could make a competing
+				// declaration look unique. Stop before probing any of them.
+				if maskedLocatorValue(file) {
+					return loc, unverifiedGoDeclaration
+				}
 				candidates = append(candidates, file)
 			}
 		}

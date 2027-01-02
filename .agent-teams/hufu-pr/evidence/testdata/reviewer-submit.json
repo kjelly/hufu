@@ -18,7 +18,7 @@
         },
         "structured_payload": {
           "additionalProperties": false,
-          "description": "Structured payload that must satisfy result contract schemas/pr-report-v2.json (sha256 2c1bd4c820d2).",
+          "description": "Structured payload that must satisfy result contract schemas/pr-report-v2.json (sha256 50e02e82829d).",
           "properties": {
             "context_status": {
               "description": "insufficient requires 1-2 source requests. With requests=[] use unlocatable for a missing_context limitation without a safe locator, or sufficient only when the patch answers the question.",
@@ -30,12 +30,12 @@
               "type": "string"
             },
             "findings": {
-              "description": "Each finding requires its own evidence array of 1 to 4 observed keys. Never send structured_payload.evidence. Anchor the change with path (line requires side). Never send findings[].match. Use findings[].context[].match for supporting source or requests[].match for discovery.",
+              "description": "Each finding requires its own evidence array of 1 to 4 observed keys. Never send structured_payload.evidence. Anchor the change with path (line requires side). Never send findings[].match. Use findings[].context[].match for supporting source or requests[].match for discovery. Use at most 30 items.",
               "items": {
                 "additionalProperties": false,
                 "properties": {
                   "context": {
-                    "description": "Up to 2 supporting locations for this finding. Each requires path, side and exactly one of line or match. Prefer a verified line. Otherwise use a unique, exact, non-sensitive fragment (at most 160 characters).",
+                    "description": "Supporting locations for this finding. Each requires path, side and exactly one of line or match. Prefer a verified line. Otherwise use a unique, exact, non-sensitive fragment. Use at most 2 items.",
                     "items": {
                       "additionalProperties": false,
                       "description": "Mutually exclusive: provide exactly one of line or match; do not provide more than one.",
@@ -56,9 +56,11 @@
                           "type": "number"
                         },
                         "match": {
+                          "description": "Use at least 1 character, at most 160 characters.",
                           "type": "string"
                         },
                         "path": {
+                          "description": "Use at least 1 character, at most 1024 characters.",
                           "type": "string"
                         },
                         "side": {
@@ -78,10 +80,11 @@
                     "type": "array"
                   },
                   "detail": {
-                    "description": "State the trigger, cause and impact once (aim for 600, at most 1200 characters). To shorten, remove repetition and filler. Keep every condition, including negations, exceptions, uncertainty and limitations. Compare each claim with the original before replacing only this detail.",
+                    "description": "State the trigger, cause and impact once (aim for 600 characters within the field limit). To shorten, remove repetition and filler. Keep every condition, including negations, exceptions, uncertainty and limitations. Compare each claim with the original before replacing only this detail. Use at least 1 character, at most 1200 characters.",
                     "type": "string"
                   },
                   "evidence": {
+                    "description": "Use at least 1 item, at most 4 items.",
                     "items": {
                       "description": "Full artifact ID, or an ev_ evidence key issued by a successful view in this task attempt. Runtime resolves keys before canonical validation.",
                       "type": "string"
@@ -92,6 +95,7 @@
                     "type": "number"
                   },
                   "path": {
+                    "description": "Use at least 1 character, at most 1024 characters.",
                     "type": "string"
                   },
                   "severity": {
@@ -110,6 +114,7 @@
                     "type": "string"
                   },
                   "summary": {
+                    "description": "Use at least 1 character, at most 200 characters.",
                     "type": "string"
                   }
                 },
@@ -131,45 +136,59 @@
               "additionalProperties": false,
               "properties": {
                 "actionable": {
+                  "description": "Use at least 1 character, at most 100 characters.",
                   "type": "string"
                 },
                 "base": {
+                  "description": "Use at least 1 character, at most 100 characters.",
                   "type": "string"
                 },
                 "evidence": {
+                  "description": "Use at least 1 character, at most 100 characters.",
                   "type": "string"
                 },
                 "head": {
+                  "description": "Use at least 1 character, at most 100 characters.",
                   "type": "string"
                 },
                 "impact": {
+                  "description": "Use at least 1 character, at most 100 characters.",
                   "type": "string"
                 },
                 "inconclusive": {
+                  "description": "Use at least 1 character, at most 100 characters.",
                   "type": "string"
                 },
                 "limitations": {
+                  "description": "Use at least 1 character, at most 100 characters.",
                   "type": "string"
                 },
                 "low_priority": {
+                  "description": "Use at least 1 character, at most 100 characters.",
                   "type": "string"
                 },
                 "no_actionable": {
+                  "description": "Use at least 1 character, at most 100 characters.",
                   "type": "string"
                 },
                 "old": {
+                  "description": "Use at least 1 character, at most 100 characters.",
                   "type": "string"
                 },
                 "readiness": {
+                  "description": "Use at least 1 character, at most 100 characters.",
                   "type": "string"
                 },
                 "refuted": {
+                  "description": "Use at least 1 character, at most 100 characters.",
                   "type": "string"
                 },
                 "source_paths": {
+                  "description": "Use at least 1 character, at most 100 characters.",
                   "type": "string"
                 },
                 "trigger": {
+                  "description": "Use at least 1 character, at most 100 characters.",
                   "type": "string"
                 }
               },
@@ -192,11 +211,12 @@
               "type": "object"
             },
             "limitations": {
-              "description": "Give kind and impact (the gap and its consequence). Optional limitations[].evidence must be an array with one observed key for the assigned part. Never send structured_payload.evidence.",
+              "description": "Give kind and impact (the gap and its consequence). Optional limitations[].evidence must be an array with one observed key for the assigned part. Never send structured_payload.evidence. Use at most 30 items.",
               "items": {
                 "additionalProperties": false,
                 "properties": {
                   "evidence": {
+                    "description": "Use at least 1 item, at most 1 item.",
                     "items": {
                       "description": "Full artifact ID, or an ev_ evidence key issued by a successful view in this task attempt. Runtime resolves keys before canonical validation.",
                       "type": "string"
@@ -204,6 +224,7 @@
                     "type": "array"
                   },
                   "impact": {
+                    "description": "Use at least 1 character.",
                     "type": "string"
                   },
                   "kind": {
@@ -225,10 +246,11 @@
               "type": "array"
             },
             "report": {
+              "description": "Use at least 1 character, at most 8000 characters.",
               "type": "string"
             },
             "requests": {
-              "description": "For context_status=insufficient keep 1-2 safe requests. Give path, side and exactly one of line or match. Use the assigned patch row label for that side, e.g. [new 21] means line 21. For sensitive code use only a verified line from the assigned patch. Record unresolved impact in missing_context. If none are safe use unlocatable and []. For sufficient send [].",
+              "description": "For context_status=insufficient keep 1-2 safe requests. Give path, side and exactly one of line or match. Use the assigned patch row label for that side, e.g. [new 21] means line 21. For sensitive code use only a verified line from the assigned patch. Record unresolved impact in missing_context. If none are safe use unlocatable and []. For sufficient send []. Use at most 2 items.",
               "items": {
                 "additionalProperties": false,
                 "description": "Mutually exclusive: provide exactly one of line or match; do not provide more than one.",
@@ -246,7 +268,7 @@
                 ],
                 "properties": {
                   "hypothesis": {
-                    "description": "Optional unverified premise to test here. Ask one question (aim for 120, at most 180 characters). When shortening, remove repetition but keep every condition, negation, exception and uncertainty. Keep it out of findings.",
+                    "description": "Optional unverified premise to test here. Ask one question (aim for 120 characters within the field limit). When shortening, remove repetition but keep every condition, negation, exception and uncertainty. Keep it out of findings. Use at least 1 character, at most 180 characters.",
                     "type": "string"
                   },
                   "line": {
@@ -254,10 +276,11 @@
                     "type": "number"
                   },
                   "match": {
-                    "description": "Omit for numbered rows. Only a unique exact non-sensitive source fragment when no line is known. Never quote secrets, redaction patterns, test literals or masked text. Use a verified line for the same location or report the gap.",
+                    "description": "Omit for numbered rows. Only a unique exact non-sensitive source fragment when no line is known. Never quote secrets, redaction patterns, test literals or masked text. Use a verified line for the same location or report the gap. Use at least 1 character, at most 160 characters.",
                     "type": "string"
                   },
                   "path": {
+                    "description": "Use at least 1 character, at most 1024 characters.",
                     "type": "string"
                   },
                   "side": {

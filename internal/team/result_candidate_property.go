@@ -55,8 +55,25 @@ func candidatePropertyEdit(compiled *CompiledResultContract, schema, document ma
 // even if the caller did not use the provider-facing tool schema.
 func (s *repairState) checkPropertyEdit(edits []resultCandidateEdit) error {
 	required, err := candidatePropertyEdit(s.compiled, s.schema, s.document, s.issues)
-	if err != nil || required == nil {
+	if err != nil || !s.pinned {
 		return err
+	}
+	if required == nil {
+		offer, err := s.offer()
+		if err != nil {
+			return err
+		}
+		for _, edit := range edits {
+			if edit.Operation == "add" {
+				if rule, issue := s.ruleForEdit(edit); rule == nil || !containsCandidateIssue(offer.issues, issue) {
+					return fmt.Errorf("add requires an outstanding omission")
+				}
+			}
+			if edit.Operation == "move" && s.note == nil && offer.moves[edit.From] != edit.Path {
+				return fmt.Errorf("move requires a unique destination for the rejected field")
+			}
+		}
+		return nil
 	}
 	if len(edits) != 1 || !reflect.DeepEqual(edits[0], *required) {
 		return fmt.Errorf("use only the offered property edit")
@@ -156,7 +173,7 @@ func propertyEditInfo(candidate *ResultCandidate, edit resultCandidateEdit) fant
 		required = append(required, "from")
 		description = "Use one move edit only if the unchanged references support the indicated entry. If uncertain, stop without submitting."
 	}
-	info := resultPatchToolInfo(candidate, nil)
+	info := resultPatchToolInfo(candidate, repairOffer{})
 	info.Description = description
 	info.Parameters["edits"] = map[string]any{
 		"type": "array", "minItems": 1, "maxItems": 1,

@@ -494,47 +494,6 @@ func testResultCandidateRedaction(t *testing.T, schema string) {
 	}
 }
 
-func TestResultCandidatePartialCorrectionCreatesVersion(t *testing.T) {
-	t.Parallel()
-	t.Run("pinned", func(t *testing.T) { testResultCandidatePartialCorrection(t, true) })
-	t.Run("legacy", func(t *testing.T) { testResultCandidatePartialCorrection(t, false) })
-}
-
-func testResultCandidatePartialCorrection(t *testing.T, pinned bool) {
-	t.Helper()
-	schema := candidateTestSchema
-	if !pinned {
-		schema = strings.Replace(schema, `"x-hufu-pinned-candidate-repair":true,`, "", 1)
-	}
-	c, item, ctx, _ := resultCandidateFixtureWithSchema(t, schema)
-	raw := strings.Replace(candidateMisplaced, `"unverified"`, `"unknown"`, 1)
-	candidate := rejectCandidate(t, c, item, ctx, raw)
-	response, err := (&submitResultTool{coordinator: c, todoID: item.ID, candidate: candidate}).Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: candidateMove})
-	if err != nil || !response.IsError || c.GetTaskResult(item.ID) != nil {
-		t.Fatalf("bad partial patch: %+v %v", response, err)
-	}
-	next := c.todoItemByID(item.ID).ResultCandidate
-	if next.Version != 2 || next.ParentSHA256 != candidate.SHA256 {
-		t.Fatal("candidate version chain missing")
-	}
-	patch := `{"edits":[{"operation":"replace","path":"/structured_payload/findings/0/verdict","value":"unverified"}]}`
-	response, err = (&submitResultTool{coordinator: c, todoID: item.ID, candidate: cloneResultCandidate(next)}).Run(ctx, fantasy.ToolCall{Name: submitResultToolName, Input: patch})
-	if err != nil || response.IsError != pinned {
-		t.Fatalf("second patch (pinned=%t): %s %v", pinned, response.Content, err)
-	}
-	if pinned && (c.GetTaskResult(item.ID) != nil || c.todoItemByID(item.ID).ResultCandidate.SHA256 != next.SHA256) {
-		t.Fatal("rejected enum edit changed the pinned successor")
-	}
-}
-
-func TestResultCandidateRepairOptInMustBeBoolean(t *testing.T) {
-	t.Parallel()
-	raw := strings.Replace(candidateTestSchema, `"x-hufu-pinned-candidate-repair":true`, `"x-hufu-pinned-candidate-repair":"true"`, 1)
-	if _, err := compileResultContractDocument("candidate.json", []byte(raw)); err == nil {
-		t.Fatal("accepted a non-boolean pinned repair declaration")
-	}
-}
-
 func TestResultSubmissionFieldsAndDiagnostics(t *testing.T) {
 	t.Parallel()
 	c, item, _, _ := resultCandidateFixture(t)

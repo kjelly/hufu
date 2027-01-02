@@ -50,17 +50,24 @@ func canonicalSchemaObjects(value any, schema map[string]any) (any, bool) {
 			}
 		}
 	case []any:
-		itemSchema, _ := schema["items"].(map[string]any)
-		prefix, _ := schema["prefixItems"].([]any)
 		for index, child := range node {
-			selected := itemSchema
-			if index < len(prefix) {
-				selected, _ = prefix[index].(map[string]any)
-			}
+			selected := arrayElementSchema(schema, index)
 			if next, ok := canonicalSchemaObjects(child, selected); ok {
 				node[index], changed = next, true
 			}
 		}
 	}
 	return value, changed
+}
+
+// The items schema starts after prefixItems. A boolean placeholder in a
+// projected prefix provides no field declarations for that position.
+func arrayElementSchema(schema map[string]any, index int) map[string]any {
+	prefix, _ := schema["prefixItems"].([]any)
+	selected := schema["items"]
+	if index < len(prefix) {
+		selected = prefix[index]
+	}
+	node, _ := selected.(map[string]any)
+	return node
 }

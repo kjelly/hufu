@@ -31,12 +31,9 @@ func IsManagerTool(tool fantasy.AgentTool) bool {
 }
 
 func (m *MCPToolManager) dispatchAuthorized(ctx context.Context, t MCPTool, cli *client.Client, digest, input string, runtime bool) (RuntimeToolResult, error) {
-	if !tools.OperationPolicyEnabled(ctx) {
-		return callMCPToolResult(ctx, t, cli, input)
-	}
 	meta, _ := ctx.Value(operationKey{}).(operationContext)
-	reason := tools.CheckOperation(ctx, meta.trace, input, nil, func(version string, _ map[string]any) toolpolicy.Scope {
-		subject, _ := ctx.Value(tools.AgentNameKey).(string)
+	scope := func(version string, _ map[string]any) toolpolicy.Scope {
+		subject := tools.OperationSubject(ctx)
 		caps := tools.GetToolsAllowed(ctx)
 		if runtime {
 			caps = []string{meta.capability}
@@ -47,7 +44,12 @@ func (m *MCPToolManager) dispatchAuthorized(ctx context.Context, t MCPTool, cli 
 			Capabilities: caps,
 			Effects:      toolpolicy.Effects{Send: true, Execute: true, Unknown: true},
 		}
-	})
+	}
+	if !tools.OperationPolicyEnabled(ctx) {
+		tools.ObserveOperation(ctx, input, nil, scope)
+		return callMCPToolResult(ctx, t, cli, input)
+	}
+	finish, reason := tools.CheckOperation(ctx, meta.trace, input, nil, scope)
 	if reason != "" {
 		tools.ReportToolExecutionDisposition(ctx, tools.ToolExecutionDisposition{Kind: "policy_denied", ReasonCode: reason, ToolName: t.Name, ToolCallID: meta.trace.CallID})
 		return RuntimeToolResult{}, &toolAuthorizationError{cause: errors.New(reason)}
@@ -55,14 +57,24 @@ func (m *MCPToolManager) dispatchAuthorized(ctx context.Context, t MCPTool, cli 
 	// Authorization may have waited for a human while the catalog changed.
 	current, connected, err := m.resolveTool(t.Name, runtime)
 	if err != nil || connected != cli {
+		if err := finish.Settle(); err != nil {
+			return RuntimeToolResult{}, err
+		}
 		return RuntimeToolResult{}, &toolDescriptorMismatchError{name: t.Name}
 	}
 	live, err := MCPToolDescriptorSHA256(current)
 	if err != nil || live != digest {
+		if err := finish.Settle(); err != nil {
+			return RuntimeToolResult{}, err
+		}
 		return RuntimeToolResult{}, &toolDescriptorMismatchError{name: t.Name}
 	}
 	if meta.record != nil {
 		meta.record()
 	}
-	return callMCPToolResult(ctx, t, cli, input)
+	result, err := callMCPToolResult(ctx, t, cli, input)
+	if err == nil && !result.IsError && ctx.Err() == nil {
+		err = finish.Settle()
+	}
+	return result, err
 }

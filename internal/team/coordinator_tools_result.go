@@ -158,8 +158,7 @@ type submitResultTool struct {
 	candidate   *ResultCandidate
 	// propertyEdit is the only edit offered when one is set.
 	propertyEdit *resultCandidateEdit
-	// permissions are the edit clauses the pinned candidate's issues admit.
-	permissions []string
+	offer        repairOffer
 }
 
 func (*submitResultTool) DescribeWorkspaceScope() tools.ToolWorkspaceScopeDescriptor {
@@ -176,54 +175,13 @@ func (t *submitResultTool) Info() fantasy.ToolInfo {
 		if t.propertyEdit != nil {
 			return propertyEditInfo(t.candidate, *t.propertyEdit)
 		}
-		return resultPatchToolInfo(t.candidate, t.permissions)
+		return resultPatchToolInfo(t.candidate, t.offer)
 	}
 	return t.fullInfo()
 }
 
 func (t *submitResultTool) fullInfo() fantasy.ToolInfo {
 	return localResultSubmissionInfo(t.coordinator, t.todoID)
-}
-
-func localResultSubmissionInfo(coordinator *Coordinator, todoID string) fantasy.ToolInfo {
-	ref, compiled, _ := coordinator.boundResultContract(todoID)
-	info := modelFacingSubmitResultInfo(localResultSubmissionContract(coordinator, todoID), compiled)
-	if compiled != nil && ref.Normalizer == "" {
-		payload, _ := info.Parameters["structured_payload"].(map[string]any)
-		coordinator.advertiseEvidencePlan(todoID, payload, compiled.evidenceKeys.plan())
-	}
-	if coordinator != nil && ref != nil && compiled != nil && ref.Normalizer == "" && len(compiled.fixedCollections) > 0 {
-		if plans, err := coordinator.fixedCollectionPlans(todoID); err == nil {
-			if payload, _ := info.Parameters["structured_payload"].(map[string]any); payload != nil {
-				guidance := fixedCollectionPayloadSchema(*ref, compiled, plans, false, true)
-				copyVisibleExclusiveChoices(payload, guidance)
-			}
-		}
-	}
-	return info
-}
-
-func modelFacingSubmitResultInfo(contract taskResultSubmissionContract, compiled *CompiledResultContract) fantasy.ToolInfo {
-	info := submitResultToolInfo(contract)
-	if compiled == nil {
-		return info
-	}
-	info = projectResultSubmissionFields(info, compiled.submissionFields)
-	schema, _ := info.Parameters["structured_payload"].(map[string]any)
-	advertiseResultEvidenceKeys(schema, compiled.evidenceKeys)
-	advertiseResultWorksetPaths(schema, compiled.worksetPaths)
-	if contract.ResultContract != nil && contract.ResultContract.Normalizer == "" && schema != nil {
-		guidance := visibleResultPayloadSchema(*contract.ResultContract, compiled, true)
-		copyVisibleExclusiveChoices(schema, guidance)
-	}
-	info.Parameters["structured_payload"] = providerResultIntegerStrings(schema, 0)
-	if hasResultDecisions(compiled) {
-		// A failed bound decision cannot provide a successful payload.
-		// Successful results still pass the full contract in Run/commit.
-		info.Required = []string{"status", "summary"}
-		info.Description += " For a bound-decision task that cannot settle its required decisions, submit status=blocked and summary, omitting structured_payload and any unavailable success-only fields. Success and completed_with_gaps still require the complete validated payload."
-	}
-	return info
 }
 
 func (t *submitResultTool) submissionContract() taskResultSubmissionContract {
@@ -579,14 +537,7 @@ func (t *submitResultTool) runFull(ctx context.Context, call fantasy.ToolCall) (
 		if ref != nil && !hasNormalizer {
 			inspectPayload = compiled
 		}
-		workspace := ""
-		if t.coordinator.session != nil {
-			workspace = t.coordinator.session.Workspace
-		}
-		if err := t.coordinator.validateSubmissionSourceEnvelope(ctx, t.todoID, workspace, call.Input, nil, compiled); err != nil {
-			return sourceSubmissionFailure(err), nil
-		}
-		if err := t.coordinator.validateIndependentSubmissionSources(ctx, t.todoID, compiled, submissionSourceOmissions(compiled, call.Input, true)); err != nil {
+		if err := t.validateLocalSubmissionSources(ctx, call.Input, compiled); err != nil {
 			return sourceSubmissionFailure(err), nil
 		}
 		if hasNormalizer {

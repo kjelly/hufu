@@ -55,6 +55,21 @@ func TestFrozenGoIndexBoundaries(t *testing.T) {
 	}
 }
 
+func TestGoDeclarationLookupRejectsMaskedPaths(t *testing.T) {
+	const patch = "+func Real() {}"
+	for _, paths := range [][]string{{"pkg/[REDACTED].go"}, {"pkg/real.go", "pkg/z[REDACTED:token].go"}} {
+		reader, calls := fixtureReader(nil, []sourceStep{{err: fixtureServerError(404)}}, sourceLimits{requests: 5, total: time.Minute})
+		for _, path := range paths {
+			reader.changes = append(reader.changes, changedFile{Path: path, Patch: patch})
+		}
+		loc := codeLocation{Path: "pkg/other.go", Side: "new", Match: "func Real("}
+		got := reader.excerpt(t.Context(), loc)
+		if got.Gap == "" || got.Text != "" || got.Location != loc || calls[1] != 0 {
+			t.Errorf("paths %v: excerpt=%+v reads=%d", paths, got, calls[1])
+		}
+	}
+}
+
 func TestCrossFileGoDeclarationDisambiguation(t *testing.T) {
 	const real = "package pkg\nfunc Real() {}\n"
 	for _, tc := range []struct {

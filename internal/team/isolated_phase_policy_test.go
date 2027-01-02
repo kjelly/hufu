@@ -13,12 +13,14 @@ import (
 	"github.com/kjelly/hufu/internal/agent"
 	"github.com/kjelly/hufu/internal/execution"
 	"github.com/kjelly/hufu/internal/tools"
+	"github.com/kjelly/hufu/internal/workspace/versionstore"
 )
 
 func isolatedPhaseFixture(t *testing.T) (*Coordinator, []isolatedPhaseMember) {
 	t.Helper()
 	c := newTestCoordinator(t)
 	c.session.Scope = WorkspaceScope{Managed: true, SubjectRoot: t.TempDir(), ControlRoot: t.TempDir()}
+	c.session.WorkspaceVersion = WorkspaceVersionContext{Mode: versionstore.ModeObserve, WorkspaceID: "phase-test", StateDir: t.TempDir(), SubjectRoot: c.session.Scope.SubjectRoot, ControlRoot: c.session.Scope.ControlRoot}
 	writeFixtureFile(t, c.session.Scope.SubjectRoot, "file", "base")
 	c.session.Config.WorkerWorkspace = &agent.WorkerWorkspaceSpec{Mode: agent.WorkerWorkspaceIsolated, Integrate: integrateOnPhaseVerified}
 	registry := NewExecutionRegistry()

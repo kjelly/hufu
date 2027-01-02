@@ -72,6 +72,12 @@ func TestContractDataflowResearchAcceptsEmptyAndMixedFindings(t *testing.T) {
 					contractID := []string{"primary-research", "counter-research"}[index]
 					item := c.taskTracker.TodoList().AddBatch([]TodoSpec{{Agent: name, ContractID: contractID, ResultContract: &ref}})[0]
 					raw, _ := json.Marshal(map[string]any{"lens": []string{"primary_search", "countercheck"}[index], "question": "Question", "findings": findings, "disconfirmation_effort": "Alternative sources checked", "limitations": "source_unavailable: https://example.test/missing"})
+					if len(findings) > 0 {
+						oversized := bytes.Replace(raw, []byte("A material proposition remains unverified"), []byte(strings.Repeat("x", 1001)), 1)
+						if _, err := adoptedCollectionPayload(t, c, item, oversized, external, TaskResultStatusCompletedWithGaps); err == nil || !strings.Contains(err.Error(), "claim") {
+							t.Fatalf("expected nested claim length refusal: %v", err)
+						}
+					}
 					payload, err := adoptedCollectionPayload(t, c, item, raw, external, TaskResultStatusCompletedWithGaps)
 					if err != nil {
 						t.Fatal(err)
@@ -156,6 +162,16 @@ func TestContractDataflowResearchAcceptsEmptyAndMixedFindings(t *testing.T) {
 				}
 				if err := c.validateSubmittedEvidenceInputs(t.Context(), synthesis.ID, payload); err != nil {
 					t.Fatal(err)
+				}
+				// Keep the accepted audit intact and present a stale copy of the
+				// synthesis binding for the same task with a different version.
+				stale := payload.clone()
+				if len(stale.CollectionBindings) != 1 || len(stale.CollectionBindings[0].Sources) != 1 {
+					t.Fatal("missing audit source version")
+				}
+				stale.CollectionBindings[0].Sources[0].PayloadSHA256 = strings.Repeat("0", 64)
+				if err := c.validateSubmittedEvidenceInputs(t.Context(), synthesis.ID, stale); err == nil || !strings.Contains(err.Error(), "provenance") {
+					t.Fatalf("expected stale source refusal: %v", err)
 				}
 				accept(synthesis, payload)
 				stored, err := decodeResultContractJSON(payload.Value)

@@ -263,6 +263,9 @@ func (t *policyGatedTool) Run(ctx context.Context, call fantasy.ToolCall) (respo
 		return fantasy.ToolResponse{}, err
 	}
 	if todoID, _ := ctx.Value(todoIDKey{}).(string); todoID == CoordTodoID {
+		if tools.OperationPolicyEnabled(ctx) || tools.OperationMonitored(ctx) {
+			ctx = tools.WithOperationSubject(ctx, t.coordinator.GetOrchestratorDef().Name)
+		}
 		boundary := coordinatorStreamBoundary(ctx)
 		if err := boundary.failure(); err != nil {
 			tools.ReportToolExecutionDisposition(ctx, tools.ToolExecutionDisposition{
@@ -619,6 +622,9 @@ func (t *policyGatedTool) Run(ctx context.Context, call fantasy.ToolCall) (respo
 			sequence.markFailedAt(reservedSlot, t.Info().Name, response.Content)
 		}
 	} else {
+		if !dynamicGateway && !mcp.IsManagerTool(t.inner) {
+			tools.ObserveToolOperation(ctx, t.inner, call)
+		}
 		recordExecutedToolCall(ctx, t.Info().Name, call.Input)
 		response, err = t.inner.Run(ctx, call)
 	}

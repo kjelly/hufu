@@ -30,6 +30,11 @@ func (c *Coordinator) preparePhaseDispatch(ctx context.Context, s *isolatedPhase
 	if dependent && item.SideEffect != SideEffectNone {
 		return nil, nil, fmt.Errorf("phase writers require the common baseline")
 	}
+	lock, err := c.phaseReadLock(s.subject, s.control)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = lock.Close() }()
 	provider := NewIsolatedCopyExecutionWorld()
 	w, err := provider.Prepare(ctx, ExecutionWorldSpec{Root: s.subject, ControlWorkspace: s.control, RunID: s.runID, TaskID: id, Attempt: attempt, OccurrenceAttempt: item.Retries + 1})
 	if err != nil {
@@ -103,6 +108,7 @@ func (c *Coordinator) stagePhaseDispatch(ctx context.Context, s *isolatedPhaseSn
 // receipt's original world also makes replay independent of completion order.
 func (c *Coordinator) mergePhaseCandidate(ctx context.Context, s *isolatedPhaseSnapshot, candidate *PreparedExecutionWorld) (string, error) {
 	type source struct {
+		id    string
 		root  string
 		delta *AttemptWorkspaceDelta
 	}
@@ -117,7 +123,7 @@ func (c *Coordinator) mergePhaseCandidate(ctx context.Context, s *isolatedPhaseS
 		if err != nil {
 			return "", fmt.Errorf("phase writer %q: %w", id, err)
 		}
-		sources = append(sources, source{root, delta})
+		sources = append(sources, source{id, root, delta})
 		for _, change := range delta.Changes {
 			if change.After == nil {
 				delete(expected, change.Path)
@@ -130,6 +136,9 @@ func (c *Coordinator) mergePhaseCandidate(ctx context.Context, s *isolatedPhaseS
 	// accept equivalent edits and reject a different state, including deletion.
 	for _, src := range sources {
 		if _, err := applyAttemptWorkspaceDelta(ctx, candidate.Root, src.root, src.delta); err != nil {
+			if _, conflict := errors.AsType[*AttemptWorkspaceConflictError](err); conflict {
+				return "", &phaseRejection{error: withFailureClassOverride(err, FailureWorkspaceConflict), writer: src.id}
+			}
 			return "", err
 		}
 	}

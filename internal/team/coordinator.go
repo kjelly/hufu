@@ -574,6 +574,8 @@ type Coordinator struct {
 	freshSession atomic.Bool
 	// sessionResume restores only an explicitly selected canonical session.
 	sessionResume atomic.Bool
+	// Original run of the selected canonical request, checked again after admission.
+	restoreOperationFamily string
 	// freshSessionMemory prevents a --new invocation from injecting a prior
 	// session's archive into its new coordinator or worker prompts. Unlike
 	// freshSession, it remains set for this coordinator's whole lifetime.
@@ -2143,7 +2145,8 @@ func (c *Coordinator) SetStatusReporter(fn StatusReporter) {
 		// The watchdog's own stall notification must not reset the idle
 		// clock it is reporting on, or a persistent stall would only ever
 		// produce a single dump.
-		if event.Type != runStallEventType {
+		// Policy observations must not extend an otherwise idle run.
+		if event.Type != runStallEventType && event.Type != "operation_policy" {
 			c.touchActivity()
 		}
 		fn(event)

@@ -85,11 +85,14 @@ func TestSSHDiagnosticWorkflow(t *testing.T) {
 	if !slices.Equal(a.calls(), []string{"node-a/cpu", "node-a/memory", "node-a/disk", "node-a/service_status", "node-a/recent_logs"}) || a.connections.Load() != 5 || b.connections.Load() != 0 || len(b.calls()) > 0 || a.state != "inactive" || b.state != "inactive" {
 		t.Fatalf("calls A %v B %v, connections %d %d", a.calls(), b.calls(), a.connections.Load(), b.connections.Load())
 	}
-	checkDiagnosticReplay(t, ctx, c)
+	receipts := checkDiagnosticReplay(t, ctx, c)
 	end()
 	end = nil
 	next, recovered := restartDiagnostic(t, c, policy)
 	verifyDiagnosticReport(t, recovered, next, false)
+	if !sameCanonicalEvidence(receipts, diagnosticReadReceipts(t, recovered, next)) {
+		t.Fatal("read receipt hashes or originating events changed across restart")
+	}
 	finish, err := (&finishTool{coordinator: next}).Run(recovered, fantasy.ToolCall{Input: `{"response":"All healthy"}`})
 	if err != nil || finish.IsError {
 		t.Fatalf("finish: %v %.400s", err, finish.Content)
@@ -171,6 +174,7 @@ func TestSSHDiagnosticOverride(t *testing.T) {
 func verifyDiagnosticReport(t *testing.T, ctx context.Context, c *Coordinator, override bool) {
 	rejected := false
 	t.Helper()
+	missing := newTestCoordinator(t)
 	var evidence []string
 	for _, item := range c.taskTracker.TodoList().Items() {
 		if item.Agent == "inspector" {
@@ -179,14 +183,32 @@ func verifyDiagnosticReport(t *testing.T, ctx context.Context, c *Coordinator, o
 	}
 	c.workerAgentOverride = scriptWorker(scriptedTurn{stream: func(ctx context.Context, call fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
 		prompt := call.Prompt
-		if !strings.Contains(prompt, "inactive") || strings.Contains(prompt, "fixturesecret98765") || !strings.Contains(prompt, "untrusted remote data") {
+		if !strings.Contains(prompt, "inactive") || strings.Contains(prompt, "fixturesecret") || !strings.Contains(prompt, "untrusted remote data") {
 			return nil, fmt.Errorf("invalid observation delivered to verifier %.800s", prompt)
 		}
 		id, _ := ctx.Value(todoIDKey{}).(string)
 		tool := c.gatePolicyTools([]fantasy.AgentTool{&submitResultTool{coordinator: c, todoID: id}})[0]
+		shape := tool.Info().Parameters["structured_payload"].(map[string]any)
+		props, _ := shape["properties"].(map[string]any)
+		if len(props) != 2 || props["health"] == nil || !strings.Contains(fmt.Sprint(props["assessment"]), "at most 2000 characters") {
+			return nil, fmt.Errorf("unexpected verifier fields: %v", props)
+		}
+		if !override {
+			if err := checkDiagnosticBindings(ctx, c, id, missing); err != nil {
+				return nil, err
+			}
+		}
 		report := `{"status":"success","summary":"Web service inactive","structured_payload":{"health":"unhealthy","assessment":"Web service inactive"}}`
 		if override {
-			forged := strings.Replace(report, `"health":`, `"cpu":{"receipt_id":"invented"},"health":`, 1)
+			cpu, err := c.resolveRuntimeOutputValue(ctx, FactRef{Name: "check", TaskID: "cpu"}, "observation")
+			if err != nil {
+				return nil, err
+			}
+			exact, err := json.Marshal(cpu)
+			if err != nil {
+				return nil, err
+			}
+			forged := strings.Replace(report, `"health":`, `"cpu":`+string(exact)+`,"health":`, 1)
 			rejection, err := tool.Run(ctx, fantasy.ToolCall{ID: "override", Name: "submit_result", Input: forged})
 			if err != nil || !rejection.IsError || !strings.Contains(rejection.Content, "cpu") {
 				return nil, fmt.Errorf("invalid override response %v %.300s", err, rejection.Content)
@@ -216,7 +238,7 @@ func verifyDiagnosticReport(t *testing.T, ctx context.Context, c *Coordinator, o
 	for _, item := range c.taskTracker.TodoList().Items() {
 		if item.ContractID == "report" {
 			payload := string(item.TypedResult.StructuredPayload.Value)
-			if !strings.Contains(payload, "unhealthy") || !strings.Contains(payload, "node-b") || strings.Contains(payload, "fixturesecret98765") || strings.Count(payload, "receipt_id") != 5 {
+			if !strings.Contains(payload, "unhealthy") || !strings.Contains(payload, "node-b") || strings.Count(payload, "[REDACTED]") < 2 || strings.Contains(payload, "fixturesecret") || strings.Count(payload, "receipt_id") != 5 {
 				t.Fatalf("unexpected report: %.1400s", payload)
 			}
 			return
@@ -267,14 +289,14 @@ func restartDiagnostic(t *testing.T, c *Coordinator, policy *sshpolicy.OperatorP
 	return next, ctx
 }
 
-func checkDiagnosticReplay(t *testing.T, ctx context.Context, c *Coordinator) {
+func diagnosticReadReceipts(t *testing.T, ctx context.Context, c *Coordinator) []StructuredStepEvidence {
 	t.Helper()
 	events, err := c.readActiveLineageEvents(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, e := range events {
-		if strings.Contains(string(e.Payload), "fixturesecret98765") {
+		if strings.Contains(string(e.Payload), "fixturesecret") {
 			t.Fatalf("secret in %s", e.Type)
 		}
 	}
@@ -285,7 +307,7 @@ func checkDiagnosticReplay(t *testing.T, ctx context.Context, c *Coordinator) {
 	seen := map[string]bool{}
 	for _, row := range rows {
 		r := row.Receipt
-		if r.Tool != "ssh" || r.ID == "" || seen[r.ID] || r.ExitCode != 0 || r.StartedAt.IsZero() || r.FinishedAt.Before(r.StartedAt) || strings.Contains(r.Stdout, "fixturesecret98765") {
+		if r.Tool != "ssh" || r.ID == "" || seen[r.ID] || r.ExitCode != 0 || r.StartedAt.IsZero() || r.FinishedAt.Before(r.StartedAt) || strings.Contains(r.Stdout, "fixturesecret") {
 			t.Fatalf("invalid receipt %s %s", r.Tool, r.ID)
 		}
 		seen[r.ID] = true
@@ -293,6 +315,12 @@ func checkDiagnosticReplay(t *testing.T, ctx context.Context, c *Coordinator) {
 	if len(seen) != 5 {
 		t.Fatalf("got %d receipts", len(seen))
 	}
+	return rows
+}
+
+func checkDiagnosticReplay(t *testing.T, ctx context.Context, c *Coordinator) []StructuredStepEvidence {
+	t.Helper()
+	rows := diagnosticReadReceipts(t, ctx, c)
 	items := c.taskTracker.TodoList().Items()
 	spec := VerificationSpec{Type: VerifyTaskOutputAssert, WorksetSourceTask: "recent_logs", TaskOutputName: "observation", Assertions: []JSONAssertion{{Pointer: "/truncated", Op: "exists"}}}
 	if _, err := ReplayTaskOutputAssertions(items, c.executionRunID, c.RunInputSnapshot(), spec); err != nil {
@@ -301,18 +329,29 @@ func checkDiagnosticReplay(t *testing.T, ctx context.Context, c *Coordinator) {
 	for i, item := range items {
 		if item.ContractID == "recent_logs" {
 			data, _ := json.Marshal(item.TypedResult.RuntimeOutputs)
-			if !strings.Contains(string(data), `"truncated":true`) || !strings.Contains(string(data), "node-b") || strings.Contains(string(data), "fixturesecret98765") {
+			if !strings.Contains(string(data), `"truncated":true`) || !strings.Contains(string(data), "node-b") || strings.Count(string(data), "[REDACTED]") < 2 || strings.Contains(string(data), "fixturesecret") {
 				t.Fatalf("invalid logs %.500s", data)
 			}
-			detached := *item
-			detached.ExecutionReceipt = nil
-			detached.ExecutionReceipts = nil
-			items[i] = &detached
+			for _, fault := range []string{"missing", "stale", "cross-run"} {
+				detached := cloneTodoItem(item)
+				detached.ExecutionReceipts = nil
+				switch fault {
+				case "missing":
+					detached.ExecutionReceipt = nil
+				case "stale":
+					detached.ExecutionReceipt.RunInputSnapshotHash = "stale"
+				case "cross-run":
+					detached.ExecutionReceipt.RunID = "other-run"
+				}
+				items[i] = detached
+				if _, err := ReplayTaskOutputAssertions(items, c.executionRunID, c.RunInputSnapshot(), spec); err == nil {
+					t.Fatalf("accepted %s log receipt", fault)
+				}
+			}
+			items[i] = item
 		}
 	}
-	if _, err := ReplayTaskOutputAssertions(items, c.executionRunID, c.RunInputSnapshot(), spec); err == nil {
-		t.Fatal("accepted missing receipt")
-	}
+	return rows
 }
 
 func TestSSHDiagnosticRefusals(t *testing.T) {
@@ -477,4 +516,46 @@ func TestRestrictedSSHReadPlan(t *testing.T) {
 			t.Fatalf("plan %s: %v", tc.raw, err)
 		}
 	}
+}
+
+// Exercise both adapters after restart with the same verified CPU read.
+// Keep the accepted receipts intact when simulating an unavailable source.
+func checkDiagnosticBindings(ctx context.Context, c *Coordinator, id string, missing *Coordinator) error {
+	report := c.todoItemByID(id)
+	cpu, err := c.resolveRuntimeOutputValue(ctx, FactRef{Name: "check", TaskID: "cpu"}, "observation")
+	if err != nil {
+		return err
+	}
+	exact, err := json.Marshal(cpu)
+	if err != nil {
+		return err
+	}
+	const valid = `{"health":"unhealthy","assessment":"Web service inactive"}`
+	masked := strings.Replace(valid, "Web service inactive", maskedReportText, 1)
+	if err := compareSubmissionAdapters(ctx, c, report, masked, RepairFailureSource); err != nil {
+		return err
+	}
+	for _, tc := range []struct {
+		raw    string
+		reason RepairFailureReason
+	}{
+		{valid, ""},
+		{`{"health":"unknown-value","assessment":"Web service inactive"}`, RepairFailureInvalidSchema},
+		{`{"health":"unhealthy","assessment":false,"cpu":` + string(exact) + "}", RepairFailureInvalidSchema},
+		{strings.Replace(valid, "Web service inactive", strings.Repeat("界", 2001), 1), RepairFailureInvalidSchema},
+		{`{"cpu":` + string(exact) + "," + valid[1:], RepairFailureInvalidSchema},
+		{valid, RepairFailureSource},
+	} {
+		owner, item := c, report
+		if tc.reason == RepairFailureSource {
+			// Supply an empty source inventory to both adapters.
+			owner = missing
+			owner.session.ResultContracts = c.session.ResultContracts
+			item = owner.taskTracker.TodoList().AddBatch([]TodoSpec{{Agent: item.Agent, ResultContract: item.ResultContract}})[0]
+		}
+		if err := compareSubmissionAdapters(ctx, owner, item, tc.raw, tc.reason); err != nil {
+			return err
+		}
+	}
+	return nil
 }

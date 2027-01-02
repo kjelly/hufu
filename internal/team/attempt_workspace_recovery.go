@@ -44,6 +44,11 @@ func (c *Coordinator) reconcileAttemptWorlds(ctx context.Context) error {
 	if c == nil || c.session == nil || !c.session.Scope.Managed || strings.TrimSpace(c.session.Scope.ControlRoot) == "" || !c.hasDurableEventJournal() {
 		return nil
 	}
+	if c.eventStore != nil {
+		if err := c.reconcilePhasePublish(ctx); err != nil {
+			return err
+		}
+	}
 	worldsDir := attemptWorldsDir(c.session.Scope.ControlRoot)
 	entries, err := os.ReadDir(worldsDir)
 	if errors.Is(err, fs.ErrNotExist) {
