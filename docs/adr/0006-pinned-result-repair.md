@@ -397,8 +397,12 @@ test. See [Confirmation](#confirmation) for the broader workflow checks.
 | No move destination and the note or all restatable targets are masked | Keep the pinned candidate and stop before a model turn | `reviewableNote`, `resultCandidateRepairPrompt` | `TestCandidateCondensationMaskedNoteStopsForReview` |
 | Any other `additional_property` | Stop for review before a model turn | `repairState.offer` | `TestPinnedCandidateDiagnosesUnsupportedEdits` |
 | `one_of_overlap` that no move resolves | Stop for review before a model turn | `candidateOverlapResolvable` | `TestPinnedCandidateDiagnosesUnsupportedEdits` |
+| A structural rejection leaves a marker anywhere in the stored candidate | Keep the pin for review. Refuse the repair prompt and direct edits, even if the missing field is elsewhere | `newRepairState` | `TestMaskedTextBesideMissingField` |
+| A tool evidence target or quotation contains a masking marker | Withhold citation credit. Apply the declared gap fallback and retain separate delivery diagnostics | `matchingEvidenceQuote` | `TestContractDataflowBindsEveryResearchSourceDiagnostic`, `TestContractDataflowMaskedCitations` |
+| A PR source locator contains a masking marker | Record a gap before source retrieval or excerpt reuse | Team adapter `resolveExcerpt`, `reuseShownExcerpt` | `TestMaskedLookupStopsBeforeReadingSource` |
 | Masking alone affects one eligible top-level field on the original read-only attempt | Allow one reviewed restatement if the live checks below pass | `canRestateMaskedText` | `TestHufuPRMaskedReportAutomaticRepair` |
 | Masking alone affects nested or multiple eligible fields | Stop. A verified operator grant can permit one reviewed restatement under the conditions below | `maskedTextRepairTarget` | `TestHufuPRMaskedTextRepairKeepsCompletedWork` |
+| External structured payload would change during persistence | Reject as `source_invalid` without a candidate or a formatting retry | `validateExternalResultPayload` | `TestSSHDiagnosticWorkflow` |
 | Masking alone fails preservation checks | Reject as `source_invalid` without a new candidate | `maskedTextIssues`, `saveMaskedText` | `TestMaskedTextRejectionIsPreservedOnlyWithProof` |
 | Invalid JSON or a non-object submission | Stop for review | `unpinnableResultSubmission` | `TestResultCandidateStopsOnlyPinnedModeWhenInputCannotBeCaptured` |
 | Canonical-only rejection without an editable location, such as a payload `pattern` or a `maxItems` outside the evidence rule above | Stop for review without saving a candidate | `unpinnableResultSubmission` | `TestHufuPRReviewerUsesBoundSubmissionContractWithIndependentEffort` |
@@ -408,6 +412,39 @@ test. See [Confirmation](#confirmation) for the broader workflow checks.
 | Repair envelope beside `edits` | Ignore `summary` and status `success`. Reject other extra fields or a different status from the result after edits | `decodeCandidatePatch`, `runPatch` | `TestResultCandidateEditsMayCarrySubmissionFields` |
 
 ### Masked submissions
+
+A redaction hit says that persistence would change the value. It does
+not establish what was hidden. The second lookup in #461 already stopped
+at submission after #430 and #439. Those changes guided the reviewer toward
+safe locators. They left a separate case open when the submitted value
+already contained the marker, so persistence had nothing left to change.
+
+| Data and authority | First submission | Original attempt | Operator preview | Restart and replay |
+| --- | --- | --- | --- | --- |
+| Declared model prose | Reject unstable text. Preserve only a proven masked copy | One top-level field under the checks below | May identify multiple or nested fields for a single grant | Recheck the original identity, sources and budget. Never repeat reads |
+| Other prose, including SSH assessment | Reject a masking hit | No restatement | No grant for masked text | Keep the refusal and accepted work |
+| Exact lookup parameters | Reject unstable values. The consumer checks literal markers before lookup | No substitution or guessed alternative | No restatement | Preserve a gap or refusal |
+| Evidence targets, quotes and references | Authenticate against observed or accepted sources. A marker cannot establish a match | Only the separately authorized reference selections above | No rewording of evidence | Verify the stored source binding and hashes |
+| Runtime outputs, receipt IDs and frozen identities | Bind verified outputs already masked by the tool. Reject overrides and stale sources | No edits | Check original run, dispatch, transcript and receipt | Preserve canonical bytes and digests even as learned secrets change |
+
+Compilation rejects attempts to declare evidence keys, workset paths
+and IDs, tool citation records, bound source identities or runtime-owned
+fields as restatable or condensable text. See
+`TestRestatableFieldsExcludeToolEvidence` and
+`TestRestatableFieldsExcludeSourceIdentity`.
+
+The browser evidence contracts of `web-research` and `taiex-forecast`
+both require an observed target and quotation. An intact passage on a
+partly masked page remains usable. Only the former records separate
+fetch, citation and delivery diagnostics. The SSH report binds
+`recent_logs` from the read receipt. None of these three teams opts into text
+restatement. Only the PR adapter interprets source locations.
+
+Structural validation can reject a submission before the masking check.
+The stored copy alone cannot distinguish a literal marker from text lost
+during persistence. Editing that copy could silently accept the loss.
+Keep it for review and stop before offering an edit. The separate
+masking-only path below requires proof for every changed field.
 
 Preservation and permission to edit are separate checks.
 

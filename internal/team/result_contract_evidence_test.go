@@ -7,6 +7,7 @@ import (
 	jsonv2 "encoding/json/v2"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -455,5 +456,45 @@ func TestAggregateResearchDoesNotClaimFixedAndVerified(t *testing.T) {
 	aggregated = AggregateRunResults([]*RunResult{completed}, nil, RunStats{})
 	if !aggregated.FixedAndVerified {
 		t.Fatal("explicit verification lost")
+	}
+}
+
+// This consumer has no citation diagnostics or restatement permission.
+// A readable quote beside a marker is still valid. A marker itself is not.
+func TestContractDataflowMaskedCitations(t *testing.T) {
+	compiled, err := compileResultContractSchema(filepath.Join(bundledTeamsDir(t), "taiex-forecast"), "schemas/research-v2.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, target, quote string
+		verified            bool
+	}{
+		{"visible", "page", "exact words", true},
+		{"masked quote", "page", "words [REDACTED:token]", false},
+		{"marker fragment", "page", "REDACTED", false},
+		{"across marker", "page", "words remain", false},
+		{"masked target", "[REDACTED]", "exact words", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			url := "https://example.test/" + tc.target
+			tool := compiled.toolEvidence.Tools[0]
+			records := []taskTranscriptRecord{
+				{Event: "tool_call", Tool: tool, ToolCallID: "snapshot", Input: `{}`},
+				{Event: "tool_result", Tool: tool, ToolCallID: "snapshot", Output: "### Page\n- Page URL: " + url + "\n### Snapshot\n```yaml\n- paragraph: exact words [REDACTED:token] remain\n```\n"},
+			}
+			raw := `{"track":"news","summary":"Checked","limitations":"Some text withheld","findings":[{"kind":"news","assessment":"verified","claim":"One claim","date_or_time":"unknown","sources":[{"url":"` + url + `","publisher":"Fixture","quote":"` + tc.quote + `","page_status":"fetched"}]}]}`
+			payload, err := validateStructuredResultPayload(compiled, compiled.ref(true), []byte(raw), records)
+			if err != nil {
+				t.Fatal(err)
+			}
+			value, err := decodeResultContractJSON(payload.Value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (payload.EvidenceDowngrades == 0) != tc.verified || (evidenceString(value, "/findings/0/assessment") == "verified") != tc.verified || (evidenceString(value, "/findings/0/sources/0/tool_call_id") == "snapshot") != tc.verified {
+				t.Fatalf("unexpected evidence credit: %s", payload.Value)
+			}
+		})
 	}
 }

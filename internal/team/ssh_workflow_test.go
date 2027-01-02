@@ -183,7 +183,7 @@ func verifyDiagnosticReport(t *testing.T, ctx context.Context, c *Coordinator, o
 	}
 	c.workerAgentOverride = scriptWorker(scriptedTurn{stream: func(ctx context.Context, call fantasy.AgentStreamCall) (*fantasy.AgentResult, error) {
 		prompt := call.Prompt
-		if !strings.Contains(prompt, "inactive") || strings.Contains(prompt, "fixturesecret98765") || !strings.Contains(prompt, "untrusted remote data") {
+		if !strings.Contains(prompt, "inactive") || strings.Contains(prompt, "fixturesecret") || !strings.Contains(prompt, "untrusted remote data") {
 			return nil, fmt.Errorf("invalid observation delivered to verifier %.800s", prompt)
 		}
 		id, _ := ctx.Value(todoIDKey{}).(string)
@@ -238,7 +238,7 @@ func verifyDiagnosticReport(t *testing.T, ctx context.Context, c *Coordinator, o
 	for _, item := range c.taskTracker.TodoList().Items() {
 		if item.ContractID == "report" {
 			payload := string(item.TypedResult.StructuredPayload.Value)
-			if !strings.Contains(payload, "unhealthy") || !strings.Contains(payload, "node-b") || strings.Contains(payload, "fixturesecret98765") || strings.Count(payload, "receipt_id") != 5 {
+			if !strings.Contains(payload, "unhealthy") || !strings.Contains(payload, "node-b") || strings.Count(payload, "[REDACTED]") < 2 || strings.Contains(payload, "fixturesecret") || strings.Count(payload, "receipt_id") != 5 {
 				t.Fatalf("unexpected report: %.1400s", payload)
 			}
 			return
@@ -296,7 +296,7 @@ func diagnosticReadReceipts(t *testing.T, ctx context.Context, c *Coordinator) [
 		t.Fatal(err)
 	}
 	for _, e := range events {
-		if strings.Contains(string(e.Payload), "fixturesecret98765") {
+		if strings.Contains(string(e.Payload), "fixturesecret") {
 			t.Fatalf("secret in %s", e.Type)
 		}
 	}
@@ -307,7 +307,7 @@ func diagnosticReadReceipts(t *testing.T, ctx context.Context, c *Coordinator) [
 	seen := map[string]bool{}
 	for _, row := range rows {
 		r := row.Receipt
-		if r.Tool != "ssh" || r.ID == "" || seen[r.ID] || r.ExitCode != 0 || r.StartedAt.IsZero() || r.FinishedAt.Before(r.StartedAt) || strings.Contains(r.Stdout, "fixturesecret98765") {
+		if r.Tool != "ssh" || r.ID == "" || seen[r.ID] || r.ExitCode != 0 || r.StartedAt.IsZero() || r.FinishedAt.Before(r.StartedAt) || strings.Contains(r.Stdout, "fixturesecret") {
 			t.Fatalf("invalid receipt %s %s", r.Tool, r.ID)
 		}
 		seen[r.ID] = true
@@ -329,17 +329,27 @@ func checkDiagnosticReplay(t *testing.T, ctx context.Context, c *Coordinator) []
 	for i, item := range items {
 		if item.ContractID == "recent_logs" {
 			data, _ := json.Marshal(item.TypedResult.RuntimeOutputs)
-			if !strings.Contains(string(data), `"truncated":true`) || !strings.Contains(string(data), "node-b") || strings.Contains(string(data), "fixturesecret98765") {
+			if !strings.Contains(string(data), `"truncated":true`) || !strings.Contains(string(data), "node-b") || strings.Count(string(data), "[REDACTED]") < 2 || strings.Contains(string(data), "fixturesecret") {
 				t.Fatalf("invalid logs %.500s", data)
 			}
-			detached := *item
-			detached.ExecutionReceipt = nil
-			detached.ExecutionReceipts = nil
-			items[i] = &detached
+			for _, fault := range []string{"missing", "stale", "cross-run"} {
+				detached := cloneTodoItem(item)
+				detached.ExecutionReceipts = nil
+				switch fault {
+				case "missing":
+					detached.ExecutionReceipt = nil
+				case "stale":
+					detached.ExecutionReceipt.RunInputSnapshotHash = "stale"
+				case "cross-run":
+					detached.ExecutionReceipt.RunID = "other-run"
+				}
+				items[i] = detached
+				if _, err := ReplayTaskOutputAssertions(items, c.executionRunID, c.RunInputSnapshot(), spec); err == nil {
+					t.Fatalf("accepted %s log receipt", fault)
+				}
+			}
+			items[i] = item
 		}
-	}
-	if _, err := ReplayTaskOutputAssertions(items, c.executionRunID, c.RunInputSnapshot(), spec); err == nil {
-		t.Fatal("accepted missing receipt")
 	}
 	return rows
 }
@@ -521,6 +531,10 @@ func checkDiagnosticBindings(ctx context.Context, c *Coordinator, id string, mis
 		return err
 	}
 	const valid = `{"health":"unhealthy","assessment":"Web service inactive"}`
+	masked := strings.Replace(valid, "Web service inactive", maskedReportText, 1)
+	if err := compareSubmissionAdapters(ctx, c, report, masked, RepairFailureSource); err != nil {
+		return err
+	}
 	for _, tc := range []struct {
 		raw    string
 		reason RepairFailureReason

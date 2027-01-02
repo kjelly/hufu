@@ -32,6 +32,22 @@ const (
 
 var redactionMarker = regexp.MustCompile(`\[REDACTED(:[^\]]*)?\]`)
 
+func containsRedactionMarker(value any) bool {
+	switch v := value.(type) {
+	case string:
+		return redactionMarker.MatchString(v)
+	case []any:
+		return slices.ContainsFunc(v, containsRedactionMarker)
+	case map[string]any:
+		for key, child := range v {
+			if redactionMarker.MatchString(key) || containsRedactionMarker(child) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // maskedPayloadError reports a payload that passed every earlier check and
 // that durable redaction would rewrite. It never holds a payload value.
 type maskedPayloadError struct{ message string }

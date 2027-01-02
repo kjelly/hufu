@@ -223,6 +223,12 @@ func (c *Coordinator) newRepairState(ctx context.Context, item *TodoItem, docume
 	if err != nil {
 		return nil, err
 	}
+	// Structural validation can fail before masking is checked. The stored
+	// copy then lacks the original value. Neither a prompt nor a direct edit
+	// may turn that copy into a completed result by fixing another field.
+	if slices.ContainsFunc(issues, func(issue ResultSubmissionIssue) bool { return !isMaskedTextIssue(issue) }) && containsRedactionMarker(document) {
+		return nil, fmt.Errorf("candidate_requires_review: structural correction cannot authenticate masked content")
+	}
 	schema := submissionSchema((&submitResultTool{coordinator: c, todoID: item.ID}).candidateValidationInfo())
 	return &repairState{
 		ctx: ctx, coordinator: c, item: item, compiled: compiled, schema: schema, document: document, issues: issues,
