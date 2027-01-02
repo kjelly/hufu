@@ -66,15 +66,24 @@ report the gap without opening files from the local checkout.
   Leave severity, location and evidence unchanged. Never truncate or discard
   a finding. Stop if you cannot preserve the meaning within the limit.
   Put the observed keys supporting each finding in its `findings[].evidence` array.
-  Check the anchor line against the hunk. If the function in question is
-  elsewhere, apply the same safe lookup rules below to its context.
-  For a hypothetical state, trace the producer before claiming any effect. Request up to two
-  `context` locations for specific callers, guards, contracts, or tests.
-  Each location takes a repository-relative `path`, a `side` of `new` or
-  `old`, and exactly one locator. Always use an array for
-  `findings[].context`, even for one location:
+  Check each finding separately. Its only fields are `path`, `severity`,
+  `summary`, `detail`, `evidence` and optional `line`, `side`, `context`.
+  Never send `findings[].match`, even with a path and side. Check the anchor
+  against the hunk. If the function you need lies elsewhere, keep the
+  anchor and put the supporting location in `findings[].context[]`.
+  Use `requests[]` for a separate discovery read. For sensitive code,
+  both require a verified line or a gap as described below.
+  For a hypothetical state, trace the producer before claiming any effect.
+  Request up to two context locations per finding for specific callers,
+  guards, contracts, or tests. Always use an array, even for one location.
+  Give each its own repository-relative `path`, `side` (`new` or `old`) and
+  exactly one locator. For a verified line use
   `"context":[{"path":"internal/example.go","side":"new","line":42}]`.
+  For a unique non-sensitive signature without a known line use
+  `"context":[{"path":"internal/example.go","side":"old","match":"func checkInput("}]`.
   Include a base reference when needed to decide if behavior changed.
+  If asked to repair a misplaced lookup, stop if its owner, path or side
+  is unclear. Never overwrite a locator or move a match onto a numbered row.
   Decide context_status BEFORE deciding findings. For review, trace one
   changed value or decision through its producer and consumer. If a relevant
   function is only named, exercised indirectly by a test, or split across

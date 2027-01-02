@@ -595,6 +595,8 @@ func assertPRReviewerPrompt(t *testing.T, messages jsontext.Value, info fantasy.
 		"Pass `structured_payload` as a JSON object.",
 		jsonStringContent("Inside `structured_payload.report` (and other string fields), escape literal double quotes as `\\\"` (for example, `case \\\"$*\\\" in`) rather than quoting `structured_payload` as a string."),
 		jsonStringContent(`"context":[{"path":"internal/example.go","side":"new","line":42}]`),
+		"Never send `findings[].match`",
+		jsonStringContent(`"context":[{"path":"internal/example.go","side":"old","match":"func checkInput("}]`),
 		jsonStringContent("Keep each limitation to\none concise sentence."),
 		jsonStringContent("state their count and effect instead of listing\npaths."),
 	} {
@@ -628,7 +630,14 @@ func assertPRReviewerPrompt(t *testing.T, messages jsontext.Value, info fantasy.
 		}
 	}
 	structuredParam, _ := info.Parameters["structured_payload"].(map[string]any)
-	finding := structuredParam["properties"].(map[string]any)["findings"].(map[string]any)["items"].(map[string]any)["properties"].(map[string]any)
+	findings := structuredParam["properties"].(map[string]any)["findings"].(map[string]any)
+	placement, _ := findings["description"].(string)
+	for _, term := range []string{"Never send findings[].match", "findings[].context[].match", "requests[].match", "line requires side"} {
+		if !strings.Contains(placement, term) {
+			t.Errorf("finding schema omitted %q", term)
+		}
+	}
+	finding := findings["items"].(map[string]any)["properties"].(map[string]any)
 	detail, _ := finding["detail"].(map[string]any)
 	description, _ := detail["description"].(string)
 	assertReviewerDetailGuidance(t, description)
