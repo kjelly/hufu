@@ -348,22 +348,22 @@ A review in another language with a local limitation but no listed key omits
 }
 ```
 
-Two functions handle sensitive values. This part shows the old loader
-declaration at `[old 37]` and its new caller at `[new 120]`. Use both lines
+Two functions handle sensitive values. This part shows the loader
+declaration at `[new 37]` and its caller at `[new 120]`. Use both lines
 without quoting either function. Each request has its own concise hypothesis. Omit `hypothesis` when not needed.
 A third caller has no visible location and stays in limitations.
 
 ```json
 {
   "status": "completed_with_gaps",
-  "summary": "Reviewed the assigned PR evidence; source for two callers is missing.",
+  "summary": "Reviewed the assigned PR evidence; two function bodies are missing.",
   "structured_payload": {
     "requests": [
-      {"path": "internal/a/loader.go", "side": "old", "line": 37, "hypothesis": "loadConfig may return a nil config on an empty path."},
+      {"path": "internal/a/loader.go", "side": "new", "line": 37, "hypothesis": "loadConfig may return a nil config on an empty path."},
       {"path": "internal/b/run.go", "side": "new", "line": 120, "hypothesis": "run may use the config without a nil check."}
     ],
     "context_status": "insufficient",
-    "report": "Compare the previous loader in internal/a/loader.go with the new caller in internal/b/run.go to check whether empty input can lead to a nil dereference.",
+    "report": "Read the loader at line 37 of internal/a/loader.go and its caller at line 120 of internal/b/run.go to check whether empty input can lead to a nil dereference.",
     "findings": [],
     "limitations": [{"kind":"missing_context","impact":"A third caller in internal/c is not located, so its nil handling is unchecked."}]
   }
