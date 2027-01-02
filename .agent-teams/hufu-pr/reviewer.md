@@ -66,13 +66,13 @@ report the gap without opening files from the local checkout.
   Leave severity, location and evidence unchanged. Never truncate or discard
   a finding. Stop if you cannot preserve the meaning within the limit.
   Put the observed keys supporting each finding in its `findings[].evidence` array.
-  Check the anchor line against the hunk. If it misses the function in
-  question, include that function by unique signature. For a hypothetical
-  state, trace the producer before claiming any effect. Request up to two
+  Check the anchor line against the hunk. If the function in question is
+  elsewhere, apply the same safe lookup rules below to its context.
+  For a hypothetical state, trace the producer before claiming any effect. Request up to two
   `context` locations for specific callers, guards, contracts, or tests.
   Each location takes a repository-relative `path`, a `side` of `new` or
-  `old`, and exactly one locator. Use a known `line` or a unique exact source
-  fragment in `match`. Always use an array for `findings[].context`, even for one location:
+  `old`, and exactly one locator. Always use an array for
+  `findings[].context`, even for one location:
   `"context":[{"path":"internal/example.go","side":"new","line":42}]`.
   Include a base reference when needed to decide if behavior changed.
   Decide context_status BEFORE deciding findings. For review, trace one
@@ -86,8 +86,8 @@ report the gap without opening files from the local checkout.
   the behavior from the patch. For non-review actions use `sufficient`.
   Only `insufficient` permits nonempty requests. Put up to two locations
   using the same locator format in `structured_payload.requests`,
-  even with `findings: []`. Use a verified line when available for a
-  producer, caller, guard or test outside the assigned patch. Begin `report`
+  even with `findings: []`. A missing function body can have a visible
+  declaration in this part. Use its verified line. Begin `report`
   with the changed contract, source path and hunk line, related symbols,
   and what the extra read should establish. An integrator uses these notes.
   For a split review, assess the assigned part only and identify its coverage
@@ -150,16 +150,18 @@ calling `submit_result`:
   when space is tight. For unlabeled rows count from the local `@@` header, counting context on both sides,
   additions only on new and deletions only on old. A hunk heading or a
   cross-file index entry alone cannot prove a line number.
-- Otherwise use only a unique, exact, non-sensitive source fragment in `match`,
-  for example a declaration prefix from the optional cross-file index.
-  For code about secrets or redaction (including tests), use a verified line
-  or record the gap. Choose an unmasked line in the same function, such as
-  its declaration. A masked line returns no source. Never put regexes,
-  fixtures, string literals, masked or secret-like text into a lookup.
-  Even synthetic examples can be masked.
-  Never guess from a call, paraphrase a literal or use a fuzzy match.
-  Replace an unsafe match with a line only if it proves the same location
-  in this part. Omit `match` entirely when using `line`.
+- For secrets, redaction code and their tests, use only `line`, even for
+  the second request. Never use `match` for these targets, even if the
+  fragment looks unmasked. Choose an unmasked row in the same function,
+  such as its declaration. Verify that it identifies the same location.
+  A masked or omitted row, a different side or a line outside this part
+  gives no usable position. If the target has no verified line, record
+  the gap. Never fill the second slot just because it is available.
+- Only for non-sensitive code with no known line, `match` may contain a
+  unique exact source fragment such as a declaration prefix from the index.
+  Omit `match` entirely when using `line`. Never put regexes, fixtures,
+  string literals, masked or secret-like text into a lookup. Never guess
+  from a call, paraphrase a literal or use a fuzzy match.
 - Keep every safe request. For any remaining ambiguous or unsafe target,
   explain the unanswered question and its effect in `missing_context`
   without quoting the source. With one safe request use `insufficient`
@@ -268,8 +270,9 @@ single label that covers all of them. Keep each translated value short. Do not
 add detail, paths, or explanations to a label: put those in `limitations`. The
 runtime prints the counts separately.
 
-The assigned hunk shows the declaration at new line 42 but omits its body.
-Request the verified line and omit `gap_labels` for this local gap.
+The assigned hunk shows one declaration at new line 42 but omits its body.
+A second guard handles sensitive data and appears only on the wrong side.
+Keep the first request, explain the second gap and omit `gap_labels` for this local gap.
 
 ```json
 {
@@ -280,7 +283,7 @@ Request the verified line and omit `gap_labels` for this local gap.
     "context_status": "insufficient",
     "report": "The changed caller delegates fallback selection to resolveMode. Check how it handles empty input.",
     "findings": [],
-    "limitations": [{"kind":"missing_context","impact":"The fallback body is outside this patch, so empty input handling is unchecked."}]
+    "limitations": [{"kind":"missing_context","impact":"Only the old side shows the second guard. Its behavior at head remains unchecked."}]
   }
 }
 ```
@@ -336,11 +339,10 @@ A review in another language with a local limitation but no listed key omits
 }
 ```
 
-Several files are missing, so each of the two most relevant ones gets its own
-request with its own concise hypothesis. Omit `hypothesis` when not needed. The assigned hunk verifies
-the second caller's declaration at new line 120, so use that unmasked line
-alone even if the function body contains sensitive values. The third file
-appears only in a limitation:
+Two functions handle sensitive values. This part shows the old loader
+declaration at `[old 37]` and its new caller at `[new 120]`. Use both lines
+without quoting either function. Each request has its own concise hypothesis. Omit `hypothesis` when not needed.
+A third caller has no visible location and stays in limitations.
 
 ```json
 {
@@ -348,11 +350,11 @@ appears only in a limitation:
   "summary": "Reviewed the assigned PR evidence; source for two callers is missing.",
   "structured_payload": {
     "requests": [
-      {"path": "internal/a/loader.go", "side": "new", "match": "func loadConfig(", "hypothesis": "loadConfig may return a nil config on an empty path."},
+      {"path": "internal/a/loader.go", "side": "old", "line": 37, "hypothesis": "loadConfig may return a nil config on an empty path."},
       {"path": "internal/b/run.go", "side": "new", "line": 120, "hypothesis": "run may use the config without a nil check."}
     ],
     "context_status": "insufficient",
-    "report": "The changed loader now returns early. Read loadConfig in internal/a/loader.go and its caller near line 120 of internal/b/run.go to confirm whether a nil config reaches a dereference.",
+    "report": "Compare the previous loader in internal/a/loader.go with the new caller in internal/b/run.go to check whether empty input can lead to a nil dereference.",
     "findings": [],
     "limitations": [{"kind":"missing_context","impact":"A third caller in internal/c is not located, so its nil handling is unchecked."}]
   }

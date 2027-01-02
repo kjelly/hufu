@@ -100,7 +100,10 @@ and request one or two source locations in
 `unlocatable` and explain why in a `missing_context` limitation.
 Use a repository-relative
 path, side (`new` or `old`) and a line number or unique exact match.
-Prefer a line verified in the assigned patch. Otherwise use a non-sensitive
+Check each request independently. For secrets, redaction code and their tests,
+use only an unmasked line verified on that path and side in the assigned part.
+Keep other safe requests and record the unresolved impact in `missing_context`.
+For non-sensitive code without a known line, use a unique exact
 Go declaration such as `func resolveMode(` or `type StreamDiagnostics struct`.
 The collector indexes declarations from frozen diff hunks, verified excerpts and parsed source files by snapshot.
 It can correct a guessed filename within the same directory. Multiple

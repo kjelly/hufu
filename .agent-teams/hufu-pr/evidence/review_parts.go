@@ -173,7 +173,7 @@ func numberReviewLines(part string, spare int) string {
 		case !strings.HasPrefix(row, "\\"):
 			inHunk = false
 		}
-		if len(label) <= spare && !strings.Contains(row, "[REDACTED]") && !strings.Contains(row, "[diff line omitted:") {
+		if len(label) <= spare && !maskedLocatorValue(row) && !strings.Contains(row, "[diff line omitted:") {
 			out.WriteString(label)
 			spare -= len(label)
 		}

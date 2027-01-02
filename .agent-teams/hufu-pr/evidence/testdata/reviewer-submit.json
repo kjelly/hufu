@@ -18,7 +18,7 @@
         },
         "structured_payload": {
           "additionalProperties": false,
-          "description": "Structured payload that must satisfy result contract schemas/pr-report-v2.json (sha256 1384aeca2986).",
+          "description": "Structured payload that must satisfy result contract schemas/pr-report-v2.json (sha256 6506794243b2).",
           "properties": {
             "context_status": {
               "description": "insufficient requires 1-2 source requests. With requests=[] use unlocatable for a missing_context limitation without a safe locator, or sufficient only when the patch answers the question.",
@@ -250,10 +250,10 @@
               "type": "string"
             },
             "requests": {
-              "description": "For context_status=insufficient keep 1-2 safe requests. Give path, side and exactly one of line or match. Use the assigned patch row label for that side, e.g. [new 21] means line 21. For sensitive code use only a verified line from the assigned patch. Record unresolved impact in missing_context. If none are safe use unlocatable and []. For sufficient send []. Use at most 2 items.",
+              "description": "For context_status=insufficient keep 1-2 safe requests. Check each independently. Keep one if the other is unsafe and explain the unresolved impact in missing_context. With none use unlocatable and []. For sufficient send []. Use at most 2 items.",
               "items": {
                 "additionalProperties": false,
-                "description": "Mutually exclusive: provide exactly one of line or match; do not provide more than one.",
+                "description": "For secrets, redaction code and their tests use only a verified line or report a missing_context gap. This applies to both requests. Mutually exclusive: provide exactly one of line or match; do not provide more than one.",
                 "oneOf": [
                   {
                     "required": [
@@ -272,11 +272,11 @@
                     "type": "string"
                   },
                   "line": {
-                    "description": "Preferred. Verify the exact line on this path and side in the assigned hunk. Never guess. Omit match.",
+                    "description": "Use the unmasked row on this path and side in the assigned part, e.g. [new 21] means line 21. Never guess from the opposite side, an omitted row or another part. Omit match.",
                     "type": "number"
                   },
                   "match": {
-                    "description": "Omit for numbered rows. Only a unique exact non-sensitive source fragment when no line is known. Never quote secrets, redaction patterns, test literals or masked text. Use a verified line for the same location or report the gap. Use at least 1 character, at most 160 characters.",
+                    "description": "Only for a unique exact non-sensitive source fragment when no line is known. Never use for redaction code, secrets or their tests, even for an apparently unmasked signature. Never quote patterns, literals or masked text. Use at least 1 character, at most 160 characters.",
                     "type": "string"
                   },
                   "path": {

@@ -120,6 +120,21 @@ func TestReviewLineLabelsUseOnlySpareBytes(t *testing.T) {
 	}
 }
 
+func TestReviewLocatorsExcludeMaskedRows(t *testing.T) {
+	const patch = "@@ -41,2 +71,3 @@\n-func prior() {}\n+func next() {\n+  [REDACTED:token]\n func hidden() { /* [REDACTED] */ }\n"
+	const want = "@@ -41,2 +71,3 @@\n[old 41] -func prior() {}\n[new 71] +func next() {\n+  [REDACTED:token]\n func hidden() { /* [REDACTED] */ }\n"
+	if got := numberReviewLines(patch, maxReviewPartBytes); got != want {
+		t.Error("only the visible deletion and addition have a usable side and line")
+	}
+	index := crossFileIndex([]changedFile{
+		{Path: "source.go", Patch: patch},
+		{Path: "[REDACTED]/other.go", Patch: "@@ -0,0 +1 @@\n+func other() {}\n"},
+	})
+	if !strings.Contains(index, "func next(") || strings.Contains(index, "hidden") || strings.Contains(index, "other") {
+		t.Error("cross-file hints must exclude masked rows and paths")
+	}
+}
+
 func TestReviewHunkFitsLineUsingExactFragmentHeader(t *testing.T) {
 	const budget = 256
 	const original = "@@ -9 +9 @@ func update()"

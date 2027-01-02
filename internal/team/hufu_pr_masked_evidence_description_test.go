@@ -452,3 +452,96 @@ func TestHufuPRMaskedEvidenceDescriptionsStayGuarded(t *testing.T) {
 		})
 	}
 }
+
+// The first lookup is independent of the sensitive guard. A deletion cannot
+// locate the guard at head, nor can a hunk heading outside the visible rows.
+func TestHufuPRReviewerSensitiveSecondRequest(t *testing.T) {
+	const impact = "The guard at head cannot be located, so its error handling is unchecked."
+	const declaration = "func guard() {"
+	const masked = "api_token = \"" + prMaskedSecret + "\""
+	for _, tc := range []struct {
+		name, patch, position string
+		added, removed        int
+		visible               bool
+	}{
+		{"visible declaration", "@@ -2,0 +3,2 @@\n+" + declaration + "\n+" + masked, "[new 3] +", 2, 0, true},
+		{"opposite side", "@@ -3 +4 @@\n-" + declaration + "\n+" + masked, "[old 3] -", 1, 1, false},
+		{"outside hunk", "@@ -3,0 +4 @@ " + declaration + "\n+" + masked, "@@ -3,0 +4 @@ ", 1, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			notes := []map[string]any{}
+			if !tc.visible {
+				notes = append(notes, gap("missing_context", impact))
+			}
+			s := startStatusReview(t, "", notes, []map[string]any{}, "")
+			pages, err := json.Marshal([][]map[string]any{{
+				{"filename": "source.go", "status": "modified", "additions": 1, "patch": "@@ -0,0 +1 @@\n+subprocess()"},
+				{"filename": maskedEvidencePath, "status": "modified", "additions": tc.added, "deletions": tc.removed, "patch": tc.patch},
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			source := "package team\n\n" + declaration + "\n" + masked + "\n}\n"
+			for name, data := range map[string][]byte{"PR_LOOKUP_FILE_PAGES": pages, "PR_LOOKUP_SOURCE_FILE": []byte(source)} {
+				path := filepath.Join(dir, name)
+				if err := os.WriteFile(path, data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv(name, path)
+			}
+			t.Setenv("PR_LOOKUP_CHANGED_FILES", "2")
+			s.payload["context_status"] = "insufficient"
+			s.beforeSubmit = func(_ *TodoItem, request reviewerTurn) {
+				messages := string(request.Messages)
+				items := request.Tools[0].Function.Parameters.Properties["structured_payload"].Properties["requests"].Items
+				if !strings.Contains(string(items), "both requests") || !strings.Contains(string(items), "apparently unmasked signature") ||
+					!strings.Contains(messages, "Never fill the second slot") {
+					t.Error("missing sensitive lookup rule before first submission")
+				}
+				_, part, ok := strings.Cut(messages, "Changed files and unified patches")
+				visible := strings.Contains(part, "[new 3] +"+declaration)
+				if !ok || !strings.Contains(part, maskedEvidencePath) || !strings.Contains(part, tc.position+declaration) ||
+					visible != tc.visible || !strings.Contains(part, "[REDACTED]") ||
+					strings.Contains(part, "[new 4]") || strings.Contains(messages, prMaskedSecret) {
+					t.Error("unexpected line availability or masking in provider evidence")
+				}
+				requests := []map[string]any{{"path": "source.go", "side": "new", "line": 1}}
+				if visible {
+					requests = append(requests, map[string]any{"path": maskedEvidencePath, "side": "new", "line": 3})
+				}
+				s.payload["requests"] = requests
+			}
+			for _, step := range []string{"fetch-pr", "analyze-pr"} {
+				if err := s.dispatch(step); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s.assertPayloadKept(t, s.c.GetTaskResult(s.item("analyze-pr").ID))
+			if s.repairs != 0 || s.submissions != 1 || s.parts.Load() != 1 {
+				t.Fatal("unexpected repeat submission or read")
+			}
+			if !tc.visible {
+				s.checkDiscoveryGap(t, impact)
+			} else {
+				s.integrate = func(_ *TodoItem, evidence string) (map[string]any, string, error) {
+					if !strings.Contains(evidence, "preserve()") || !strings.Contains(evidence, "func guard()") ||
+						!strings.Contains(evidence, `"masked_lines":"4"`) || strings.Contains(evidence, prMaskedSecret) {
+						t.Error("integration lost the verified sources or their masking boundary")
+					}
+					return map[string]any{"report": "Compared both functions.", "requests": []any{}, "findings": []any{}, "limitations": []any{}}, TaskResultStatusSuccess, nil
+				}
+				s.c.workerAgentOverride = s.worker()
+				for _, step := range []string{"prepare-discovery", "integrate-pr"} {
+					if err := s.dispatch(step); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			calls := githubCalls(t, s.logPath)
+			if strings.Count(calls, "contents/source.go?ref=") != 1 || strings.Count(calls, "contents/"+maskedEvidencePath+"?ref=") != len(s.payload["requests"].([]map[string]any))-1 {
+				t.Fatal("discovery read outside the verified requests or repeated a read")
+			}
+		})
+	}
+}
