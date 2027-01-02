@@ -3,6 +3,7 @@ package team
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -262,5 +263,137 @@ func TestHufuPRReviewerFindingLocators(t *testing.T) {
 				t.Fatalf("replay changed judgments or repeated collection: %v", err)
 			}
 		})
+	}
+}
+
+// Neither array order nor a second lookup tells the runtime which source
+// a misplaced match describes.
+func TestHufuPRReviewerMatchPlacement(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(payload map[string]any, findings []map[string]any)
+	}{
+		{"reversed", func(_ map[string]any, findings []map[string]any) { slices.Reverse(findings) }},
+		{"occupied lookups", func(payload map[string]any, findings []map[string]any) {
+			findings[0]["context"] = []map[string]any{{"path": "guard.go", "side": "old", "match": "func check("}}
+			payload["context_status"] = "insufficient"
+			payload["requests"] = []map[string]any{{"path": "source.go", "side": "new", "match": "func call("}}
+		}},
+		{"vacant slot on each finding", func(_ map[string]any, findings []map[string]any) {
+			for _, finding := range findings {
+				finding["context"] = []map[string]any{{"path": "source.go", "side": "new"}}
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			findings := []map[string]any{
+				{"path": "source.go", "side": "new", "line": 1, "summary": "Unbounded call", "severity": "warning", "detail": "The child can wait forever.", "match": "func run("},
+				{"path": "guard.go", "side": "old", "summary": "Guard removed", "severity": "error", "detail": "Empty input now reaches the caller.", "match": "func guard("},
+			}
+			s := startStatusReview(t, "", []map[string]any{}, findings, "")
+			tc.edit(s.payload, findings)
+			if err := s.dispatch("fetch-pr"); err != nil {
+				t.Fatal(err)
+			}
+			err := s.dispatch("analyze-pr")
+			item := s.item("analyze-pr")
+			if err == nil || item.Status != TaskBlocked || s.parts.Load() != 1 || s.submissions != 1 || s.repairs != 0 {
+				t.Fatalf("reads=%d submissions=%d repair calls=%d err=%v", s.parts.Load(), s.submissions, s.repairs, err)
+			}
+			candidate := item.ResultCandidate
+			if candidate == nil || candidate.Prepared || candidate.Version != 1 {
+				t.Fatalf("unexpected candidate: %+v", candidate)
+			}
+			for i := range findings {
+				if !containsCandidateIssue(candidate.Issues, ResultSubmissionIssue{Code: "additional_property", Pointer: fmt.Sprintf("/structured_payload/findings/%d/match", i)}) {
+					t.Errorf("finding %d match was not rejected: %+v", i, candidate.Issues)
+				}
+			}
+			proof := item.ExecutionReceipt.RepairProvenance
+			if proof == nil || proof.FailureReason != repairFailurePreparation || !strings.Contains(proof.Error, "no declared destination with unique ownership") {
+				t.Fatalf("expected a preparation stop: %+v", proof)
+			}
+			doc, err := s.c.loadResultCandidate(s.ctx, item, candidate)
+			if err != nil || !sameCanonicalEvidence(doc["structured_payload"], s.payload) {
+				t.Fatalf("lost or reassigned rejected data: %v", err)
+			}
+			if err := s.dispatch("prepare-discovery"); err == nil || s.item("prepare-discovery") != nil {
+				t.Error("rejected lookups entered discovery")
+			}
+		})
+	}
+}
+
+func TestHufuPRReviewerMatchHandoff(t *testing.T) {
+	findings := []map[string]any{
+		{"path": "source.go", "side": "new", "line": 1, "summary": "Empty quote may match", "severity": "warning", "detail": "An empty quote can match any line.",
+			"context": []map[string]any{{"path": "old guard.go", "side": "old", "match": "if quote"}}},
+		{"path": "old guard.go", "side": "old", "summary": "Low-impact follow-up", "severity": "info", "detail": "The removed guard changes the fallback.",
+			"context": []map[string]any{{"path": "source.go", "side": "new", "line": 1}}},
+	}
+	s := startStatusReview(t, "", []map[string]any{}, findings, "")
+	t.Setenv("PR_LOOKUP_CHANGED_FILES", "3")
+	t.Setenv("PR_LOOKUP_FILE_PAGES", "")
+	s.payload["context_status"] = "insufficient"
+	s.payload["requests"] = []map[string]any{{"path": "source.go", "side": "new", "match": "preserve()"}}
+	s.dispatchUntilIntegration(t)
+	s.assertPayloadKept(t, s.item("analyze-pr").TypedResult)
+	s.integrate = func(_ *TodoItem, read string) (map[string]any, string, error) {
+		if !strings.Contains(read, `"match":"preserve()"`) || !strings.Contains(read, "subprocess()") {
+			t.Error("discovery lost the separate lookup or its source")
+		}
+		return map[string]any{"report": "Checked the caller.", "requests": []any{}, "findings": []any{}, "limitations": []any{}}, TaskResultStatusSuccess, nil
+	}
+	s.c.workerAgentOverride = s.worker()
+	if err := s.dispatch("integrate-pr"); err != nil {
+		t.Fatal(err)
+	}
+	s.finish(t)
+	if s.submissions != 1 || s.repairs != 0 || s.parts.Load() != 1 {
+		t.Fatalf("submissions=%d repairs=%d reads=%d", s.submissions, s.repairs, s.parts.Load())
+	}
+	// The verification fixture checks the source at the anchor and the
+	// supporting excerpt. Also check ownership in the actual verifier input.
+	wants := make(map[string]map[string]any)
+	for i, finding := range findings {
+		id := fmt.Sprintf("%s/%d", s.item("analyze-pr").ID, i)
+		wants[id] = maps.Clone(finding)
+		// The verifier gets source excerpts in place of the reviewer's
+		// part ID, which we checked on the accepted payload above.
+		delete(wants[id], "evidence")
+	}
+	for _, task := range s.c.taskTracker.TodoList().Items() {
+		if task.ContractID != "verify-findings" {
+			continue
+		}
+		for _, ref := range task.WorksetBinding.Inputs {
+			raw, err := readWholeArtifact(t, s.c, s.ctx, ref.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var data struct {
+				Candidate struct {
+					ID      string
+					Finding map[string]any
+				}
+				Excerpts []struct{ Location map[string]any }
+			}
+			if err := json.Unmarshal([]byte(raw), &data); err != nil {
+				t.Fatal(err)
+			}
+			id := data.Candidate.ID
+			expected := wants[id]
+			if expected == nil || !sameCanonicalEvidence(data.Candidate.Finding, expected) {
+				t.Fatalf("unexpected finding %s: %+v", id, data.Candidate)
+			}
+			loc := expected["context"].([]map[string]any)[0]
+			if len(data.Excerpts) != 2 || !sameCanonicalEvidence(data.Excerpts[1].Location, loc) {
+				t.Errorf("context for finding %s changed: %+v", id, data.Excerpts)
+			}
+			delete(wants, id)
+		}
+	}
+	if len(wants) != 0 {
+		t.Fatalf("missing findings: %v", wants)
 	}
 }

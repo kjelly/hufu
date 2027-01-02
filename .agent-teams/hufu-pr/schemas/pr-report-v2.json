@@ -167,7 +167,7 @@
       }
     },
     "findings": {
-      "description": "Each finding requires its own evidence array of 1 to 4 observed keys. Never send structured_payload.evidence.",
+      "description": "Each finding requires its own evidence array of 1 to 4 observed keys. Never send structured_payload.evidence. Anchor the change with path (line requires side). Never send findings[].match. Use findings[].context[].match for supporting source or requests[].match for discovery.",
       "type": "array",
       "maxItems": 30,
       "items": {
@@ -183,6 +183,7 @@
           "summary": {"type": "string", "minLength": 1, "maxLength": 200},
           "detail": {"type": "string", "minLength": 1, "maxLength": 1200, "description": "State the trigger, cause and impact once (aim for 600 characters within the field limit). To shorten, remove repetition and filler. Keep every condition, including negations, exceptions, uncertainty and limitations. Compare each claim with the original before replacing only this detail."},
           "context": {
+            "description": "Supporting locations for this finding. Each requires path, side and exactly one of line or match. Prefer a verified line. Otherwise use a unique, exact, non-sensitive fragment.",
             "type": "array",
             "maxItems": 2,
             "items": {
