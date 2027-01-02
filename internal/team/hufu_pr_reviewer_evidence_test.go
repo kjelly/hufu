@@ -317,6 +317,9 @@ func TestHufuPRReviewerMatchPlacement(t *testing.T) {
 			if err != nil || !sameCanonicalEvidence(doc["structured_payload"], s.payload) {
 				t.Fatalf("lost or reassigned rejected data: %v", err)
 			}
+			if err := s.dispatch("prepare-discovery"); err == nil || s.item("prepare-discovery") != nil {
+				t.Error("rejected lookups entered discovery")
+			}
 		})
 	}
 }
